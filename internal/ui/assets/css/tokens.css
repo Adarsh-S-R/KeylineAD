@@ -1,0 +1,125 @@
+@font-face {
+  font-family: "Plus Jakarta Sans";
+  src: url("/fonts/PlusJakartaSans-Variable.woff2") format("woff2-variations"),
+       url("/fonts/PlusJakartaSans-Variable.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root,
+[data-theme="dark"] {
+  --bg-deep: #07080d;
+  --bg-page: #0b0d14;
+  --bg-card: #11141c;
+  --bg-raised: #1a1e28;
+  --border: rgba(238, 240, 245, 0.08);
+  --border-strong: rgba(238, 240, 245, 0.14);
+  --text-primary: #eef0f5;
+  --text-secondary: #a3a9b8;
+  --text-muted: #7a8296;
+  --accent: #189ce0;
+  --accent-soft: rgba(24, 156, 224, 0.14);
+  --btn-primary-bg: #eef0f5;
+  --btn-primary-fg: #0b0d14;
+  --sev-crit: #e5484d;
+  --sev-crit-bg: rgba(229, 72, 77, 0.14);
+  --sev-high: #e07b39;
+  --sev-high-bg: rgba(224, 123, 57, 0.14);
+  --sev-mod: #d4a72c;
+  --sev-mod-bg: rgba(212, 167, 44, 0.14);
+  --sev-low: #4cc38a;
+  --sev-low-bg: rgba(76, 195, 138, 0.14);
+  --tier0: #f59e0b;
+  --grad-sidebar: linear-gradient(180deg, #0a0c13 0%, #07080d 100%);
+  --grad-workspace: linear-gradient(180deg, #0f121b 0%, #0b0d14 260px);
+  --grad-card: linear-gradient(180deg, #141822 0%, #10131b 100%);
+  --grad-hero: radial-gradient(560px circle at 96% 0%, rgba(24, 156, 224, 0.08), transparent 62%), linear-gradient(180deg, #151924 0%, #10131b 100%);
+  --grad-raised: linear-gradient(180deg, #212634 0%, #181c26 100%);
+  --grad-primary: linear-gradient(180deg, #f8fafc 0%, #e4e8f0 100%);
+  --grad-bar: linear-gradient(90deg, #0684c4 0%, #189ce0 100%);
+  --canvas-dots: radial-gradient(rgba(238, 240, 245, 0.065) 1px, transparent 1px);
+  --shadow-sm: none;
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --inset-hi: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="light"] {
+  --bg-deep: #eceff4;
+  --bg-page: #f5f7fa;
+  --bg-card: #ffffff;
+  --bg-raised: #eceff4;
+  --border: rgba(17, 24, 39, 0.09);
+  --border-strong: rgba(17, 24, 39, 0.16);
+  --text-primary: #111827;
+  --text-secondary: #4b5565;
+  --text-muted: #6b7487;
+  --accent: #0684c4;
+  --accent-soft: rgba(6, 132, 196, 0.12);
+  --btn-primary-bg: #111827;
+  --btn-primary-fg: #ffffff;
+  --sev-crit: #dc2626;
+  --sev-crit-bg: rgba(220, 38, 38, 0.1);
+  --sev-high: #c2590c;
+  --sev-high-bg: rgba(194, 89, 12, 0.1);
+  --sev-mod: #a16207;
+  --sev-mod-bg: rgba(161, 98, 7, 0.1);
+  --sev-low: #16a34a;
+  --sev-low-bg: rgba(22, 163, 74, 0.1);
+  --tier0: #d97706;
+  --grad-sidebar: linear-gradient(180deg, #eff2f7 0%, #e7ebf2 100%);
+  --grad-workspace: linear-gradient(180deg, #ffffff 0%, #f5f7fa 260px);
+  --grad-card: linear-gradient(180deg, #ffffff 0%, #fafbfd 100%);
+  --grad-hero: radial-gradient(560px circle at 96% 0%, rgba(6, 132, 196, 0.06), transparent 62%), linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  --grad-raised: linear-gradient(180deg, #ffffff 0%, #f0f3f8 100%);
+  --grad-primary: linear-gradient(180deg, #1e293b 0%, #111827 100%);
+  --grad-bar: linear-gradient(90deg, #0684c4 0%, #189ce0 100%);
+  --canvas-dots: radial-gradient(rgba(17, 24, 39, 0.08) 1px, transparent 1px);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.08);
+  --inset-hi: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html, body {
+  height: 100%;
+}
+
+body {
+  font-family: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono {
+  font-family: "JetBrains Mono", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.hidden { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }

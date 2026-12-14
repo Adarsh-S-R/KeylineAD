@@ -1,0 +1,75 @@
+<section id="tab-graph" class="panel">
+  <div class="card cypher-bar-card">
+    <div class="cypher-row">
+      <span class="cypher-badge mono">CYPHER</span>
+      <input id="cypherInput" class="mono cypher-input" type="text" placeholder="MATCH p = shortestPath((s)-[*1..6]->(t {isTier0:true})) RETURN p" aria-label="Cypher query" />
+      <button class="btn btn-primary btn-sm" id="runCypherBtn">Run query</button>
+      <span class="mono meta-sub" id="cypherStatus"></span>
+    </div>
+    <div class="graph-controls-row">
+      <div class="seg-group">
+        <button class="seg-btn active" data-gmode="tier0">Tier-0</button>
+        <button class="seg-btn" data-gmode="owned">Owned → Tier-0</button>
+        <button class="seg-btn" data-gmode="adcs">ADCS</button>
+        <button class="seg-btn" data-gmode="chokepoints">Choke points</button>
+        <button class="seg-btn" data-gmode="all">Full graph</button>
+      </div>
+      <div class="pathfinder-row">
+        <input id="pfFrom" type="text" list="graphNodeNames" placeholder="Source node" aria-label="Pathfinder source" />
+        <span class="meta-sub">&rarr;</span>
+        <input id="pfTo" type="text" list="graphNodeNames" placeholder="Target node" aria-label="Pathfinder target" />
+        <button class="btn btn-sm" id="pfShortestBtn">Shortest</button>
+        <button class="btn btn-sm" id="pfAllBtn">All paths</button>
+      </div>
+      <div class="focus-search">
+        <input id="graphFocusInput" type="text" list="graphNodeNames" placeholder="Focus node" aria-label="Focus principal or SID" />
+        <button class="btn btn-sm" id="graphOutboundBtn">Outbound</button>
+        <button class="btn btn-sm" id="graphInboundBtn">Inbound</button>
+        <button class="btn btn-sm" id="graphResetViewBtn">Fit view</button>
+      </div>
+    </div>
+    <datalist id="graphNodeNames"></datalist>
+  </div>
+
+  <div class="graph-layout">
+    <div class="card graph-canvas-wrap" id="graphCanvasWrap">
+      <canvas id="graphCanvas"></canvas>
+      <div class="graph-legend">
+        <span class="leg"><i class="dot tier0"></i>Tier-0</span>
+        <span class="leg"><i class="dot owned"></i>Owned</span>
+        <span class="leg"><i class="dot user"></i>User</span>
+        <span class="leg"><i class="dot comp"></i>Computer</span>
+        <span class="leg"><i class="dot group"></i>Group</span>
+        <span class="leg"><i class="dot adcs"></i>ADCS</span>
+        <span class="leg"><i class="dot gpo"></i>GPO / OU</span>
+      </div>
+      <div class="graph-zoom-controls" aria-label="Graph zoom controls">
+        <button type="button" class="btn btn-sm" id="graphZoomInBtn" title="Zoom in">+</button>
+        <button type="button" class="btn btn-sm" id="graphZoomOutBtn" title="Zoom out">&minus;</button>
+        <button type="button" class="btn btn-sm" id="graphFitFloatingBtn" title="Fit graph to view">Fit</button>
+      </div>
+    </div>
+
+    <aside class="card graph-sidebar">
+      <div class="seg-group side-tabs" id="graphSideTabs">
+        <button class="seg-btn active" data-gside="paths">Paths (<span class="mono" id="pathListCount">0</span>)</button>
+        <button class="seg-btn" data-gside="queries">Saved queries</button>
+        <button class="seg-btn" data-gside="rows">Table (<span class="mono" id="cypherRowCount">0</span>)</button>
+      </div>
+
+      <div id="gside-paths" class="gside-panel">
+        <div id="pathList" class="path-list"></div>
+      </div>
+      <div id="gside-queries" class="gside-panel hidden">
+        <div id="savedQueryList" class="path-list"></div>
+      </div>
+      <div id="gside-rows" class="gside-panel hidden">
+        <div id="cypherRowsWrap" class="cypher-rows-wrap"></div>
+      </div>
+
+      <hr class="sep" />
+      <div class="meta-label">Inspector</div>
+      <div id="graphSelectionInfo" class="graph-sel-info">Select any node, edge, path, or run a Cypher query</div>
+    </aside>
+  </div>
+</section>

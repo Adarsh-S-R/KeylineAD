@@ -1,0 +1,91 @@
+<aside class="sidebar">
+  <div class="sidebar-brand">
+    <img id="brandLogo" src="/logo-compact-dark-transparent.png" alt="KeylineAD" class="brand-logo" />
+    <div class="brand-caption">Active Directory posture workbench</div>
+  </div>
+
+  <div class="sidebar-scan">
+    <div class="scan-head">
+      <div class="section-label">Active scan</div>
+      <span class="scan-score-badge mono" id="scorePill" title="Current posture score">--</span>
+    </div>
+    <select id="scanSelect" aria-label="Active scan"></select>
+    <div class="scan-mini-actions">
+      <button type="button" class="btn btn-sm" id="deleteScanBtn" title="Delete selected scan">Delete scan</button>
+      <button type="button" class="btn btn-sm btn-danger" id="resetDbBtn" title="Clear all scans from SQLite">Reset DB</button>
+    </div>
+  </div>
+
+  <nav class="sidebar-nav" aria-label="Primary navigation">
+    <div class="section-label">Workspace</div>
+    <button class="nav-item active" data-tab="overview">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+      <span>Overview</span>
+    </button>
+    <button class="nav-item" data-tab="findings">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+      <span>Findings</span>
+      <span class="nav-count mono" id="navVulnCount">0</span>
+    </button>
+    <button class="nav-item" data-tab="graph">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.6 7.5 15.4 7.5"/><path d="M7.5 8.6 10.6 15.3"/><path d="M16.5 8.6 13.4 15.3"/></svg>
+      <span>Attack graph</span>
+      <span class="nav-count mono" id="navPathCount">0</span>
+    </button>
+    <button class="nav-item" data-tab="inventory">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
+      <span>Inventory</span>
+    </button>
+  </nav>
+
+  <div class="sidebar-section">
+    <div class="section-label">Actions</div>
+    <button class="nav-action" id="openCraftBtn">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+      <span>Craft finding</span>
+    </button>
+    <button class="nav-action" id="openAnalyzeBtn">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      <span>Analyze JSON</span>
+    </button>
+    <button class="nav-action" id="openImportBHBtn">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>
+      <span>Import SharpHound</span>
+    </button>
+    <input type="file" id="importBHFileInput" accept=".zip,.json" class="hidden" />
+  </div>
+
+  <div class="sidebar-section">
+    <div class="section-label">Exports</div>
+    <button class="nav-action" id="exportBHBtn">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      <span>BloodHound zip</span>
+    </button>
+    <button class="nav-action" id="openPushBHBtn">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+      <span>Push to BHCE</span>
+    </button>
+    <button class="nav-action" id="exportHTMLBtn">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+      <span>HTML report</span>
+    </button>
+    <button class="nav-action" id="exportJSONBtn">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+      <span>Raw JSON</span>
+    </button>
+  </div>
+
+  <div class="sidebar-footer">
+    <div class="theme-switch" role="group" aria-label="Color theme">
+      <button type="button" class="theme-opt active" data-theme-set="dark">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        <span>Dark</span>
+      </button>
+      <button type="button" class="theme-opt" data-theme-set="light">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+        <span>Light</span>
+      </button>
+    </div>
+    <div class="footer-meta mono">Apache-2.0 · Local SQLite</div>
+  </div>
+</aside>

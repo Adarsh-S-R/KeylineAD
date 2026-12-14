@@ -1,0 +1,90 @@
+<section id="tab-findings" class="panel">
+  <div class="card toolbar">
+    <input id="findSearch" type="search" placeholder="Search findings" aria-label="Search findings" />
+    <select id="findOutcome" aria-label="Outcome filter">
+      <option value="">All outcomes</option>
+      <option value="Vulnerable" selected>Vulnerable</option>
+      <option value="Secure">Secure</option>
+      <option value="NotEvaluable">Not evaluable</option>
+    </select>
+    <select id="findSeverity" aria-label="Severity filter">
+      <option value="">All severities</option>
+      <option value="critical">Critical</option>
+      <option value="high">High</option>
+      <option value="moderate">Moderate</option>
+      <option value="low">Low</option>
+    </select>
+    <select id="findCategory" aria-label="Category filter">
+      <option value="">All categories</option>
+    </select>
+    <label class="chk"><input type="checkbox" id="findEasy" /><span>Easy wins</span></label>
+    <label class="chk"><input type="checkbox" id="findCustom" /><span>Crafted</span></label>
+  </div>
+
+  <div class="findings-layout">
+    <div class="card table-card">
+      <table>
+        <thead>
+          <tr>
+            <th>Check</th>
+            <th>Category</th>
+            <th>Severity</th>
+            <th>Outcome</th>
+            <th class="num">Affected</th>
+          </tr>
+        </thead>
+        <tbody id="findingsBody"></tbody>
+      </table>
+    </div>
+
+    <aside class="card inspector hidden" id="findingInspector">
+      <div class="inspector-head">
+        <div>
+          <h3 id="inspTitle">Finding details</h3>
+          <div class="insp-id mono" id="inspTestID"></div>
+        </div>
+        <button class="btn btn-sm" id="closeInspectorBtn">Close</button>
+      </div>
+      <div class="insp-meta" id="inspMeta"></div>
+
+      <div class="insp-section">
+        <div class="meta-label">Description</div>
+        <p id="inspDesc" class="insp-text"></p>
+      </div>
+      <div class="insp-section">
+        <div class="meta-label">Pentest verification</div>
+        <pre class="code-box mono" id="inspPoC"></pre>
+      </div>
+      <div class="insp-section">
+        <div class="meta-label">Remediation</div>
+        <pre class="code-box mono" id="inspRem"></pre>
+      </div>
+      <div class="insp-section">
+        <div class="meta-label">Affected objects (<span class="mono" id="inspAffCount">0</span>)</div>
+        <ul class="aff-list" id="inspAffected"></ul>
+      </div>
+      <div class="insp-section">
+        <div class="meta-label">Analyst override and notes</div>
+        <div class="edit-row">
+          <select id="editOutcome" aria-label="Override outcome">
+            <option value="Vulnerable">Vulnerable</option>
+            <option value="Secure">Secure</option>
+            <option value="NotEvaluable">NotEvaluable</option>
+          </select>
+          <select id="editSeverity" aria-label="Override severity">
+            <option value="critical">critical</option>
+            <option value="high">high</option>
+            <option value="moderate">moderate</option>
+            <option value="low">low</option>
+          </select>
+        </div>
+        <textarea id="editNotes" rows="3" placeholder="Validation notes"></textarea>
+        <div class="insp-actions">
+          <button class="btn btn-primary btn-sm" id="saveFindingEditBtn">Save and recalculate</button>
+          <button class="btn btn-sm" id="viewFindingInGraphBtn">Trace in graph</button>
+          <button class="btn btn-danger btn-sm hidden" id="deleteFindingBtn">Delete custom</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+</section>

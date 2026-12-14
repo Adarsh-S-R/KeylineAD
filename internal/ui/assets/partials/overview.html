@@ -1,0 +1,166 @@
+<section id="tab-overview" class="panel active">
+  <div class="empty-state hidden" id="emptyState">
+    <img id="emptyLogo" src="/icon-dark.svg" alt="KeylineAD" class="empty-logo" />
+    <h2 class="empty-title">No scans stored in SQLite</h2>
+    <p class="empty-copy">Run <code>keylinead scan -d corp.local --db keylinead.db</code>, analyze a raw ScanData JSON snapshot locally, or load the sample lab dataset to inspect posture rules and Tier-0 paths.</p>
+    <div class="empty-actions">
+      <button class="btn btn-primary" id="loadSampleBtn">Load sample lab</button>
+      <button class="btn" id="emptyAnalyzeBtn">Analyze JSON</button>
+      <button class="btn" id="emptyImportBHBtn">Import SharpHound</button>
+    </div>
+  </div>
+
+  <div id="overviewContent">
+    <!-- Row 1: Balanced Posture Hero + Environment Telemetry -->
+    <div class="hero-grid">
+      <div class="card posture-hero">
+        <div class="card-head">
+          <div>
+            <div class="meta-label">Posture summary</div>
+            <h3 class="hero-domain" id="kpiDomain">--</h3>
+            <div class="meta-sub" id="compSummary">0 vulnerable · 0 secure · 0 not evaluable</div>
+          </div>
+          <div class="hero-donut-box">
+            <div class="donut-wrap" id="outcomeDonutWrap"></div>
+            <div class="donut-caption">Pass ratio</div>
+          </div>
+        </div>
+
+        <div class="posture-visual-row">
+          <div class="gauge-wrap" id="scoreGaugeWrap"></div>
+          <div class="hero-summary-col">
+            <div class="comp-bar-head">
+              <span>Vulnerable severity distribution</span>
+              <span class="mono" id="vulnTotalBadge">0 flagged</span>
+            </div>
+            <div class="comp-bar" id="severityStackedBar"></div>
+            <div class="sev-legend">
+              <span class="leg"><i class="dot crit"></i>Critical <b class="mono" id="legCrit">0</b></span>
+              <span class="leg"><i class="dot high"></i>High <b class="mono" id="legHigh">0</b></span>
+              <span class="leg"><i class="dot mod"></i>Moderate <b class="mono" id="legMod">0</b></span>
+              <span class="leg"><i class="dot low"></i>Low <b class="mono" id="legLow">0</b></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-strip">
+          <div class="hero-stat">
+            <div class="hero-stat-k">Evaluated rules</div>
+            <div class="hero-stat-v mono" id="heroEvaluated">0 / 0</div>
+          </div>
+          <div class="hero-stat">
+            <div class="hero-stat-k">Coverage</div>
+            <div class="hero-stat-v mono" id="heroCoverage">0%</div>
+          </div>
+          <div class="hero-stat">
+            <div class="hero-stat-k">Tier-0 paths</div>
+            <div class="hero-stat-v mono" id="heroTier0">0</div>
+          </div>
+          <div class="hero-stat">
+            <div class="hero-stat-k">Choke fixes</div>
+            <div class="hero-stat-v mono" id="heroChokes">0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card env-facts-card">
+        <div class="card-head">
+          <div>
+            <h3>Environment &amp; graph</h3>
+            <div class="meta-sub">Directory posture telemetry</div>
+          </div>
+          <button class="btn btn-sm" id="jumpAttackGraphBtn">Graph</button>
+        </div>
+        <div class="env-facts-grid" id="envFactsGrid"></div>
+      </div>
+    </div>
+
+    <!-- Row 2: 4 Compact KPI Cards -->
+    <div class="kpi-row">
+      <div class="card kpi-card">
+        <div class="kpi-head"><span class="status-dot crit"></span><span>Critical findings</span></div>
+        <div class="kpi-figure mono" id="kpiCrit">0</div>
+        <div class="meta-sub">Direct Tier-0 compromise</div>
+      </div>
+      <div class="card kpi-card">
+        <div class="kpi-head"><span class="status-dot high"></span><span>High findings</span></div>
+        <div class="kpi-figure mono" id="kpiHigh">0</div>
+        <div class="meta-sub">Escalation and lateral movement</div>
+      </div>
+      <div class="card kpi-card">
+        <div class="kpi-head"><span class="status-dot mod"></span><span>Moderate findings</span></div>
+        <div class="kpi-figure mono" id="kpiMod">0</div>
+        <div class="meta-sub">Protocol and policy hardening</div>
+      </div>
+      <div class="card kpi-card">
+        <div class="kpi-head"><span class="status-dot accent"></span><span>Easy wins</span></div>
+        <div class="kpi-figure mono" id="kpiEasy">0</div>
+        <div class="meta-sub">Low remediation friction</div>
+      </div>
+    </div>
+
+    <!-- Row 3: Rich SVG Visualizations (Category Stacked Bars & Attack Surface / Trend) -->
+    <div class="two-col">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Control coverage by category</h3>
+            <div class="meta-sub">Evaluated rule pass ratio per security domain</div>
+          </div>
+        </div>
+        <div id="categoryBars" class="cat-viz-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 id="surfaceChartTitle">Attack surface &amp; escalation vectors</h3>
+            <div class="meta-sub" id="surfaceChartSub">Privilege, delegation, ADCS, and ACL edge breakdown</div>
+          </div>
+        </div>
+        <div id="surfaceChartWrap" class="surface-chart-wrap"></div>
+      </div>
+    </div>
+
+    <!-- Row 4: Top Choke Points + Quick Wins Priority List -->
+    <div class="two-col">
+      <div class="card choke-card">
+        <div class="card-head">
+          <div>
+            <h3>Top choke points</h3>
+            <div class="meta-sub">Single fixes severing the most Tier-0 paths</div>
+          </div>
+          <button class="btn btn-sm" id="jumpChokeGraphBtn">Open graph</button>
+        </div>
+        <div id="chokeList" class="choke-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>Priority findings &amp; quick wins</h3>
+            <div class="meta-sub">Highest impact vulnerabilities in current scan</div>
+          </div>
+          <button class="btn btn-sm" id="jumpFindingsBtn">All findings</button>
+        </div>
+        <div id="quickWinsList" class="choke-list"></div>
+      </div>
+    </div>
+
+    <!-- Row 5: Scan Drift -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h3>Scan drift comparison</h3>
+          <div class="meta-sub">Compare score, regressions, and resolved attack paths against a prior snapshot</div>
+        </div>
+        <div class="drift-picker">
+          <label class="sr-only" for="baselineSelect">Baseline scan</label>
+          <select id="baselineSelect"></select>
+          <button class="btn btn-sm" id="runDiffBtn">Compare baseline</button>
+        </div>
+      </div>
+      <div id="diffOutput" class="diff-box">Select a baseline scan to compare score delta and path changes</div>
+    </div>
+  </div>
+</section>

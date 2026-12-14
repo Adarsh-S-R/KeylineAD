@@ -1,0 +1,117 @@
+<!-- CRAFT FINDING MODAL -->
+<div class="modal hidden" id="craftModal" role="dialog" aria-modal="true" aria-labelledby="craftModalTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="craftModalTitle">Craft custom finding</h3>
+      <button class="btn btn-sm" id="closeCraftBtn">Close</button>
+    </div>
+    <form id="craftForm" class="form-grid">
+      <label>Title
+        <input id="cName" required placeholder="Cleartext credentials in SYSVOL script" />
+      </label>
+      <label>Category
+        <input id="cCategory" value="Custom Pentest Findings" />
+      </label>
+      <div class="two-fields">
+        <label>Severity
+          <select id="cSeverity">
+            <option value="critical">critical</option>
+            <option value="high" selected>high</option>
+            <option value="moderate">moderate</option>
+            <option value="low">low</option>
+          </select>
+        </label>
+        <label>Outcome
+          <select id="cOutcome">
+            <option value="Vulnerable" selected>Vulnerable</option>
+            <option value="Secure">Secure</option>
+            <option value="NotEvaluable">NotEvaluable</option>
+          </select>
+        </label>
+      </div>
+      <label>Affected targets (comma-separated)
+        <input id="cAffected" placeholder="svc_deploy, FILESRV01$" />
+      </label>
+      <label>Description
+        <textarea id="cDesc" rows="2" placeholder="Observed behavior and domain impact"></textarea>
+      </label>
+      <label>Pentest verification
+        <textarea id="cPoC" rows="2" placeholder="nxc smb / bloodyAD command"></textarea>
+      </label>
+      <label>Remediation
+        <textarea id="cRem" rows="2" placeholder="PowerShell or GPO fix"></textarea>
+      </label>
+      <div class="modal-actions">
+        <button type="submit" class="btn btn-primary">Save finding</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ANALYZE RAW SCAN MODAL -->
+<div class="modal hidden" id="analyzeModal" role="dialog" aria-modal="true" aria-labelledby="analyzeModalTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="analyzeModalTitle">Analyze ScanData JSON</h3>
+      <button class="btn btn-sm" id="closeAnalyzeBtn">Close</button>
+    </div>
+    <p class="meta-sub modal-note">Runs all posture checks, builds the Tier-0 attack graph, calculates the posture score, and persists the scan to local SQLite.</p>
+    <div class="form-grid">
+      <label>Upload JSON file
+        <input type="file" id="analyzeFileInput" accept=".json" />
+      </label>
+      <label>Or paste JSON payload
+        <textarea id="analyzeJsonInput" rows="10" class="mono" placeholder='{"Domain":{"FQDN":"corp.local"},"Accounts":[]}'></textarea>
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="btn" id="fillDemoJsonBtn">Fill demo payload</button>
+        <button type="button" class="btn btn-primary" id="submitAnalyzeBtn">Analyze and store</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- PUSH TO EXTERNAL BLOODHOUND CE MODAL -->
+<div class="modal hidden" id="pushBHModal" role="dialog" aria-modal="true" aria-labelledby="pushBHTitle">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="pushBHTitle">Push scan to BloodHound CE</h3>
+      <button class="btn btn-sm" id="closePushBHBtn">Close</button>
+    </div>
+    <p class="meta-sub modal-note">Optional companion sync: uploads this scan's BloodHound CE archive directly to a running BloodHound CE API instance.</p>
+    <form id="pushBHForm" class="form-grid">
+      <label>BloodHound CE URL
+        <input id="bhUrl" required value="http://127.0.0.1:8080" placeholder="http://127.0.0.1:8080" />
+      </label>
+      <div class="two-fields">
+        <label>API Token ID (HMAC)
+          <input id="bhTokenId" placeholder="Optional HMAC token ID" />
+        </label>
+        <label>API Token Key
+          <input id="bhTokenKey" type="password" placeholder="Optional HMAC token key" />
+        </label>
+      </div>
+      <label>Or Bearer JWT
+        <input id="bhBearer" type="password" placeholder="Optional JWT if not using HMAC token" />
+      </label>
+      <div class="modal-actions">
+        <button type="submit" class="btn btn-primary">Upload to BHCE</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- CONFIRMATION MODAL & TOAST -->
+<div class="modal hidden" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div class="modal-card confirm-card">
+    <div class="modal-head">
+      <h3 id="confirmTitle">Confirm action</h3>
+      <button class="btn btn-sm" id="confirmCancelBtn">Cancel</button>
+    </div>
+    <p id="confirmMessage" class="meta-sub confirm-msg"></p>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-danger" id="confirmAcceptBtn">Confirm</button>
+    </div>
+  </div>
+</div>
+<div id="toast" class="toast hidden" role="status"></div>

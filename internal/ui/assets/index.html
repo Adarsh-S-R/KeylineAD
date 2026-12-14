@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KeylineAD — Active Directory Posture and Attack Graph</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+  <link rel="alternate icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="stylesheet" href="/css/tokens.css" />
+  <link rel="stylesheet" href="/css/layout.css" />
+  <link rel="stylesheet" href="/css/components.css" />
+</head>
+<body>
+  <div class="app-shell">
+    {{template "sidebar.html" .}}
+
+    <div class="workspace">
+      <header class="page-header">
+        <div>
+          <h1 class="page-title" id="pageTitle">Overview</h1>
+          <div class="page-subtitle" id="pageSubtitle">No scan selected</div>
+        </div>
+        <div class="header-actions">
+          <button class="btn" id="hdrAnalyzeBtn">Analyze JSON</button>
+          <button class="btn btn-primary" id="hdrCraftBtn">Craft finding</button>
+        </div>
+      </header>
+
+      <main class="content">
+        {{template "overview.html" .}}
+        {{template "findings.html" .}}
+        {{template "graph.html" .}}
+        {{template "inventory.html" .}}
+      </main>
+    </div>
+  </div>
+
+  {{template "modals.html" .}}
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
