@@ -1,0 +1,372 @@
+import {
+  state, hooks, TAB_TITLES, qs, el, api, showToast, openConfirm, bindConfirmModal, setScanActionsEnabled
+} from "./state.js";
+import { buildDemoScanData } from "./sample-data.js";
+import { renderOverview, runDiff } from "./overview.js";
+import {
+  populateCategories, loadFindings, openInspector, saveFindingEdit, deleteCustomFinding, submitCraftFinding
+} from "./findings.js";
+import {
+  syncGraphModeBtns, loadSavedQueries, loadGraph, runCypher, runPathfind,
+  fitGraphToView, zoomAroundCenter, drawGraph, scheduleDraw, setupCanvasEvents
+} from "./graph.js";
+import { loadInventory, renderInventory } from "./inventory.js";
+
+function applyTheme(theme) {
+  state.theme = theme === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", state.theme);
+  try {
+    localStorage.setItem("keylinead_theme", state.theme);
+  } catch (_) {}
+
+  qs("brandLogo").src = state.theme === "light"
+    ? "/logo-compact-transparent.png"
+    : "/logo-compact-dark-transparent.png";
+  qs("emptyLogo").src = state.theme === "light"
+    ? "/icon.svg"
+    : "/icon-dark.svg";
+
+  document.querySelectorAll("[data-theme-set]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.themeSet === state.theme);
+  });
+  drawGraph();
+}
+
+function initTheme() {
+  let initial = "dark";
+  try {
+    const saved = localStorage.getItem("keylinead_theme");
+    if (saved === "light" || saved === "dark") {
+      initial = saved;
+    } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+      initial = "light";
+    }
+  } catch (_) {}
+  applyTheme(initial);
+}
+
+async function refreshScans(preferredId) {
+  const res = await api("/api/v1/scans");
+  state.scans = res.scans || [];
+  const sel = qs("scanSelect");
+  const baseSel = qs("baselineSelect");
+  sel.innerHTML = "";
+  baseSel.innerHTML = "";
+
+  if (state.scans.length === 0) {
+    state.activeScanId = null;
+    state.scanDetail = null;
+    state.selectedFinding = null;
+    state.graphLayout = [];
+    state.graphEdges = [];
+    qs("findingInspector").classList.add("hidden");
+    document.querySelector(".findings-layout").classList.remove("with-insp");
+    qs("emptyState").classList.remove("hidden");
+    qs("overviewContent").classList.add("hidden");
+    qs("scorePill").textContent = "--";
+    qs("navVulnCount").textContent = "0";
+    qs("navPathCount").textContent = "0";
+    qs("pageSubtitle").textContent = "No scans in database";
+    qs("findingsBody").innerHTML = "";
+    qs("invTableWrap").innerHTML = "";
+    if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
+    setScanActionsEnabled(false);
+    drawGraph();
+    return;
+  }
+  setScanActionsEnabled(true);
+  qs("emptyState").classList.add("hidden");
+  qs("overviewContent").classList.remove("hidden");
+
+  for (const s of state.scans) {
+    const label = `${s.domain} · ${s.score}/100 (${s.scanId})`;
+    const opt = el("option", "", label);
+    opt.value = s.scanId;
+    opt.title = label;
+    sel.appendChild(opt);
+    baseSel.appendChild(el("option", "", label)).value = s.scanId;
+  }
+
+  const targetId = preferredId && state.scans.some((s) => s.scanId === preferredId)
+    ? preferredId
+    : state.scans[0].scanId;
+  sel.value = targetId;
+  if (state.scans.length > 1) baseSel.value = state.scans[1].scanId;
+  await loadScan(targetId);
+}
+
+async function loadScan(scanId) {
+  if (!scanId) return;
+  state.activeScanId = scanId;
+  state.selectedFinding = null;
+  qs("findingInspector").classList.add("hidden");
+  document.querySelector(".findings-layout").classList.remove("with-insp");
+  qs("diffOutput").textContent = "Select a baseline scan to compare score delta and path changes";
+  if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
+
+  const detail = await api(`/api/v1/scans/${encodeURIComponent(scanId)}`);
+  state.scanDetail = detail;
+  renderOverview(detail);
+  populateCategories(detail.checks || []);
+  await loadFindings();
+  if (qs("tab-graph").classList.contains("active")) await loadGraph();
+  if (qs("tab-inventory").classList.contains("active")) await loadInventory();
+}
+
+async function analyzeRawPayload(payload) {
+  const res = await api("/api/v1/analyze", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  await refreshScans(res.scan.ScanID);
+}
+
+async function submitAnalyzeJson() {
+  try {
+    const raw = JSON.parse(qs("analyzeJsonInput").value);
+    await analyzeRawPayload(raw);
+    qs("analyzeModal").classList.add("hidden");
+    showToast("Raw scan analyzed and saved to SQLite");
+  } catch (err) {
+    showToast("Analyze failed: " + err.message, true);
+  }
+}
+
+async function submitPushBHCE(e) {
+  e.preventDefault();
+  if (!state.activeScanId) return;
+  try {
+    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/push/bloodhound`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: qs("bhUrl").value,
+        tokenId: qs("bhTokenId").value,
+        tokenKey: qs("bhTokenKey").value,
+        bearerToken: qs("bhBearer").value
+      })
+    });
+    qs("pushBHModal").classList.add("hidden");
+    showToast(`Uploaded BloodHound zip (${res.bytes} bytes, job #${res.jobId})`);
+  } catch (err) {
+    showToast("Push failed: " + err.message, true);
+  }
+}
+
+function bindUI() {
+  document.querySelectorAll("[data-theme-set]").forEach((btn) => {
+    btn.addEventListener("click", () => applyTheme(btn.dataset.themeSet));
+  });
+
+  document.querySelectorAll(".nav-item[data-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.tab;
+      document.querySelectorAll(".nav-item[data-tab]").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+      btn.classList.add("active");
+      qs(`tab-${tab}`).classList.add("active");
+      qs("pageTitle").textContent = TAB_TITLES[tab] || "KeylineAD";
+      if (tab === "graph") loadGraph();
+      if (tab === "inventory") loadInventory();
+    });
+  });
+
+  qs("scanSelect").addEventListener("change", (e) => loadScan(e.target.value));
+  qs("runDiffBtn").addEventListener("click", runDiff);
+
+  ["findSearch", "findOutcome", "findSeverity", "findCategory", "findEasy", "findCustom"].forEach((id) => {
+    qs(id).addEventListener("input", loadFindings);
+    qs(id).addEventListener("change", loadFindings);
+  });
+
+  qs("closeInspectorBtn").addEventListener("click", () => {
+    qs("findingInspector").classList.add("hidden");
+    document.querySelector(".findings-layout").classList.remove("with-insp");
+  });
+  qs("saveFindingEditBtn").addEventListener("click", saveFindingEdit);
+  qs("deleteFindingBtn").addEventListener("click", deleteCustomFinding);
+  qs("viewFindingInGraphBtn").addEventListener("click", () => {
+    document.querySelector('.nav-item[data-tab="graph"]').click();
+  });
+
+  const openCraft = () => {
+    if (!state.activeScanId) return showToast("Load or analyze a scan first", true);
+    qs("craftModal").classList.remove("hidden");
+  };
+  qs("openCraftBtn").addEventListener("click", openCraft);
+  qs("hdrCraftBtn").addEventListener("click", openCraft);
+  qs("closeCraftBtn").addEventListener("click", () => qs("craftModal").classList.add("hidden"));
+  qs("craftForm").addEventListener("submit", submitCraftFinding);
+
+  bindConfirmModal();
+
+  qs("deleteScanBtn").addEventListener("click", () => {
+    if (!state.activeScanId) return;
+    openConfirm("Delete active scan", `Remove scan ${state.activeScanId} from SQLite?`, async () => {
+      const target = state.activeScanId;
+      await api(`/api/v1/scans/${encodeURIComponent(target)}`, { method: "DELETE" });
+      showToast(`Deleted scan ${target}`);
+      await refreshScans();
+    });
+  });
+
+  qs("resetDbBtn").addEventListener("click", () => {
+    if (state.scans.length === 0) return;
+    openConfirm("Reset SQLite workspace", "Clear all scans, crafted findings, and graph data to return to a clean empty workspace?", async () => {
+      await api("/api/v1/scans", { method: "DELETE" });
+      showToast("Cleared all scans from SQLite");
+      await refreshScans();
+    });
+  });
+
+  const openAnalyze = () => qs("analyzeModal").classList.remove("hidden");
+  qs("openAnalyzeBtn").addEventListener("click", openAnalyze);
+  qs("hdrAnalyzeBtn").addEventListener("click", openAnalyze);
+  qs("emptyAnalyzeBtn").addEventListener("click", openAnalyze);
+  qs("emptyImportBHBtn").addEventListener("click", () => qs("importBHFileInput").click());
+  qs("closeAnalyzeBtn").addEventListener("click", () => qs("analyzeModal").classList.add("hidden"));
+  qs("fillDemoJsonBtn").addEventListener("click", () => {
+    qs("analyzeJsonInput").value = JSON.stringify(buildDemoScanData(), null, 2);
+  });
+  qs("analyzeFileInput").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (file) qs("analyzeJsonInput").value = await file.text();
+  });
+  qs("submitAnalyzeBtn").addEventListener("click", submitAnalyzeJson);
+  qs("loadSampleBtn").addEventListener("click", async () => {
+    await analyzeRawPayload(buildDemoScanData());
+    showToast("Sample AD lab loaded and analyzed");
+  });
+
+  qs("openImportBHBtn").addEventListener("click", () => qs("importBHFileInput").click());
+  qs("importBHFileInput").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await api("/api/v1/import/bloodhound", { method: "POST", body: fd });
+      showToast(`Imported ${file.name} (${res.graphStats?.totalNodes || 0} nodes)`);
+      await refreshScans(res.scan.ScanID);
+    } catch (err) {
+      showToast("Import failed: " + err.message, true);
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  qs("exportBHBtn").addEventListener("click", () => {
+    if (state.activeScanId) window.location = `/api/v1/scans/${encodeURIComponent(state.activeScanId)}/export/bloodhound`;
+  });
+  qs("openPushBHBtn").addEventListener("click", () => {
+    if (!state.activeScanId) return showToast("Load or analyze a scan first", true);
+    qs("pushBHModal").classList.remove("hidden");
+  });
+  qs("closePushBHBtn").addEventListener("click", () => qs("pushBHModal").classList.add("hidden"));
+  qs("pushBHForm").addEventListener("submit", submitPushBHCE);
+  qs("exportHTMLBtn").addEventListener("click", () => {
+    if (state.activeScanId) window.location = `/api/v1/scans/${encodeURIComponent(state.activeScanId)}/export/html`;
+  });
+  qs("exportJSONBtn").addEventListener("click", () => {
+    if (state.activeScanId) window.location = `/api/v1/scans/${encodeURIComponent(state.activeScanId)}/export/json`;
+  });
+
+  qs("jumpChokeGraphBtn").addEventListener("click", () => {
+    state.graphMode = "chokepoints";
+    syncGraphModeBtns();
+    document.querySelector('.nav-item[data-tab="graph"]').click();
+  });
+  qs("jumpAttackGraphBtn").addEventListener("click", () => {
+    document.querySelector('.nav-item[data-tab="graph"]').click();
+  });
+  qs("jumpFindingsBtn").addEventListener("click", () => {
+    document.querySelector('.nav-item[data-tab="findings"]').click();
+  });
+
+  document.querySelectorAll("[data-gmode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.graphMode = btn.dataset.gmode;
+      syncGraphModeBtns();
+      loadGraph();
+    });
+  });
+  qs("runCypherBtn").addEventListener("click", () => runCypher(qs("cypherInput").value));
+  qs("cypherInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") runCypher(qs("cypherInput").value);
+  });
+  qs("pfShortestBtn").addEventListener("click", () => runPathfind("shortest"));
+  qs("pfAllBtn").addEventListener("click", () => runPathfind("all"));
+
+  document.querySelectorAll("[data-gside]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-gside]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      ["paths", "queries", "rows"].forEach((k) => {
+        qs(`gside-${k}`).classList.toggle("hidden", k !== btn.dataset.gside);
+      });
+    });
+  });
+
+  qs("graphOutboundBtn").addEventListener("click", () => {
+    state.graphMode = "outbound";
+    syncGraphModeBtns();
+    loadGraph();
+  });
+  qs("graphInboundBtn").addEventListener("click", () => {
+    state.graphMode = "inbound";
+    syncGraphModeBtns();
+    loadGraph();
+  });
+  qs("graphResetViewBtn").addEventListener("click", () => fitGraphToView(true));
+  qs("graphFitFloatingBtn")?.addEventListener("click", () => fitGraphToView(true));
+  qs("graphZoomInBtn")?.addEventListener("click", () => zoomAroundCenter(1.22));
+  qs("graphZoomOutBtn")?.addEventListener("click", () => zoomAroundCenter(0.82));
+  window.addEventListener("resize", () => {
+    if (qs("tab-graph").classList.contains("active")) {
+      scheduleDraw();
+    }
+  });
+
+  document.querySelectorAll("#invTabs button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#invTabs button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.invType = btn.dataset.inv;
+      loadInventory();
+    });
+  });
+  qs("invSearch").addEventListener("input", renderInventory);
+
+  setupCanvasEvents();
+  if (typeof ResizeObserver !== "undefined") {
+    let lastW = 0;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect?.width || 0;
+      if (qs("tab-graph").classList.contains("active") && state.graphLayout.length > 0) {
+        if (lastW === 0 && w > 0) {
+          fitGraphToView(false);
+        } else {
+          scheduleDraw();
+        }
+      }
+      lastW = w;
+    });
+    const wrap = qs("graphCanvasWrap");
+    if (wrap) ro.observe(wrap);
+  }
+}
+
+async function init() {
+  hooks.refreshScans = refreshScans;
+  hooks.loadGraph = loadGraph;
+  hooks.openInspector = openInspector;
+  hooks.syncGraphModeBtns = syncGraphModeBtns;
+
+  initTheme();
+  bindUI();
+  await loadSavedQueries();
+  await refreshScans();
+}
+
+window.addEventListener("DOMContentLoaded", init);
