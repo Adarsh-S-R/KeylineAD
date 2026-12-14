@@ -1,0 +1,396 @@
+package model
+
+import "time"
+
+// ── Scan config ──────────────────────────────────────────────────────────────
+
+type ScanConfig struct {
+	Domain      string
+	Server      string // DC IP or FQDN; auto-discovered if empty
+	Username    string
+	Password    string
+	NTHash      string // Pass-the-Hash
+	CCachePath  string // Kerberos .ccache
+	CurrentUser bool   // Windows SSPI
+	Profile     Profile
+	RateLimit   int // ms between LDAP requests; 0 = no limit
+	Socks5      string
+	DNSTCP      string
+	TLSVerify   bool
+}
+
+type Profile int
+
+const (
+	ProfilePassive  Profile = iota // LDAP only, no probes
+	ProfileStandard                // + registry + SYSVOL
+	ProfileFull                    // + all wire probes
+)
+
+// ── Core AD object types ─────────────────────────────────────────────────────
+
+type Account struct {
+	ID                      string
+	SAMAccountName          string
+	DisplayName             string
+	UPN                     string
+	Email                   string
+	Department              string
+	Title                   string
+	Manager                 string
+	DN                      string
+	SID                     string
+	SIDHistory              []string
+	IsEnabled               bool
+	IsActive                bool // last logon within 90d
+	IsPrivileged            bool
+	PasswordNeverExpires    bool
+	PasswordNotRequired     bool
+	NeverLoggedOn           bool
+	IsStaleLogin            bool // last logon > 90d
+	IsPasswordStale         bool // pwdLastSet > 365d
+	LastLogon               *time.Time
+	PasswordLastSet         *time.Time
+	WhenCreated             *time.Time
+	GroupCount              int
+	MemberOf                []string
+	SPNs                    []string
+	UAC                     int64
+	AllowedToDelegateTo     []string
+	DelegationType          string // none | unconstrained | constrained | resource-based
+	AdminCount              int
+	IsProtectedUser         bool
+	HasUserPassword         bool // presence flag only
+	HasUnixUserPassword     bool
+	DescriptionFlagged      bool
+	AltSecurityIdentities   []string
+	AllowedToActPrincipals  []string
+}
+
+type Computer struct {
+	ID                  string
+	Name                string
+	DN                  string
+	SID                 string
+	OperatingSystem     string
+	OperatingSystemVer  string
+	IsEnabled           bool
+	IsStale             bool
+	IsLegacyOS          bool
+	PasswordLastSet     *time.Time
+	LastLogon           *time.Time
+	SPNs                []string
+	UAC                 int64
+	MemberOf            []string
+	DelegationType      string
+	AllowedToDelegateTo []string
+	AllowedToActPrincipals []string
+	LAPSExpiry          *time.Time
+	HasLAPS             bool
+}
+
+type DomainController struct {
+	ID                       string
+	Hostname                 string
+	DN                       string
+	SID                      string
+	OperatingSystem          string
+	IsRODC                   bool
+	IsStale                  bool
+	LDAPSigningEnforced      *bool
+	LDAPSChannelBinding      *bool
+	SupportsSMB1             *bool
+	SMBSigningRequired       *bool
+	IsCertificateAuthority   bool
+	AzureADKerberos          bool
+	SupportedEncTypes        []string
+	LastLogon                *time.Time
+	BootTime                 *time.Time
+	OSBuild                  string
+	SpoolerRunning           *bool
+	WebClientRunning         *bool
+	SysvolReady              *bool
+	// SCHANNEL / LSA from registry
+	LMCompatibilityLevel     *int
+	NoLMHash                 *bool
+	RestrictAnonymous        *int
+	SCHANNELFlags            map[string]interface{}
+	KDCEncTypes              *int64
+	StrongCertBinding        *int
+	ACEs                     []ACE
+}
+
+type Group struct {
+	ID             string
+	SAMAccountName string
+	DN             string
+	SID            string
+	IsPrivileged   bool
+	Members        []string // DNs
+	AdminCount     int
+}
+
+type OU struct {
+	DN                     string
+	Name                   string
+	ProtectedFromDeletion  bool
+	LinkedGPOs             []string
+	ACEs                   []ACE
+}
+
+type Trust struct {
+	PartnerDN      string
+	TrustType      int
+	TrustDirection int
+	TrustAttributes int
+	IsActive       bool
+}
+
+// ── ADCS ─────────────────────────────────────────────────────────────────────
+
+type CertificateAuthority struct {
+	Name              string
+	DN                string
+	DNSName           string
+	CAType            int // 0=Enterprise Root, 1=Enterprise Sub, 3=Standalone Root
+	Subject           string
+	IssuedCertCount   int
+	EditFlags         int64
+	InterfaceFlags    int64
+	DisabledExtensions []string
+	RequestDisposition int
+	ACEs              []ACE
+	// From registry
+	SIDSecurityExtensionDisabled bool // ESC16
+	ArbitrarySANAllowed          bool // ESC6
+	// Probes
+	WebEnrollmentNTLMNoBinding  *bool // ESC8
+	WebEnrollmentNTLMWithBinding *bool
+	RPCInterfaceUnencrypted      *bool // ESC11
+}
+
+type CertTemplate struct {
+	ID                    string
+	Name                  string
+	DN                    string
+	SchemaVersion         int
+	OwnerSID              string
+	ValidityPeriod        string
+	RenewalPeriod         string
+	EnrolleeSuppliesSubject bool // ESC1 prerequisite
+	RequiresManagerApproval bool
+	EKUs                  []string
+	ApplicationPolicies   []string
+	SubjectAltRequireDNS  bool
+	SubjectAltRequireUPN  bool
+	EnrollmentFlag        int64
+	PrivateKeyFlag        int64
+	CertificateNameFlag   int64
+	AuthorizedSignatures  int
+	IssuanceOIDs          []string
+	ACEs                  []ACE
+}
+
+// ── GPO ──────────────────────────────────────────────────────────────────────
+
+type GPO struct {
+	GUID            string
+	Name            string
+	DN              string
+	FileSysPath     string
+	ACEs            []ACE
+	// GptTmpl.inf parsed fields
+	PasswordPolicy  *PasswordPolicy
+	LockoutPolicy   *LockoutPolicy
+	SecurityOptions map[string]string
+	PrivilegeRights map[string][]string
+	RestrictedGroups map[string][]string
+	// Registry.pol
+	RegistrySettings map[string]interface{}
+	// Findings from SYSVOL
+	OrphanedGPPPasswordFiles  []string
+	SysvolScriptPasswordFiles []string
+	HasCpassword              bool
+	// Security-relevant settings parsed from GPO
+	LDAPServerIntegrity int  // 0=not set, 1=negotiate, 2=require
+	SMBSigningRequired  bool
+}
+
+type PasswordPolicy struct {
+	MinLength          int
+	MaxAge             int // days
+	MinAge             int
+	HistoryCount       int
+	ComplexityEnabled  bool
+	ReversibleEncryption bool
+}
+
+type LockoutPolicy struct {
+	Threshold    int
+	Duration     int // minutes
+	ObservationWindow int
+}
+
+type FineGrainedPasswordPolicy struct {
+	DN          string
+	Name        string
+	Precedence  int
+	AppliesTo   []string
+	PasswordPolicy
+	LockoutPolicy
+}
+
+// ── DNS ──────────────────────────────────────────────────────────────────────
+
+type DNSZone struct {
+	Name             string
+	IsADIntegrated   bool
+	AllowsTransfer   bool
+	AllowAnyTransfer bool // allows anonymous AXFR
+	AXFRSucceeded    bool
+}
+
+// ── ACL / ACE ────────────────────────────────────────────────────────────────
+
+type ACE struct {
+	PrincipalSID   string
+	PrincipalName  string
+	PrincipalType  string // User | Group | Computer | Unknown
+	IsAllow        bool
+	AccessType     string // "Allow" | "Deny"
+	AccessMask     uint32
+	Rights         []string // human-readable: GenericAll, WriteDacl, etc.
+	ObjectType     string   // GUID → name (e.g. DS-Replication-Get-Changes)
+	InheritedFrom  string
+	IsInherited    bool
+}
+
+type ObjectACL struct {
+	ObjectDN    string
+	ObjectType  string // domain | ou | gpo | group | user | computer | ca | template | gmsa
+	OwnerSID    string
+	OwnerName   string
+	ACEs        []ACE
+}
+
+// ── gMSA / MSA ───────────────────────────────────────────────────────────────
+
+type ManagedServiceAccount struct {
+	ID              string
+	SAMAccountName  string
+	DN              string
+	IsGMSA          bool
+	PasswordLastSet *time.Time
+	PrincipalsAllowedToRetrieve []string
+	SPNs            []string
+}
+
+// ── Domain environment ───────────────────────────────────────────────────────
+
+type DomainInfo struct {
+	FQDN                   string
+	NetBIOS                string
+	SID                    string
+	DomainFunctionalLevel  int
+	ForestFunctionalLevel  int
+	SchemaVersion          int
+	IsRecycleBinEnabled    bool
+	EntraIDSyncDetected    bool
+	EntraIDSSOAccount      string // AZUREADSSOACC$
+	MSOnlineAccount        string // MSOL_* account
+	KRBTGTPasswordLastSet  *time.Time
+	KRBTGTPasswordAge      int // days
+	MachineAccountQuota    int
+	PreAuth2kGroup         string // "Pre-Windows 2000 Compatible Access" members
+	Pre2kGroupPermissive   bool
+	OUCount                int
+}
+
+// ── ScanData — top-level collection result ───────────────────────────────────
+
+type ScanData struct {
+	RunDate       time.Time
+	Version       string
+	Domain        *DomainInfo
+	DCs           []DomainController
+	Accounts      []Account
+	Computers     []Computer
+	Groups        []Group
+	OUs           []OU
+	Trusts        []Trust
+	CAs           []CertificateAuthority
+	CertTemplates []CertTemplate
+	GPOs          []GPO
+	FGPPs         []FineGrainedPasswordPolicy
+	DNSZones      []DNSZone
+	ACLs          []ObjectACL
+	GMSAs         []ManagedServiceAccount
+	DSHeuristics  string
+}
+
+// ── Check result types ───────────────────────────────────────────────────────
+
+type Outcome string
+
+const (
+	OutcomeVulnerable    Outcome = "Vulnerable"
+	OutcomeSecure        Outcome = "Secure"
+	OutcomeNotEvaluable  Outcome = "NotEvaluable"
+)
+
+type Severity string
+
+const (
+	SeverityCritical Severity = "critical"
+	SeverityHigh     Severity = "high"
+	SeverityModerate Severity = "moderate"
+	SeverityLow      Severity = "low"
+)
+
+type CheckResult struct {
+	TestID              string
+	Name                string
+	Category            string
+	Severity            Severity
+	Weight              int  // 1–10
+	StarRating          int  // 1–5 (difficulty)
+	IsEasyWin           bool
+	Outcome             Outcome
+	NotEvaluableReason  string
+	AffectedCount       int
+	AffectedObjects     []AffectedObject
+	Description         string
+	HackerInsight       string
+	Remediation         string
+	IsCustom            bool
+	AnalystNotes        string
+}
+
+type AffectedObject struct {
+	ID          string
+	Type        string // account | computer | group | gpo | template | ca
+	DisplayName string
+	DN          string
+}
+
+type ScanSummary struct {
+	Total        int
+	Vulnerable   int
+	Secure       int
+	NotEvaluable int
+	Critical     int
+	High         int
+	Moderate     int
+	Low          int
+	EasyWins     int
+}
+
+type ScanResult struct {
+	ScanID    string
+	ScannedAt time.Time
+	Domain    string
+	Score     int
+	Summary   ScanSummary
+	Checks    []CheckResult
+	ScanData  *ScanData
+}

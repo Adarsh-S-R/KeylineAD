@@ -1,0 +1,19 @@
+# Compiled binary and build outputs
+/keylinead
+*.exe
+*.out
+*.test
+
+# Local SQLite database and WAL/SHM sidecars
+*.db
+*.db-shm
+*.db-wal
+
+# Generated reports and BloodHound archives
+/*.zip
+/*.html
+/output/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
