@@ -1,0 +1,478 @@
+package graph
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Analyze computes shortest Tier-0 attack paths and ranks top choke points in-place.
+func Analyze(g *Graph) {
+	if g == nil || len(g.Nodes) == 0 {
+		return
+	}
+
+	nodeMap := map[string]Node{}
+	for _, n := range g.Nodes {
+		nodeMap[n.ID] = n
+	}
+
+	adj := map[string][]Edge{}
+	for _, e := range g.Edges {
+		adj[e.Source] = append(adj[e.Source], e)
+	}
+
+	const maxPaths = 250
+	const maxDepth = 6
+
+	var paths []AttackPath
+	edgeHitCount := map[string]int{}
+	adcsPaths := 0
+
+	// Start BFS from enabled non-Tier-0 principals (Users, Computers, and well-known low-priv groups)
+	for _, start := range g.Nodes {
+		if start.IsTier0 || !start.Enabled {
+			continue
+		}
+		if start.Kind != "User" && start.Kind != "Computer" && start.Kind != "Group" {
+			continue
+		}
+		if len(paths) >= maxPaths {
+			break
+		}
+
+		// BFS to nearest Tier-0 node(s)
+		type step struct {
+			nodeID  string
+			nodeSeq []string
+			edgeSeq []Edge
+		}
+		queue := []step{{nodeID: start.ID, nodeSeq: []string{start.ID}}}
+		visited := map[string]bool{start.ID: true}
+		foundForStart := false
+
+		for len(queue) > 0 && !foundForStart {
+			cur := queue[0]
+			queue = queue[1:]
+			if len(cur.edgeSeq) >= maxDepth {
+				continue
+			}
+
+			for _, e := range adj[cur.nodeID] {
+				nextNode, ok := nodeMap[e.Target]
+				if !ok {
+					continue
+				}
+				nextEdges := append(append([]Edge(nil), cur.edgeSeq...), e)
+				nextNodes := append(append([]string(nil), cur.nodeSeq...), e.Target)
+
+				if nextNode.IsTier0 {
+					// Record attack path only if at least one non-MemberOf or privilege edge exists (or direct membership into Tier0)
+					edgeIDs := make([]string, len(nextEdges))
+					parts := make([]string, len(nextEdges))
+					hasADCS := false
+					for i, pe := range nextEdges {
+						edgeIDs[i] = pe.ID
+						parts[i] = pe.Kind
+						if strings.HasPrefix(pe.Kind, "ESC") || pe.Kind == "Enroll" {
+							hasADCS = true
+						}
+						// Count choke-point significance (prioritize actionable ACL/ADCS/delegation edges, or all non-trivial edges)
+						if pe.Kind != "MemberOf" || len(nextEdges) > 1 {
+							edgeHitCount[pe.ID]++
+						}
+					}
+					if hasADCS {
+						adcsPaths++
+					}
+					paths = append(paths, AttackPath{
+						ID:        fmt.Sprintf("path-%d", len(paths)+1),
+						StartID:   start.ID,
+						StartName: start.Name,
+						EndID:     nextNode.ID,
+						EndName:   nextNode.Name,
+						Length:    len(nextEdges),
+						NodeIDs:   nextNodes,
+						EdgeIDs:   edgeIDs,
+						Summary:   fmt.Sprintf("%s -[%s]-> %s", start.Name, strings.Join(parts, " -> "), nextNode.Name),
+					})
+					foundForStart = true
+					break
+				}
+
+				if !visited[e.Target] {
+					visited[e.Target] = true
+					queue = append(queue, step{
+						nodeID:  e.Target,
+						nodeSeq: nextNodes,
+						edgeSeq: nextEdges,
+					})
+				}
+			}
+		}
+	}
+
+	edgeMap := map[string]Edge{}
+	for _, e := range g.Edges {
+		edgeMap[e.ID] = e
+	}
+
+	var chokes []ChokePoint
+	for eid, cnt := range edgeHitCount {
+		e, ok := edgeMap[eid]
+		if !ok {
+			continue
+		}
+		chokes = append(chokes, ChokePoint{
+			EdgeID:      e.ID,
+			SourceID:    e.Source,
+			SourceName:  nodeMap[e.Source].Name,
+			EdgeKind:    e.Kind,
+			TargetID:    e.Target,
+			TargetName:  nodeMap[e.Target].Name,
+			PathsCount:  cnt,
+			Proof:       e.Proof,
+			Remediation: e.Remediation,
+		})
+	}
+	sort.Slice(chokes, func(i, j int) bool {
+		if chokes[i].PathsCount != chokes[j].PathsCount {
+			return chokes[i].PathsCount > chokes[j].PathsCount
+		}
+		return chokes[i].EdgeID < chokes[j].EdgeID
+	})
+	if len(chokes) > 20 {
+		chokes = chokes[:20]
+	}
+
+	g.Paths = paths
+	g.ChokePoints = chokes
+	g.Stats.TotalNodes = len(g.Nodes)
+	g.Stats.TotalEdges = len(g.Edges)
+	g.Stats.PathCount = len(paths)
+	g.Stats.ADCSPaths = adcsPaths
+	RecalculateStats(g)
+}
+
+// RecalculateStats refreshes Tier0Nodes and OwnedNodes counters after node tag edits.
+func RecalculateStats(g *Graph) {
+	if g == nil {
+		return
+	}
+	t0, owned := 0, 0
+	for _, n := range g.Nodes {
+		if n.IsTier0 {
+			t0++
+		}
+		if n.IsOwned {
+			owned++
+		}
+	}
+	g.Stats.TotalNodes = len(g.Nodes)
+	g.Stats.TotalEdges = len(g.Edges)
+	g.Stats.Tier0Nodes = t0
+	g.Stats.OwnedNodes = owned
+}
+
+// QueryView extracts a focused subgraph for interactive UI visualization.
+func QueryView(g *Graph, mode, focusNode string) GraphView {
+	view := GraphView{
+		Mode:      mode,
+		FocusNode: focusNode,
+		Stats:     g.Stats,
+	}
+	if g == nil {
+		return view
+	}
+
+	nodeMap := map[string]Node{}
+	for _, n := range g.Nodes {
+		nodeMap[n.ID] = n
+	}
+
+	keepNodes := map[string]bool{}
+	keepEdges := map[string]bool{}
+
+	switch mode {
+	case "adcs":
+		for _, e := range g.Edges {
+			if strings.HasPrefix(e.Kind, "ESC") || e.Kind == "Enroll" ||
+				nodeMap[e.Target].Kind == "CertTemplate" || nodeMap[e.Target].Kind == "EnterpriseCA" {
+				keepEdges[e.ID] = true
+				keepNodes[e.Source] = true
+				keepNodes[e.Target] = true
+			}
+		}
+	case "chokepoints":
+		view.ChokePoints = g.ChokePoints
+		for _, cp := range g.ChokePoints {
+			keepEdges[cp.EdgeID] = true
+			keepNodes[cp.SourceID] = true
+			keepNodes[cp.TargetID] = true
+		}
+	case "owned":
+		ownedIDs := map[string]bool{}
+		for _, n := range g.Nodes {
+			if n.IsOwned {
+				ownedIDs[n.ID] = true
+				keepNodes[n.ID] = true
+			}
+		}
+		for _, p := range g.Paths {
+			if ownedIDs[p.StartID] {
+				view.Paths = append(view.Paths, p)
+				for _, nid := range p.NodeIDs {
+					keepNodes[nid] = true
+				}
+				for _, eid := range p.EdgeIDs {
+					keepEdges[eid] = true
+				}
+			}
+		}
+	case "inbound":
+		collectNeighborhood(g, focusNode, true, 4, keepNodes, keepEdges)
+	case "outbound":
+		collectNeighborhood(g, focusNode, false, 4, keepNodes, keepEdges)
+	case "all":
+		// Return connected subgraph first, capped at 300 edges to keep browser canvas fast
+		for _, e := range g.Edges {
+			if len(keepEdges) >= 300 {
+				break
+			}
+			keepEdges[e.ID] = true
+			keepNodes[e.Source] = true
+			keepNodes[e.Target] = true
+		}
+		if len(keepNodes) == 0 {
+			for i, n := range g.Nodes {
+				if i >= 100 {
+					break
+				}
+				keepNodes[n.ID] = true
+			}
+		}
+	default: // "tier0"
+		view.Mode = "tier0"
+		view.Paths = g.Paths
+		view.ChokePoints = g.ChokePoints
+		for _, p := range g.Paths {
+			for _, nid := range p.NodeIDs {
+				keepNodes[nid] = true
+			}
+			for _, eid := range p.EdgeIDs {
+				keepEdges[eid] = true
+			}
+		}
+		// Always show Tier-0 nodes & non-MemberOf attack edges even if no full path found
+		for _, e := range g.Edges {
+			if e.Kind != "MemberOf" {
+				keepEdges[e.ID] = true
+				keepNodes[e.Source] = true
+				keepNodes[e.Target] = true
+			}
+		}
+		for _, n := range g.Nodes {
+			if n.IsTier0 && len(keepNodes) < 150 {
+				keepNodes[n.ID] = true
+			}
+		}
+	}
+
+	for _, n := range g.Nodes {
+		if keepNodes[n.ID] {
+			view.Nodes = append(view.Nodes, n)
+		}
+	}
+	for _, e := range g.Edges {
+		if keepEdges[e.ID] {
+			view.Edges = append(view.Edges, e)
+		}
+	}
+	if len(view.Paths) == 0 && len(g.Paths) > 0 && view.Mode == "tier0" {
+		view.Paths = g.Paths
+	}
+	return view
+}
+
+// FindPath resolves shortest or all paths between two arbitrary nodes (by ID, name, or SAM prefix).
+func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView {
+	view := GraphView{
+		Mode:      "pathfind",
+		FocusNode: fromQuery + " -> " + toQuery,
+	}
+	if g == nil {
+		return view
+	}
+	view.Stats = g.Stats
+	if maxDepth <= 0 || maxDepth > 8 {
+		maxDepth = 6
+	}
+
+	srcNode, ok1 := ResolveNode(g, fromQuery)
+	tgtNode, ok2 := ResolveNode(g, toQuery)
+	if !ok1 || !ok2 {
+		return view
+	}
+
+	nodeMap := map[string]Node{}
+	for _, n := range g.Nodes {
+		nodeMap[n.ID] = n
+	}
+	adj := map[string][]Edge{}
+	for _, e := range g.Edges {
+		adj[e.Source] = append(adj[e.Source], e)
+	}
+
+	keepNodes := map[string]bool{srcNode.ID: true, tgtNode.ID: true}
+	keepEdges := map[string]bool{}
+	var paths []AttackPath
+
+	type state struct {
+		nid   string
+		nodes []string
+		edges []Edge
+	}
+	queue := []state{{nid: srcNode.ID, nodes: []string{srcNode.ID}}}
+	bestDist := map[string]int{srcNode.ID: 0}
+	shortestLen := -1
+	const maxFound = 40
+
+	for len(queue) > 0 && len(paths) < maxFound {
+		cur := queue[0]
+		queue = queue[1:]
+		depth := len(cur.edges)
+		if mode != "all" && shortestLen > 0 && depth >= shortestLen {
+			continue
+		}
+		if depth >= maxDepth {
+			continue
+		}
+
+		for _, e := range adj[cur.nid] {
+			if containsStr(cur.nodes, e.Target) {
+				continue
+			}
+			nextDepth := depth + 1
+			nextNodes := append(append([]string(nil), cur.nodes...), e.Target)
+			nextEdges := append(append([]Edge(nil), cur.edges...), e)
+
+			if e.Target == tgtNode.ID {
+				if shortestLen == -1 {
+					shortestLen = nextDepth
+				}
+				if mode != "all" && nextDepth > shortestLen {
+					continue
+				}
+				edgeIDs := make([]string, len(nextEdges))
+				parts := make([]string, len(nextEdges))
+				for i, pe := range nextEdges {
+					edgeIDs[i] = pe.ID
+					parts[i] = pe.Kind
+					keepEdges[pe.ID] = true
+				}
+				for _, nid := range nextNodes {
+					keepNodes[nid] = true
+				}
+				paths = append(paths, AttackPath{
+					ID:        fmt.Sprintf("pf-%d", len(paths)+1),
+					StartID:   srcNode.ID,
+					StartName: srcNode.Name,
+					EndID:     tgtNode.ID,
+					EndName:   tgtNode.Name,
+					Length:    nextDepth,
+					NodeIDs:   nextNodes,
+					EdgeIDs:   edgeIDs,
+					Summary:   fmt.Sprintf("%s -[%s]-> %s", srcNode.Name, strings.Join(parts, " -> "), tgtNode.Name),
+				})
+				if mode == "shortest" {
+					queue = nil
+					break
+				}
+				continue
+			}
+
+			prevBest, seen := bestDist[e.Target]
+			if !seen || (mode == "all" && nextDepth <= prevBest+1) {
+				if !seen || nextDepth < prevBest {
+					bestDist[e.Target] = nextDepth
+				}
+				queue = append(queue, state{nid: e.Target, nodes: nextNodes, edges: nextEdges})
+			}
+		}
+	}
+
+	for _, n := range g.Nodes {
+		if keepNodes[n.ID] {
+			view.Nodes = append(view.Nodes, n)
+		}
+	}
+	for _, e := range g.Edges {
+		if keepEdges[e.ID] {
+			view.Edges = append(view.Edges, e)
+		}
+	}
+	view.Paths = paths
+	return view
+}
+
+// ResolveNode resolves a node by exact ID, Name, or SAM prefix (case-insensitive).
+func ResolveNode(g *Graph, query string) (Node, bool) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" || g == nil {
+		return Node{}, false
+	}
+	for _, n := range g.Nodes {
+		if strings.ToLower(n.ID) == q || strings.ToLower(n.Name) == q {
+			return n, true
+		}
+	}
+	for _, n := range g.Nodes {
+		if strings.HasPrefix(strings.ToLower(n.Name), q+"@") || strings.Contains(strings.ToLower(n.Name), q) {
+			return n, true
+		}
+	}
+	return Node{}, false
+}
+
+func containsStr(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
+func collectNeighborhood(g *Graph, focus string, inbound bool, depth int, keepNodes, keepEdges map[string]bool) {
+	if focus == "" {
+		return
+	}
+	n, ok := ResolveNode(g, focus)
+	if !ok {
+		return
+	}
+	resolved := n.ID
+	keepNodes[resolved] = true
+	frontier := []string{resolved}
+	for d := 0; d < depth && len(frontier) > 0; d++ {
+		var next []string
+		for _, cur := range frontier {
+			for _, e := range g.Edges {
+				if inbound && e.Target == cur {
+					keepEdges[e.ID] = true
+					if !keepNodes[e.Source] {
+						keepNodes[e.Source] = true
+						next = append(next, e.Source)
+					}
+				} else if !inbound && e.Source == cur {
+					keepEdges[e.ID] = true
+					if !keepNodes[e.Target] {
+						keepNodes[e.Target] = true
+						next = append(next, e.Target)
+					}
+				}
+			}
+		}
+		frontier = next
+	}
+}

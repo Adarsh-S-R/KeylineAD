@@ -1,0 +1,678 @@
+package graph
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// BuiltinQueries returns BloodHound-style preset Cypher queries ready for one-click execution.
+func BuiltinQueries() []SavedQuery {
+	return []SavedQuery{
+		{
+			ID:          "tier0-shortest",
+			Category:    "Privilege Escalation",
+			Name:        "Shortest Paths to Tier-0",
+			Description: "All shortest privilege escalation paths from non-privileged principals to Tier-0 assets",
+			Cypher:      "MATCH p = shortestPath((s)-[*1..6]->(t {isTier0:true})) WHERE s.isTier0 = false RETURN p LIMIT 100",
+		},
+		{
+			ID:          "owned-to-tier0",
+			Category:    "Owned Foothold",
+			Name:        "Shortest Paths from Owned Principals to Tier-0",
+			Description: "Attack chains starting from compromised (Owned) principals to Tier-0 targets",
+			Cypher:      "MATCH p = shortestPath((s {isOwned:true})-[*1..6]->(t {isTier0:true})) RETURN p LIMIT 100",
+		},
+		{
+			ID:          "kerberoast-tier0",
+			Category:    "Kerberos",
+			Name:        "Kerberoastable Users with Paths to Tier-0",
+			Description: "Enabled accounts with SPNs that have a direct or multi-hop path to Tier-0",
+			Cypher:      "MATCH p = shortestPath((u:User {hasspn:true})-[*1..6]->(t {isTier0:true})) WHERE u.enabled = true RETURN p LIMIT 50",
+		},
+		{
+			ID:          "asrep-tier0",
+			Category:    "Kerberos",
+			Name:        "AS-REP Roastable Users",
+			Description: "Enabled user accounts without Kerberos pre-authentication",
+			Cypher:      "MATCH (u:User {dontreqpreauth:true}) WHERE u.enabled = true RETURN u",
+		},
+		{
+			ID:          "dcsync-principals",
+			Category:    "Domain Control",
+			Name:        "Principals with DCSync Rights",
+			Description: "Non-Tier-0 principals holding replication or GenericAll rights on the domain",
+			Cypher:      "MATCH p = (s)-[r:DCSync|GenericAll]->(d:Domain) WHERE s.isTier0 = false RETURN p",
+		},
+		{
+			ID:          "adcs-esc",
+			Category:    "ADCS",
+			Name:        "ADCS Escalation Paths (ESC1–ESC8)",
+			Description: "Certificate template enrollment, CA misconfigurations, and privilege escalation chains",
+			Cypher:      "MATCH p = (s)-[r:Enroll|ESC1|ESC2|ESC3|ESC4|ESC6|ESC8|WriteProperty*1..3]->(t) RETURN p LIMIT 100",
+		},
+		{
+			ID:          "delegation-paths",
+			Category:    "Delegation",
+			Name:        "Delegation and RBCD Attack Edges",
+			Description: "Constrained delegation, RBCD AllowedToAct, and unconstrained delegation principals",
+			Cypher:      "MATCH p = (s)-[r:AllowedToDelegate|AllowedToAct]->(t) RETURN p",
+		},
+		{
+			ID:          "gpo-control",
+			Category:    "Group Policy",
+			Name:        "Non-Tier-0 GPO Control and Links",
+			Description: "Principals controlling GPOs linked to OUs",
+			Cypher:      "MATCH (s)-[r:GenericAll|WriteDacl|WriteOwner|GenericWrite]->(g:GPO) WHERE s.isTier0 = false RETURN s, r, g",
+		},
+		{
+			ID:          "high-value-acls",
+			Category:    "Access Control",
+			Name:        "Direct ACL Control Over Tier-0 Objects",
+			Description: "Non-Tier-0 principals with direct ACL abuse edges onto Tier-0 objects",
+			Cypher:      "MATCH (s)-[r:GenericAll|WriteDacl|WriteOwner|GenericWrite|AddMember|ForceChangePassword|AddKeyCredentialLink]->(t {isTier0:true}) WHERE s.isTier0 = false RETURN s, r, t",
+		},
+		{
+			ID:          "unconstrained-hosts",
+			Category:    "Delegation",
+			Name:        "Unconstrained Delegation Systems",
+			Description: "Computers configured with unconstrained Kerberos delegation",
+			Cypher:      "MATCH (c:Computer {delegation:\"unconstrained\"}) RETURN c",
+		},
+	}
+}
+
+type nodeSpec struct {
+	alias  string
+	label  string
+	props  map[string]any
+}
+
+type relSpec struct {
+	alias   string
+	kinds   []string
+	minHops int
+	maxHops int
+}
+
+type parsedMatch struct {
+	isPath       bool
+	shortest     bool
+	allShortest  bool
+	pathVar      string
+	left         nodeSpec
+	rel          *relSpec
+	right        *nodeSpec
+	whereClause  string
+	returnItems  []string
+	limit        int
+}
+
+var (
+	reLimit = regexp.MustCompile(`(?i)\bLIMIT\s+(\d+)\s*$`)
+	reFull  = regexp.MustCompile(`(?is)^\s*MATCH\s+(.*?)(?:\s+WHERE\s+(.*?))?\s+RETURN\s+(.*?)\s*$`)
+	reNode  = regexp.MustCompile(`^\(\s*([A-Za-z0-9_]*)\s*(?::([A-Za-z0-9_]+))?\s*(?:\{([^}]*)\})?\s*\)$`)
+)
+
+// ExecuteCypher parses and executes a BloodHound-style Cypher subset query against g.
+func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
+	started := time.Now()
+	res := CypherResult{
+		Query: strings.TrimSpace(query),
+		View: GraphView{
+			Mode: "cypher",
+		},
+	}
+	if g == nil {
+		return res, fmt.Errorf("graph is nil")
+	}
+	res.View.Stats = g.Stats
+
+	pm, err := parseCypher(query)
+	if err != nil {
+		return res, err
+	}
+
+	nodeMap := map[string]Node{}
+	for _, n := range g.Nodes {
+		nodeMap[n.ID] = n
+	}
+
+	keepNodes := map[string]bool{}
+	keepEdges := map[string]bool{}
+	var paths []AttackPath
+	var rows []map[string]any
+
+	// Case 1: single-node MATCH (u:User ...)
+	if pm.rel == nil {
+		col := pm.left.alias
+		if col == "" {
+			col = "node"
+		}
+		res.Columns = []string{col, "kind", "tier0", "owned"}
+		for _, n := range g.Nodes {
+			if !matchNodeSpec(n, pm.left) {
+				continue
+			}
+			if pm.whereClause != "" && !evalWhere(pm.whereClause, map[string]*Node{pm.left.alias: &n}, nil) {
+				continue
+			}
+			keepNodes[n.ID] = true
+			rows = append(rows, map[string]any{
+				col:     n.Name,
+				"kind":  n.Kind,
+				"tier0": n.IsTier0,
+				"owned": n.IsOwned,
+			})
+			if len(rows) >= pm.limit {
+				break
+			}
+		}
+	} else {
+		// Case 2: relationship / path MATCH (a)-[r...]->(b)
+		adj := map[string][]Edge{}
+		for _, e := range g.Edges {
+			adj[e.Source] = append(adj[e.Source], e)
+		}
+
+		var starts []Node
+		for _, n := range g.Nodes {
+			if matchNodeSpec(n, pm.left) {
+				starts = append(starts, n)
+			}
+		}
+
+		res.Columns = []string{"source", "path", "target", "hops"}
+		for _, start := range starts {
+			if len(paths) >= pm.limit {
+				break
+			}
+			foundForStart := bfsCypherPaths(start, pm, nodeMap, adj, func(nodeSeq []string, edgeSeq []Edge) bool {
+				endNode := nodeMap[nodeSeq[len(nodeSeq)-1]]
+				if pm.whereClause != "" {
+					var relEdge *Edge
+					if len(edgeSeq) == 1 {
+						relEdge = &edgeSeq[0]
+					}
+					envNodes := map[string]*Node{
+						pm.left.alias:  &start,
+						pm.right.alias: &endNode,
+					}
+					var envEdges map[string]*Edge
+					if pm.rel.alias != "" && relEdge != nil {
+						envEdges = map[string]*Edge{pm.rel.alias: relEdge}
+					}
+					if !evalWhere(pm.whereClause, envNodes, envEdges) {
+						return false
+					}
+				}
+
+				edgeIDs := make([]string, len(edgeSeq))
+				parts := make([]string, len(edgeSeq))
+				for i, pe := range edgeSeq {
+					edgeIDs[i] = pe.ID
+					parts[i] = pe.Kind
+					keepEdges[pe.ID] = true
+				}
+				for _, nid := range nodeSeq {
+					keepNodes[nid] = true
+				}
+				summary := fmt.Sprintf("%s -[%s]-> %s", start.Name, strings.Join(parts, " -> "), endNode.Name)
+				paths = append(paths, AttackPath{
+					ID:        fmt.Sprintf("cpath-%d", len(paths)+1),
+					StartID:   start.ID,
+					StartName: start.Name,
+					EndID:     endNode.ID,
+					EndName:   endNode.Name,
+					Length:    len(edgeSeq),
+					NodeIDs:   nodeSeq,
+					EdgeIDs:   edgeIDs,
+					Summary:   summary,
+				})
+				rows = append(rows, map[string]any{
+					"source": start.Name,
+					"path":   strings.Join(parts, " -> "),
+					"target": endNode.Name,
+					"hops":   len(edgeSeq),
+				})
+				return len(paths) >= pm.limit
+			})
+			_ = foundForStart
+		}
+	}
+
+	for _, n := range g.Nodes {
+		if keepNodes[n.ID] {
+			res.View.Nodes = append(res.View.Nodes, n)
+		}
+	}
+	for _, e := range g.Edges {
+		if keepEdges[e.ID] {
+			res.View.Edges = append(res.View.Edges, e)
+		}
+	}
+	res.View.Paths = paths
+	res.Rows = rows
+	res.ElapsedMs = time.Since(started).Milliseconds()
+	return res, nil
+}
+
+func bfsCypherPaths(
+	start Node,
+	pm parsedMatch,
+	nodeMap map[string]Node,
+	adj map[string][]Edge,
+	onMatch func(nodeSeq []string, edgeSeq []Edge) bool,
+) bool {
+	type state struct {
+		nid   string
+		nodes []string
+		edges []Edge
+	}
+	queue := []state{{nid: start.ID, nodes: []string{start.ID}}}
+	visited := map[string]bool{start.ID: true}
+	shortestLen := -1
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		depth := len(cur.edges)
+		if shortestLen > 0 && depth >= shortestLen {
+			continue
+		}
+		if depth >= pm.rel.maxHops {
+			continue
+		}
+
+		for _, e := range adj[cur.nid] {
+			if !matchRelKinds(e.Kind, pm.rel.kinds) {
+				continue
+			}
+			nextNode, ok := nodeMap[e.Target]
+			if !ok {
+				continue
+			}
+			nextDepth := depth + 1
+			nextNodes := append(append([]string(nil), cur.nodes...), e.Target)
+			nextEdges := append(append([]Edge(nil), cur.edges...), e)
+
+			if nextDepth >= pm.rel.minHops && matchNodeSpec(nextNode, *pm.right) {
+				if pm.shortest || pm.allShortest {
+					if shortestLen == -1 {
+						shortestLen = nextDepth
+					}
+					if nextDepth == shortestLen {
+						stop := onMatch(nextNodes, nextEdges)
+						if pm.shortest || stop {
+							return true
+						}
+					}
+				} else {
+					if onMatch(nextNodes, nextEdges) {
+						return true
+					}
+				}
+			}
+
+			if !visited[e.Target] && nextDepth < pm.rel.maxHops {
+				visited[e.Target] = true
+				queue = append(queue, state{nid: e.Target, nodes: nextNodes, edges: nextEdges})
+			}
+		}
+	}
+	return false
+}
+
+func parseCypher(raw string) (parsedMatch, error) {
+	pm := parsedMatch{limit: 120}
+	q := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), ";"))
+	if m := reLimit.FindStringSubmatch(q); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			if n > 500 {
+				n = 500
+			}
+			pm.limit = n
+		}
+		q = strings.TrimSpace(reLimit.ReplaceAllString(q, ""))
+	}
+
+	m := reFull.FindStringSubmatch(q)
+	if len(m) < 4 {
+		return pm, fmt.Errorf("invalid Cypher syntax: expected MATCH <pattern> [WHERE ...] RETURN ...")
+	}
+	pattern := strings.TrimSpace(m[1])
+	pm.whereClause = strings.TrimSpace(m[2])
+	for _, r := range strings.Split(m[3], ",") {
+		if t := strings.TrimSpace(r); t != "" {
+			pm.returnItems = append(pm.returnItems, t)
+		}
+	}
+
+	// Optional assignment: p = ...
+	if eqIdx := strings.Index(pattern, "="); eqIdx >= 0 && !strings.HasPrefix(pattern, "(") {
+		pm.isPath = true
+		pm.pathVar = strings.TrimSpace(pattern[:eqIdx])
+		pattern = strings.TrimSpace(pattern[eqIdx+1:])
+	}
+
+	lowerPat := strings.ToLower(pattern)
+	if strings.HasPrefix(lowerPat, "shortestpath(") && strings.HasSuffix(pattern, ")") {
+		pm.shortest = true
+		pattern = strings.TrimSpace(pattern[len("shortestpath(") : len(pattern)-1])
+	} else if strings.HasPrefix(lowerPat, "allshortestpaths(") && strings.HasSuffix(pattern, ")") {
+		pm.allShortest = true
+		pattern = strings.TrimSpace(pattern[len("allshortestpaths(") : len(pattern)-1])
+	}
+
+	// Check for single node vs (left)-[rel]->(right)
+	arrowIdx := strings.Index(pattern, "-[")
+	if arrowIdx < 0 {
+		// Also support ()-->() shorthand
+		if strings.Contains(pattern, "-->") {
+			parts := strings.SplitN(pattern, "-->", 2)
+			left, err := parseNodeSpec(parts[0])
+			if err != nil {
+				return pm, err
+			}
+			right, err := parseNodeSpec(parts[1])
+			if err != nil {
+				return pm, err
+			}
+			pm.left = left
+			pm.right = &right
+			pm.rel = &relSpec{minHops: 1, maxHops: 1}
+			return pm, nil
+		}
+		left, err := parseNodeSpec(pattern)
+		if err != nil {
+			return pm, err
+		}
+		pm.left = left
+		return pm, nil
+	}
+
+	endRel := strings.Index(pattern[arrowIdx:], "]->")
+	if endRel < 0 {
+		return pm, fmt.Errorf("invalid relationship pattern: expected -[...]->")
+	}
+	leftRaw := strings.TrimSpace(pattern[:arrowIdx])
+	relRaw := strings.TrimSpace(pattern[arrowIdx+2 : arrowIdx+endRel])
+	rightRaw := strings.TrimSpace(pattern[arrowIdx+endRel+3:])
+
+	left, err := parseNodeSpec(leftRaw)
+	if err != nil {
+		return pm, err
+	}
+	right, err := parseNodeSpec(rightRaw)
+	if err != nil {
+		return pm, err
+	}
+	rel, err := parseRelSpec(relRaw)
+	if err != nil {
+		return pm, err
+	}
+	pm.left = left
+	pm.right = &right
+	pm.rel = &rel
+	return pm, nil
+}
+
+func parseNodeSpec(raw string) (nodeSpec, error) {
+	m := reNode.FindStringSubmatch(strings.TrimSpace(raw))
+	if len(m) == 0 {
+		return nodeSpec{}, fmt.Errorf("invalid node pattern: %s", raw)
+	}
+	ns := nodeSpec{
+		alias: strings.TrimSpace(m[1]),
+		label: strings.TrimSpace(m[2]),
+		props: map[string]any{},
+	}
+	if propsRaw := strings.TrimSpace(m[3]); propsRaw != "" {
+		for _, pair := range splitTopLevel(propsRaw, ',') {
+			kv := strings.SplitN(pair, ":", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			k := strings.TrimSpace(kv[0])
+			v := parseLiteral(strings.TrimSpace(kv[1]))
+			ns.props[k] = v
+		}
+	}
+	return ns, nil
+}
+
+func parseRelSpec(raw string) (relSpec, error) {
+	rs := relSpec{minHops: 1, maxHops: 1}
+	s := strings.TrimSpace(raw)
+	if starIdx := strings.Index(s, "*"); starIdx >= 0 {
+		hopPart := strings.TrimSpace(s[starIdx+1:])
+		s = strings.TrimSpace(s[:starIdx])
+		if hopPart == "" {
+			rs.minHops, rs.maxHops = 1, 6
+		} else if strings.Contains(hopPart, "..") {
+			bounds := strings.SplitN(hopPart, "..", 2)
+			if bounds[0] != "" {
+				if v, err := strconv.Atoi(bounds[0]); err == nil && v >= 1 {
+					rs.minHops = v
+				}
+			}
+			if bounds[1] != "" {
+				if v, err := strconv.Atoi(bounds[1]); err == nil && v >= rs.minHops {
+					if v > 8 {
+						v = 8
+					}
+					rs.maxHops = v
+				}
+			} else {
+				rs.maxHops = 6
+			}
+		} else if v, err := strconv.Atoi(hopPart); err == nil && v >= 1 {
+			if v > 8 {
+				v = 8
+			}
+			rs.minHops, rs.maxHops = v, v
+		}
+	}
+	if colonIdx := strings.Index(s, ":"); colonIdx >= 0 {
+		rs.alias = strings.TrimSpace(s[:colonIdx])
+		typesRaw := strings.TrimSpace(s[colonIdx+1:])
+		for _, t := range strings.Split(typesRaw, "|") {
+			if trimmed := strings.TrimSpace(t); trimmed != "" {
+				rs.kinds = append(rs.kinds, trimmed)
+			}
+		}
+	} else {
+		rs.alias = s
+	}
+	return rs, nil
+}
+
+func matchNodeSpec(n Node, spec nodeSpec) bool {
+	if spec.label != "" && !strings.EqualFold(n.Kind, spec.label) {
+		return false
+	}
+	for k, want := range spec.props {
+		got, ok := lookupNodeProp(n, k)
+		if !ok || !valuesEqual(got, want) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchRelKinds(kind string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	for _, a := range allowed {
+		if strings.EqualFold(kind, a) {
+			return true
+		}
+	}
+	return false
+}
+
+func evalWhere(clause string, nodes map[string]*Node, edges map[string]*Edge) bool {
+	// Support OR at top level, then AND
+	for _, orPart := range splitKeyword(clause, "OR") {
+		andOK := true
+		for _, cond := range splitKeyword(orPart, "AND") {
+			if !evalCond(strings.TrimSpace(cond), nodes, edges) {
+				andOK = false
+				break
+			}
+		}
+		if andOK {
+			return true
+		}
+	}
+	return false
+}
+
+func evalCond(cond string, nodes map[string]*Node, edges map[string]*Edge) bool {
+	if cond == "" {
+		return true
+	}
+	if strings.HasPrefix(strings.ToUpper(cond), "NOT ") {
+		return !evalCond(strings.TrimSpace(cond[4:]), nodes, edges)
+	}
+	for _, op := range []string{"<>", "!=", "=", " CONTAINS ", " STARTS WITH ", "=~"} {
+		idx := indexCaseInsensitive(cond, op)
+		if idx < 0 {
+			continue
+		}
+		lhs := strings.TrimSpace(cond[:idx])
+		rhs := parseLiteral(strings.TrimSpace(cond[idx+len(op):]))
+		val, ok := resolveVarExpr(lhs, nodes, edges)
+		if !ok {
+			return false
+		}
+		switch strings.TrimSpace(strings.ToUpper(op)) {
+		case "=":
+			return valuesEqual(val, rhs)
+		case "<>", "!=":
+			return !valuesEqual(val, rhs)
+		case "CONTAINS":
+			return strings.Contains(strings.ToLower(fmt.Sprint(val)), strings.ToLower(fmt.Sprint(rhs)))
+		case "STARTS WITH":
+			return strings.HasPrefix(strings.ToLower(fmt.Sprint(val)), strings.ToLower(fmt.Sprint(rhs)))
+		case "=~":
+			re, err := regexp.Compile("(?i)" + fmt.Sprint(rhs))
+			if err != nil {
+				return false
+			}
+			return re.MatchString(fmt.Sprint(val))
+		}
+	}
+	return true
+}
+
+func resolveVarExpr(expr string, nodes map[string]*Node, edges map[string]*Edge) (any, bool) {
+	parts := strings.SplitN(expr, ".", 2)
+	if len(parts) != 2 {
+		return nil, false
+	}
+	alias, prop := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	if n, ok := nodes[alias]; ok && n != nil {
+		return lookupNodeProp(*n, prop)
+	}
+	if e, ok := edges[alias]; ok && e != nil {
+		switch strings.ToLower(prop) {
+		case "kind", "type":
+			return e.Kind, true
+		case "isacl":
+			return e.IsACL, true
+		case "proof":
+			return e.Proof, true
+		}
+	}
+	return nil, false
+}
+
+func lookupNodeProp(n Node, key string) (any, bool) {
+	switch strings.ToLower(key) {
+	case "id", "objectid", "objectidentifier":
+		return n.ID, true
+	case "name":
+		return n.Name, true
+	case "kind", "label", "type":
+		return n.Kind, true
+	case "dn", "distinguishedname":
+		return n.DN, true
+	case "domain":
+		return n.Domain, true
+	case "istier0", "highvalue":
+		return n.IsTier0, true
+	case "isowned", "owned":
+		return n.IsOwned, true
+	case "enabled":
+		return n.Enabled, true
+	}
+	for k, v := range n.Props {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func valuesEqual(a, b any) bool {
+	if ab, ok := a.(bool); ok {
+		if bb, ok2 := b.(bool); ok2 {
+			return ab == bb
+		}
+	}
+	return strings.EqualFold(strings.TrimSpace(fmt.Sprint(a)), strings.TrimSpace(fmt.Sprint(b)))
+}
+
+func parseLiteral(s string) any {
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		return s[1 : len(s)-1]
+	}
+	if strings.EqualFold(s, "true") {
+		return true
+	}
+	if strings.EqualFold(s, "false") {
+		return false
+	}
+	if n, err := strconv.Atoi(s); err == nil {
+		return n
+	}
+	return s
+}
+
+func splitTopLevel(s string, sep byte) []string {
+	var out []string
+	var quote byte
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			continue
+		}
+		if c == sep {
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	out = append(out, s[start:])
+	return out
+}
+
+func splitKeyword(s, kw string) []string {
+	re := regexp.MustCompile(`(?i)\s+` + kw + `\s+`)
+	return re.Split(s, -1)
+}
+
+func indexCaseInsensitive(s, sub string) int {
+	return strings.Index(strings.ToUpper(s), strings.ToUpper(sub))
+}
