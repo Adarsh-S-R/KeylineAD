@@ -1,0 +1,445 @@
+package checks
+
+import (
+	"strings"
+
+	"github.com/offenlix/keylinead/internal/acl"
+	"github.com/offenlix/keylinead/internal/model"
+)
+
+// EKU OIDs
+const (
+	ekuClientAuth          = "1.3.6.1.5.5.7.3.2"
+	ekuSmartcardLogon      = "1.3.6.1.4.1.311.20.2.2"
+	ekuPKINITPKInit        = "1.3.6.1.5.2.3.4"
+	ekuAnyPurpose          = "2.5.29.37.0"
+	ekuEnrollmentAgent     = "1.3.6.1.4.1.311.20.2.1"
+	ekuServerAuth          = "1.3.6.1.5.5.7.3.1"
+	ekuSubCA               = "2.5.4.11"
+)
+
+func init() {
+	registerADCSChecks()
+}
+
+func registerADCSChecks() {
+
+	// ESC1 — Enrollee-supplied subject + no manager approval + allows low-priv enrollment
+	Registry["530034b1-0bb6-42b6-948c-d4b5b31b2bcc"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		var affected []model.AffectedObject
+		for _, t := range data.CertTemplates {
+			if t.EnrolleeSuppliesSubject &&
+				!t.RequiresManagerApproval &&
+				t.AuthorizedSignatures == 0 &&
+				templateAllowsLowPrivEnrollment(t) &&
+				templateHasAuthEKU(t) {
+				affected = append(affected, certTemplateObj(t))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// ESC2 — Any Purpose EKU or no EKU
+	Registry["236cd07a-f827-48b5-b156-a1c1ee5ee0d7"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		var affected []model.AffectedObject
+		for _, t := range data.CertTemplates {
+			if !t.RequiresManagerApproval && templateAllowsLowPrivEnrollment(t) {
+				if len(t.EKUs) == 0 || hasEKU(t.EKUs, ekuAnyPurpose) {
+					affected = append(affected, certTemplateObj(t))
+				}
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// ESC3 — Certificate Request Agent EKU (enrollment agent template)
+	Registry["a05fac71-9145-40f1-b5de-ab95d127677c"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		var affected []model.AffectedObject
+		for _, t := range data.CertTemplates {
+			if hasEKU(t.EKUs, ekuEnrollmentAgent) &&
+				!t.RequiresManagerApproval &&
+				t.AuthorizedSignatures == 0 &&
+				templateAllowsLowPrivEnrollment(t) {
+				affected = append(affected, certTemplateObj(t))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// ESC4 — Non-privileged write rights over template (WriteDacl/WriteOwner/WriteProperty/GenericAll)
+	Registry["2ee41bda-19d8-42e6-bdb2-64aaf3a11259"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		if len(data.CertTemplates) == 0 || (len(data.CertTemplates) > 0 && len(data.CertTemplates[0].ACEs) == 0) {
+			return notEvaluable("certificate template ACLs not collected")
+		}
+		var affected []model.AffectedObject
+		for _, t := range data.CertTemplates {
+			for _, ace := range t.ACEs {
+				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) {
+					continue
+				}
+				if ace.AccessMask&0x10000000 != 0 || // GenericAll
+					ace.AccessMask&0x40000 != 0 || // WriteDacl
+					ace.AccessMask&0x80000 != 0 || // WriteOwner
+					(ace.AccessMask&0x20 != 0) { // WriteProperty (any)
+					affected = append(affected, certTemplateObj(t))
+					break
+				}
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// ESC5 — Non-privileged write rights over CA or PKI container objects
+	Registry["b1c2d3e4-f5a6-4789-8abc-def012345610"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		if len(data.ACLs) == 0 {
+			return notEvaluable("PKI object ACLs not collected")
+		}
+		for _, objectACL := range data.ACLs {
+			if objectACL.ObjectType != "ca" && objectACL.ObjectType != "pki" {
+				continue
+			}
+			for _, ace := range objectACL.ACEs {
+				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) {
+					continue
+				}
+				if ace.AccessMask&0x10000000 != 0 ||
+					ace.AccessMask&0x40000 != 0 ||
+					ace.AccessMask&0x80000 != 0 {
+					return vulnerable(1, model.AffectedObject{
+						ID:          ace.PrincipalSID,
+						Type:        ace.PrincipalType,
+						DisplayName: acl.WellKnownSIDName(ace.PrincipalSID),
+						DN:          objectACL.ObjectDN,
+					})
+				}
+			}
+		}
+		return secure()
+	}
+
+	// ESC6 — CA has EDITF_ATTRIBUTESUBJECTALTNAME2 set (arbitrary SAN)
+	Registry["b1c2d3e4-f5a6-4789-8abc-def012345611"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		var affected []model.AffectedObject
+		for _, ca := range data.CAs {
+			if ca.ArbitrarySANAllowed {
+				affected = append(affected, model.AffectedObject{
+					Type:        "ca",
+					DisplayName: ca.Name,
+					DN:          ca.DN,
+				})
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// ESC7 — CA ACL grants ManageCA or ManageCertificates to non-admins
+	Registry["b1c2d3e4-f5a6-4789-8abc-def012345612"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		if len(data.CAs) > 0 && len(data.CAs[0].ACEs) == 0 {
+			return notEvaluable("CA ACLs not collected")
+		}
+		var affected []model.AffectedObject
+		for _, ca := range data.CAs {
+			for _, ace := range ca.ACEs {
+				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) {
+					continue
+				}
+				// ManageCA = 0x1, ManageCertificates = 0x2 (CA-specific access mask bits)
+				if ace.AccessMask&0x1 != 0 || ace.AccessMask&0x2 != 0 || ace.AccessMask&0x10000000 != 0 {
+					affected = append(affected, model.AffectedObject{
+						Type:        "ca",
+						DisplayName: ca.Name + " — " + acl.WellKnownSIDName(ace.PrincipalSID),
+						DN:          ca.DN,
+					})
+					break
+				}
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// ESC8 — Web enrollment allows NTLM relay (HTTP endpoint detected)
+	Registry["fd77a575-a08b-42a9-9333-3497858d0f78"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		for _, ca := range data.CAs {
+			if ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding {
+				return vulnerable(1, model.AffectedObject{
+					Type:        "ca",
+					DisplayName: ca.Name,
+					DN:          ca.DN,
+				})
+			}
+		}
+		// If probe not run
+		if data.CAs[0].WebEnrollmentNTLMNoBinding == nil {
+			return notEvaluable("web enrollment probe not run (use --profile full)")
+		}
+		return secure()
+	}
+
+	// ESC9 — CT_FLAG_NO_SECURITY_EXTENSION (0x80000) in msPKI-Certificate-Name-Flag
+	Registry["b1c2d3e4-f5a6-4789-8abc-def012345615"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		var affected []model.AffectedObject
+		for _, t := range data.CertTemplates {
+			if t.CertificateNameFlag&0x80000000 != 0 { // CT_FLAG_NO_SECURITY_EXTENSION
+				if templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
+					affected = append(affected, certTemplateObj(t))
+				}
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// ESC10 — Weak certificate mapping on DCs (registry: CertificateMappingMethods, StrongCertificateBindingEnforcement)
+	Registry["b1c2d3e4-f5a6-4789-8abc-def012345616"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		for _, dc := range data.DCs {
+			if dc.StrongCertBinding != nil && *dc.StrongCertBinding < 2 {
+				return vulnerable(1, model.AffectedObject{
+					Type:        "dc",
+					DisplayName: dc.Hostname,
+					DN:          dc.DN,
+				})
+			}
+		}
+		if len(data.DCs) > 0 && data.DCs[0].StrongCertBinding == nil {
+			return notEvaluable("StrongCertificateBindingEnforcement not collected (use --profile full)")
+		}
+		return secure()
+	}
+
+	// ESC11 — CA RPC interface not enforced encrypted
+	Registry["b1c2d3e4-f5a6-4789-8abc-def012345613"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		for _, ca := range data.CAs {
+			if ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted {
+				return vulnerable(1, model.AffectedObject{
+					Type:        "ca",
+					DisplayName: ca.Name,
+					DN:          ca.DN,
+				})
+			}
+		}
+		if data.CAs[0].RPCInterfaceUnencrypted == nil {
+			return notEvaluable("RPC interface encryption not probed (use --profile full)")
+		}
+		return secure()
+	}
+
+	// ESC13 — Template has issuance policy linked to group with OID group link
+	Registry["b1c2d3e4-f5a6-4789-8abc-def012345617"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		var affected []model.AffectedObject
+		for _, t := range data.CertTemplates {
+			if len(t.IssuanceOIDs) > 0 && templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
+				affected = append(affected, certTemplateObj(t))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// ESC14 — Writable msDS-KeyCredentialLink on target objects
+	Registry["a0000016-0000-4000-8000-000000000016"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.ACLs) == 0 {
+			return notEvaluable("ACLs not collected")
+		}
+		kclGUID := "5b47d60f-6090-40b2-9f37-2a4de88f3063"
+		for _, objectACL := range data.ACLs {
+			for _, ace := range objectACL.ACEs {
+				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) {
+					continue
+				}
+				if ace.AccessMask&0x10000000 != 0 ||
+					(ace.AccessMask&0x20 != 0 && strings.Contains(ace.ObjectType, kclGUID)) {
+					return vulnerable(1, model.AffectedObject{
+						ID:          ace.PrincipalSID,
+						DisplayName: acl.WellKnownSIDName(ace.PrincipalSID),
+						DN:          objectACL.ObjectDN,
+					})
+				}
+			}
+		}
+		return secure()
+	}
+
+	// ESC15 — SchemaV1 template, application policy allows arbitrary usage
+	Registry["b1c2d3e4-f5a6-4789-8abc-def012345618"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		var affected []model.AffectedObject
+		for _, t := range data.CertTemplates {
+			if t.SchemaVersion == 1 && len(t.ApplicationPolicies) > 0 &&
+				templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
+				affected = append(affected, certTemplateObj(t))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// ESC16 — CA has SIDSecurityExtension disabled
+	Registry["b1c2d3e4-f5a6-4789-8abc-def012345614"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		var affected []model.AffectedObject
+		for _, ca := range data.CAs {
+			if ca.SIDSecurityExtensionDisabled {
+				affected = append(affected, model.AffectedObject{
+					Type:        "ca",
+					DisplayName: ca.Name,
+					DN:          ca.DN,
+				})
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// ESC17 — Server Auth template with enrollee-supplied subject on DC
+	Registry["6b1f2c7d-4e3a-4b9c-8d1e-5a6f7b8c9d10"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		var affected []model.AffectedObject
+		for _, t := range data.CertTemplates {
+			if t.EnrolleeSuppliesSubject && !t.RequiresManagerApproval &&
+				hasEKU(t.EKUs, ekuServerAuth) && templateAllowsLowPrivEnrollment(t) {
+				affected = append(affected, certTemplateObj(t))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// ADCS ESC1 duplicate in PAM category
+	Registry["530034b1-0bb6-42b6-948c-d4b5b31b2bcd"] = func(data *model.ScanData) model.CheckResult {
+		return Registry["530034b1-0bb6-42b6-948c-d4b5b31b2bcc"](data)
+	}
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+func hasEKU(ekus []string, target string) bool {
+	for _, e := range ekus {
+		if e == target {
+			return true
+		}
+	}
+	return false
+}
+
+func templateHasAuthEKU(t model.CertTemplate) bool {
+	authEKUs := []string{ekuClientAuth, ekuSmartcardLogon, ekuPKINITPKInit, ekuAnyPurpose}
+	if len(t.EKUs) == 0 {
+		return true // no EKU = any purpose
+	}
+	for _, e := range authEKUs {
+		if hasEKU(t.EKUs, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// templateAllowsLowPrivEnrollment checks if Domain Users/Computers/Authenticated Users
+// has Certificate-Enrollment or GenericAll right on the template ACL.
+// Falls back to true (conservative) when ACEs not collected.
+func templateAllowsLowPrivEnrollment(t model.CertTemplate) bool {
+	if len(t.ACEs) == 0 {
+		return true // assume vulnerable when ACEs not available
+	}
+	lowPrivSIDs := map[string]bool{
+		"S-1-5-11": true, // Authenticated Users
+		"S-1-1-0":  true, // Everyone
+	}
+	enrollGUID := "0e10c968-78fb-11d2-90d4-00c04f79dc55" // Certificate-Enrollment
+	for _, ace := range t.ACEs {
+		if !ace.IsAllow {
+			continue
+		}
+		if !lowPrivSIDs[ace.PrincipalSID] && !strings.HasSuffix(ace.PrincipalSID, "-513") &&
+			!strings.HasSuffix(ace.PrincipalSID, "-515") {
+			// Not Domain Users (-513) or Domain Computers (-515)
+			continue
+		}
+		if ace.AccessMask&0x10000000 != 0 { // GenericAll
+			return true
+		}
+		if ace.AccessMask&0x100 != 0 && strings.Contains(ace.ObjectType, enrollGUID) {
+			return true
+		}
+	}
+	return false
+}
+
+func certTemplateObj(t model.CertTemplate) model.AffectedObject {
+	return model.AffectedObject{
+		ID:          t.DN,
+		Type:        "template",
+		DisplayName: t.Name,
+		DN:          t.DN,
+	}
+}
