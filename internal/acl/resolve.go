@@ -1,0 +1,108 @@
+package acl
+
+import (
+	"strings"
+
+	"github.com/offenlix/keylinead/internal/model"
+)
+
+// ResolveScanPrincipals resolves SIDs in all collected ACEs and owners to display names & types.
+func ResolveScanPrincipals(data *model.ScanData) {
+	if data == nil {
+		return
+	}
+	sidName := map[string]string{}
+	sidType := map[string]string{}
+
+	for _, a := range data.Accounts {
+		if a.SID != "" {
+			name := a.SAMAccountName
+			if name == "" {
+				name = a.DisplayName
+			}
+			sidName[a.SID] = name
+			sidType[a.SID] = "User"
+		}
+	}
+	for _, c := range data.Computers {
+		if c.SID != "" {
+			sidName[c.SID] = c.Name
+			sidType[c.SID] = "Computer"
+		}
+	}
+	for _, dc := range data.DCs {
+		if dc.SID != "" {
+			sidName[dc.SID] = dc.Hostname
+			sidType[dc.SID] = "Computer"
+		}
+	}
+	for _, g := range data.Groups {
+		if g.SID != "" {
+			sidName[g.SID] = g.SAMAccountName
+			sidType[g.SID] = "Group"
+		}
+	}
+	if data.Domain != nil && data.Domain.SID != "" {
+		sidName[data.Domain.SID+"-512"] = "Domain Admins"
+		sidType[data.Domain.SID+"-512"] = "Group"
+		sidName[data.Domain.SID+"-513"] = "Domain Users"
+		sidType[data.Domain.SID+"-513"] = "Group"
+		sidName[data.Domain.SID+"-514"] = "Domain Guests"
+		sidType[data.Domain.SID+"-514"] = "Group"
+		sidName[data.Domain.SID+"-515"] = "Domain Computers"
+		sidType[data.Domain.SID+"-515"] = "Group"
+		sidName[data.Domain.SID+"-516"] = "Domain Controllers"
+		sidType[data.Domain.SID+"-516"] = "Group"
+		sidName[data.Domain.SID+"-518"] = "Schema Admins"
+		sidType[data.Domain.SID+"-518"] = "Group"
+		sidName[data.Domain.SID+"-519"] = "Enterprise Admins"
+		sidType[data.Domain.SID+"-519"] = "Group"
+		sidName[data.Domain.SID+"-520"] = "Group Policy Creator Owners"
+		sidType[data.Domain.SID+"-520"] = "Group"
+	}
+
+	resolveList := func(aces []model.ACE) {
+		for i := range aces {
+			sid := aces[i].PrincipalSID
+			if sid == "" {
+				continue
+			}
+			if n, ok := sidName[sid]; ok && n != "" {
+				aces[i].PrincipalName = n
+			} else if aces[i].PrincipalName == "" {
+				aces[i].PrincipalName = WellKnownSIDName(sid)
+			}
+			if t, ok := sidType[sid]; ok {
+				aces[i].PrincipalType = t
+			} else if strings.HasPrefix(sid, "S-1-5-32-") || strings.HasPrefix(sid, "S-1-5-11") || sid == "S-1-1-0" {
+				aces[i].PrincipalType = "Group"
+			} else if aces[i].PrincipalType == "" {
+				aces[i].PrincipalType = "Unknown"
+			}
+		}
+	}
+
+	for i := range data.ACLs {
+		resolveList(data.ACLs[i].ACEs)
+		if data.ACLs[i].OwnerSID != "" {
+			if n, ok := sidName[data.ACLs[i].OwnerSID]; ok && n != "" {
+				data.ACLs[i].OwnerName = n
+			}
+		}
+	}
+	for i := range data.DCs {
+		resolveList(data.DCs[i].ACEs)
+	}
+	for i := range data.OUs {
+		resolveList(data.OUs[i].ACEs)
+	}
+	for i := range data.GPOs {
+		resolveList(data.GPOs[i].ACEs)
+	}
+	for i := range data.CAs {
+		resolveList(data.CAs[i].ACEs)
+	}
+	for i := range data.CertTemplates {
+		resolveList(data.CertTemplates[i].ACEs)
+	}
+}
