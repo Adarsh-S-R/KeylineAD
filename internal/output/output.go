@@ -1,0 +1,48 @@
+package output
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+
+	"github.com/offenlix/keylinead/internal/model"
+)
+
+// WriteJSON serialises the scan result to path as JSON.
+func WriteJSON(sr *model.ScanResult, path string) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	enc := json.NewEncoder(f)
+	enc.SetIndent("", "  ")
+	return enc.Encode(sr)
+}
+
+// WriteHTML renders a self-contained HTML report to path.
+func WriteHTML(sr *model.ScanResult, data *model.ScanData, path string) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := WriteHTMLToWriter(sr, data, f); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "[+] Report written to %s\n", path)
+	return nil
+}
+
+// ReRenderHTML reads a JSON scan and renders HTML.
+func ReRenderHTML(jsonPath, htmlPath string) error {
+	b, err := os.ReadFile(jsonPath)
+	if err != nil {
+		return err
+	}
+	var sr model.ScanResult
+	if err := json.Unmarshal(b, &sr); err != nil {
+		return err
+	}
+	return WriteHTML(&sr, sr.ScanData, htmlPath)
+}
