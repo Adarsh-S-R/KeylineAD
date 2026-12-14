@@ -1,0 +1,865 @@
+package api
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/offenlix/keylinead/internal/acl"
+	"github.com/offenlix/keylinead/internal/checks"
+	"github.com/offenlix/keylinead/internal/graph"
+	"github.com/offenlix/keylinead/internal/input"
+	"github.com/offenlix/keylinead/internal/model"
+	"github.com/offenlix/keylinead/internal/output"
+	"github.com/offenlix/keylinead/internal/scoring"
+	"github.com/offenlix/keylinead/internal/store"
+	"github.com/offenlix/keylinead/internal/ui"
+)
+
+// Server provides the local REST API and embedded KeylineAD Web UI.
+type Server struct {
+	store *store.Store
+}
+
+// NewServer creates an API+UI server backed by s.
+func NewServer(s *store.Store) *Server {
+	return &Server{store: s}
+}
+
+// Handler returns the HTTP router for API endpoints and static UI assets.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/queries", s.handleListQueries)
+	mux.HandleFunc("GET /api/v1/scans", s.handleListScans)
+	mux.HandleFunc("DELETE /api/v1/scans", s.handleClearScans)
+	mux.HandleFunc("POST /api/v1/analyze", s.handleAnalyze)
+	mux.HandleFunc("POST /api/v1/import/bloodhound", s.handleImportBloodHound)
+	mux.HandleFunc("GET /api/v1/scans/{id}", s.handleGetScan)
+	mux.HandleFunc("DELETE /api/v1/scans/{id}", s.handleDeleteScan)
+	mux.HandleFunc("GET /api/v1/scans/{id}/diff/{otherId}", s.handleDiffScans)
+
+	mux.HandleFunc("GET /api/v1/scans/{id}/findings", s.handleGetFindings)
+	mux.HandleFunc("POST /api/v1/scans/{id}/findings", s.handleCraftFinding)
+	mux.HandleFunc("PUT /api/v1/scans/{id}/findings/{testId}", s.handleUpdateFinding)
+	mux.HandleFunc("DELETE /api/v1/scans/{id}/findings/{testId}", s.handleDeleteFinding)
+
+	mux.HandleFunc("GET /api/v1/scans/{id}/graph", s.handleGetGraph)
+	mux.HandleFunc("POST /api/v1/scans/{id}/cypher", s.handleCypher)
+	mux.HandleFunc("GET /api/v1/scans/{id}/pathfind", s.handlePathfind)
+	mux.HandleFunc("POST /api/v1/scans/{id}/nodes/{nodeId}/tag", s.handleNodeTag)
+	mux.HandleFunc("GET /api/v1/scans/{id}/inventory", s.handleGetInventory)
+	mux.HandleFunc("GET /api/v1/scans/{id}/export/html", s.handleExportHTML)
+	mux.HandleFunc("GET /api/v1/scans/{id}/export/bloodhound", s.handleExportBloodHound)
+	mux.HandleFunc("POST /api/v1/scans/{id}/push/bloodhound", s.handlePushBloodHound)
+	mux.HandleFunc("GET /api/v1/scans/{id}/export/json", s.handleExportJSON)
+
+	mux.HandleFunc("GET /{$}", s.handleIndex)
+	mux.HandleFunc("GET /index.html", s.handleIndex)
+
+	sub, err := fs.Sub(ui.Assets, "assets")
+	if err == nil {
+		fileServer := http.FileServer(http.FS(sub))
+		mux.Handle("GET /", fileServer)
+	}
+	return mux
+}
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	html, err := ui.RenderIndex()
+	if err != nil {
+		http.Error(w, "ui template error: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(html)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"tool":   "KeylineAD",
+		"time":   time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *Server) handleListScans(w http.ResponseWriter, r *http.Request) {
+	scans, err := s.store.ListScans()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if scans == nil {
+		scans = []store.ScanMeta{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"scans": scans})
+}
+
+// handleAnalyze accepts raw ScanData JSON (or a ScanResult wrapper), evaluates all checks,
+// builds the attack graph, persists in SQLite, and returns the analyzed ScanResult.
+func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 50<<20)
+	defer r.Body.Close()
+
+	var payload struct {
+		ScanID     string          `json:"scanId"`
+		Profile    string          `json:"profile"`
+		DomainName string          `json:"domainName"`
+		ScanData   *model.ScanData `json:"scanData"`
+	}
+
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	_ = json.Unmarshal(raw, &payload)
+
+	data := payload.ScanData
+	if data == nil {
+		var direct model.ScanData
+		if err := json.Unmarshal(raw, &direct); err != nil {
+			writeErr(w, http.StatusBadRequest, "missing or invalid scanData: "+err.Error())
+			return
+		}
+		if direct.Domain == nil && len(direct.Accounts) == 0 && len(direct.Computers) == 0 && len(direct.Groups) == 0 && len(direct.DCs) == 0 {
+			writeErr(w, http.StatusBadRequest, "JSON contains no recognizable ScanData fields (Domain, Accounts, Computers, Groups, DCs)")
+			return
+		}
+		data = &direct
+	}
+
+	acl.ResolveScanPrincipals(data)
+	results := checks.RunAll(data)
+	score := scoring.Calculate(results)
+	summary := scoring.Summarize(results)
+
+	dom := payload.DomainName
+	if dom == "" && data.Domain != nil {
+		dom = data.Domain.FQDN
+	}
+	if dom == "" {
+		dom = "unknown.local"
+	}
+
+	scanID := payload.ScanID
+	if scanID == "" {
+		scanID = fmt.Sprintf("KL-%d-%s", time.Now().Unix(), randHex(3))
+	}
+
+	sr := &model.ScanResult{
+		ScanID:    scanID,
+		ScannedAt: time.Now().UTC(),
+		Domain:    dom,
+		Score:     score,
+		Summary:   summary,
+		Checks:    results,
+		ScanData:  data,
+	}
+	g := graph.Build(data)
+	profile := payload.Profile
+	if profile == "" {
+		profile = "analyzed"
+	}
+	if err := s.store.SaveScan(sr, g, profile, "api"); err != nil {
+		writeErr(w, http.StatusInternalServerError, "save scan: "+err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"scan":       sr,
+		"graphStats": g.Stats,
+	})
+}
+
+func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sr, g, meta, err := s.store.GetScan(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	edgeBreakdown := map[string]int{}
+	for _, e := range g.Edges {
+		edgeBreakdown[e.Kind]++
+	}
+	var envSummary map[string]any
+	if sr.ScanData != nil {
+		d := sr.ScanData
+		envSummary = map[string]any{
+			"accounts":      len(d.Accounts),
+			"computers":     len(d.Computers),
+			"dcs":           len(d.DCs),
+			"groups":        len(d.Groups),
+			"gpos":          len(d.GPOs),
+			"cas":           len(d.CAs),
+			"certTemplates": len(d.CertTemplates),
+			"trusts":        len(d.Trusts),
+			"domain":        d.Domain,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"meta":          meta,
+		"score":         sr.Score,
+		"summary":       sr.Summary,
+		"checks":        sr.Checks,
+		"graphStats":    g.Stats,
+		"chokePoints":   g.ChokePoints,
+		"edgeBreakdown": edgeBreakdown,
+		"envSummary":    envSummary,
+		"domain":        sr.Domain,
+		"scannedAt":     sr.ScannedAt,
+	})
+}
+
+func (s *Server) handleDeleteScan(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.DeleteScan(id); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+func (s *Server) handleClearScans(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.ClearAllScans(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cleared": true})
+}
+
+func (s *Server) handleDiffScans(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	otherID := r.PathValue("otherId")
+	diff, err := s.store.DiffScans(otherID, id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, diff)
+}
+
+func (s *Server) handleGetFindings(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sr, _, _, err := s.store.GetScan(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	q := r.URL.Query()
+	cat := q.Get("category")
+	sev := q.Get("severity")
+	outc := q.Get("outcome")
+	easy := q.Get("easyWin") == "true"
+	customOnly := q.Get("custom") == "true"
+	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
+
+	var filtered []model.CheckResult
+	for _, c := range sr.Checks {
+		if cat != "" && c.Category != cat {
+			continue
+		}
+		if sev != "" && string(c.Severity) != sev {
+			continue
+		}
+		if outc != "" && string(c.Outcome) != outc {
+			continue
+		}
+		if easy && !c.IsEasyWin {
+			continue
+		}
+		if customOnly && !c.IsCustom {
+			continue
+		}
+		if search != "" {
+			hay := strings.ToLower(c.Name + " " + c.Description + " " + c.Category + " " + c.AnalystNotes)
+			if !strings.Contains(hay, search) {
+				continue
+			}
+		}
+		filtered = append(filtered, c)
+	}
+	if filtered == nil {
+		filtered = []model.CheckResult{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"findings": filtered,
+		"score":    sr.Score,
+		"summary":  sr.Summary,
+	})
+}
+
+func (s *Server) handleCraftFinding(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+	defer r.Body.Close()
+
+	var f model.CheckResult
+	if err := json.NewDecoder(r.Body).Decode(&f); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid finding JSON: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(f.Name) == "" {
+		writeErr(w, http.StatusBadRequest, "finding name is required")
+		return
+	}
+	if f.TestID == "" {
+		f.TestID = "KL-CUSTOM-" + strings.ToUpper(randHex(4))
+	}
+	if f.Category == "" {
+		f.Category = "Custom Pentest Findings"
+	}
+	if f.Severity == "" {
+		f.Severity = model.SeverityHigh
+	}
+	if f.Outcome == "" {
+		f.Outcome = model.OutcomeVulnerable
+	}
+	f.IsCustom = true
+
+	sr, err := s.store.UpsertFinding(id, f)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"finding": f,
+		"score":   sr.Score,
+		"summary": sr.Summary,
+	})
+}
+
+func (s *Server) handleUpdateFinding(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	testID := r.PathValue("testId")
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+	defer r.Body.Close()
+
+	sr, _, _, err := s.store.GetScan(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+
+	var existing *model.CheckResult
+	for i := range sr.Checks {
+		if sr.Checks[i].TestID == testID {
+			copyItem := sr.Checks[i]
+			existing = &copyItem
+			break
+		}
+	}
+	if existing == nil {
+		writeErr(w, http.StatusNotFound, "finding not found")
+		return
+	}
+
+	var patch struct {
+		Name               *string                `json:"name"`
+		Category           *string                `json:"category"`
+		Severity           *model.Severity        `json:"severity"`
+		Outcome            *model.Outcome         `json:"outcome"`
+		NotEvaluableReason *string                `json:"notEvaluableReason"`
+		Weight             *int                   `json:"weight"`
+		IsEasyWin          *bool                  `json:"isEasyWin"`
+		Description        *string                `json:"description"`
+		HackerInsight      *string                `json:"hackerInsight"`
+		Remediation        *string                `json:"remediation"`
+		AnalystNotes       *string                `json:"analystNotes"`
+		AffectedObjects    []model.AffectedObject `json:"affectedObjects"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid patch JSON: "+err.Error())
+		return
+	}
+	if patch.Name != nil {
+		existing.Name = *patch.Name
+	}
+	if patch.Category != nil {
+		existing.Category = *patch.Category
+	}
+	if patch.Severity != nil {
+		existing.Severity = *patch.Severity
+	}
+	if patch.Outcome != nil {
+		existing.Outcome = *patch.Outcome
+	}
+	if patch.NotEvaluableReason != nil {
+		existing.NotEvaluableReason = *patch.NotEvaluableReason
+	}
+	if patch.Weight != nil && *patch.Weight > 0 {
+		existing.Weight = *patch.Weight
+	}
+	if patch.IsEasyWin != nil {
+		existing.IsEasyWin = *patch.IsEasyWin
+	}
+	if patch.Description != nil {
+		existing.Description = *patch.Description
+	}
+	if patch.HackerInsight != nil {
+		existing.HackerInsight = *patch.HackerInsight
+	}
+	if patch.Remediation != nil {
+		existing.Remediation = *patch.Remediation
+	}
+	if patch.AnalystNotes != nil {
+		existing.AnalystNotes = *patch.AnalystNotes
+	}
+	if patch.AffectedObjects != nil {
+		existing.AffectedObjects = patch.AffectedObjects
+		existing.AffectedCount = len(patch.AffectedObjects)
+	}
+
+	updated, err := s.store.UpsertFinding(id, *existing)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"finding": existing,
+		"score":   updated.Score,
+		"summary": updated.Summary,
+	})
+}
+
+func (s *Server) handleDeleteFinding(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	testID := r.PathValue("testId")
+	updated, err := s.store.DeleteFinding(id, testID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": testID,
+		"score":   updated.Score,
+		"summary": updated.Summary,
+	})
+}
+
+func (s *Server) handleListQueries(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"queries": graph.BuiltinQueries()})
+}
+
+func (s *Server) handleGetGraph(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	_, g, _, err := s.store.GetScan(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	mode := r.URL.Query().Get("mode")
+	if mode == "" {
+		mode = "tier0"
+	}
+	focus := r.URL.Query().Get("node")
+	view := graph.QueryView(g, mode, focus)
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleCypher(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	_, g, _, err := s.store.GetScan(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	defer r.Body.Close()
+
+	var req struct {
+		Query    string `json:"query"`
+		PresetID string `json:"presetId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid cypher payload: "+err.Error())
+		return
+	}
+	q := strings.TrimSpace(req.Query)
+	if q == "" && req.PresetID != "" {
+		for _, sq := range graph.BuiltinQueries() {
+			if sq.ID == req.PresetID {
+				q = sq.Cypher
+				break
+			}
+		}
+	}
+	if q == "" {
+		writeErr(w, http.StatusBadRequest, "query is required")
+		return
+	}
+	res, err := graph.ExecuteCypher(g, q)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handlePathfind(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	_, g, _, err := s.store.GetScan(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	q := r.URL.Query()
+	from := q.Get("from")
+	to := q.Get("to")
+	mode := q.Get("mode")
+	if mode == "" {
+		mode = "shortest"
+	}
+	depth, _ := strconv.Atoi(q.Get("depth"))
+	view := graph.FindPath(g, from, to, mode, depth)
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleNodeTag(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	nodeID := r.PathValue("nodeId")
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	defer r.Body.Close()
+
+	var body struct {
+		IsOwned *bool `json:"isOwned"`
+		IsTier0 *bool `json:"isTier0"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	g, err := s.store.SetNodeTag(id, nodeID, body.IsOwned, body.IsTier0)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var updatedNode *graph.Node
+	for i := range g.Nodes {
+		if g.Nodes[i].ID == nodeID {
+			copyN := g.Nodes[i]
+			updatedNode = &copyN
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"node":       updatedNode,
+		"graphStats": g.Stats,
+		"paths":      g.Paths,
+	})
+}
+
+func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 100<<20)
+	defer r.Body.Close()
+
+	var raw []byte
+	var err error
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.Contains(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(100 << 20); err != nil {
+			writeErr(w, http.StatusBadRequest, "multipart parse failed: "+err.Error())
+			return
+		}
+		f, _, err := r.FormFile("file")
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "missing multipart 'file' field: "+err.Error())
+			return
+		}
+		defer f.Close()
+		raw, err = io.ReadAll(io.LimitReader(f, 100<<20))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	} else {
+		raw, err = io.ReadAll(r.Body)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	var data *model.ScanData
+	if len(raw) >= 2 && raw[0] == 'P' && raw[1] == 'K' {
+		data, err = input.ImportBloodHoundZip(bytes.NewReader(raw), int64(len(raw)))
+	} else {
+		data, err = input.ImportBloodHoundJSON(raw)
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "BloodHound import failed: "+err.Error())
+		return
+	}
+
+	results := checks.RunAll(data)
+	score := scoring.Calculate(results)
+	summary := scoring.Summarize(results)
+	dom := "bh-import.local"
+	if data.Domain != nil && data.Domain.FQDN != "" {
+		dom = data.Domain.FQDN
+	}
+	sr := &model.ScanResult{
+		ScanID:    fmt.Sprintf("BH-%d-%s", time.Now().Unix(), randHex(3)),
+		ScannedAt: time.Now().UTC(),
+		Domain:    dom,
+		Score:     score,
+		Summary:   summary,
+		Checks:    results,
+		ScanData:  data,
+	}
+	g := graph.Build(data)
+	if err := s.store.SaveScan(sr, g, "bloodhound", "bh-import"); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"scan":       sr,
+		"graphStats": g.Stats,
+	})
+}
+
+func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sr, _, _, err := s.store.GetScan(id)
+	if err != nil || sr.ScanData == nil {
+		writeErr(w, http.StatusNotFound, "scan or scanData not found")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	defer r.Body.Close()
+
+	var req struct {
+		URL         string `json:"url"`
+		TokenID     string `json:"tokenId"`
+		TokenKey    string `json:"tokenKey"`
+		BearerToken string `json:"bearerToken"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	parsed, err := url.Parse(strings.TrimRight(req.URL, "/"))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		writeErr(w, http.StatusBadRequest, "valid http(s) BloodHound CE url is required")
+		return
+	}
+
+	var zipBuf bytes.Buffer
+	if err := output.WriteBloodHoundZipToWriter(sr.ScanData, &zipBuf); err != nil {
+		writeErr(w, http.StatusInternalServerError, "build zip: "+err.Error())
+		return
+	}
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	doBHReq := func(method, apiPath string, contentType string, body []byte) (*http.Response, error) {
+		target := parsed.Scheme + "://" + parsed.Host + apiPath
+		httpReq, err := http.NewRequest(method, target, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		if contentType != "" {
+			httpReq.Header.Set("Content-Type", contentType)
+		}
+		if req.TokenID != "" && req.TokenKey != "" {
+			signBHCE(httpReq, req.TokenID, req.TokenKey, body)
+		} else if req.BearerToken != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+req.BearerToken)
+		}
+		return client.Do(httpReq)
+	}
+
+	startResp, err := doBHReq(http.MethodPost, "/api/v2/file-upload/start", "application/json", []byte(`{}`))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "BHCE start upload failed: "+err.Error())
+		return
+	}
+	defer startResp.Body.Close()
+	if startResp.StatusCode < 200 || startResp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(startResp.Body, 1024))
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("BHCE start returned %d: %s", startResp.StatusCode, string(msg)))
+		return
+	}
+	var startOut struct {
+		Data struct {
+			ID int `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(startResp.Body).Decode(&startOut); err != nil || startOut.Data.ID == 0 {
+		writeErr(w, http.StatusBadGateway, "BHCE start returned unexpected payload")
+		return
+	}
+
+	jobPath := fmt.Sprintf("/api/v2/file-upload/%d", startOut.Data.ID)
+	upResp, err := doBHReq(http.MethodPost, jobPath, "application/zip", zipBuf.Bytes())
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "BHCE file upload failed: "+err.Error())
+		return
+	}
+	upResp.Body.Close()
+	if upResp.StatusCode < 200 || upResp.StatusCode >= 300 {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("BHCE upload returned %d", upResp.StatusCode))
+		return
+	}
+
+	endResp, err := doBHReq(http.MethodPost, jobPath+"/end", "application/json", []byte(`{}`))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "BHCE end upload failed: "+err.Error())
+		return
+	}
+	endResp.Body.Close()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "uploaded",
+		"jobId":  startOut.Data.ID,
+		"bytes":  zipBuf.Len(),
+	})
+}
+
+func signBHCE(req *http.Request, tokenID, tokenKey string, body []byte) {
+	ts := time.Now().UTC().Format(time.RFC3339)
+	opMac := hmac.New(sha256.New, []byte(tokenKey))
+	opMac.Write([]byte(req.Method + req.URL.RequestURI()))
+	dateMac := hmac.New(sha256.New, opMac.Sum(nil))
+	if len(ts) >= 13 {
+		dateMac.Write([]byte(ts[:13]))
+	}
+	bodyMac := hmac.New(sha256.New, dateMac.Sum(nil))
+	bodyMac.Write(body)
+
+	req.Header.Set("Authorization", "bhesignature "+tokenID)
+	req.Header.Set("RequestDate", ts)
+	req.Header.Set("Signature", base64.StdEncoding.EncodeToString(bodyMac.Sum(nil)))
+}
+
+func (s *Server) handleGetInventory(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sr, _, _, err := s.store.GetScan(id)
+	if err != nil || sr.ScanData == nil {
+		writeErr(w, http.StatusNotFound, "scan or scanData not found")
+		return
+	}
+	d := sr.ScanData
+	invType := r.URL.Query().Get("type")
+	switch invType {
+	case "accounts":
+		writeJSON(w, http.StatusOK, map[string]any{"items": d.Accounts})
+	case "computers":
+		writeJSON(w, http.StatusOK, map[string]any{"items": d.Computers})
+	case "dcs":
+		writeJSON(w, http.StatusOK, map[string]any{"items": d.DCs})
+	case "groups":
+		writeJSON(w, http.StatusOK, map[string]any{"items": d.Groups})
+	case "gpos":
+		writeJSON(w, http.StatusOK, map[string]any{"items": d.GPOs})
+	case "cas":
+		writeJSON(w, http.StatusOK, map[string]any{"items": d.CAs})
+	case "templates":
+		writeJSON(w, http.StatusOK, map[string]any{"items": d.CertTemplates})
+	case "trusts":
+		writeJSON(w, http.StatusOK, map[string]any{"items": d.Trusts})
+	case "dns":
+		writeJSON(w, http.StatusOK, map[string]any{"items": d.DNSZones})
+	case "ous":
+		writeJSON(w, http.StatusOK, map[string]any{"items": d.OUs})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"counts": map[string]int{
+				"accounts":      len(d.Accounts),
+				"computers":     len(d.Computers),
+				"dcs":           len(d.DCs),
+				"groups":        len(d.Groups),
+				"gpos":          len(d.GPOs),
+				"cas":           len(d.CAs),
+				"certTemplates": len(d.CertTemplates),
+				"trusts":        len(d.Trusts),
+				"dnsZones":      len(d.DNSZones),
+				"ous":           len(d.OUs),
+			},
+			"domain": d.Domain,
+		})
+	}
+}
+
+func (s *Server) handleExportHTML(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sr, _, _, err := s.store.GetScan(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="keylinead-%s.html"`, safeFileToken(id)))
+	if err := output.WriteHTMLToWriter(sr, sr.ScanData, w); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func (s *Server) handleExportBloodHound(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sr, _, _, err := s.store.GetScan(id)
+	if err != nil || sr.ScanData == nil {
+		writeErr(w, http.StatusNotFound, "scan or scanData not found")
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="keylinead-%s-bloodhound.zip"`, safeFileToken(id)))
+	if err := output.WriteBloodHoundZipToWriter(sr.ScanData, w); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func (s *Server) handleExportJSON(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sr, _, _, err := s.store.GetScan(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="keylinead-%s.json"`, safeFileToken(id)))
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(sr)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func randHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+var fileTokenRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+func safeFileToken(s string) string {
+	out := fileTokenRe.ReplaceAllString(s, "_")
+	if out == "" {
+		return "scan"
+	}
+	return out
+}

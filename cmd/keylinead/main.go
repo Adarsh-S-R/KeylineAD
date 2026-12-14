@@ -1,0 +1,506 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/offenlix/keylinead/internal/acl"
+	"github.com/offenlix/keylinead/internal/api"
+	"github.com/offenlix/keylinead/internal/checks"
+	"github.com/offenlix/keylinead/internal/collector"
+	"github.com/offenlix/keylinead/internal/graph"
+	"github.com/offenlix/keylinead/internal/input"
+	"github.com/offenlix/keylinead/internal/model"
+	"github.com/offenlix/keylinead/internal/output"
+	"github.com/offenlix/keylinead/internal/scoring"
+	"github.com/offenlix/keylinead/internal/store"
+	"github.com/spf13/cobra"
+)
+
+func main() {
+	if err := rootCmd().Execute(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func rootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:   "keylinead",
+		Short: "KeylineAD — Active Directory posture & attack-graph workbench",
+		Long:  "KeylineAD: open-source Active Directory security audit, BloodHound CE export, SQLite store, and local web UI.",
+	}
+	root.AddCommand(scanCmd())
+	root.AddCommand(analyzeCmd())
+	root.AddCommand(importCmd())
+	root.AddCommand(uiCmd())
+	root.AddCommand(scansCmd())
+	root.AddCommand(reportCmd())
+	return root
+}
+
+func scanCmd() *cobra.Command {
+	cfg := &model.ScanConfig{}
+	var (
+		outFile   string
+		format    string
+		profile   string
+		dbPath    string
+		tlsVerify bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "scan",
+		Short: "Run an AD security scan",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			switch profile {
+			case "passive":
+				cfg.Profile = model.ProfilePassive
+			case "full":
+				cfg.Profile = model.ProfileFull
+			default:
+				profile = "standard"
+				cfg.Profile = model.ProfileStandard
+			}
+			cfg.TLSVerify = tlsVerify
+
+			fmt.Fprintf(os.Stderr, "[*] Connecting to %s...\n", cfg.Domain)
+			client, err := collector.Connect(cfg)
+			if err != nil {
+				return fmt.Errorf("connect: %w", err)
+			}
+			defer client.Close()
+
+			fmt.Fprintf(os.Stderr, "[*] Collecting domain data (profile=%s)...\n", profile)
+			data, err := collect(client, cfg)
+			if err != nil {
+				return fmt.Errorf("collect: %w", err)
+			}
+
+			acl.ResolveScanPrincipals(data)
+
+			fmt.Fprintf(os.Stderr, "[*] Running %d checks...\n", len(checks.Registry))
+			results := checks.RunAll(data)
+			score := scoring.Calculate(results)
+			summary := scoring.Summarize(results)
+
+			fqdn := cfg.Domain
+			if data.Domain != nil && data.Domain.FQDN != "" {
+				fqdn = data.Domain.FQDN
+			}
+			sr := &model.ScanResult{
+				ScanID:    fmt.Sprintf("KL-%d", time.Now().Unix()),
+				ScannedAt: time.Now().UTC(),
+				Domain:    fqdn,
+				Score:     score,
+				Summary:   summary,
+				Checks:    results,
+				ScanData:  data,
+			}
+
+			g := graph.Build(data)
+			fmt.Fprintf(os.Stderr, "[+] Score: %d/100 | Vulnerable: %d | Graph: %d nodes, %d edges, %d Tier-0 paths\n",
+				score, summary.Vulnerable, g.Stats.TotalNodes, g.Stats.TotalEdges, g.Stats.PathCount)
+
+			if dbPath != "" {
+				st, err := store.Open(dbPath)
+				if err != nil {
+					return fmt.Errorf("open sqlite %s: %w", dbPath, err)
+				}
+				if err := st.SaveScan(sr, g, profile, "cli"); err != nil {
+					_ = st.Close()
+					return fmt.Errorf("save sqlite: %w", err)
+				}
+				_ = st.Close()
+				fmt.Fprintf(os.Stderr, "[+] Scan %s persisted to %s\n", sr.ScanID, dbPath)
+			}
+
+			switch strings.ToLower(format) {
+			case "json":
+				if outFile == "report.html" {
+					outFile = "scan.json"
+				}
+				return output.WriteJSON(sr, outFile)
+			case "bloodhound", "bh":
+				if outFile == "report.html" {
+					outFile = "bloodhound.zip"
+				}
+				return output.WriteBloodHound(data, outFile)
+			case "sqlite", "none":
+				return nil
+			default:
+				return output.WriteHTML(sr, data, outFile)
+			}
+		},
+	}
+
+	cmd.Flags().StringVarP(&cfg.Domain, "domain", "d", "", "Target domain FQDN (required)")
+	cmd.Flags().StringVarP(&cfg.Server, "server", "s", "", "DC IP or FQDN")
+	cmd.Flags().StringVarP(&cfg.Username, "username", "u", "", "Username")
+	cmd.Flags().StringVarP(&cfg.Password, "password", "p", "", "Password")
+	cmd.Flags().StringVar(&cfg.NTHash, "nthash", "", "NT hash for pass-the-hash")
+	cmd.Flags().StringVar(&cfg.CCachePath, "ccache", "", "Kerberos .ccache path")
+	cmd.Flags().StringVarP(&outFile, "output", "o", "report.html", "Output file")
+	cmd.Flags().StringVarP(&format, "format", "f", "html", "Output format: html|json|bloodhound|sqlite")
+	cmd.Flags().StringVar(&profile, "profile", "standard", "Scan profile: passive|standard|full")
+	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to disable)")
+	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", false, "Verify TLS certificate on LDAPS")
+	_ = cmd.MarkFlagRequired("domain")
+	return cmd
+}
+
+func analyzeCmd() *cobra.Command {
+	var (
+		dbPath  string
+		outFile string
+		format  string
+	)
+	cmd := &cobra.Command{
+		Use:   "analyze [raw_scandata.json]",
+		Short: "Evaluate raw ScanData JSON locally, build attack graph, and store in SQLite",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			b, err := os.ReadFile(args[0])
+			if err != nil {
+				return err
+			}
+			var data model.ScanData
+			if err := json.Unmarshal(b, &data); err != nil {
+				return fmt.Errorf("parse ScanData JSON: %w", err)
+			}
+			acl.ResolveScanPrincipals(&data)
+			results := checks.RunAll(&data)
+			score := scoring.Calculate(results)
+			summary := scoring.Summarize(results)
+
+			dom := "unknown.local"
+			if data.Domain != nil && data.Domain.FQDN != "" {
+				dom = data.Domain.FQDN
+			}
+			sr := &model.ScanResult{
+				ScanID:    fmt.Sprintf("KL-%d", time.Now().Unix()),
+				ScannedAt: time.Now().UTC(),
+				Domain:    dom,
+				Score:     score,
+				Summary:   summary,
+				Checks:    results,
+				ScanData:  &data,
+			}
+			g := graph.Build(&data)
+
+			if dbPath != "" {
+				st, err := store.Open(dbPath)
+				if err != nil {
+					return err
+				}
+				if err := st.SaveScan(sr, g, "analyzed", "cli-analyze"); err != nil {
+					_ = st.Close()
+					return err
+				}
+				_ = st.Close()
+				fmt.Fprintf(os.Stderr, "[+] Analyzed scan %s (score=%d, paths=%d) saved to %s\n",
+					sr.ScanID, score, g.Stats.PathCount, dbPath)
+			}
+
+			if outFile == "" {
+				return nil
+			}
+			switch strings.ToLower(format) {
+			case "bloodhound", "bh":
+				return output.WriteBloodHound(&data, outFile)
+			case "json":
+				return output.WriteJSON(sr, outFile)
+			default:
+				return output.WriteHTML(sr, &data, outFile)
+			}
+		},
+	}
+	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path")
+	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
+	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|json|bloodhound")
+	return cmd
+}
+
+func importCmd() *cobra.Command {
+	var dbPath string
+	cmd := &cobra.Command{
+		Use:   "import [sharphound.zip|bloodhound.json]",
+		Short: "Import a SharpHound / BloodHound CE archive into SQLite for Cypher & graph analysis",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			f, err := os.Open(args[0])
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			info, err := f.Stat()
+			if err != nil {
+				return err
+			}
+
+			var data *model.ScanData
+			if strings.HasSuffix(strings.ToLower(args[0]), ".zip") {
+				data, err = input.ImportBloodHoundZip(f, info.Size())
+			} else {
+				raw, readErr := os.ReadFile(args[0])
+				if readErr != nil {
+					return readErr
+				}
+				data, err = input.ImportBloodHoundJSON(raw)
+			}
+			if err != nil {
+				return err
+			}
+
+			results := checks.RunAll(data)
+			score := scoring.Calculate(results)
+			summary := scoring.Summarize(results)
+			dom := "bh-import.local"
+			if data.Domain != nil && data.Domain.FQDN != "" {
+				dom = data.Domain.FQDN
+			}
+			sr := &model.ScanResult{
+				ScanID:    fmt.Sprintf("BH-%d", time.Now().Unix()),
+				ScannedAt: time.Now().UTC(),
+				Domain:    dom,
+				Score:     score,
+				Summary:   summary,
+				Checks:    results,
+				ScanData:  data,
+			}
+			g := graph.Build(data)
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			if err := st.SaveScan(sr, g, "bloodhound", "cli-import"); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "[+] Imported %s -> scan %s (nodes=%d, edges=%d, paths=%d)\n",
+				args[0], sr.ScanID, g.Stats.TotalNodes, g.Stats.TotalEdges, g.Stats.PathCount)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path")
+	return cmd
+}
+
+func uiCmd() *cobra.Command {
+	var (
+		dbPath string
+		listen string
+	)
+	cmd := &cobra.Command{
+		Use:   "ui",
+		Short: "Start local KeylineAD Web UI & Analysis REST API",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			srv := api.NewServer(st)
+			httpSrv := &http.Server{
+				Addr:              listen,
+				Handler:           srv.Handler(),
+				ReadHeaderTimeout: 10 * time.Second,
+				ReadTimeout:       30 * time.Second,
+				WriteTimeout:      60 * time.Second,
+			}
+
+			fmt.Fprintf(os.Stderr, "[+] KeylineAD UI + API listening on http://%s (db=%s)\n", listen, dbPath)
+			fmt.Fprintf(os.Stderr, "[*] Over SSH jumpbox, forward locally: ssh -L 8080:%s <user>@<jumpbox>\n", listen)
+			return httpSrv.ListenAndServe()
+		},
+	}
+	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path")
+	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:8080", "HTTP listen address")
+	return cmd
+}
+
+func scansCmd() *cobra.Command {
+	var dbPath string
+	cmd := &cobra.Command{
+		Use:   "scans",
+		Short: "Manage, diff, and export stored SQLite scans",
+	}
+	cmd.PersistentFlags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path")
+
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List stored scans",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			scans, err := st.ListScans()
+			if err != nil {
+				return err
+			}
+			if len(scans) == 0 {
+				fmt.Println("No scans stored.")
+				return nil
+			}
+			for _, m := range scans {
+				fmt.Printf("%-20s  %-22s  Score:%3d  Vuln:%3d  Paths:%3d  %s\n",
+					m.ScanID, m.Domain, m.Score, m.Summary.Vulnerable, m.PathCount, m.ScannedAt.Format("2006-01-02 15:04"))
+			}
+			return nil
+		},
+	}
+
+	diffCmd := &cobra.Command{
+		Use:   "diff [oldScanID] [newScanID]",
+		Short: "Compare two scans for score and path drift",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			d, err := st.DiffScans(args[0], args[1])
+			if err != nil {
+				return err
+			}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(d)
+		},
+	}
+
+	var expFmt, expOut string
+	exportCmd := &cobra.Command{
+		Use:   "export [scanID]",
+		Short: "Export a stored scan to HTML, JSON, or BloodHound CE .zip",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			sr, _, _, err := st.GetScan(args[0])
+			if err != nil {
+				return err
+			}
+			switch strings.ToLower(expFmt) {
+			case "bloodhound", "bh":
+				if expOut == "" {
+					expOut = args[0] + "-bloodhound.zip"
+				}
+				return output.WriteBloodHound(sr.ScanData, expOut)
+			case "json":
+				if expOut == "" {
+					expOut = args[0] + ".json"
+				}
+				return output.WriteJSON(sr, expOut)
+			default:
+				if expOut == "" {
+					expOut = args[0] + ".html"
+				}
+				return output.WriteHTML(sr, sr.ScanData, expOut)
+			}
+		},
+	}
+	exportCmd.Flags().StringVarP(&expFmt, "format", "f", "bloodhound", "Export format: bloodhound|html|json")
+	exportCmd.Flags().StringVarP(&expOut, "output", "o", "", "Output file path")
+
+	cmd.AddCommand(listCmd, diffCmd, exportCmd)
+	return cmd
+}
+
+func reportCmd() *cobra.Command {
+	var outFile string
+	cmd := &cobra.Command{
+		Use:   "report [scan.json]",
+		Short: "Re-render an HTML report from a saved JSON scan",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return output.ReRenderHTML(args[0], outFile)
+		},
+	}
+	cmd.Flags().StringVarP(&outFile, "output", "o", "report.html", "Output HTML path")
+	return cmd
+}
+
+// collect runs all LDAP collectors (plus probes on full profile) and returns ScanData.
+func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error) {
+	data := &model.ScanData{RunDate: time.Now().UTC(), Version: "0.2.0"}
+	logWarn := func(label string, err error) {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[!] %s: %v\n", label, err)
+		}
+	}
+
+	var err error
+	di, err := c.CollectDomainInfo()
+	if err != nil {
+		return nil, fmt.Errorf("domain info: %w", err)
+	}
+	data.Domain = di
+
+	if data.DCs, err = c.CollectDomainControllers(); err != nil {
+		return nil, fmt.Errorf("DCs: %w", err)
+	}
+	if data.Accounts, err = c.CollectAccounts(); err != nil {
+		return nil, fmt.Errorf("accounts: %w", err)
+	}
+	if data.Computers, err = c.CollectComputers(); err != nil {
+		return nil, fmt.Errorf("computers: %w", err)
+	}
+	if data.Groups, err = c.CollectGroups(); err != nil {
+		return nil, fmt.Errorf("groups: %w", err)
+	}
+	if data.OUs, err = c.CollectOUs(); err != nil {
+		return nil, fmt.Errorf("OUs: %w", err)
+	}
+	if data.Trusts, err = c.CollectTrusts(); err != nil {
+		return nil, fmt.Errorf("trusts: %w", err)
+	}
+
+	cas, templates, adcsErr := c.CollectADCS()
+	logWarn("ADCS (no CA?)", adcsErr)
+	data.CAs, data.CertTemplates = cas, templates
+
+	gpos, gpoErr := c.CollectGPOs()
+	logWarn("GPOs", gpoErr)
+	data.GPOs = gpos
+
+	fgpps, fgppErr := c.CollectFGPPs()
+	logWarn("FGPPs", fgppErr)
+	data.FGPPs = fgpps
+
+	gmsas, gmsaErr := c.CollectGMSAs()
+	logWarn("gMSAs", gmsaErr)
+	data.GMSAs = gmsas
+
+	zones, dnsErr := c.CollectDNSZones()
+	logWarn("DNS zones", dnsErr)
+	data.DNSZones = zones
+
+	dsh, dshErr := c.GetDSHeuristics()
+	logWarn("dSHeuristics", dshErr)
+	data.DSHeuristics = dsh
+
+	acls, aclErr := c.CollectCriticalACLs()
+	logWarn("ACLs", aclErr)
+	data.ACLs = acls
+
+	if cfg != nil && cfg.Profile == model.ProfileFull {
+		fmt.Fprintf(os.Stderr, "[*] Running DC network probes...\n")
+		data.DCs = c.RunProbes(data.DCs, *cfg)
+	}
+
+	fmt.Fprintf(os.Stderr, "[+] Collected: %d users, %d computers, %d groups, %d GPOs, %d CAs\n",
+		len(data.Accounts), len(data.Computers), len(data.Groups), len(data.GPOs), len(data.CAs))
+
+	return data, nil
+}
