@@ -198,12 +198,17 @@ export function renderOverview(d) {
   const rawVuln = (sum.Critical || 0) + (sum.High || 0) + (sum.Moderate || 0) + (sum.Low || 0);
   const vulnTotal = Math.max(1, rawVuln);
   qs("vulnTotalBadge").textContent = `${sum.Vulnerable || 0} flagged`;
-  qs("compSummary").textContent = `${sum.Vulnerable || 0} vulnerable · ${sum.Secure || 0} secure · ${sum.NotEvaluable || 0} not evaluable`;
+  const failing = sum.Vulnerable || 0;
+  const evaluatedN = failing + (sum.Secure || 0);
+  qs("compSummary").textContent = evaluatedN > 0
+    ? `${failing} of ${evaluatedN} evaluated rules are failing · ${sum.NotEvaluable || 0} could not be evaluated`
+    : "No rules could be evaluated for this scan";
 
   const totalChecks = (sum.Vulnerable || 0) + (sum.Secure || 0) + (sum.NotEvaluable || 0);
   const evalCount = (sum.Vulnerable || 0) + (sum.Secure || 0);
   const covPct = totalChecks > 0 ? Math.round((evalCount / totalChecks) * 100) : 0;
-  qs("heroEvaluated").textContent = `${evalCount} / ${totalChecks}`;
+  qs("heroEvaluated").textContent = `${evalCount} of ${totalChecks} rules evaluated; the score reflects these only`;
+  if (qs("heroCovFill")) qs("heroCovFill").style.width = `${covPct}%`;
   qs("heroCoverage").textContent = `${covPct}%`;
   qs("heroChokes").textContent = String((d.chokePoints || []).length);
   if (qs("heroAuditMeta")) qs("heroAuditMeta").textContent = gradeBand(d.score || 0);
