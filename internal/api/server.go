@@ -117,6 +117,9 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		Native      bool           `json:"native"`
 		Implemented bool           `json:"implemented"`
 		Reason      string         `json:"reason,omitempty"`
+		Description string         `json:"description"`
+		Verify      string         `json:"verify"`
+		Remediation string         `json:"remediation"`
 	}
 	items := make([]item, 0, len(all))
 	implCount := 0
@@ -128,7 +131,11 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		} else {
 			reason = config.PendingReason(m.TestID)
 		}
+		desc, verify, fix := checks.GuidanceFor(m.Name)
 		items = append(items, item{
+			Description: desc,
+			Verify:      verify,
+			Remediation: fix,
 			TestID:      m.TestID,
 			Name:        m.Name,
 			Category:    m.Category,

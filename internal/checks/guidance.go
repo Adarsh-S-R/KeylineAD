@@ -83,6 +83,15 @@ var checkGuidance = map[string]guidanceEntry{
 	},
 }
 
+// GuidanceFor returns the curated description, verification hint and remediation for a rule.
+// Rules without curated text return empty strings, so callers do not show generic filler.
+func GuidanceFor(name string) (description, hackerInsight, remediation string) {
+	if g, ok := checkGuidance[name]; ok {
+		return g.Description, g.HackerInsight, g.Remediation
+	}
+	return "", "", ""
+}
+
 func applyGuidance(res *model.CheckResult) {
 	if res == nil {
 		return

@@ -28,6 +28,7 @@ export const hooks = {
   refreshScans: async () => {},
   loadGraph: async () => {},
   openInspector: () => {},
+  loadFindings: () => {},
   syncGraphModeBtns: () => {}
 };
 

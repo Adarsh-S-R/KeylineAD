@@ -1,4 +1,4 @@
-import { qs, el, api, showToast } from "./state.js";
+import { state, hooks, qs, el, api, showToast } from "./state.js";
 import { syncSelectUI } from "./ui-controls.js";
 
 let catalogLoaded = false;
@@ -151,8 +151,91 @@ function renderCatalogRows() {
     tdStat.appendChild(statTag);
     tr.appendChild(tdStat);
 
+    tr.classList.add("docs-rule-row");
+    tr.tabIndex = 0;
+    tr.setAttribute("role", "button");
+    tr.setAttribute("aria-expanded", "false");
+    tr.title = "Click for details";
+    const toggle = () => toggleRuleDetail(tr, r);
+    tr.addEventListener("click", toggle);
+    tr.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        toggle();
+      }
+    });
+
     tbody.appendChild(tr);
   });
+}
+
+function toggleRuleDetail(tr, r) {
+  const next = tr.nextElementSibling;
+  if (next && next.classList.contains("docs-rule-detail")) {
+    next.remove();
+    tr.setAttribute("aria-expanded", "false");
+    return;
+  }
+  const row = el("tr", "docs-rule-detail");
+  const td = el("td");
+  td.colSpan = 6;
+  const box = el("div", "docs-rule-box");
+
+  const facts = el("div", "docs-rule-facts");
+  facts.appendChild(el("span", `tag sev-${r.severity}`, r.severity));
+  facts.appendChild(el("span", "mono", `weight ${r.weight} \u00d7 difficulty ${r.starRating}`));
+  if (r.isEasyWin) facts.appendChild(el("span", "tag out-NotEvaluable", "Easy win"));
+  box.appendChild(facts);
+
+  const addSection = (label, text, code) => {
+    if (!text) return;
+    const sec = el("div", "docs-rule-sec");
+    sec.appendChild(el("div", "meta-label", label));
+    sec.appendChild(el(code ? "pre" : "p", code ? "code-box mono" : "insp-text", text));
+    box.appendChild(sec);
+  };
+  addSection("What it checks", r.description, false);
+  addSection("How to verify", r.verify, true);
+  addSection("How to fix", r.remediation, true);
+
+  if (!r.implemented) {
+    addSection("Why it is not evaluated yet", r.reason || "KeylineAD does not collect the data this rule needs yet. It is reported as Not evaluable and never changes the score.", false);
+  }
+
+  const result = (state.scanDetail?.checks || []).find((c) => c.TestID === r.testId);
+  const foot = el("div", "docs-rule-foot");
+  if (result) {
+    foot.appendChild(el("span", `tag out-${result.Outcome}`, result.Outcome));
+    const aff = result.AffectedCount > 0 ? ` \u00b7 ${result.AffectedCount} affected` : "";
+    foot.appendChild(el("span", "meta-sub", `In the active scan${aff}`));
+    const btn = el("button", "btn btn-sm", "Open in Findings");
+    btn.type = "button";
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openRuleInFindings(result);
+    });
+    foot.appendChild(btn);
+  } else {
+    foot.appendChild(el("span", "meta-sub", state.activeScanId ? "This rule has no result in the active scan." : "Load a scan to see this rule's result."));
+  }
+  box.appendChild(foot);
+
+  td.appendChild(box);
+  row.appendChild(td);
+  tr.after(row);
+  tr.setAttribute("aria-expanded", "true");
+}
+
+function openRuleInFindings(result) {
+  qs("findSearch").value = result.Name;
+  qs("findOutcome").value = "";
+  qs("findSeverity").value = "";
+  qs("findCategory").value = "";
+  qs("findEasy").checked = false;
+  qs("findCustom").checked = false;
+  ["findOutcome", "findSeverity", "findCategory"].forEach((id) => syncSelectUI(id));
+  document.querySelector('.nav-item[data-tab="findings"]').click();
+  Promise.resolve(hooks.loadFindings?.()).then(() => hooks.openInspector(result));
 }
 
 function bindDocsInteractions() {

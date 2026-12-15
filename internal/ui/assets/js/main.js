@@ -440,6 +440,7 @@ async function init() {
   hooks.refreshScans = refreshScans;
   hooks.loadGraph = loadGraph;
   hooks.openInspector = openInspector;
+  hooks.loadFindings = loadFindings;
   hooks.syncGraphModeBtns = syncGraphModeBtns;
 
   initTheme();
