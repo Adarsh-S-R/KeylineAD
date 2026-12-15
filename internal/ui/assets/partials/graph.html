@@ -21,6 +21,9 @@
       <span class="cypher-badge mono">CYPHER</span>
       <input id="cypherInput" class="mono cypher-input" type="text" placeholder="MATCH p = shortestPath((s)-[*1..6]->(t {isTier0:true})) RETURN p" aria-label="Cypher query" />
       <button class="btn btn-sm" id="runCypherBtn">Run query</button>
+      <select id="cypherPresetSelect" class="bh-cypher-select" aria-label="Prebuilt Cypher queries">
+        <option value="">Prebuilt queries...</option>
+      </select>
       <div class="seg-group" id="bhPresetTabs" title="Quick BloodHound views">
         <button class="seg-btn active" data-gmode="tier0">Tier-0 paths</button>
         <button class="seg-btn" data-gmode="owned">Owned &rarr; Tier-0</button>
@@ -56,7 +59,8 @@
         <input id="graphFocusInput" type="text" list="graphNodeNames" placeholder="Focus node" aria-label="Focus principal or SID" />
         <button class="btn btn-sm" id="graphOutboundBtn">Outbound</button>
         <button class="btn btn-sm" id="graphInboundBtn">Inbound</button>
-        <button class="btn btn-sm" id="graphResetViewBtn">Fit view</button>
+        <button class="btn btn-sm" id="graphResetViewBtn" title="Fit graph to view (F)">Fit view</button>
+        <button class="btn btn-sm" id="graphFullscreenBtn" aria-pressed="false" title="Toggle full-screen Attack Graph (G)">Full screen</button>
       </div>
     </div>
     <datalist id="graphNodeNames"></datalist>
@@ -65,9 +69,9 @@
   <!-- Explore Canvas + BloodHound Entity / Abuse Drawer -->
   <div class="graph-layout">
     <div class="card graph-canvas-wrap" id="graphCanvasWrap">
-      <canvas id="graphCanvas"></canvas>
+      <canvas id="graphCanvas" tabindex="0" aria-label="Interactive Active Directory attack graph canvas. Use mouse drag to pan, wheel or plus/minus keys to zoom, and F key to fit view."></canvas>
 
-      <div class="graph-hud mono" id="graphHudPill">Loading graph...</div>
+      <div class="graph-hud mono" id="graphHudPill" aria-live="polite">Loading graph...</div>
 
       <div id="graphContextMenu" class="bh-ctx-menu hidden" role="menu">
         <div class="bh-ctx-head" id="ctxNodeTitle">Node</div>
@@ -82,28 +86,32 @@
         <button type="button" class="bh-ctx-item" data-ctx="toggle-tier0" id="ctxToggleTier0">Mark as Tier-0</button>
       </div>
 
-      <div class="graph-legend">
-        <span class="leg"><i class="dot tier0"></i>Tier-0</span>
-        <span class="leg"><i class="dot owned"></i>Owned</span>
+      <div class="graph-legend" aria-label="Graph entity legend">
+        <span class="leg" title="High-value Tier-0 ring & amber crown"><i class="dot tier0"></i>Tier-0 (Crown)</span>
+        <span class="leg" title="Compromised owned principal"><i class="dot owned"></i>Owned (Target)</span>
         <span class="leg"><i class="dot user"></i>User</span>
         <span class="leg"><i class="dot comp"></i>Computer</span>
         <span class="leg"><i class="dot group"></i>Group</span>
         <span class="leg"><i class="dot adcs"></i>ADCS</span>
         <span class="leg"><i class="dot gpo"></i>GPO / OU</span>
       </div>
-      <div class="graph-zoom-controls" aria-label="Graph zoom controls">
-        <button type="button" class="btn btn-sm" id="graphZoomInBtn" title="Zoom in">+</button>
-        <button type="button" class="btn btn-sm" id="graphZoomOutBtn" title="Zoom out">&minus;</button>
-        <button type="button" class="btn btn-sm" id="graphFitFloatingBtn" title="Fit graph to view">Fit</button>
+      <div class="graph-zoom-controls" aria-label="Graph canvas controls">
+        <button type="button" class="btn btn-sm" id="graphZoomInBtn" title="Zoom in (+)">+</button>
+        <button type="button" class="btn btn-sm" id="graphZoomOutBtn" title="Zoom out (-)">&minus;</button>
+        <button type="button" class="btn btn-sm" id="graphFitFloatingBtn" title="Fit graph to view (F)">Fit</button>
+        <button type="button" class="btn btn-sm is-active" id="graphDrawerToggleBtn" aria-pressed="true" title="Toggle inspector drawer (I)">Hide panel</button>
+        <button type="button" class="btn btn-sm" id="graphCanvasFullscreenBtn" aria-pressed="false" title="Toggle full-screen Attack Graph (G)" aria-label="Toggle full-screen Attack Graph">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:13px"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+        </button>
       </div>
     </div>
 
     <aside class="card graph-sidebar">
-      <div class="seg-group side-tabs" id="graphSideTabs">
-        <button class="seg-btn active" data-gside="explore">Entity / Edge</button>
-        <button class="seg-btn" data-gside="paths">Paths (<span class="mono" id="pathListCount">0</span>)</button>
-        <button class="seg-btn" data-gside="queries">Queries</button>
-        <button class="seg-btn" data-gside="rows">Table (<span class="mono" id="cypherRowCount">0</span>)</button>
+      <div class="seg-group side-tabs" id="graphSideTabs" role="tablist" aria-label="Attack graph details tabs">
+        <button class="seg-btn active" role="tab" aria-selected="true" data-gside="explore">Entity / Edge</button>
+        <button class="seg-btn" role="tab" aria-selected="false" data-gside="paths">Paths (<span class="mono" id="pathListCount">0</span>)</button>
+        <button class="seg-btn" role="tab" aria-selected="false" data-gside="queries">Queries</button>
+        <button class="seg-btn" role="tab" aria-selected="false" data-gside="rows">Table (<span class="mono" id="cypherRowCount">0</span>)</button>
       </div>
 
       <div id="gside-explore" class="gside-panel">

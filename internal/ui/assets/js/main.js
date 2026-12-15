@@ -8,7 +8,8 @@ import {
 } from "./findings.js";
 import {
   syncGraphModeBtns, switchGraphSideTab, loadSavedQueries, loadGraph, runCypher, runPathfind,
-  fitGraphToView, zoomAroundCenter, drawGraph, scheduleDraw, relayoutAndFit, renderExploreSummary, setupCanvasEvents
+  fitGraphToView, zoomAroundCenter, drawGraph, scheduleDraw, relayoutAndFit, renderExploreSummary, setupCanvasEvents,
+  toggleGraphFullscreen, setGraphFullscreen, toggleGraphDrawer
 } from "./graph.js";
 import { loadInventory, renderInventory } from "./inventory.js";
 import { enhanceSelects, syncSelectUI } from "./ui-controls.js";
@@ -183,11 +184,16 @@ function bindUI() {
   document.querySelectorAll(".nav-item[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tab = btn.dataset.tab;
-      document.querySelectorAll(".nav-item[data-tab]").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".nav-item[data-tab]").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
       document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
       btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
       qs(`tab-${tab}`).classList.add("active");
       qs("pageTitle").textContent = TAB_TITLES[tab] || "KeylineAD";
+      if (tab !== "graph") setGraphFullscreen(false);
       if (tab === "graph") loadGraph();
       if (tab === "inventory") loadInventory();
     });
@@ -352,6 +358,9 @@ function bindUI() {
     loadGraph();
   });
   qs("graphResetViewBtn").addEventListener("click", () => fitGraphToView(true));
+  qs("graphFullscreenBtn")?.addEventListener("click", toggleGraphFullscreen);
+  qs("graphCanvasFullscreenBtn")?.addEventListener("click", toggleGraphFullscreen);
+  qs("graphDrawerToggleBtn")?.addEventListener("click", toggleGraphDrawer);
   qs("graphFitFloatingBtn")?.addEventListener("click", () => fitGraphToView(true));
   qs("graphZoomInBtn")?.addEventListener("click", () => zoomAroundCenter(1.22));
   qs("graphZoomOutBtn")?.addEventListener("click", () => zoomAroundCenter(0.82));
@@ -363,13 +372,33 @@ function bindUI() {
 
   document.querySelectorAll("#invTabs button").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll("#invTabs button").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll("#invTabs button").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
       btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
       state.invType = btn.dataset.inv;
       loadInventory();
     });
   });
   qs("invSearch").addEventListener("input", renderInventory);
+
+  const modalIds = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal"];
+  modalIds.forEach((id) => {
+    const el = qs(id);
+    if (!el) return;
+    el.addEventListener("click", (e) => {
+      if (e.target === el) el.classList.add("hidden");
+    });
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    modalIds.forEach((id) => {
+      const el = qs(id);
+      if (el && !el.classList.contains("hidden")) el.classList.add("hidden");
+    });
+  });
 
   setupCanvasEvents();
   if (typeof ResizeObserver !== "undefined") {

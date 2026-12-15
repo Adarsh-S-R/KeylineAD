@@ -59,13 +59,44 @@ export function themeVar(name, fallback) {
 }
 
 export async function api(path, opts = {}) {
-  const res = await fetch(path, opts);
+  let res;
+  try {
+    res = await fetch(path, opts);
+  } catch (err) {
+    throw new Error(`Cannot reach kad server (${err?.message || "connection refused"}). Verify kad ui is running.`);
+  }
   const contentType = res.headers.get("content-type") || "";
   const body = contentType.includes("application/json") ? await res.json() : await res.text();
   if (!res.ok) {
     throw new Error(body.error || body || `HTTP ${res.status}`);
   }
   return body;
+}
+
+export function renderCopyCodeBlock(labelText, codeText) {
+  const wrap = el("div", "code-block-wrap");
+  const head = el("div", "code-block-head");
+  head.appendChild(el("span", "meta-label", labelText));
+  const btn = el("button", "copy-btn", "Copy");
+  btn.type = "button";
+  btn.setAttribute("aria-label", `Copy ${labelText}`);
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(codeText || "");
+      btn.textContent = "Copied";
+      btn.classList.add("copied");
+      setTimeout(() => {
+        btn.textContent = "Copy";
+        btn.classList.remove("copied");
+      }, 1500);
+    } catch (_) {
+      showToast("Clipboard unavailable", true);
+    }
+  });
+  head.appendChild(btn);
+  wrap.appendChild(head);
+  wrap.appendChild(el("pre", "code-box mono", codeText));
+  return wrap;
 }
 
 let toastTimer = null;

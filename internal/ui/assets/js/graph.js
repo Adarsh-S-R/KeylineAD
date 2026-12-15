@@ -1,10 +1,95 @@
-import { state, qs, el, themeVar, api, showToast } from "./state.js";
+import { state, qs, el, themeVar, api, showToast, renderCopyCodeBlock } from "./state.js";
 import { getEdgeIntel } from "./edge-intel.js";
+import { syncSelectUI } from "./ui-controls.js";
 
 let drawQueued = false;
 let camAnimFrame = null;
+let layoutAnimFrame = null;
+let wheelAnimFrame = null;
+let panInertiaFrame = null;
+let wheelTarget = null;
+let dragVel = { vx: 0, vy: 0, ts: 0 };
 let searchTimer = null;
 let contextTargetNode = null;
+
+function cancelCameraMotions() {
+  if (camAnimFrame) {
+    cancelAnimationFrame(camAnimFrame);
+    camAnimFrame = null;
+  }
+  if (wheelAnimFrame) {
+    cancelAnimationFrame(wheelAnimFrame);
+    wheelAnimFrame = null;
+  }
+  if (panInertiaFrame) {
+    cancelAnimationFrame(panInertiaFrame);
+    panInertiaFrame = null;
+  }
+  wheelTarget = null;
+}
+
+export function isGraphFullscreen() {
+  return document.body.classList.contains("graph-fullscreen");
+}
+
+function syncFullscreenControls() {
+  const fs = isGraphFullscreen();
+  const tbBtn = qs("graphFullscreenBtn");
+  const cvBtn = qs("graphCanvasFullscreenBtn");
+  if (tbBtn) {
+    tbBtn.setAttribute("aria-pressed", String(fs));
+    tbBtn.textContent = fs ? "Exit full screen" : "Full screen";
+    tbBtn.classList.toggle("btn-primary", fs);
+  }
+  if (cvBtn) {
+    cvBtn.setAttribute("aria-pressed", String(fs));
+    cvBtn.classList.toggle("is-active", fs);
+    cvBtn.title = fs ? "Exit full-screen Attack Graph (G / Esc)" : "Toggle full-screen Attack Graph (G)";
+  }
+}
+
+export function setGraphFullscreen(enabled) {
+  const next = Boolean(enabled);
+  if (isGraphFullscreen() === next) return;
+  document.body.classList.toggle("graph-fullscreen", next);
+  syncFullscreenControls();
+  requestAnimationFrame(() => {
+    scheduleDraw();
+    setTimeout(() => {
+      if (qs("tab-graph")?.classList.contains("active")) {
+        fitGraphToView(true);
+      }
+    }, 180);
+  });
+}
+
+export function toggleGraphFullscreen() {
+  setGraphFullscreen(!isGraphFullscreen());
+}
+
+export function setGraphDrawerCollapsed(collapsed) {
+  const panel = qs("tab-graph");
+  if (!panel) return;
+  const next = Boolean(collapsed);
+  panel.classList.toggle("drawer-collapsed", next);
+  const btn = qs("graphDrawerToggleBtn");
+  if (btn) {
+    btn.setAttribute("aria-pressed", String(!next));
+    btn.classList.toggle("is-active", !next);
+    btn.textContent = next ? "Inspector" : "Hide panel";
+  }
+  setTimeout(() => {
+    if (panel.classList.contains("active")) {
+      fitGraphToView(true);
+    }
+  }, 230);
+}
+
+export function toggleGraphDrawer() {
+  const panel = qs("tab-graph");
+  if (!panel) return;
+  setGraphDrawerCollapsed(!panel.classList.contains("drawer-collapsed"));
+}
 
 export function syncGraphModeBtns() {
   document.querySelectorAll("[data-gmode]").forEach((b) => {
@@ -14,7 +99,9 @@ export function syncGraphModeBtns() {
 
 export function switchGraphSideTab(tabName) {
   document.querySelectorAll("[data-gside]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.gside === tabName);
+    const active = b.dataset.gside === tabName;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", String(active));
   });
   ["explore", "paths", "queries", "rows"].forEach((k) => {
     const p = qs(`gside-${k}`);
@@ -25,19 +112,40 @@ export function switchGraphSideTab(tabName) {
 export async function loadSavedQueries() {
   try {
     const res = await api("/api/v1/queries");
+    const queries = res.queries || [];
     const box = qs("savedQueryList");
-    if (!box) return;
-    box.innerHTML = "";
-    (res.queries || []).forEach((q) => {
-      const item = el("div", "path-item");
-      item.appendChild(el("div", "choke-title", q.name));
-      item.appendChild(el("div", "choke-sub", `${q.category} · ${q.description}`));
-      item.addEventListener("click", () => {
-        qs("cypherInput").value = q.cypher;
-        runCypher(q.cypher);
+    if (box) {
+      box.innerHTML = "";
+      queries.forEach((q) => {
+        const item = el("div", "path-item");
+        item.appendChild(el("div", "choke-title", q.name));
+        item.appendChild(el("div", "choke-sub", `${q.category} · ${q.description}`));
+        item.addEventListener("click", () => {
+          qs("cypherInput").value = q.cypher;
+          runCypher(q.cypher);
+        });
+        box.appendChild(item);
       });
-      box.appendChild(item);
-    });
+    }
+    const sel = qs("cypherPresetSelect");
+    if (sel) {
+      sel.innerHTML = '<option value="">Prebuilt queries...</option>';
+      queries.forEach((q) => {
+        const opt = document.createElement("option");
+        opt.value = q.cypher;
+        opt.textContent = `[${q.category}] ${q.name}`;
+        sel.appendChild(opt);
+      });
+      if (!sel.dataset.bound) {
+        sel.dataset.bound = "1";
+        sel.addEventListener("change", () => {
+          if (!sel.value) return;
+          qs("cypherInput").value = sel.value;
+          runCypher(sel.value);
+        });
+      }
+      syncSelectUI("cypherPresetSelect");
+    }
   } catch (_) {}
 }
 
@@ -70,10 +178,14 @@ export async function runCypher(query) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query })
     });
-    applyGraphView(res.view, `${res.elapsedMs}ms · ${(res.rows || []).length} rows`);
-    renderCypherTable(res.columns || [], res.rows || []);
-    if ((res.rows || []).length > 0 && (res.view?.nodes || []).length === 0) {
+    const rows = res.rows || [];
+    const nodes = res.view?.nodes || [];
+    applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `${res.elapsedMs}ms · ${rows.length} rows`);
+    renderCypherTable(res.columns || [], rows);
+    if (rows.length > 0 && nodes.length === 0) {
       switchGraphSideTab("rows");
+    } else if (rows.length === 0) {
+      showToast("Cypher query matched 0 rows");
     }
   } catch (err) {
     showToast("Cypher error: " + err.message, true);
@@ -143,7 +255,7 @@ function applyGraphView(view, statusText) {
 
 export function relayoutAndFit() {
   if (!state.graphView) return;
-  layoutGraph(state.graphView);
+  layoutGraph(state.graphView, true);
   fitGraphToView(true);
 }
 
@@ -157,10 +269,10 @@ export function scheduleDraw() {
 }
 
 function animateCameraTo(target) {
-  if (camAnimFrame) cancelAnimationFrame(camAnimFrame);
+  cancelCameraMotions();
   const start = { ...state.cam };
   const t0 = performance.now();
-  const dur = 210;
+  const dur = 240;
   const step = (now) => {
     const p = Math.min(1, (now - t0) / dur);
     const ease = 1 - Math.pow(1 - p, 3);
@@ -178,7 +290,8 @@ function animateCameraTo(target) {
 }
 
 export function zoomAroundCenter(factor) {
-  const targetZoom = Math.max(0.15, Math.min(3.2, state.cam.zoom * factor));
+  const base = wheelTarget || state.cam;
+  const targetZoom = Math.max(0.15, Math.min(3.2, base.zoom * factor));
   const ratio = targetZoom / state.cam.zoom;
   animateCameraTo({
     zoom: targetZoom,
@@ -188,10 +301,7 @@ export function zoomAroundCenter(factor) {
 }
 
 export function fitGraphToView(animate = false, subsetNodes = null) {
-  if (camAnimFrame) {
-    cancelAnimationFrame(camAnimFrame);
-    camAnimFrame = null;
-  }
+  cancelCameraMotions();
   const canvas = qs("graphCanvas");
   const rect = canvas.getBoundingClientRect();
   const nodes = (subsetNodes && subsetNodes.length > 0) ? subsetNodes : (state.graphLayout || []);
@@ -202,10 +312,12 @@ export function fitGraphToView(animate = false, subsetNodes = null) {
   }
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const n of nodes) {
-    if (n.x < minX) minX = n.x;
-    if (n.x > maxX) maxX = n.x;
-    if (n.y < minY) minY = n.y;
-    if (n.y > maxY) maxY = n.y;
+    const nx = n.tx ?? n.x;
+    const ny = n.ty ?? n.y;
+    if (nx < minX) minX = nx;
+    if (nx > maxX) maxX = nx;
+    if (ny < minY) minY = ny;
+    if (ny > maxY) maxY = ny;
   }
   const padX = 96;
   const padTop = 52;
@@ -329,7 +441,12 @@ function renderPathDetails(p) {
 }
 
 // LAYOUT ENGINES (TIER-0 FLOW / ORGANIC FORCE / RADIAL)
-function layoutGraph(view) {
+function layoutGraph(view, animateMorph = false) {
+  if (layoutAnimFrame) {
+    cancelAnimationFrame(layoutAnimFrame);
+    layoutAnimFrame = null;
+  }
+  const prevPos = new Map((state.graphLayout || []).map((n) => [n.id, { x: n.x, y: n.y }]));
   const nodes = (view.nodes || []).map((n, i) => ({ ...n, idx: i, x: 0, y: 0, vx: 0, vy: 0 }));
   const edges = view.edges || [];
   if (nodes.length === 0) {
@@ -450,18 +567,21 @@ function layoutGraph(view) {
     });
   }
 
-  // Non-overlapping node separation pass
-  const minSep = 114;
-  for (let iter = 0; iter < 50; iter++) {
+  // Non-overlapping node separation pass (extra horizontal spacing for node pill labels)
+  const minSepX = 178;
+  const minSepY = 128;
+  for (let iter = 0; iter < 65; iter++) {
     for (let i = 0; i < nodes.length; i++) {
       for (let j = i + 1; j < nodes.length; j++) {
         const dx = nodes[j].x - nodes[i].x;
         const dy = nodes[j].y - nodes[i].y;
-        const dist = Math.hypot(dx, dy) || 0.5;
-        if (dist < minSep) {
-          const push = ((minSep - dist) / minSep) * 7.5;
-          const fx = (dx / dist) * push;
-          const fy = (dy / dist) * push;
+        const nx = dx / minSepX;
+        const ny = dy / minSepY;
+        const normDist = Math.hypot(nx, ny) || 0.05;
+        if (normDist < 1) {
+          const push = (1 - normDist) * 10;
+          const fx = (nx / normDist) * push * (minSepX / 120);
+          const fy = (ny / normDist) * push * (minSepY / 120);
           nodes[i].vx -= fx;
           nodes[i].vy -= fy;
           nodes[j].vx += fx;
@@ -472,12 +592,48 @@ function layoutGraph(view) {
     nodes.forEach((n) => {
       n.vx *= 0.65;
       n.vy *= 0.65;
-      n.x += Math.max(-14, Math.min(14, n.vx));
-      n.y += Math.max(-14, Math.min(14, n.vy));
+      n.x += Math.max(-16, Math.min(16, n.vx));
+      n.y += Math.max(-16, Math.min(16, n.vy));
     });
   }
-  state.graphLayout = nodes;
   state.graphEdges = edges;
+  if (animateMorph && prevPos.size > 0) {
+    nodes.forEach((n) => {
+      n.tx = n.x;
+      n.ty = n.y;
+      const old = prevPos.get(n.id);
+      n.sx = old ? old.x : w / 2;
+      n.sy = old ? old.y : h / 2;
+      n.x = n.sx;
+      n.y = n.sy;
+    });
+    state.graphLayout = nodes;
+    const t0 = performance.now();
+    const dur = 300;
+    const stepMorph = (now) => {
+      const p = Math.min(1, (now - t0) / dur);
+      const ease = 1 - Math.pow(1 - p, 3);
+      for (const n of nodes) {
+        n.x = n.sx + (n.tx - n.sx) * ease;
+        n.y = n.sy + (n.ty - n.sy) * ease;
+      }
+      drawGraph();
+      if (p < 1) {
+        layoutAnimFrame = requestAnimationFrame(stepMorph);
+      } else {
+        nodes.forEach((n) => {
+          delete n.sx;
+          delete n.sy;
+          delete n.tx;
+          delete n.ty;
+        });
+        layoutAnimFrame = null;
+      }
+    };
+    layoutAnimFrame = requestAnimationFrame(stepMorph);
+  } else {
+    state.graphLayout = nodes;
+  }
 }
 
 // CANVAS VECTOR GLYPHS & BLOODHOUND RENDERER
@@ -518,6 +674,69 @@ function nodeColor(n) {
   }
 }
 
+function drawPersonGlyph(ctx, x, y, scale = 1) {
+  ctx.beginPath();
+  ctx.arc(x, y - 3.6 * scale, 2.7 * scale, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(x - 5.2 * scale, y + 6.4 * scale);
+  ctx.arc(x, y + 6.4 * scale, 5.2 * scale, Math.PI, 0, false);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawCrownBadge(ctx, bx, by, bg, fg, cPage) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(bx, by, 7.2, 0, Math.PI * 2);
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.strokeStyle = cPage;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // 3-point crown glyph
+  ctx.fillStyle = fg;
+  ctx.beginPath();
+  ctx.moveTo(bx - 4, by + 2.4);
+  ctx.lineTo(bx - 4, by - 2);
+  ctx.lineTo(bx - 1.8, by);
+  ctx.lineTo(bx, by - 3.2);
+  ctx.lineTo(bx + 1.8, by);
+  ctx.lineTo(bx + 4, by - 2);
+  ctx.lineTo(bx + 4, by + 2.4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawOwnedBadge(ctx, bx, by, bg, fg, cPage) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(bx, by, 7.5, 0, Math.PI * 2);
+  ctx.fillStyle = bg;
+  ctx.fill();
+  ctx.strokeStyle = cPage;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  // Crisp target crosshair / compromised marker
+  ctx.strokeStyle = fg;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(bx, by, 3.2, 0, Math.PI * 2);
+  ctx.moveTo(bx - 4.8, by);
+  ctx.lineTo(bx - 2, by);
+  ctx.moveTo(bx + 2, by);
+  ctx.lineTo(bx + 4.8, by);
+  ctx.moveTo(bx, by - 4.8);
+  ctx.lineTo(bx, by - 2);
+  ctx.moveTo(bx, by + 2);
+  ctx.lineTo(bx, by + 4.8);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawNodeGlyph(ctx, n, x, y, fg) {
   ctx.save();
   ctx.strokeStyle = fg;
@@ -527,56 +746,51 @@ function drawNodeGlyph(ctx, n, x, y, fg) {
   ctx.lineJoin = "round";
   switch (n.kind) {
     case "User":
-      ctx.beginPath();
-      ctx.arc(x, y - 3, 3, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(x, y + 7.5, 5.5, Math.PI * 1.15, Math.PI * 1.85);
-      ctx.stroke();
+      drawPersonGlyph(ctx, x, y, 1.05);
       break;
     case "Computer":
-      ctx.strokeRect(x - 6, y - 4.5, 12, 7.5);
+      ctx.strokeRect(x - 6.5, y - 5, 13, 8);
       ctx.beginPath();
-      ctx.moveTo(x - 3, y + 5.5);
-      ctx.lineTo(x + 3, y + 5.5);
+      ctx.moveTo(x - 3.5, y + 5.8);
+      ctx.lineTo(x + 3.5, y + 5.8);
       ctx.moveTo(x, y + 3);
-      ctx.lineTo(x, y + 5.5);
+      ctx.lineTo(x, y + 5.8);
       ctx.stroke();
       break;
     case "Group":
-      ctx.beginPath();
-      ctx.arc(x - 2.6, y - 2.5, 2.3, 0, Math.PI * 2);
-      ctx.arc(x + 3.2, y - 2, 1.9, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(x - 2.6, y + 6.5, 4.5, Math.PI * 1.15, Math.PI * 1.85);
-      ctx.stroke();
+      ctx.globalAlpha = 0.7;
+      drawPersonGlyph(ctx, x + 3.5, y - 0.6, 0.78);
+      ctx.globalAlpha = 1;
+      drawPersonGlyph(ctx, x - 2.6, y + 0.6, 0.9);
       break;
     case "Domain":
       ctx.beginPath();
-      ctx.arc(x, y, 6.2, 0, Math.PI * 2);
-      ctx.moveTo(x - 6.2, y);
-      ctx.lineTo(x + 6.2, y);
-      ctx.ellipse(x, y, 3, 6.2, 0, 0, Math.PI * 2);
+      ctx.arc(x, y, 6.5, 0, Math.PI * 2);
+      ctx.moveTo(x - 6.5, y);
+      ctx.lineTo(x + 6.5, y);
+      ctx.ellipse(x, y, 3.1, 6.5, 0, 0, Math.PI * 2);
       ctx.stroke();
       break;
     case "EnterpriseCA":
     case "CertTemplate":
-      ctx.strokeRect(x - 5.5, y - 5, 11, 10);
+      ctx.strokeRect(x - 5.8, y - 5.2, 11.6, 9.2);
       ctx.beginPath();
-      ctx.moveTo(x - 3, y - 1.5);
-      ctx.lineTo(x + 3, y - 1.5);
-      ctx.moveTo(x - 3, y + 1.5);
-      ctx.lineTo(x + 1.5, y + 1.5);
+      ctx.moveTo(x - 3.2, y - 1.8);
+      ctx.lineTo(x + 3.2, y - 1.8);
+      ctx.moveTo(x - 3.2, y + 1.2);
+      ctx.lineTo(x + 1.4, y + 1.2);
       ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x + 3.2, y + 2.5, 2.2, 0, Math.PI * 2);
+      ctx.fill();
       break;
     default: // GPO, OU, Container
       ctx.beginPath();
-      ctx.moveTo(x - 5, y - 5);
-      ctx.lineTo(x + 2, y - 5);
-      ctx.lineTo(x + 5, y - 2);
-      ctx.lineTo(x + 5, y + 5);
-      ctx.lineTo(x - 5, y + 5);
+      ctx.moveTo(x - 5.5, y - 5.2);
+      ctx.lineTo(x + 2.2, y - 5.2);
+      ctx.lineTo(x + 5.5, y - 2);
+      ctx.lineTo(x + 5.5, y + 5.2);
+      ctx.lineTo(x - 5.5, y + 5.2);
       ctx.closePath();
       ctx.stroke();
       break;
@@ -692,52 +906,50 @@ export function drawGraph() {
     const hovered = state.hoveredNodeId === n.id;
     const selected = state.selectedNodeId === n.id;
     ctx.globalAlpha = hasActivePath && !activeNodeIds.has(n.id) && !hovered && !selected ? 0.28 : (n.enabled === false ? 0.58 : 1);
-    const rad = n.isTier0 ? 18 : 15;
+    const rad = n.isTier0 ? 19 : 16;
+
+    // Distinct Owned outer danger halo
+    if (n.isOwned) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, rad + 5.5, 0, Math.PI * 2);
+      ctx.strokeStyle = cCrit;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     ctx.beginPath();
     ctx.arc(n.x, n.y, rad, 0, Math.PI * 2);
     ctx.fillStyle = nodeColor(n);
     ctx.fill();
-    ctx.strokeStyle = (hovered || selected) ? cAccent : cPage;
-    ctx.lineWidth = (hovered || selected) ? 3 : 2;
+    ctx.strokeStyle = (hovered || selected) ? cAccent : (n.isOwned ? cCrit : cPage);
+    ctx.lineWidth = (hovered || selected) ? 3 : 2.2;
     ctx.stroke();
 
-    // Inner entity icon glyph
-    drawNodeGlyph(ctx, n, n.x, n.y, "#0b0d14");
+    const glyphInk = (!n.isTier0 && (n.kind === "EnterpriseCA" || n.kind === "CertTemplate")) ? "#ffffff" : "#0b0d14";
+    drawNodeGlyph(ctx, n, n.x, n.y, glyphInk);
 
-    // BloodHound Tier-0 halo + crown corner badge
     if (n.isTier0) {
       ctx.beginPath();
-      ctx.arc(n.x, n.y, rad + 3.5, 0, Math.PI * 2);
+      ctx.arc(n.x, n.y, rad + 3.2, 0, Math.PI * 2);
       ctx.strokeStyle = themeVar("--tier0", "#f59e0b");
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.6;
       ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(n.x + rad * 0.78, n.y - rad * 0.78, 5, 0, Math.PI * 2);
-      ctx.fillStyle = themeVar("--tier0", "#f59e0b");
-      ctx.fill();
-      ctx.strokeStyle = cPage;
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
+      drawCrownBadge(ctx, n.x + rad * 0.82, n.y - rad * 0.82, themeVar("--tier0", "#f59e0b"), "#0b0d14", cPage);
     }
 
-    // BloodHound Owned corner badge
     if (n.isOwned) {
-      ctx.beginPath();
-      ctx.arc(n.x - rad * 0.78, n.y - rad * 0.78, 5, 0, Math.PI * 2);
-      ctx.fillStyle = cCrit;
-      ctx.fill();
-      ctx.strokeStyle = cPage;
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
+      drawOwnedBadge(ctx, n.x - rad * 0.82, n.y - rad * 0.82, cCrit, "#ffffff", cPage);
     }
 
     const label = (n.name || n.id).length > 26 ? (n.name || n.id).slice(0, 24) + ".." : (n.name || n.id);
-    const nodeFont = (n.isTier0 || hovered || selected)
+    const nodeFont = (n.isTier0 || n.isOwned || hovered || selected)
       ? '600 11.5px "Plus Jakarta Sans", sans-serif'
       : '500 11.5px "Plus Jakarta Sans", sans-serif';
-    drawPillLabel(ctx, label, n.x, n.y + rad + 13, pillBg, (hovered || selected) ? cAccent : cText, nodeFont, selected ? cAccent : null);
+    const labelBorder = selected ? cAccent : (n.isOwned ? cCrit : null);
+    drawPillLabel(ctx, label, n.x, n.y + rad + 14, pillBg, (hovered || selected) ? cAccent : cText, nodeFont, labelBorder);
   }
   ctx.globalAlpha = 1;
   ctx.restore();
@@ -830,10 +1042,8 @@ export function setupCanvasEvents() {
   c.addEventListener("mousedown", (ev) => {
     if (ev.button !== 0) return;
     hideContextMenu();
-    if (camAnimFrame) {
-      cancelAnimationFrame(camAnimFrame);
-      camAnimFrame = null;
-    }
+    cancelCameraMotions();
+    dragVel = { vx: 0, vy: 0, ts: performance.now() };
     const pt = canvasToWorld(ev.clientX, ev.clientY);
     const hit = state.graphLayout.find((n) => Math.hypot(n.x - pt.x, n.y - pt.y) < 20);
     state.drag = { active: true, moved: false, node: hit || null, pan: !hit, lx: ev.clientX, ly: ev.clientY };
@@ -879,6 +1089,8 @@ export function setupCanvasEvents() {
     }
     const dx = ev.clientX - state.drag.lx;
     const dy = ev.clientY - state.drag.ly;
+    const now = performance.now();
+    const dt = Math.max(4, now - dragVel.ts);
     if (Math.abs(dx) > 2 || Math.abs(dy) > 2) state.drag.moved = true;
     state.drag.lx = ev.clientX;
     state.drag.ly = ev.clientY;
@@ -889,11 +1101,13 @@ export function setupCanvasEvents() {
     } else if (state.drag.pan) {
       state.cam.x += dx;
       state.cam.y += dy;
+      dragVel = { vx: dx / dt, vy: dy / dt, ts: now };
     }
     scheduleDraw();
   });
 
   window.addEventListener("mouseup", () => {
+    const wasMovedPan = state.drag.active && state.drag.pan && state.drag.moved;
     if (state.drag.active && state.drag.pan && !state.drag.moved && !state.drag.hitEdge) {
       if (state.selectedPathEdgeIds.size > 0) {
         state.selectedPathEdgeIds.clear();
@@ -907,6 +1121,29 @@ export function setupCanvasEvents() {
     }
     state.drag.active = false;
     c.style.cursor = state.hoveredNodeId || state.hoveredEdgeId ? "pointer" : "grab";
+    if (wasMovedPan && (performance.now() - dragVel.ts) < 55) {
+      let vx = dragVel.vx * 16;
+      let vy = dragVel.vy * 16;
+      if (Math.hypot(vx, vy) > 1.8) {
+        let last = performance.now();
+        const glide = (now) => {
+          const stepDt = Math.min(32, now - last);
+          last = now;
+          const decay = Math.pow(0.88, stepDt / 16);
+          state.cam.x += vx;
+          state.cam.y += vy;
+          vx *= decay;
+          vy *= decay;
+          drawGraph();
+          if (Math.hypot(vx, vy) > 0.25) {
+            panInertiaFrame = requestAnimationFrame(glide);
+          } else {
+            panInertiaFrame = null;
+          }
+        };
+        panInertiaFrame = requestAnimationFrame(glide);
+      }
+    }
   });
 
   c.addEventListener("dblclick", (ev) => {
@@ -928,17 +1165,91 @@ export function setupCanvasEvents() {
       cancelAnimationFrame(camAnimFrame);
       camAnimFrame = null;
     }
+    if (panInertiaFrame) {
+      cancelAnimationFrame(panInertiaFrame);
+      panInertiaFrame = null;
+    }
     const r = c.getBoundingClientRect();
     const sx = ev.clientX - r.left;
     const sy = ev.clientY - r.top;
-    const worldBefore = canvasToWorld(ev.clientX, ev.clientY);
-    const factor = ev.deltaY < 0 ? 1.12 : 0.89;
-    const nextZoom = Math.max(0.15, Math.min(3.2, state.cam.zoom * factor));
-    state.cam.zoom = nextZoom;
-    state.cam.x = sx - r.width / 2 - (worldBefore.x - r.width / 2) * nextZoom;
-    state.cam.y = sy - r.height / 2 - (worldBefore.y - r.height / 2) * nextZoom;
-    scheduleDraw();
+    const base = wheelTarget || state.cam;
+    const worldX = r.width / 2 + (sx - r.width / 2 - base.x) / base.zoom;
+    const worldY = r.height / 2 + (sy - r.height / 2 - base.y) / base.zoom;
+    const scale = ev.deltaY < 0 ? 1.14 : 0.88;
+    const nextZoom = Math.max(0.15, Math.min(3.2, base.zoom * scale));
+    wheelTarget = {
+      zoom: nextZoom,
+      x: sx - r.width / 2 - (worldX - r.width / 2) * nextZoom,
+      y: sy - r.height / 2 - (worldY - r.height / 2) * nextZoom
+    };
+    if (!wheelAnimFrame) {
+      let last = performance.now();
+      const tickZoom = (now) => {
+        if (!wheelTarget) {
+          wheelAnimFrame = null;
+          return;
+        }
+        const dt = Math.max(0.001, (now - last) / 1000);
+        last = now;
+        const alpha = 1 - Math.pow(0.0005, dt);
+        state.cam.x += (wheelTarget.x - state.cam.x) * alpha;
+        state.cam.y += (wheelTarget.y - state.cam.y) * alpha;
+        state.cam.zoom += (wheelTarget.zoom - state.cam.zoom) * alpha;
+        drawGraph();
+        if (
+          Math.abs(wheelTarget.x - state.cam.x) < 0.2 &&
+          Math.abs(wheelTarget.y - state.cam.y) < 0.2 &&
+          Math.abs(wheelTarget.zoom - state.cam.zoom) < 0.0008
+        ) {
+          state.cam = { ...wheelTarget };
+          wheelTarget = null;
+          wheelAnimFrame = null;
+          drawGraph();
+          return;
+        }
+        wheelAnimFrame = requestAnimationFrame(tickZoom);
+      };
+      wheelAnimFrame = requestAnimationFrame(tickZoom);
+    }
   }, { passive: false });
+
+  document.addEventListener("keydown", (ev) => {
+    if (!qs("tab-graph")?.classList.contains("active")) return;
+    const tag = (document.activeElement?.tagName || "").toLowerCase();
+    const editing = tag === "input" || tag === "textarea" || tag === "select";
+    if (ev.key === "Escape") {
+      const ctxMenu = qs("graphContextMenu");
+      if (ctxMenu && !ctxMenu.classList.contains("hidden")) {
+        hideContextMenu();
+        return;
+      }
+      const modalOpen = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal"].some((id) => {
+        const m = qs(id);
+        return m && !m.classList.contains("hidden");
+      });
+      if (!modalOpen && isGraphFullscreen()) {
+        setGraphFullscreen(false);
+        return;
+      }
+    }
+    if (editing) return;
+    if (ev.key === "+" || ev.key === "=") {
+      ev.preventDefault();
+      zoomAroundCenter(1.22);
+    } else if (ev.key === "-" || ev.key === "_") {
+      ev.preventDefault();
+      zoomAroundCenter(0.82);
+    } else if (ev.key === "0" || ev.key.toLowerCase() === "f") {
+      ev.preventDefault();
+      fitGraphToView(true);
+    } else if (ev.key.toLowerCase() === "g") {
+      ev.preventDefault();
+      toggleGraphFullscreen();
+    } else if (ev.key.toLowerCase() === "i") {
+      ev.preventDefault();
+      toggleGraphDrawer();
+    }
+  });
 
   // Live BloodHound Entity Search Dropdown
   const searchInput = qs("bhNodeSearch");
@@ -1053,6 +1364,9 @@ export function renderExploreSummary() {
 }
 
 async function loadNodeDetails(nodeId, fallbackNode) {
+  if (qs("tab-graph")?.classList.contains("drawer-collapsed")) {
+    setGraphDrawerCollapsed(false);
+  }
   switchGraphSideTab("explore");
   if (!state.activeScanId) return;
   try {
@@ -1211,20 +1525,38 @@ function renderNodeDetails(details) {
 }
 
 function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
+  if (qs("tab-graph")?.classList.contains("drawer-collapsed")) {
+    setGraphDrawerCollapsed(false);
+  }
   switchGraphSideTab("explore");
   const byId = new Map(state.graphLayout.map((n) => [n.id, n]));
-  const srcName = byId.get(edge.source)?.name || edge.source;
-  const tgtName = byId.get(edge.target)?.name || edge.target;
-  const intel = getEdgeIntel(edge.kind, srcName, tgtName, edge.proof, edge.poc, edge.remediation);
+  const srcNode = byId.get(edge.source) || (returnNodeDetails?.node?.id === edge.source ? returnNodeDetails.node : null);
+  const tgtNode = byId.get(edge.target) || (returnNodeDetails?.node?.id === edge.target ? returnNodeDetails.node : null);
+  const srcName = srcNode?.name || edge.source;
+  const tgtName = tgtNode?.name || edge.target;
+  const domain = state.scanDetail?.domain || srcNode?.domain || tgtNode?.domain || "corp.local";
+  const dcNode = state.graphLayout.find((n) => n.kind === "Computer" && n.isTier0);
+  const intel = getEdgeIntel({
+    kind: edge.kind,
+    srcName,
+    srcKind: srcNode?.kind || "User",
+    tgtName,
+    tgtKind: tgtNode?.kind || "Object",
+    domain,
+    dcHost: dcNode?.name || "<dc_ip>",
+    proof: edge.proof,
+    poc: edge.poc,
+    remediation: edge.remediation
+  });
 
   const box = qs("graphSelectionInfo");
   box.innerHTML = "";
 
   const head = el("div", "bh-entity-head");
   const topRow = el("div", "bh-entity-title-row");
-  topRow.appendChild(el("div", "meta-label", `${intel.category} Edge`));
+  topRow.appendChild(el("div", "meta-label", `${intel.category} Edge · ${intel.mitre}`));
   if (returnNodeDetails) {
-    const backBtn = el("button", "btn btn-sm", "← Node Info");
+    const backBtn = el("button", "btn btn-sm", "<- Node Info");
     backBtn.addEventListener("click", () => renderNodeDetails(returnNodeDetails));
     topRow.appendChild(backBtn);
   }
@@ -1237,34 +1569,52 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
   box.appendChild(head);
 
   const tabs = el("div", "bh-abuse-tabs");
+  tabs.setAttribute("role", "tablist");
   const body = el("div", "insp-section");
 
   const renderTab = (which) => {
-    tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.etab === which));
+    tabs.querySelectorAll("button").forEach((b) => {
+      const act = b.dataset.etab === which;
+      b.classList.toggle("active", act);
+      b.setAttribute("aria-selected", String(act));
+    });
     body.innerHTML = "";
     if (which === "abuse") {
-      body.appendChild(el("div", "meta-label", "Edge Overview & Proof"));
+      body.appendChild(el("div", "meta-label", "Edge Overview & Evidence"));
       body.appendChild(el("p", "insp-text", intel.summary));
-      body.appendChild(el("div", "meta-label", "Linux Exploitation (NetExec / bloodyAD / Certipy / Impacket)"));
-      body.appendChild(el("pre", "code-box mono", intel.linuxAbuse));
-      body.appendChild(el("div", "meta-label", "Windows Exploitation (PowerView / Rubeus / Certify)"));
-      body.appendChild(el("pre", "code-box mono", intel.windowsAbuse));
+      body.appendChild(renderCopyCodeBlock("Linux Abuse (NetExec / bloodyAD / Certipy / Impacket)", intel.linuxAbuse));
+      body.appendChild(renderCopyCodeBlock("Windows Abuse (PowerView / Rubeus / Certify / SharpGPOAbuse)", intel.windowsAbuse));
+    } else if (which === "linux") {
+      body.appendChild(el("div", "meta-label", "Linux Tooling & Execution"));
+      body.appendChild(el("p", "insp-text", "Run from a Linux jumpbox, Sliver/SSH pivot, or Kerberos ccache session using NetExec (nxc), bloodyAD, Certipy, or Impacket."));
+      body.appendChild(renderCopyCodeBlock("Linux Commands", intel.linuxAbuse));
+    } else if (which === "windows") {
+      body.appendChild(el("div", "meta-label", "Windows Tooling & Execution"));
+      body.appendChild(el("p", "insp-text", "Execute from a domain-joined Windows implant or admin workstation via PowerView, Rubeus, Certify.exe, Whisker, or SharpGPOAbuse."));
+      body.appendChild(renderCopyCodeBlock("Windows Commands", intel.windowsAbuse));
     } else if (which === "opsec") {
       body.appendChild(el("div", "meta-label", "OPSEC & Detection Considerations"));
       body.appendChild(el("p", "insp-text", intel.opsec));
     } else {
       body.appendChild(el("div", "meta-label", "Remediation Guidance"));
       body.appendChild(el("p", "insp-text", intel.remediation));
+      body.appendChild(el("div", "meta-label", "Technique & BloodHound References"));
+      const ul = el("ul", "aff-list");
+      (intel.references || []).forEach((ref) => ul.appendChild(el("li", "mono", ref)));
+      body.appendChild(ul);
     }
   };
 
   [
-    ["abuse", "Abuse Info"],
+    ["abuse", "Abuse"],
+    ["linux", "Linux"],
+    ["windows", "Windows"],
     ["opsec", "OPSEC"],
-    ["fix", "Remediation"]
+    ["fix", "Fix"]
   ].forEach(([id, label]) => {
     const b = el("button", "seg-btn", label);
     b.type = "button";
+    b.setAttribute("role", "tab");
     b.dataset.etab = id;
     b.addEventListener("click", () => renderTab(id));
     tabs.appendChild(b);
