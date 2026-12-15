@@ -2165,6 +2165,30 @@ body.graph-fullscreen .path-list {
   gap: 8px;
 }
 
+.docs-h3 {
+  margin: 20px 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.docs-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.docs-note {
+  margin-top: 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.docs-ol {
+  list-style: decimal;
+}
+
 .docs-ul {
   padding-left: 16px;
   display: flex;
@@ -2213,6 +2237,7 @@ body.graph-fullscreen .path-list {
 }
 
 .docs-tbl td:first-child {
+  min-width: 140px;
   color: var(--text-primary);
   font-weight: 600;
 }
