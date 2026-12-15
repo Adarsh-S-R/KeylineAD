@@ -1,0 +1,11 @@
+KeylineAD
+Copyright 2026 Adarsh S R
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+KeylineAD links against third-party open-source libraries (for example
+go-ldap, go-smb2, gokrb5, go-ntlmssp, cobra, and modernc.org/sqlite), each
+under its own license. See go.mod for the full dependency list.
+
+Authorized use only: run KeylineAD solely against Active Directory
+environments you own or have explicit written permission to assess.
