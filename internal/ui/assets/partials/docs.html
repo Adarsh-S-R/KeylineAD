@@ -1,0 +1,308 @@
+<section id="tab-docs" class="panel">
+  <div class="docs-shell">
+    <aside class="card docs-toc" aria-label="Documentation sections">
+      <div class="docs-toc-head">
+        <div class="meta-label">Handbook</div>
+        <div class="docs-toc-title">KeylineAD (<code>kad</code>)</div>
+        <div class="docs-progress-track" aria-hidden="true"><div class="docs-progress-fill" id="docsProgressFill"></div></div>
+      </div>
+      <nav class="docs-nav" id="docsNav">
+        <div class="docs-nav-slider" id="docsNavSlider" aria-hidden="true"></div>
+        <button type="button" class="docs-nav-item active" data-docsec="doc-quickstart">Quick Start &amp; Architecture</button>
+        <button type="button" class="docs-nav-item" data-docsec="doc-cli"><span>CLI Reference (<code>kad</code>)</span></button>
+        <button type="button" class="docs-nav-item" data-docsec="doc-graph">Attack Graph &amp; Cypher</button>
+        <button type="button" class="docs-nav-item" data-docsec="doc-bloodhound">BloodHound &amp; Exports</button>
+        <button type="button" class="docs-nav-item" data-docsec="doc-scoring">Posture Scoring</button>
+        <button type="button" class="docs-nav-item" data-docsec="doc-api">REST API Reference</button>
+        <button type="button" class="docs-nav-item" data-docsec="doc-rules"><span>Rule Catalog</span><span class="nav-count mono" id="docsCatalogBadge">--</span></button>
+      </nav>
+    </aside>
+
+    <div class="docs-body" id="docsScroll">
+      <!-- Quick Start & Architecture -->
+      <article class="card docs-card" id="doc-quickstart">
+        <div class="card-head">
+          <h2>Quick Start &amp; Architecture</h2>
+          <span class="tag out-Secure">Single Go Binary</span>
+        </div>
+        <p class="docs-lead">
+          <strong>KeylineAD (<code>kad</code>)</strong> audits Active Directory security posture and Tier-0 privilege escalation paths across LDAP/LDAPS, SYSVOL GPO files (from a local copy), ADCS PKI templates, and raw <code>nTSecurityDescriptor</code> ACLs. Results are stored in local SQLite and rendered in this embedded web UI with no Neo4j, no external services, and no CDN assets.
+        </p>
+
+        <div class="docs-grid-2">
+          <div class="docs-callout">
+            <div class="meta-label">What KeylineAD Collects</div>
+            <ul class="docs-ul">
+              <li>LDAP/LDAPS domain root, trusts, password &amp; lockout policies, FGPPs, KRBTGT, MAQ, and accounts/groups/computers/DCs.</li>
+              <li>Binary <code>nTSecurityDescriptor</code> parser with ACE rights decoding and SID resolution.</li>
+              <li>ADCS Enterprise CAs &amp; Certificate Templates (ESC1 through ESC17; ESC12 is not covered yet).</li>
+              <li>SYSVOL GPO settings via <code>--sysvol</code> (<code>GptTmpl.inf</code>, <code>Registry.pol</code>, <code>Groups.xml</code> <code>cpassword</code>, scripts).</li>
+              <li>Direct DC protocol probes with <code>--profile full</code> (LDAP signing, LDAPS channel binding, SMB signing, SMBv1). Print Spooler and WebClient need an authenticated probe and are reported as NotEvaluable.</li>
+            </ul>
+          </div>
+          <div class="docs-callout">
+            <div class="meta-label">Scope vs. SharpHound</div>
+            <ul class="docs-ul">
+              <li>KeylineAD does <strong>not</strong> sweep workstations over SMB/RPC for active logon sessions (<code>HasSession</code>) or local administrator lists (<code>AdminTo</code>).</li>
+              <li>When host session sweeps are needed, collect with SharpHound and import directly via <code>kad import sharphound.zip</code> or the sidebar <strong>Import SharpHound</strong> action.</li>
+              <li><strong>Running Abuse Snippets:</strong> Attack Graph Linux/Windows commands are copy-ready operator snippets; <code>kad</code> does not execute attacks against targets.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="docs-code-grid">
+          <div class="code-block-wrap">
+            <div class="code-block-head"><span>Install or Build Static Binary</span><button type="button" class="btn btn-sm copy-btn" data-copy-target="docCmdInstall">Copy</button></div>
+            <pre class="code-box mono" id="docCmdInstall">go install github.com/Adarsh-S-R/KeylineAD/cmd/kad@latest
+
+# Or build standalone static binary from source:
+git clone https://github.com/Adarsh-S-R/KeylineAD.git
+cd KeylineAD
+CGO_ENABLED=0 go build -o kad ./cmd/kad</pre>
+          </div>
+          <div class="code-block-wrap">
+            <div class="code-block-head"><span>Jumpbox / SSH Pivot Workflow</span><button type="button" class="btn btn-sm copy-btn" data-copy-target="docCmdJump">Copy</button></div>
+            <pre class="code-box mono" id="docCmdJump"># On jumpbox: mount SYSVOL read-only, collect, start UI bound to localhost
+sudo mount -t cifs //10.10.10.10/SYSVOL /mnt/sysvol -o ro,user=svc_audit,domain=CORP
+kad scan -d corp.local -s 10.10.10.10 -u svc_audit -p 'Password!' --sysvol /mnt/sysvol/corp.local --db keylinead.db
+kad ui --db keylinead.db --listen 127.0.0.1:8080
+
+# On operator workstation: forward port 8080
+ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
+          </div>
+        </div>
+      </article>
+
+      <!-- CLI Reference -->
+      <article class="card docs-card" id="doc-cli">
+        <div class="card-head">
+          <h2>CLI Reference (<code>kad</code>)</h2>
+          <span class="meta-sub">All subcommands support <code>--help</code></span>
+        </div>
+
+        <div class="docs-table-wrap">
+          <table class="docs-tbl">
+            <thead>
+              <tr><th>Command</th><th>Flags &amp; Options</th><th>Purpose</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono">kad scan</td>
+                <td class="mono">-d, --domain; -s, --server; -u, --username; -p, --password; --nthash; --ccache; --profile (passive|standard|full); --sysvol; --all-acls; --tls-verify; --db; -f, --format (html|json|bloodhound|sqlite); -o, --output</td>
+                <td>Connect to a DC over LDAP/LDAPS, collect AD/ADCS/ACL data (plus SYSVOL fetched over SMB automatically (password or <code>--nthash</code>; <code>--sysvol</code> overrides it with a local copy) and DC probes with <code>--profile full</code>), score checks, build the attack graph, persist to SQLite, and write a report. <code>-f sqlite</code> stores the scan without writing a report file.</td>
+              </tr>
+              <tr>
+                <td class="mono">kad analyze &lt;file.json&gt;</td>
+                <td class="mono">--db, -f (html|json|bloodhound), -o</td>
+                <td>Re-evaluate rules, ACE SIDs, scoring, and Tier-0 graph paths offline from a raw <code>ScanData</code> JSON capture.</td>
+              </tr>
+              <tr>
+                <td class="mono">kad import &lt;bh.zip|.json&gt;</td>
+                <td class="mono">--db</td>
+                <td>Import SharpHound / BloodHound CE v5 archives into SQLite for Cypher queries, pathfinding, and graph exploration.</td>
+              </tr>
+              <tr>
+                <td class="mono">kad ui</td>
+                <td class="mono">--db (default keylinead.db), --listen (default 127.0.0.1:8080)</td>
+                <td>Launch the embedded Web UI and REST API server.</td>
+              </tr>
+              <tr>
+                <td class="mono">kad scans list</td>
+                <td class="mono">--db</td>
+                <td>List stored SQLite scans with scores, finding totals, and Tier-0 path counts.</td>
+              </tr>
+              <tr>
+                <td class="mono">kad scans simulate &lt;scanId&gt;</td>
+                <td class="mono">--db; --fix &lt;testId&gt;; --choke-points N</td>
+                <td>Read-only what-if: shows score and Tier-0 path counts before and after the chosen fixes and the top N choke-point edges are removed.</td>
+              </tr>
+              <tr>
+                <td class="mono">kad scans diff &lt;old&gt; &lt;new&gt;</td>
+                <td class="mono">--db</td>
+                <td>Output JSON score delta, newly opened/resolved findings, and attack path drift between two scans.</td>
+              </tr>
+              <tr>
+                <td class="mono">kad scans export &lt;scanId&gt;</td>
+                <td class="mono">--db, -f (bloodhound|html|json), -o</td>
+                <td>Export any stored scan to BloodHound CE <code>.zip</code>, standalone HTML report, or JSON.</td>
+              </tr>
+              <tr>
+                <td class="mono">kad report &lt;scan.json&gt;</td>
+                <td class="mono">-o</td>
+                <td>Re-render a standalone offline HTML report directly from a saved <code>ScanResult</code> JSON file.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="docs-code-grid">
+          <div class="code-block-wrap">
+            <div class="code-block-head"><span>Pass-the-Hash, Kerberos ccache &amp; SYSVOL Scan</span><button type="button" class="btn btn-sm copy-btn" data-copy-target="docCmdScan">Copy</button></div>
+            <pre class="code-box mono" id="docCmdScan"># Full scan with DC probes + local SYSVOL mirror &amp; BloodHound export
+kad scan -d corp.local -s dc01.corp.local -u svc_audit -p 'Password!' \
+  --profile full --sysvol /mnt/sysvol/corp.local --db keylinead.db -f bloodhound -o bh.zip
+
+# Pass-the-Hash (--nthash) &amp; Kerberos Ticket (--ccache)
+kad scan -d corp.local -u admin --nthash &lt;nt_hash&gt; --profile full
+kad scan -d corp.local -s dc01.corp.local --ccache /tmp/krb5cc_1000 --profile passive</pre>
+          </div>
+          <div class="code-block-wrap">
+            <div class="code-block-head"><span>Offline Analysis, Import &amp; Diffing</span><button type="button" class="btn btn-sm copy-btn" data-copy-target="docCmdOps">Copy</button></div>
+            <pre class="code-box mono" id="docCmdOps">kad analyze scandata.json --db keylinead.db -f html -o report.html
+kad import sharphound.zip --db keylinead.db
+kad scans list --db keylinead.db
+kad scans diff KL-old KL-new --db keylinead.db
+kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
+          </div>
+        </div>
+      </article>
+
+      <!-- Attack Graph, Cypher & Edge Abuse -->
+      <article class="card docs-card" id="doc-graph">
+        <div class="card-head">
+          <h2>Attack Graph, Cypher &amp; Edge Abuse Drawer</h2>
+          <span class="tag out-NotEvaluable">BloodHound-Compatible Subset</span>
+        </div>
+
+        <div class="docs-grid-2">
+          <div class="docs-callout">
+            <div class="meta-label">Canvas Controls &amp; Shortcuts</div>
+            <table class="docs-tbl compact">
+              <thead><tr><th>Key / Action</th><th>Behavior</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">G</td><td>Toggle Full-Screen Attack Graph mode</td></tr>
+                <tr><td class="mono">I</td><td>Collapse / expand right Entity &amp; Abuse drawer</td></tr>
+                <tr><td class="mono">F / 0</td><td>Smooth animated fit graph to viewport</td></tr>
+                <tr><td class="mono">+ / - / Wheel</td><td>Cursor-centered damped zoom (15%–320%)</td></tr>
+                <tr><td class="mono">Right-click node</td><td>Set Start/Target, Path to Tier-0, Outbound/Inbound, Tag Owned / Tier-0</td></tr>
+                <tr><td class="mono">Click any edge</td><td>Opens target-aware <strong>Abuse | Linux | Windows | OPSEC | Fix</strong> drawer</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="docs-callout">
+            <div class="meta-label">Supported Cypher Engine</div>
+            <ul class="docs-ul">
+              <li>Node matching: <code>MATCH (u:User {hasspn:true}) RETURN u</code></li>
+              <li>Multi-hop &amp; shortest path: <code>MATCH p = shortestPath((s)-[*1..6]-&gt;(t {isTier0:true})) RETURN p</code></li>
+              <li>All shortest paths &amp; bidirectional patterns: <code>allShortestPaths(...)</code> and <code>(a)-[r:MemberOf]-(b)</code></li>
+              <li><code>WHERE</code> property filters (<code>=</code>, <code>!=</code>, booleans, strings) &amp; <code>LIMIT N</code> caps</li>
+              <li><strong>Edge Abuse Tools:</strong> Auto-populates target-aware commands for <code>nxc</code>, <code>bloodyAD</code>, <code>certipy</code>, <code>impacket-*</code>, <code>targetedKerberoast.py</code>, <code>pygpoabuse.py</code>, <code>PowerView</code>, <code>Rubeus</code>, <code>Certify.exe</code>, <code>Whisker</code>, and <code>SharpGPOAbuse</code>.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="meta-label" style="margin-top: 4px;">Prebuilt Cypher Queries (<span class="mono" id="docsCypherCount">14</span> built-in)</div>
+        <div class="docs-table-wrap">
+          <table class="docs-tbl">
+            <thead><tr><th>Category</th><th>Query Name</th><th>Cypher Expression</th></tr></thead>
+            <tbody id="docsCypherBody"></tbody>
+          </table>
+        </div>
+      </article>
+
+      <!-- BloodHound & Exports -->
+      <article class="card docs-card" id="doc-bloodhound">
+        <div class="card-head">
+          <h2>BloodHound CE &amp; Export Formats</h2>
+          <span class="tag out-NotEvaluable">Schema v5 Compatible</span>
+        </div>
+        <div class="docs-grid-3">
+          <div class="docs-callout">
+            <div class="meta-label">BloodHound CE v5 Export</div>
+            <p class="insp-text">Writes a ready-to-ingest archive containing <code>users.json</code>, <code>computers.json</code>, <code>groups.json</code>, <code>domains.json</code>, <code>gpos.json</code>, <code>ous.json</code>, <code>containers.json</code>, <code>certtemplates.json</code>, and <code>enterprisecas.json</code> — or pushes directly via HMAC/Bearer to BloodHound CE.</p>
+          </div>
+          <div class="docs-callout">
+            <div class="meta-label">Standalone HTML Report</div>
+            <p class="insp-text">Exports a single self-contained HTML report with a dark/light theme toggle and expandable per-finding cards (description, verification hint, remediation, affected objects). It loads no external assets and can be delivered offline.</p>
+          </div>
+          <div class="docs-callout">
+            <div class="meta-label">Analyst Overrides &amp; Craft Finding</div>
+            <p class="insp-text">Click any finding to override outcome/severity and record validation notes, or craft custom engagement findings via <strong>Craft finding</strong>. Scores and summaries recalculate automatically in SQLite.</p>
+          </div>
+        </div>
+      </article>
+
+      <!-- Scoring Methodology -->
+      <article class="card docs-card" id="doc-scoring">
+        <div class="card-head">
+          <h2>Posture Scoring Methodology</h2>
+          <span class="meta-sub">Severity Weight &times; Star Difficulty</span>
+        </div>
+        <p class="docs-lead">
+          Only evaluated <code>Secure</code> and <code>Vulnerable</code> parity checks count toward the domain posture score; <code>NotEvaluable</code> checks and KeylineAD-native rules (<code>kad-*</code>) never penalize or skew parity scores (native rules are tracked separately as <code>NativeScore</code>).
+        </p>
+        <div class="code-block-wrap">
+          <div class="code-block-head"><span>Posture Score Formula &amp; Grading Scale</span><button type="button" class="btn btn-sm copy-btn" data-copy-target="docCmdFormula">Copy</button></div>
+          <pre class="code-box mono" id="docCmdFormula">score = ceil( 100 * sum(weight * starRating for Secure) / sum(weight * starRating for Secure + Vulnerable) )
+
+Grades:  90-100 = A  |  75-89 = B  |  60-74 = C  |  40-59 = D  |  &lt; 40 = F</pre>
+        </div>
+      </article>
+
+      <!-- REST API Reference -->
+      <article class="card docs-card" id="doc-api">
+        <div class="card-head">
+          <h2>REST API Reference</h2>
+          <span class="meta-sub">Default listener <code>http://127.0.0.1:8080</code></span>
+        </div>
+        <div class="docs-table-wrap">
+          <table class="docs-tbl">
+            <thead><tr><th>Method</th><th>Endpoint</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/health</td><td>Server health and active build info.</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/catalog</td><td>Full 134 parity + native security rules catalog with implementation status.</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/queries</td><td>List all prebuilt Cypher queries.</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans</td><td>List all SQLite scans (or <code>DELETE /api/v1/scans</code> to reset DB).</td></tr>
+              <tr><td><span class="tag out-NotEvaluable mono">POST</span></td><td class="mono">/api/v1/analyze</td><td>Upload raw <code>ScanData</code> JSON to evaluate, graph, and store.</td></tr>
+              <tr><td><span class="tag out-NotEvaluable mono">POST</span></td><td class="mono">/api/v1/import/bloodhound</td><td>Import SharpHound <code>.zip</code> or BloodHound JSON body.</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}</td><td>Stored scan result, summary and graph stats (<code>DELETE</code> removes the scan).</td></tr>
+              <tr><td><span class="tag out-Secure mono">POST</span></td><td class="mono">/api/v1/scans/{id}/simulate</td><td>What-if preview. Body: <code>fixFindings</code>, <code>fixEdges</code>, <code>topChokePoints</code>. Returns before/after score and path counts; nothing is stored.</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}/diff/{otherId}</td><td>Score delta, opened/resolved findings, and path drift between two scans.</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}/inventory</td><td>Collected objects by <code>type</code>: <code>accounts</code>, <code>computers</code>, <code>dcs</code>, <code>groups</code>, <code>gpos</code>, <code>cas</code>, <code>templates</code>.</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}/findings</td><td>Query filtered findings (<code>q</code>, <code>outcome</code>, <code>severity</code>, <code>category</code>, <code>easyWin</code>, <code>custom</code>).</td></tr>
+              <tr><td><span class="tag out-NotEvaluable mono">POST</span></td><td class="mono">/api/v1/scans/{id}/findings</td><td>Craft a custom finding and recalculate scan score.</td></tr>
+              <tr><td><span class="tag out-NotEvaluable mono">PUT</span></td><td class="mono">/api/v1/scans/{id}/findings/{testId}</td><td>Override outcome/severity/notes (<code>DELETE</code> removes custom crafted findings).</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}/graph</td><td>Subgraph view (<code>mode=tier0|owned|adcs|chokepoints|all|node|outbound|inbound</code>).</td></tr>
+              <tr><td><span class="tag out-NotEvaluable mono">POST</span></td><td class="mono">/api/v1/scans/{id}/cypher</td><td>Execute Cypher query payload <code>{"query":"..."}</code> and return graph + tabular rows.</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}/pathfind</td><td>Find paths (<code>from</code>, <code>to</code>, <code>mode=shortest|all</code>, <code>depth</code>).</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}/nodes</td><td>Search nodes (<code>q</code>, <code>limit</code>) &amp; drill down via <code>/nodes/{nodeId}/details</code> or tag <code>POST /nodes/{nodeId}/tag</code>.</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}/export/bloodhound</td><td>Download BloodHound CE v5 <code>.zip</code> (<code>/export/html</code>, <code>/export/json</code>, or <code>POST /push/bloodhound</code>).</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <!-- Live Rule Catalog -->
+      <article class="card docs-card" id="doc-rules">
+        <div class="card-head">
+          <h2>Security Rules Catalog</h2>
+          <span class="meta-sub mono" id="docsCatalogSummary">Loading catalog...</span>
+        </div>
+
+        <div class="docs-rule-filters">
+          <input id="docRuleSearch" type="search" placeholder="Search rules by name or UUID..." aria-label="Search documentation rules" />
+          <select id="docRuleCat" aria-label="Filter rules by category"><option value="">All categories</option></select>
+          <select id="docRuleOrigin" aria-label="Filter rules by origin">
+            <option value="">All origins</option>
+            <option value="parity">Parity</option>
+            <option value="native">KeylineAD Native</option>
+          </select>
+          <select id="docRuleStatus" aria-label="Filter rules by status">
+            <option value="">All statuses</option>
+            <option value="implemented">Implemented</option>
+            <option value="pending">Not yet implemented</option>
+          </select>
+        </div>
+
+        <div class="docs-table-wrap docs-catalog-wrap">
+          <table class="docs-tbl">
+            <thead>
+              <tr><th>Rule</th><th>Category</th><th>Severity</th><th>Weight &times; Star</th><th>Origin</th><th>Status</th></tr>
+            </thead>
+            <tbody id="docRuleBody"></tbody>
+          </table>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>

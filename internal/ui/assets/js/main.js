@@ -12,6 +12,7 @@ import {
   toggleGraphFullscreen, setGraphFullscreen, toggleGraphDrawer
 } from "./graph.js";
 import { loadInventory, renderInventory } from "./inventory.js";
+import { loadDocs } from "./docs.js";
 import { enhanceSelects, syncSelectUI } from "./ui-controls.js";
 
 function applyTheme(theme) {
@@ -196,6 +197,7 @@ function bindUI() {
       if (tab !== "graph") setGraphFullscreen(false);
       if (tab === "graph") loadGraph();
       if (tab === "inventory") loadInventory();
+      if (tab === "docs") loadDocs();
     });
   });
 

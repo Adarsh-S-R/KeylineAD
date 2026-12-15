@@ -35,7 +35,8 @@ export const TAB_TITLES = {
   overview: "Overview",
   findings: "Findings",
   graph: "Attack graph",
-  inventory: "Inventory"
+  inventory: "Inventory",
+  docs: "Documentation"
 };
 
 export const qs = (id) => document.getElementById(id);

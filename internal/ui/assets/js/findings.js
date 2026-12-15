@@ -41,6 +41,7 @@ export function renderFindingsPage() {
       if (state.selectedFinding && state.selectedFinding.TestID === f.TestID) tr.classList.add("selected");
       const tdName = el("td");
       tdName.appendChild(document.createTextNode(f.Name));
+      if (f.Native) tdName.appendChild(el("span", "tag tag-custom", "KeylineAD"));
       if (f.IsCustom) tdName.appendChild(el("span", "tag tag-custom", "Crafted"));
       tr.appendChild(tdName);
       tr.appendChild(el("td", "", f.Category));
@@ -131,6 +132,7 @@ export function openInspector(f) {
   meta.appendChild(el("span", `tag sev-${f.Severity}`, f.Severity));
   meta.appendChild(el("span", `tag out-${f.Outcome}`, f.Outcome));
   if (f.IsEasyWin) meta.appendChild(el("span", "tag out-NotEvaluable", "Easy win"));
+  if (f.Native) meta.appendChild(el("span", "tag tag-custom", "KeylineAD"));
   if (f.IsCustom) meta.appendChild(el("span", "tag tag-custom", "Custom"));
 
   qs("inspDesc").textContent = f.Description || f.NotEvaluableReason || "No description provided";
