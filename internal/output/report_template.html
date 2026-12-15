@@ -1,0 +1,1814 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KeylineAD Posture Report — {{.Domain}}</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-19 -175.5 820 820' fill='none'%3E%3Crect x='-19' y='-175.5' width='820' height='820' rx='164' fill='%23ffffff'/%3E%3Cline x1='208' y1='46.5' x2='48.5' y2='329.5' stroke='%231C4BD9' stroke-width='9.5' stroke-linecap='round'/%3E%3Cline x1='208' y1='46.5' x2='367.5' y2='329.5' stroke='%231C4BD9' stroke-width='9.5' stroke-linecap='round'/%3E%3Cline x1='48.5' y1='139.5' x2='208' y2='422.5' stroke='%231C4BD9' stroke-width='9.5' stroke-linecap='round'/%3E%3Cline x1='208' y1='422.5' x2='367.5' y2='139.5' stroke='%231C4BD9' stroke-width='9.5' stroke-linecap='round'/%3E%3Cline x1='155.6' y1='329.5' x2='208' y2='234.5' stroke='%23F39E0C' stroke-width='10.5' stroke-linecap='round'/%3E%3Cline x1='208' y1='234.5' x2='367.5' y2='139.5' stroke='%23F39E0C' stroke-width='10.5' stroke-linecap='round'/%3E%3Cpath d='M422 221L744 221L754 233.5L422 233.5A6.25 6.25 0 0 1 422 221Z' fill='%231C4BD9'/%3E%3Cpath d='M374 162L426 162L426 188L718 188L757 234.5L718 281.5L691.5 281.5L691.5 336.5L648.5 336.5L648.5 304.5L608.5 304.5L608.5 328.5L565.5 328.5L565.5 281.5L540 281.5L522 264.5L504 281.5L426 281.5L426 310.5L374 310.5' stroke='%2311192C' stroke-width='15' stroke-linejoin='round' stroke-linecap='round'/%3E%3Cpath d='M367.5 139.5L208 46.5L48.5 139.5L48.5 329.5L208 422.5L367.5 329.5' stroke='%2311192C' stroke-width='15' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='208' cy='46.5' r='21.5' fill='%230684C4' stroke='%2311192C' stroke-width='13'/%3E%3Ccircle cx='367.5' cy='139.5' r='21.5' fill='%230684C4' stroke='%2311192C' stroke-width='13'/%3E%3Ccircle cx='367.5' cy='329.5' r='21.5' fill='%230684C4' stroke='%2311192C' stroke-width='13'/%3E%3Ccircle cx='208' cy='422.5' r='21.5' fill='%230684C4' stroke='%2311192C' stroke-width='13'/%3E%3Ccircle cx='48.5' cy='329.5' r='21.5' fill='%230684C4' stroke='%2311192C' stroke-width='13'/%3E%3Ccircle cx='48.5' cy='139.5' r='21.5' fill='%230684C4' stroke='%2311192C' stroke-width='13'/%3E%3Ccircle cx='208' cy='234.5' r='25' fill='%23F39E0C' stroke='%2311192C' stroke-width='13'/%3E%3C/svg%3E">
+<style>
+{{.FontFaceCSS}}
+
+:root {
+  color-scheme: light;
+  --bg-deep: #eceff4;
+  --bg-page: #f5f7fa;
+  --bg-card: #ffffff;
+  --bg-raised: #eceff4;
+  --border: rgba(17, 24, 39, 0.09);
+  --border-strong: rgba(17, 24, 39, 0.16);
+  --text-primary: #111827;
+  --text-secondary: #4b5565;
+  --text-muted: #6b7487;
+  --accent: #0684c4;
+  --accent-mid: #189ce0;
+  --accent-dark: #0369a1;
+  --accent-soft: rgba(6, 132, 196, 0.11);
+  --accent-border: rgba(6, 132, 196, 0.28);
+  --tier0: #d97706;
+  --tier0-soft: rgba(217, 119, 6, 0.11);
+  --sev-crit: #dc2626;
+  --sev-crit-bg: rgba(220, 38, 38, 0.1);
+  --sev-crit-border: rgba(220, 38, 38, 0.24);
+  --sev-high: #c2590c;
+  --sev-high-bg: rgba(194, 89, 12, 0.1);
+  --sev-high-border: rgba(194, 89, 12, 0.24);
+  --sev-mod: #a16207;
+  --sev-mod-bg: rgba(161, 98, 7, 0.1);
+  --sev-mod-border: rgba(161, 98, 7, 0.24);
+  --sev-low: #16a34a;
+  --sev-low-bg: rgba(22, 163, 74, 0.1);
+  --sev-low-border: rgba(22, 163, 74, 0.24);
+  --grad-sidebar: linear-gradient(180deg, #eff2f7 0%, #e7ebf2 100%);
+  --grad-card: linear-gradient(180deg, #ffffff 0%, #fafbfd 100%);
+  --grad-hero: radial-gradient(560px circle at 96% 0%, rgba(6, 132, 196, 0.08), transparent 62%), linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  --canvas-dots: radial-gradient(rgba(17, 24, 39, 0.08) 1px, transparent 1px);
+  --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.05);
+  --shadow-lg: 0 10px 28px rgba(17, 24, 39, 0.07);
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  font-family: var(--font-sans);
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 21px;
+  -webkit-font-smoothing: antialiased;
+}
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-variant-ligatures: none; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.shell {
+  display: grid;
+  grid-template-columns: 262px minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+/* === KeylineAD Light Sidebar (mirrors Web UI) === */
+.sb {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  background: var(--grad-sidebar);
+  border-right: 1px solid var(--border);
+  padding: 18px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sb-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 2px 4px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.sb-brand svg { height: 28px; width: auto; flex-shrink: 0; }
+.sb-brand-title { font-size: 16px; font-weight: 700; color: var(--text-primary); letter-spacing: -0.02em; line-height: 1.1; }
+.sb-brand-title span { color: var(--accent); }
+.sb-brand-sub { font-size: 11px; font-weight: 500; color: var(--text-muted); margin-top: 2px; }
+
+.sb-snap {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  box-shadow: var(--shadow-sm);
+}
+.sb-snap-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.sb-snap-lbl { font-size: 11px; font-weight: 600; color: var(--text-muted); }
+.sb-snap-score {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-dark);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: 6px;
+  padding: 1px 7px;
+}
+.sb-snap-domain { font-family: var(--font-mono); font-size: 13px; font-weight: 700; color: var(--text-primary); margin-top: 4px; word-break: break-word; }
+.sb-snap-meta { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+
+.sb-nav { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.sb-group { font-size: 11px; font-weight: 600; color: var(--text-muted); padding: 10px 8px 3px; }
+.sb-group:first-child { padding-top: 2px; }
+.sb-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.sb-link:hover { background: rgba(255, 255, 255, 0.72); color: var(--text-primary); text-decoration: none; }
+.sb-link.active {
+  background: #ffffff;
+  color: var(--text-primary);
+  font-weight: 600;
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+.sb-cnt {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.06);
+  color: var(--text-muted);
+}
+.sb-link.active .sb-cnt { background: var(--accent-soft); color: var(--accent-dark); }
+
+.sb-sev-bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; padding-top: 8px; border-top: 1px solid var(--border); }
+.sb-sev-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 4px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  text-decoration: none;
+  transition: transform 120ms ease;
+}
+.sb-sev-pill:hover { transform: translateY(-1px); text-decoration: none; }
+.sb-sev-pill .num { font-family: var(--font-mono); font-size: 15px; font-weight: 700; line-height: 1.1; }
+.sb-sev-pill .lbl { font-size: 9.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; margin-top: 2px; }
+.sb-sev-pill.crit { background: var(--sev-crit-bg); color: var(--sev-crit); border-color: var(--sev-crit-border); }
+.sb-sev-pill.high { background: var(--sev-high-bg); color: var(--sev-high); border-color: var(--sev-high-border); }
+.sb-sev-pill.mod  { background: var(--sev-mod-bg); color: var(--sev-mod); border-color: var(--sev-mod-border); }
+.sb-sev-pill.low  { background: var(--sev-low-bg); color: var(--sev-low); border-color: var(--sev-low-border); }
+
+.btn {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(180deg, #ffffff 0%, #f0f3f8 100%);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.btn:hover { background: #ffffff; border-color: rgba(17, 24, 39, 0.25); }
+.btn-sm { height: 30px; padding: 0 11px; font-size: 12px; }
+
+/* === Workspace & Sections === */
+.main {
+  padding: 28px 36px 52px;
+  max-width: 1280px;
+  width: 100%;
+  min-width: 0;
+  margin: 0 auto;
+}
+.section { margin-bottom: 36px; scroll-margin-top: 24px; min-width: 0; max-width: 100%; }
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 14px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.section-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 3px;
+}
+.section-title { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; color: var(--text-primary); line-height: 1.25; }
+.section-sub { font-size: 13px; color: var(--text-muted); margin-top: 2px; max-width: 780px; }
+
+.card {
+  background: var(--grad-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.card-pad { padding: 18px 20px; }
+.card-title { font-size: 15px; font-weight: 700; color: var(--text-primary); letter-spacing: -0.01em; }
+.card-sub { font-size: 12.5px; color: var(--text-muted); margin-top: 2px; }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+
+/* === KeylineAD Hero Posture Card === */
+.kad-hero {
+  position: relative;
+  overflow: hidden;
+  background: var(--grad-hero);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+}
+.kad-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: var(--canvas-dots);
+  background-size: 20px 20px;
+  mask-image: radial-gradient(circle at 88% 18%, rgba(0, 0, 0, 0.85), transparent 58%);
+}
+.kad-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-mid) 52%, transparent);
+}
+.kad-hero-bar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.kad-hero-id { display: flex; align-items: center; gap: 10px; }
+.kad-hero-id svg { height: 24px; width: auto; }
+.kad-hero-id span { font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.kad-hero-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.meta-pill {
+  background: var(--bg-page);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.meta-pill strong { font-family: var(--font-mono); color: var(--text-primary); font-weight: 600; }
+
+.kad-hero-main {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(290px, 370px);
+  gap: 24px;
+  padding: 24px;
+  align-items: center;
+}
+.kad-hero-domain { font-size: 32px; font-weight: 800; letter-spacing: -0.03em; color: var(--text-primary); line-height: 1.15; }
+.kad-hero-stats-line { font-size: 13.5px; color: var(--text-secondary); margin-top: 6px; }
+
+.sev-dist-wrap { margin-top: 18px; }
+.sev-dist-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
+.sev-dist-bar {
+  display: flex;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  gap: 2px;
+  background: var(--bg-raised);
+}
+.sev-dist-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; font-size: 12px; color: var(--text-secondary); }
+.sev-dot-item { display: inline-flex; align-items: center; gap: 6px; }
+.sev-dot { width: 8px; height: 8px; border-radius: 50%; }
+
+.ai-brief-box {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+.ai-brief-lbl {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent-dark);
+  margin-right: 8px;
+}
+
+.score-card {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px;
+  box-shadow: var(--shadow-sm);
+}
+.score-card-body { display: flex; align-items: center; gap: 16px; }
+.score-ring-wrap { position: relative; width: 102px; height: 102px; flex-shrink: 0; }
+.score-ring-wrap svg { width: 102px; height: 102px; display: block; background: transparent !important; border: 0 !important; }
+.score-ring-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.score-ring-val { font-family: var(--font-mono); font-size: 28px; font-weight: 800; line-height: 1; color: var(--text-primary); }
+.score-ring-den { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; color: var(--text-muted); margin-top: 3px; }
+.grade-pill {
+  display: inline-grid;
+  place-items: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-size: 14px;
+  font-weight: 800;
+}
+.grade-A { background: var(--sev-low-bg); color: var(--sev-low); border: 1px solid var(--sev-low-border); --ring-col: #16a34a; }
+.grade-B { background: var(--accent-soft); color: var(--accent-dark); border: 1px solid var(--accent-border); --ring-col: #0684c4; }
+.grade-C { background: var(--sev-mod-bg); color: var(--sev-mod); border: 1px solid var(--sev-mod-border); --ring-col: #d97706; }
+.grade-D { background: var(--sev-high-bg); color: var(--sev-high); border: 1px solid var(--sev-high-border); --ring-col: #e07b39; }
+.grade-F { background: var(--sev-crit-bg); color: var(--sev-crit); border: 1px solid var(--sev-crit-border); --ring-col: #dc2626; }
+
+.kad-hero-foot {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--border);
+  background: #ffffff;
+}
+.kad-hero-stat { padding: 14px 20px; border-right: 1px solid var(--border); }
+.kad-hero-stat:last-child { border-right: 0; }
+.kad-hero-stat-lbl { font-size: 11px; font-weight: 600; color: var(--text-muted); }
+.kad-hero-stat-val { font-family: var(--font-mono); font-size: 22px; font-weight: 700; color: var(--text-primary); margin-top: 3px; }
+
+/* === Callout Bars & Charts === */
+.callout-bar {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 13px 16px;
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.callout-bar::before { content: ""; width: 3px; align-self: stretch; border-radius: 3px; background: var(--accent); flex-shrink: 0; }
+.callout-bar.warn::before { background: var(--tier0); }
+.callout-title { font-size: 13.5px; font-weight: 700; color: var(--text-primary); }
+.callout-desc { font-size: 12.5px; color: var(--text-secondary); margin-top: 2px; }
+
+.chart-card {
+  background: var(--grad-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px 20px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.chart-card h3 { font-size: 14.5px; font-weight: 700; color: var(--text-primary); }
+.chart-card p { font-size: 12px; color: var(--text-muted); margin-top: 2px; margin-bottom: 14px; }
+.gauge-wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1; padding: 4px 0; }
+.gauge-svg { width: 186px; height: 106px; overflow: visible; }
+.gauge-pct { font-family: var(--font-mono); font-size: 26px; font-weight: 800; color: var(--text-primary); text-align: center; margin-top: -32px; }
+.gauge-sub { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); text-align: center; margin-top: 2px; }
+.gauge-foot { display: flex; justify-content: space-between; width: 100%; max-width: 175px; margin-top: 10px; font-size: 12px; font-weight: 600; }
+
+.hbar-list { display: flex; flex-direction: column; gap: 11px; justify-content: center; flex: 1; }
+.hbar-row { display: grid; grid-template-columns: 112px minmax(0, 1fr) 30px; align-items: center; gap: 10px; font-size: 12.5px; }
+.hbar-lbl { color: var(--text-secondary); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hbar-track { height: 9px; border-radius: 999px; background: var(--bg-raised); overflow: hidden; }
+.hbar-fill { height: 100%; border-radius: 999px; }
+.hbar-val { font-family: var(--font-mono); font-weight: 700; text-align: right; color: var(--text-primary); }
+
+/* === Tables & Badges === */
+.tbl-scroll { width: 100%; max-width: 100%; min-width: 0; overflow-x: auto; -webkit-overflow-scrolling: touch; margin-top: 10px; }
+table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.tbl th {
+  text-align: left;
+  padding: 9px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-page);
+}
+table.tbl td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+table.tbl tr:last-child td { border-bottom: 0; }
+.stars { display: inline-flex; gap: 2px; align-items: center; }
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: capitalize;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.badge.critical { background: var(--sev-crit-bg); color: var(--sev-crit); border-color: var(--sev-crit-border); }
+.badge.high { background: var(--sev-high-bg); color: var(--sev-high); border-color: var(--sev-high-border); }
+.badge.moderate { background: var(--sev-mod-bg); color: var(--sev-mod); border-color: var(--sev-mod-border); }
+.badge.low { background: var(--sev-low-bg); color: var(--sev-low); border-color: var(--sev-low-border); }
+.badge.ok { background: var(--sev-low-bg); color: var(--sev-low); border-color: var(--sev-low-border); }
+.badge.warn { background: var(--tier0-soft); color: var(--tier0); border-color: rgba(217, 119, 6, 0.25); }
+.badge.neutral { background: var(--bg-raised); color: var(--text-muted); border-color: var(--border); }
+.badge.accent { background: var(--accent-soft); color: var(--accent-dark); border-color: var(--accent-border); }
+.badge.mono { text-transform: none; }
+.badge.ref-badge { white-space: normal; overflow-wrap: anywhere; word-break: break-word; text-transform: none; max-width: 100%; }
+
+.affected-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-page);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+
+/* === Findings Toolbar & Cards (KeylineAD Hex Design) === */
+.f-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-sm);
+}
+.f-search {
+  flex: 1 1 240px;
+  min-width: 200px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-page);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.f-search:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+.f-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.f-chip {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-page);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.f-chip:hover { border-color: var(--border-strong); background: var(--bg-raised); }
+.f-chip.active { background: var(--text-primary); color: #ffffff; border-color: var(--text-primary); }
+
+.cat-group-head { display: flex; align-items: baseline; gap: 10px; margin: 20px 0 10px; }
+.cat-group-head h3 { font-size: 15.5px; font-weight: 700; color: var(--text-primary); }
+.cat-group-head span { font-size: 12.5px; color: var(--text-muted); }
+
+details.f-card {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 12px;
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+  scroll-margin-top: 20px;
+  min-width: 0;
+  max-width: 100%;
+}
+details.f-card.hidden-row { display: none; }
+details.f-card summary.f-head {
+  list-style: none;
+  cursor: pointer;
+  padding: 13px 18px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+details.f-card summary.f-head::-webkit-details-marker { display: none; }
+details.f-card summary.f-head:hover { background: var(--bg-page); }
+.f-head-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
+.f-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.f-dot.critical { background: var(--sev-crit); }
+.f-dot.high { background: var(--sev-high); }
+.f-dot.moderate { background: var(--sev-mod); }
+.f-dot.low { background: var(--sev-low); }
+.f-title { font-size: 14.5px; font-weight: 650; color: var(--text-primary); overflow-wrap: anywhere; }
+.f-meta { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.f-chev { color: var(--text-muted); transition: transform 150ms ease; }
+details.f-card[open] .f-chev { transform: rotate(90deg); }
+
+.f-body {
+  padding: 18px 20px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--grad-card);
+  min-width: 0;
+  max-width: 100%;
+}
+.kad-finding-hero {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  padding-bottom: 16px;
+}
+.kad-hex-badge {
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+}
+.kad-hex-badge svg { width: 64px; height: 64px; display: block; }
+.kad-finding-hero-copy { min-width: 0; }
+.kad-finding-hero-copy h4 { font-size: 17px; font-weight: 700; color: var(--text-primary); letter-spacing: -0.015em; }
+.kad-finding-hero-copy p { font-size: 13.5px; color: var(--text-secondary); line-height: 1.62; margin-top: 5px; overflow-wrap: anywhere; }
+
+.kad-insight-grid {
+  display: grid;
+  grid-template-columns: minmax(250px, 0.85fr) minmax(0, 1.35fr);
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.kad-panel {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  min-width: 0;
+  max-width: 100%;
+}
+.kad-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 12px;
+}
+.kad-panel-ico {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  border: 1px solid var(--accent-border);
+  display: grid;
+  place-items: center;
+}
+
+.kad-metrics-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.kad-metric-tile {
+  background: var(--bg-page);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 3px;
+}
+.kad-metric-ico { width: 26px; height: 26px; border-radius: 50%; background: #ffffff; border: 1px solid var(--border); color: var(--accent); display: grid; place-items: center; margin-bottom: 2px; }
+.kad-metric-val { font-size: 13.5px; font-weight: 700; color: var(--text-primary); text-transform: capitalize; }
+.kad-metric-lbl { font-size: 11px; color: var(--text-muted); }
+
+.kad-attack-panel {
+  background: #ffffff;
+}
+.kad-attack-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 176px;
+  gap: 16px;
+  align-items: center;
+}
+.kad-attack-text { min-width: 0; }
+.kad-attack-text p { font-size: 13px; color: var(--text-secondary); line-height: 1.6; overflow-wrap: anywhere; }
+.kad-attack-art {
+  width: 176px;
+  height: 128px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.kad-attack-img {
+  width: 176px;
+  height: 128px;
+  object-fit: contain;
+  display: block;
+  mix-blend-mode: multiply;
+}
+
+/* === CLI Terminal Blocks === */
+.cmd-block {
+  margin-top: 10px;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid #1e2433;
+  background: #0d1018;
+}
+.cmd-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: #151926;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.cmd-lang { font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: #38bdf8; }
+.copy-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #eef0f5;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.copy-btn:hover { background: rgba(255, 255, 255, 0.14); }
+.cmd-code {
+  display: block;
+  padding: 11px 14px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: #e5edf7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.remed-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 10px; }
+.remed-box { background: var(--bg-page); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+.remed-box-title { font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 6px; }
+.remed-box p { font-size: 12.5px; color: var(--text-secondary); line-height: 1.58; overflow-wrap: anywhere; word-break: break-word; }
+
+/* === Configuration Cards / Rows === */
+.kpi-box { background: var(--grad-card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; box-shadow: var(--shadow-sm); min-width: 0; }
+.kpi-lbl { font-size: 11px; font-weight: 600; color: var(--text-muted); }
+.kpi-val { font-family: var(--font-mono); font-size: 22px; font-weight: 700; color: var(--text-primary); margin-top: 4px; line-height: 1.15; }
+.kpi-foot { font-size: 11.5px; color: var(--text-muted); margin-top: 4px; }
+
+.dl-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.dl-row:last-child { border-bottom: 0; }
+.dl-label { color: var(--text-muted); }
+.dl-val { font-weight: 600; color: var(--text-primary); text-align: right; overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+
+.identity-card { background: var(--grad-card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; box-shadow: var(--shadow-sm); min-width: 0; }
+.identity-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.identity-card-icon { width: 26px; height: 26px; border-radius: 7px; background: var(--accent-soft); color: var(--accent-dark); border: 1px solid var(--accent-border); display: grid; place-items: center; }
+.identity-card-title { font-size: 13.5px; font-weight: 700; color: var(--text-primary); }
+
+.empty-box { background: #ffffff; border: 1px dashed var(--border-strong); border-radius: 10px; padding: 22px 20px; text-align: center; }
+.empty-spot { width: 132px; height: 99px; object-fit: contain; display: block; margin: 0 auto 10px; mix-blend-mode: multiply; }
+.empty-box h4 { font-size: 14px; font-weight: 700; color: var(--text-primary); }
+.empty-box p { font-size: 12.5px; color: var(--text-muted); margin-top: 4px; }
+
+.report-footer {
+  margin-top: 34px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 1240px) {
+  .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 1020px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .sb { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  .sb-nav { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+  .sb-group { width: 100%; padding: 6px 2px 2px; }
+  .sb-link { background: rgba(255, 255, 255, 0.72); }
+  .kad-hero-main, .kad-insight-grid, .grid-3, .grid-4, .grid-5, .remed-grid { grid-template-columns: minmax(0, 1fr); }
+  .grid-2, .kad-hero-foot { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .main { padding: 20px; }
+}
+@media (max-width: 680px) {
+  .main { padding: 14px; }
+  .kad-hero-domain { font-size: 26px; }
+  .grid-2, .kad-hero-foot, .kad-attack-wrap, .kad-metrics-row { grid-template-columns: minmax(0, 1fr); }
+  .kad-attack-art { display: none; }
+  .kad-finding-hero { grid-template-columns: 48px minmax(0, 1fr); gap: 12px; }
+  .kad-hex-badge, .kad-hex-badge svg { width: 48px; height: 48px; }
+  details.f-card summary.f-head { flex-wrap: wrap; }
+  .kad-hero-stat { border-right: 0; border-bottom: 1px solid var(--border); }
+  .kad-hero-stat:last-child { border-bottom: 0; }
+}
+@media print {
+  * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+  .sb, .f-toolbar, .copy-btn, .btn-sm, .btn { display: none !important; }
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .main { max-width: none; padding: 12px; }
+  details.f-card { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-chev" viewBox="0 0 16 16" fill="none"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-star" viewBox="0 0 12 12"><path d="M6 1l1.5 3.2 3.5.5-2.5 2.4.6 3.4L6 8.9l-3.1 1.6.6-3.4L1 4.7l3.5-.5z"/></symbol>
+  <symbol id="i-target" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="2.5" fill="currentColor"/></symbol>
+  <symbol id="i-shield-sm" viewBox="0 0 16 16" fill="none"><path d="M8 1.6l5.1 1.9v3.9c0 3.4-2.1 6.2-5.1 7-3-0.8-5.1-3.6-5.1-7V3.5L8 1.6z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/><path d="M8 5.1v3.3M8 10.9v.01" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 16 16" fill="none"><path d="M3 12.5a5.8 5.8 0 1110 0" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/><path d="M8 8.4l3-2M6.5 12.5h3" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></symbol>
+  <symbol id="i-person" viewBox="0 0 16 16" fill="none"><path d="M8 7.5a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM3 13.5c.4-2.4 2-3.7 5-3.7s4.6 1.3 5 3.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16" fill="none"><path d="M3 8l3 3 7-7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-graph-sm" viewBox="0 0 16 16" fill="none"><circle cx="3.5" cy="11.5" r="2" stroke="currentColor" stroke-width="1.4"/><circle cx="12.5" cy="4.5" r="2" stroke="currentColor" stroke-width="1.4"/><circle cx="12" cy="12" r="1.6" stroke="currentColor" stroke-width="1.4"/><path d="M5.2 10.2l5.6-4.4M5.4 11.7l5 .2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></symbol>
+
+  <!-- KeylineAD Official Emblem -->
+  <symbol id="i-key-logo" viewBox="12 12 760 445" fill="none">
+    <line x1="208" y1="46.5" x2="48.5" y2="329.5" stroke="#0684C4" stroke-width="10" stroke-linecap="round"/>
+    <line x1="208" y1="46.5" x2="367.5" y2="329.5" stroke="#0684C4" stroke-width="10" stroke-linecap="round"/>
+    <line x1="48.5" y1="139.5" x2="208" y2="422.5" stroke="#0684C4" stroke-width="10" stroke-linecap="round"/>
+    <line x1="208" y1="422.5" x2="367.5" y2="139.5" stroke="#0684C4" stroke-width="10" stroke-linecap="round"/>
+    <line x1="155.6" y1="329.5" x2="208" y2="234.5" stroke="#D97706" stroke-width="11" stroke-linecap="round"/>
+    <line x1="208" y1="234.5" x2="367.5" y2="139.5" stroke="#D97706" stroke-width="11" stroke-linecap="round"/>
+    <path d="M422 221L744 221L754 233.5L422 233.5A6.25 6.25 0 0 1 422 221Z" fill="#0684C4"/>
+    <path d="M374 162L426 162L426 188L718 188L757 234.5L718 281.5L691.5 281.5L691.5 336.5L648.5 336.5L648.5 304.5L608.5 304.5L608.5 328.5L565.5 328.5L565.5 281.5L540 281.5L522 264.5L504 281.5L426 281.5L426 310.5L374 310.5" stroke="#11192C" stroke-width="15" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M367.5 139.5L208 46.5L48.5 139.5L48.5 329.5L208 422.5L367.5 329.5" stroke="#11192C" stroke-width="15" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="208" cy="46.5" r="21.5" fill="#189CE0" stroke="#11192C" stroke-width="13"/>
+    <circle cx="367.5" cy="139.5" r="21.5" fill="#189CE0" stroke="#11192C" stroke-width="13"/>
+    <circle cx="367.5" cy="329.5" r="21.5" fill="#189CE0" stroke="#11192C" stroke-width="13"/>
+    <circle cx="208" cy="422.5" r="21.5" fill="#189CE0" stroke="#11192C" stroke-width="13"/>
+    <circle cx="48.5" cy="329.5" r="21.5" fill="#189CE0" stroke="#11192C" stroke-width="13"/>
+    <circle cx="48.5" cy="139.5" r="21.5" fill="#189CE0" stroke="#11192C" stroke-width="13"/>
+    <circle cx="208" cy="234.5" r="25" fill="#F59E0B" stroke="#11192C" stroke-width="13"/>
+  </symbol>
+</svg>
+
+<div class="shell">
+  <aside class="sb">
+    <div class="sb-brand">
+      <svg viewBox="12 12 760 445" aria-label="KeylineAD"><use href="#i-key-logo"/></svg>
+      <div>
+        <div class="sb-brand-title">Keyline<span>AD</span></div>
+        <div class="sb-brand-sub">AD posture report</div>
+      </div>
+    </div>
+
+    <div class="sb-snap">
+      <div class="sb-snap-top">
+        <span class="sb-snap-lbl">Target domain</span>
+        <span class="sb-snap-score">{{.SR.Score}}/100</span>
+      </div>
+      <div class="sb-snap-domain">{{.Domain}}</div>
+      <div class="sb-snap-meta mono">{{.ScanID}} · {{.ScanDateShort}}</div>
+    </div>
+
+    <nav class="sb-nav">
+      <div class="sb-group">Workspace</div>
+      <a class="sb-link active" href="#summary" data-nav="summary"><span>Posture Summary</span><span class="sb-cnt">{{.Grade}}</span></a>
+      <a class="sb-link" href="#glance" data-nav="glance"><span>At a Glance</span></a>
+      <a class="sb-link" href="#attack-paths" data-nav="attack-paths"><span>Attack Paths</span><span class="sb-cnt">{{len .Graph.Paths}}</span></a>
+      <a class="sb-link" href="#findings" data-nav="findings"><span>Findings</span><span class="sb-cnt">{{len .Vulnerable}}</span></a>
+
+      <div class="sb-group">Directory</div>
+      <a class="sb-link" href="#environment" data-nav="environment"><span>Environment</span></a>
+      <a class="sb-link" href="#accounts" data-nav="accounts"><span>Accounts &amp; Groups</span></a>
+      <a class="sb-link" href="#infrastructure" data-nav="infrastructure"><span>Infrastructure &amp; PKI</span></a>
+      <a class="sb-link" href="#group-policy" data-nav="group-policy"><span>Group Policy</span></a>
+
+      <div class="sb-group">Coverage</div>
+      <a class="sb-link" href="#coverage" data-nav="coverage"><span>Checks Not Assessed</span><span class="sb-cnt">{{len .NotEvaluable}}</span></a>
+      <a class="sb-link" href="#passed" data-nav="passed"><span>Passed Controls</span><span class="sb-cnt">{{len .Secure}}</span></a>
+    </nav>
+
+    <div class="sb-sev-bar" title="Filter findings by severity">
+      <a href="#findings" class="sb-sev-pill crit" data-sev-jump="critical"><span class="num">{{.SR.Summary.Critical}}</span><span class="lbl">Crit</span></a>
+      <a href="#findings" class="sb-sev-pill high" data-sev-jump="high"><span class="num">{{.SR.Summary.High}}</span><span class="lbl">High</span></a>
+      <a href="#findings" class="sb-sev-pill mod" data-sev-jump="moderate"><span class="num">{{.SR.Summary.Moderate}}</span><span class="lbl">Mod</span></a>
+      <a href="#findings" class="sb-sev-pill low" data-sev-jump="low"><span class="num">{{.SR.Summary.Low}}</span><span class="lbl">Low</span></a>
+    </div>
+
+    <button type="button" class="btn" onclick="window.print()">Print / Save PDF</button>
+  </aside>
+
+  <main class="main">
+    <!-- 1. KEYLINEAD POSTURE SUMMARY HERO -->
+    <section id="summary" class="section">
+      <div class="kad-hero">
+        <div class="kad-hero-bar">
+          <div class="kad-hero-id">
+            <svg viewBox="12 12 760 445" aria-hidden="true"><use href="#i-key-logo"/></svg>
+            <span>KeylineAD Security Posture Assessment</span>
+          </div>
+          <div class="kad-hero-pills">
+            <span class="meta-pill">Domain <strong>{{.Domain}}</strong></span>
+            <span class="meta-pill">Scanned <strong>{{.ScanDateShort}}</strong></span>
+            <span class="meta-pill">ID <strong>{{.ScanID}}</strong></span>
+          </div>
+        </div>
+
+        <div class="kad-hero-main">
+          <div>
+            <div class="section-kicker">Posture summary</div>
+            <h1 class="kad-hero-domain">{{.Domain}}</h1>
+            <p class="kad-hero-stats-line">
+              <strong>{{len .Vulnerable}}</strong> vulnerable · <strong>{{len .Secure}}</strong> secure · <strong>{{len .NotEvaluable}}</strong> not evaluable · <strong>{{.SR.Summary.EasyWins}}</strong> quick wins
+            </p>
+
+            {{if .ExecutiveBrief}}
+            <div class="ai-brief-box">
+              <span class="ai-brief-lbl">Executive Brief</span>{{.ExecutiveBrief}}
+            </div>
+            {{end}}
+
+            <div class="sev-dist-wrap">
+              <div class="sev-dist-head">
+                <span>Vulnerable severity distribution</span>
+                <span class="mono">{{len .Vulnerable}} flagged</span>
+              </div>
+              <div class="sev-dist-bar">
+                {{if gt .CritPct 0}}<div style="width:{{.CritPct}}%;background:var(--sev-crit)"></div>{{end}}
+                {{if gt .HighPct 0}}<div style="width:{{.HighPct}}%;background:var(--sev-high)"></div>{{end}}
+                {{if gt .ModPct 0}}<div style="width:{{.ModPct}}%;background:var(--sev-mod)"></div>{{end}}
+                {{if gt .LowPct 0}}<div style="width:{{.LowPct}}%;background:var(--sev-low)"></div>{{end}}
+              </div>
+              <div class="sev-dist-legend">
+                <span class="sev-dot-item"><i class="sev-dot" style="background:var(--sev-crit)"></i>Critical <strong class="mono">{{.SR.Summary.Critical}}</strong></span>
+                <span class="sev-dot-item"><i class="sev-dot" style="background:var(--sev-high)"></i>High <strong class="mono">{{.SR.Summary.High}}</strong></span>
+                <span class="sev-dot-item"><i class="sev-dot" style="background:var(--sev-mod)"></i>Moderate <strong class="mono">{{.SR.Summary.Moderate}}</strong></span>
+                <span class="sev-dot-item"><i class="sev-dot" style="background:var(--sev-low)"></i>Low <strong class="mono">{{.SR.Summary.Low}}</strong></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="score-card">
+            <div class="score-card-body">
+              <div class="score-ring-wrap">
+                <svg class="{{.GradeClass}}" viewBox="0 0 112 112" aria-label="Risk posture score {{.SR.Score}} out of 100">
+                  <circle cx="56" cy="56" r="46" fill="none" stroke="#eceff4" stroke-width="10"/>
+                  <circle cx="56" cy="56" r="46" fill="none" stroke="var(--ring-col)" stroke-width="10"
+                    stroke-linecap="round"
+                    stroke-dasharray="289.0265"
+                    stroke-dashoffset="{{printf "%.2f" .ScoreRingOffset}}"
+                    transform="rotate(-90 56 56)"/>
+                </svg>
+                <div class="score-ring-center">
+                  <span class="score-ring-val">{{.SR.Score}}</span>
+                  <span class="score-ring-den">OF 100</span>
+                </div>
+              </div>
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+                  <span class="grade-pill {{.GradeClass}}">Grade {{.Grade}}</span>
+                </div>
+                <div style="font-size:15px;font-weight:700;color:var(--text-primary)">{{.GradeLabel}}</div>
+                <p style="font-size:12px;color:var(--text-muted);margin-top:4px;line-height:1.45">Weighted score across evaluated Active Directory and PKI security checks.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="kad-hero-foot">
+          <div class="kad-hero-stat"><div class="kad-hero-stat-lbl">Evaluated rules</div><div class="kad-hero-stat-val">{{.EvaluatedCount}} / {{.TotalChecks}}</div></div>
+          <div class="kad-hero-stat"><div class="kad-hero-stat-lbl">Catalog coverage</div><div class="kad-hero-stat-val">{{.CoveragePct}}%</div></div>
+          <div class="kad-hero-stat"><div class="kad-hero-stat-lbl">Tier-0 paths</div><div class="kad-hero-stat-val" style="color:var(--accent)">{{len .Graph.Paths}}</div></div>
+          <div class="kad-hero-stat"><div class="kad-hero-stat-lbl">Choke fixes</div><div class="kad-hero-stat-val" style="color:var(--tier0)">{{len .Graph.ChokePoints}}</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. AT A GLANCE -->
+    <section id="glance" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">Priorities</div>
+          <h2 class="section-title">At a Glance</h2>
+          <p class="section-sub">Evaluated pass ratio, severity &amp; category distributions, low-friction quick wins, and top riskiest exposures.</p>
+        </div>
+      </div>
+
+      <div class="callout-bar">
+        <div>
+          <div class="callout-title">Assessment Coverage</div>
+          <div class="callout-desc">This snapshot evaluated <strong>{{.EvaluatedCount}} of {{.TotalChecks}}</strong> checks ({{.CoveragePct}}% coverage). Rules lacking required telemetry appear in <a href="#coverage">Checks Not Assessed</a>.</div>
+        </div>
+      </div>
+
+      {{if eq .Env.TotalGPOs 0}}
+      <div class="callout-bar warn">
+        <div>
+          <div class="callout-title">Group Policy Coverage Limited</div>
+          <div class="callout-desc">No parsed GPO policies were included in this snapshot. Pass <span class="mono">--sysvol</span> when scanning to parse <span class="mono">GptTmpl.inf</span> and <span class="mono">Registry.pol</span> policies.</div>
+        </div>
+      </div>
+      {{else if gt .Env.UnreadableGPOs 0}}
+      <div class="callout-bar warn">
+        <div>
+          <div class="callout-title">Group Policy SYSVOL Coverage</div>
+          <div class="callout-desc"><strong>{{.Env.UnreadableGPOs}} of {{.Env.TotalGPOs}}</strong> GPOs lack parsed <span class="mono">GptTmpl.inf</span> or <span class="mono">Registry.pol</span> settings. Pass <span class="mono">--sysvol</span> for complete policy coverage.</div>
+        </div>
+      </div>
+      {{end}}
+
+      <div class="grid-3" style="margin-top:14px">
+        <div class="chart-card">
+          <h3>Pass / Fail</h3>
+          <p>Evaluated checks passed vs failed.</p>
+          <div class="gauge-wrap">
+            <svg class="gauge-svg" viewBox="0 0 140 88" aria-label="Pass rate {{.PassRate}} percent">
+              <path d="M 14 76 A 56 56 0 0 1 126 76" fill="none" stroke="#eceff4" stroke-width="14" stroke-linecap="round"/>
+              {{if gt .PassRate 0}}
+              <path d="M 14 76 A 56 56 0 0 1 126 76" fill="none" stroke="#16a34a" stroke-width="14" stroke-linecap="round"
+                stroke-dasharray="{{printf "%.2f" .PassArcLen}} 400"/>
+              {{end}}
+              {{if gt .FailArcLen 0.5}}
+              <path d="M 14 76 A 56 56 0 0 1 126 76" fill="none" stroke="#dc2626" stroke-width="14" stroke-linecap="round"
+                stroke-dasharray="{{printf "%.2f" .FailArcLen}} 400"
+                stroke-dashoffset="{{printf "%.2f" .NegPassArcLen}}"/>
+              {{end}}
+            </svg>
+            <div class="gauge-pct">{{.PassRate}}%</div>
+            <div class="gauge-sub">Pass Rate</div>
+            <div class="gauge-foot">
+              <span style="color:var(--sev-low)">Pass ({{len .Secure}})</span>
+              <span style="color:var(--sev-crit)">Fail ({{len .Vulnerable}})</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <h3>Findings by Severity</h3>
+          <p>Open findings per severity tier.</p>
+          <div class="hbar-list">
+            <div class="hbar-row"><span class="hbar-lbl">Critical</span><div class="hbar-track"><div class="hbar-fill" style="width:{{.CritBarW}}%;background:var(--sev-crit)"></div></div><span class="hbar-val">{{.SR.Summary.Critical}}</span></div>
+            <div class="hbar-row"><span class="hbar-lbl">High</span><div class="hbar-track"><div class="hbar-fill" style="width:{{.HighBarW}}%;background:var(--sev-high)"></div></div><span class="hbar-val">{{.SR.Summary.High}}</span></div>
+            <div class="hbar-row"><span class="hbar-lbl">Moderate</span><div class="hbar-track"><div class="hbar-fill" style="width:{{.ModBarW}}%;background:var(--sev-mod)"></div></div><span class="hbar-val">{{.SR.Summary.Moderate}}</span></div>
+            <div class="hbar-row"><span class="hbar-lbl">Low</span><div class="hbar-track"><div class="hbar-fill" style="width:{{.LowBarW}}%;background:var(--accent)"></div></div><span class="hbar-val">{{.SR.Summary.Low}}</span></div>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <h3>Findings by Category</h3>
+          <p>Flagged issues per domain category.</p>
+          <div class="hbar-list">
+            {{range .Categories}}
+            <div class="hbar-row">
+              <span class="hbar-lbl" title="{{.Name}}">{{.ShortName}}</span>
+              <div class="hbar-track"><div class="hbar-fill" style="width:{{.FailBarPct}}%;background:linear-gradient(90deg,var(--accent),var(--accent-mid))"></div></div>
+              <span class="hbar-val">{{.Vulnerable}}</span>
+            </div>
+            {{end}}
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-top:14px">
+        <div class="card card-pad" id="quick-wins">
+          <h3 class="card-title">Quick Wins</h3>
+          <p class="card-sub">Low-effort fixes sorted by difficulty.</p>
+          {{if .EasyWins}}
+          <div class="tbl-scroll">
+            <table class="tbl">
+              <thead><tr><th>Finding</th><th style="width:94px">Difficulty</th><th style="width:90px;text-align:center">Severity</th></tr></thead>
+              <tbody>
+                {{range .EasyWins}}
+                <tr>
+                  <td><a href="#finding-{{slug .TestID}}">{{.Name}}</a></td>
+                  <td>
+                    <span class="stars" title="Difficulty {{.StarRating}}/5">
+                      {{$sr := .StarRating}}
+                      {{range stars}}<svg width="11" height="11" fill="{{if le . $sr}}#d97706{{else}}#e2e8f0{{end}}"><use href="#i-star"/></svg>{{end}}
+                    </span>
+                  </td>
+                  <td style="text-align:center"><span class="badge {{string .Severity}}">{{string .Severity}}</span></td>
+                </tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+          {{else}}
+          <p class="card-sub" style="margin-top:12px">No open quick-win findings flagged.</p>
+          {{end}}
+        </div>
+
+        <div class="card card-pad" id="top-risks">
+          <h3 class="card-title">Top 10 Riskiest Findings</h3>
+          <p class="card-sub">Ranked by severity and score weight.</p>
+          {{if .TopFindings}}
+          <div class="tbl-scroll">
+            <table class="tbl">
+              <thead><tr><th>Finding</th><th style="width:82px;text-align:center">Affected</th><th style="width:90px;text-align:center">Severity</th></tr></thead>
+              <tbody>
+                {{range .TopFindings}}
+                <tr>
+                  <td><a href="#finding-{{slug .TestID}}">{{.Name}}</a></td>
+                  <td class="mono" style="text-align:center">{{.AffectedCount}}</td>
+                  <td style="text-align:center"><span class="badge {{string .Severity}}">{{string .Severity}}</span></td>
+                </tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+          {{else}}
+          <p class="card-sub" style="margin-top:12px">No open findings flagged in this snapshot.</p>
+          {{end}}
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. TIER-0 ATTACK PATHS -->
+    <section id="attack-paths" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">Attack surface graph</div>
+          <h2 class="section-title">Tier-0 Attack Paths &amp; Choke Points</h2>
+          <p class="section-sub">Escalation edges from standard or owned principals to Domain Admins, Domain Controllers, and ADCS authorities.</p>
+        </div>
+        <button type="button" class="btn btn-sm" id="expandPathsBtn">Expand all paths</button>
+      </div>
+
+      <div class="grid-4" style="margin-bottom:14px">
+        <div class="kpi-box"><div class="kpi-lbl">Graph nodes</div><div class="kpi-val">{{.Graph.Stats.TotalNodes}}</div><div class="kpi-foot">Indexed AD objects</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">Attack edges</div><div class="kpi-val">{{.Graph.Stats.TotalEdges}}</div><div class="kpi-foot">ACLs, delegation, ADCS, GPO</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">Shortest paths</div><div class="kpi-val" style="color:var(--accent)">{{len .Graph.Paths}}</div><div class="kpi-foot">Paths reaching Tier-0</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">Choke fixes</div><div class="kpi-val" style="color:var(--tier0)">{{len .Graph.ChokePoints}}</div><div class="kpi-foot">Highest-leverage breaks</div></div>
+      </div>
+
+      {{if .Graph.ChokePoints}}
+      <div class="card card-pad" style="margin-bottom:14px">
+        <h3 class="card-title">Top Remediation Choke Points</h3>
+        <p class="card-sub">Removing these single edges severs the highest number of Tier-0 paths.</p>
+        <div class="tbl-scroll">
+          <table class="tbl">
+            <thead><tr><th>Source</th><th>Edge</th><th>Target</th><th>Paths Broken</th><th>Recommended Fix</th></tr></thead>
+            <tbody>
+              {{range .Graph.ChokePoints}}
+              <tr>
+                <td class="mono">{{.SourceName}}</td>
+                <td><span class="badge accent mono">{{.EdgeKind}}</span></td>
+                <td class="mono">{{.TargetName}}</td>
+                <td class="mono" style="font-weight:700">{{.PathsCount}}</td>
+                <td>{{.Remediation}}</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {{end}}
+
+      {{range .Graph.Paths}}
+      <details class="f-card ap-card">
+        <summary class="f-head">
+          <div class="f-head-left">
+            <span class="f-dot critical"></span>
+            <span class="f-title mono" style="font-size:13px">{{.Summary}}</span>
+          </div>
+          <div class="f-meta">
+            <span class="badge critical mono">{{.Length}} hops</span>
+            <svg class="f-chev" width="15" height="15"><use href="#i-chev"/></svg>
+          </div>
+        </summary>
+        <div class="f-body">
+          <div class="dl-row"><span class="dl-label">Start Principal</span><span class="dl-val mono">{{.StartName}}</span></div>
+          <div class="dl-row"><span class="dl-label">Tier-0 Target</span><span class="dl-val mono">{{.EndName}}</span></div>
+        </div>
+      </details>
+      {{else}}
+      <div class="empty-box">{{if $.ShieldEmptyURI}}<img class="empty-spot" src="{{$.ShieldEmptyURI}}" alt="">{{end}}<h4>No Multi-Hop Tier-0 Attack Paths Detected</h4><p>No escalation path to Tier-0 targets was constructed from collected edges.</p></div>
+      {{end}}
+    </section>
+
+    <!-- 4. DETAILED FINDINGS -->
+    <section id="findings" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">Detailed findings · {{len .Vulnerable}} open</div>
+          <h2 class="section-title">Findings</h2>
+          <p class="section-sub">Flagged security findings grouped by AD category with attacker verification CLI, remediation commands, and affected objects.</p>
+        </div>
+      </div>
+
+      <div class="f-toolbar">
+        <input type="search" class="f-search" id="findingSearch" placeholder="Search findings by name, ID, or object...">
+        <div class="f-chips" id="sevFilterChips">
+          <button type="button" class="f-chip active" data-sev="all">All ({{len .Vulnerable}})</button>
+          <button type="button" class="f-chip" data-sev="critical">Critical ({{.SR.Summary.Critical}})</button>
+          <button type="button" class="f-chip" data-sev="high">High ({{.SR.Summary.High}})</button>
+          <button type="button" class="f-chip" data-sev="moderate">Moderate ({{.SR.Summary.Moderate}})</button>
+          <button type="button" class="f-chip" data-sev="low">Low ({{.SR.Summary.Low}})</button>
+          <button type="button" class="f-chip" id="easyWinToggle">Easy Wins</button>
+        </div>
+        <button type="button" class="btn btn-sm" id="expandFindingsBtn">Collapse all</button>
+      </div>
+
+      {{range .FindingGroups}}
+      <div class="cat-group" data-cat-group>
+        <div class="cat-group-head">
+          <h3>{{.Name}}</h3>
+          <span>{{len .Findings}} findings</span>
+        </div>
+
+        {{range .Findings}}
+        <details id="finding-{{slug .TestID}}" class="f-card find-card" open data-sev="{{string .Severity}}" data-easy="{{.IsEasyWin}}" data-text="{{.Name}} {{.TestID}} {{.Category}} {{.Description}}">
+          <summary class="f-head">
+            <div class="f-head-left">
+              <span class="f-dot {{string .Severity}}"></span>
+              <span class="f-title">{{.Name}}</span>
+              <span class="badge neutral mono">{{.TestID}}</span>
+              {{if .IsEasyWin}}<span class="badge ok">Easy win</span>{{end}}
+              {{if .IsCustom}}<span class="badge accent">Crafted</span>{{end}}
+            </div>
+            <div class="f-meta">
+              <span class="affected-pill"><svg width="12" height="12"><use href="#i-target"/></svg><strong>{{.AffectedCount}}</strong> affected</span>
+              <span class="badge {{string .Severity}}">{{string .Severity}}</span>
+              <svg class="f-chev" width="15" height="15"><use href="#i-chev"/></svg>
+            </div>
+          </summary>
+
+          <div class="f-body">
+            <div class="kad-finding-hero">
+              <!-- KeylineAD Hexagonal Node Badge -->
+              <div class="kad-hex-badge" aria-hidden="true">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <polygon points="32,4 56,18 56,46 32,60 8,46 8,18"
+                    fill="{{if eq (string .Severity) "critical"}}rgba(220,38,38,0.12){{else if eq (string .Severity) "high"}}rgba(194,89,12,0.12){{else if eq (string .Severity) "moderate"}}rgba(161,98,7,0.12){{else}}rgba(6,132,196,0.12){{end}}"
+                    stroke="{{if eq (string .Severity) "critical"}}#dc2626{{else if eq (string .Severity) "high"}}#c2590c{{else if eq (string .Severity) "moderate"}}#a16207{{else}}#0684c4{{end}}"
+                    stroke-width="2.4" stroke-linejoin="round"/>
+                  <polygon points="32,12 49,22 49,42 32,52 15,42 15,22" fill="#ffffff"/>
+                  <path d="M32 22v12M32 40v.05"
+                    stroke="{{if eq (string .Severity) "critical"}}#dc2626{{else if eq (string .Severity) "high"}}#c2590c{{else if eq (string .Severity) "moderate"}}#a16207{{else}}#0684c4{{end}}"
+                    stroke-width="3" stroke-linecap="round"/>
+                </svg>
+              </div>
+              <div class="kad-finding-hero-copy">
+                <h4>{{.Name}}</h4>
+                {{if .Description}}<p>{{.Description}}</p>{{end}}
+              </div>
+            </div>
+
+            <div class="kad-insight-grid">
+              <div class="kad-panel">
+                <div class="kad-panel-head"><div class="kad-panel-ico"><svg width="13" height="13"><use href="#i-target"/></svg></div><span>Risk &amp; Effort Profile</span></div>
+                <div class="kad-metrics-row">
+                  <div class="kad-metric-tile">
+                    <div class="kad-metric-ico"><svg width="14" height="14"><use href="#i-shield-sm"/></svg></div>
+                    <strong class="kad-metric-val">{{string .Severity}}</strong>
+                    <span class="kad-metric-lbl">Severity</span>
+                  </div>
+                  <div class="kad-metric-tile">
+                    <div class="kad-metric-ico"><svg width="14" height="14"><use href="#i-gauge"/></svg></div>
+                    <strong class="kad-metric-val">{{.EffortLabel}}</strong>
+                    <span class="kad-metric-lbl">Fix Effort</span>
+                  </div>
+                  <div class="kad-metric-tile">
+                    <div class="kad-metric-ico"><svg width="14" height="14"><use href="#i-person"/></svg></div>
+                    <strong class="kad-metric-val mono">{{.AffectedCount}}</strong>
+                    <span class="kad-metric-lbl">Affected</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="kad-panel kad-attack-panel">
+                <div class="kad-panel-head"><div class="kad-panel-ico"><svg width="13" height="13"><use href="#i-graph-sm"/></svg></div><span>Attack Path Context &amp; Verification</span></div>
+                <div class="kad-attack-wrap">
+                  <div class="kad-attack-text">
+                    {{if .HackerProse}}<p>{{.HackerProse}}</p>{{end}}
+                    {{if .VerificationCLI}}
+                    <div class="cmd-block">
+                      <div class="cmd-bar"><span class="cmd-lang">Verification CLI</span><button type="button" class="copy-btn">Copy</button></div>
+                      <code class="cmd-code">{{.VerificationCLI}}</code>
+                    </div>
+                    {{end}}
+                  </div>
+                  <div class="kad-attack-art" aria-hidden="true">
+                    {{if $.AttackArtURI}}<img class="kad-attack-img" src="{{$.AttackArtURI}}" alt="">{{end}}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="kad-panel">
+              <div class="kad-panel-head"><div class="kad-panel-ico"><svg width="13" height="13"><use href="#i-check"/></svg></div><span>Recommendation &amp; Remediation</span></div>
+              {{if .RemediationSummary}}<p style="font-size:13px;color:var(--text-secondary)">{{.RemediationSummary}}</p>{{end}}
+              {{if .RemediationCLI}}
+              <div class="cmd-block">
+                <div class="cmd-bar"><span class="cmd-lang">Remediation CLI</span><button type="button" class="copy-btn">Copy</button></div>
+                <code class="cmd-code">{{.RemediationCLI}}</code>
+              </div>
+              {{end}}
+              {{if or .RemediationGUI .ValidationCmd}}
+              <div class="remed-grid">
+                {{if .RemediationGUI}}
+                <div class="remed-box">
+                  <div class="remed-box-title">GUI Remediation Steps</div>
+                  <p>{{.RemediationGUI}}</p>
+                </div>
+                {{end}}
+                {{if .ValidationCmd}}
+                <div class="remed-box">
+                  <div class="remed-box-title">Post-Fix Validation</div>
+                  <div class="cmd-block" style="margin-top:4px">
+                    <div class="cmd-bar"><span class="cmd-lang">Verify</span><button type="button" class="copy-btn">Copy</button></div>
+                    <code class="cmd-code">{{.ValidationCmd}}</code>
+                  </div>
+                </div>
+                {{end}}
+              </div>
+              {{end}}
+              {{if .References}}
+              <div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                <span style="font-size:11px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.05em">References:</span>
+                {{range .References}}<span class="badge neutral ref-badge">{{.}}</span>{{end}}
+              </div>
+              {{end}}
+              {{if .AnalystNotes}}
+              <div class="remed-box" style="margin-top:10px;background:var(--accent-soft);border-color:var(--accent-border)">
+                <div class="remed-box-title" style="color:var(--accent-dark)">Analyst Override Notes</div>
+                <p>{{.AnalystNotes}}</p>
+              </div>
+              {{end}}
+            </div>
+
+            {{if .AffectedObjects}}
+            <div class="kad-panel" style="margin-top:12px">
+              <div class="kad-panel-head"><div class="kad-panel-ico"><svg width="13" height="13"><use href="#i-target"/></svg></div><span>Affected Objects ({{len .AffectedObjects}})</span></div>
+              <div class="tbl-scroll" style="max-height:320px;overflow-y:auto">
+                <table class="tbl">
+                  <thead><tr><th>Object</th><th style="width:120px">Type</th><th>Distinguished Name / Identifier</th></tr></thead>
+                  <tbody>
+                    {{range .AffectedObjects}}
+                    <tr>
+                      <td class="mono" style="font-weight:600;color:var(--text-primary)">{{.DisplayName}}</td>
+                      <td><span class="badge neutral mono">{{.Type}}</span></td>
+                      <td class="mono" style="font-size:12px">{{if .DN}}{{.DN}}{{else}}{{.ID}}{{end}}</td>
+                    </tr>
+                    {{end}}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            {{end}}
+          </div>
+        </details>
+        {{end}}
+      </div>
+      {{else}}
+      <div class="empty-box">{{if $.ShieldEmptyURI}}<img class="empty-spot" src="{{$.ShieldEmptyURI}}" alt="">{{end}}<h4>Zero Vulnerable Findings Flagged</h4><p>All evaluated checks passed in this snapshot.</p></div>
+      {{end}}
+    </section>
+
+    <!-- 5. ENVIRONMENT OVERVIEW -->
+    <section id="environment" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">Directory · 1 of 4</div>
+          <h2 class="section-title">Environment Overview</h2>
+          <p class="section-sub">Size, functional levels, and core posture attributes of the scanned Active Directory forest.</p>
+        </div>
+      </div>
+
+      <div class="grid-5" style="margin-bottom:14px">
+        <div class="kpi-box"><div class="kpi-lbl">Domain Controllers</div><div class="kpi-val">{{.Env.TotalDCs}}</div><div class="kpi-foot">{{.Env.RODCs}} RODC</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">User Accounts</div><div class="kpi-val">{{.Env.TotalUsers}}</div><div class="kpi-foot">{{.Env.PrivilegedUsers}} privileged</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">Computers</div><div class="kpi-val">{{.Env.TotalComputers}}</div><div class="kpi-foot">{{.Env.LAPSComputers}} with LAPS</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">AD Recycle Bin</div><div class="kpi-val">{{if .Data.Domain}}{{if .Data.Domain.IsRecycleBinEnabled}}Yes{{else}}No{{end}}{{else}}—{{end}}</div><div class="kpi-foot">Deleted object recovery</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">KRBTGT Age</div><div class="kpi-val">{{if .Data.Domain}}{{.Data.Domain.KRBTGTPasswordAge}}d{{else}}—{{end}}</div><div class="kpi-foot">Password rotation age</div></div>
+      </div>
+
+      {{if .Data.Domain}}
+      <div class="grid-2">
+        <div class="card card-pad">
+          <h3 class="card-title">Domain Configuration</h3>
+          <p class="card-sub">Naming context, functional level, schema, and quota telemetry.</p>
+          <div style="margin-top:10px">
+            <div class="dl-row"><span class="dl-label">Domain Name</span><span class="dl-val mono">{{.Data.Domain.FQDN}}</span></div>
+            <div class="dl-row"><span class="dl-label">NetBIOS Name</span><span class="dl-val mono">{{.Data.Domain.NetBIOS}}</span></div>
+            <div class="dl-row"><span class="dl-label">Domain SID</span><span class="dl-val mono">{{.Data.Domain.SID}}</span></div>
+            <div class="dl-row"><span class="dl-label">Domain Functional Level</span><span class="dl-val">{{.Env.DFLName}}</span></div>
+            <div class="dl-row"><span class="dl-label">Forest Functional Level</span><span class="dl-val">{{.Env.FFLName}}</span></div>
+            <div class="dl-row"><span class="dl-label">Schema Version</span><span class="dl-val mono">{{.Data.Domain.SchemaVersion}}</span></div>
+            <div class="dl-row"><span class="dl-label">MachineAccountQuota</span><span class="dl-val mono">{{.Data.Domain.MachineAccountQuota}}</span></div>
+          </div>
+        </div>
+
+        <div class="card card-pad">
+          <h3 class="card-title">Infrastructure Status</h3>
+          <p class="card-sub">Hybrid sync, recycle bin, sites, and directory structure.</p>
+          <div style="margin-top:10px">
+            <div class="dl-row"><span class="dl-label">Entra ID (Azure AD) Sync</span><span class="dl-val">{{if .Data.Domain.EntraIDSyncDetected}}<span class="badge ok">Detected</span>{{else}}<span class="badge neutral">Not Detected</span>{{end}}</span></div>
+            <div class="dl-row"><span class="dl-label">AD Recycle Bin</span><span class="dl-val">{{if .Data.Domain.IsRecycleBinEnabled}}<span class="badge ok">Enabled</span>{{else}}<span class="badge warn">Disabled</span>{{end}}</span></div>
+            <div class="dl-row"><span class="dl-label">Organizational Units</span><span class="dl-val mono">{{.Env.TotalOUs}}</span></div>
+            <div class="dl-row"><span class="dl-label">Tombstone Lifetime</span><span class="dl-val mono">{{.Data.Domain.TombstoneLifetime}} days</span></div>
+            <div class="dl-row"><span class="dl-label">AD Sites / Subnets</span><span class="dl-val mono">{{if .Data.Domain.SitesCollected}}{{.Data.Domain.SiteCount}} sites / {{.Data.Domain.SubnetCount}} subnets{{else}}Not collected{{end}}</span></div>
+            <div class="dl-row"><span class="dl-label">DSHeuristics</span><span class="dl-val mono">{{if .Data.DSHeuristics}}{{.Data.DSHeuristics}}{{else}}Default (unset){{end}}</span></div>
+            <div class="dl-row"><span class="dl-label">Pre-Win2k Access Permissive</span><span class="dl-val">{{if .Data.Domain.Pre2kGroupPermissive}}<span class="badge warn">Permissive</span>{{else}}<span class="badge ok">Scoped</span>{{end}}</span></div>
+          </div>
+        </div>
+      </div>
+      {{end}}
+    </section>
+
+    <!-- 6. ACCOUNTS & GROUPS -->
+    <section id="accounts" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">Directory · 2 of 4</div>
+          <h2 class="section-title">Accounts &amp; Groups</h2>
+          <p class="section-sub">Summary of user accounts, computer hosts, domain controllers, and privileged groups.</p>
+        </div>
+      </div>
+
+      <div class="grid-4" style="margin-bottom:14px">
+        <div class="identity-card">
+          <div class="identity-card-head"><div class="identity-card-icon"><svg width="13" height="13"><use href="#i-person"/></svg></div><span class="identity-card-title">User Accounts</span></div>
+          <div class="dl-row"><span class="dl-label">Total</span><span class="dl-val mono">{{.Env.TotalUsers}}</span></div>
+          <div class="dl-row"><span class="dl-label">Enabled</span><span class="dl-val mono">{{.Env.EnabledUsers}}</span></div>
+          <div class="dl-row"><span class="dl-label">Privileged / AdminCount</span><span class="dl-val mono">{{.Env.PrivilegedUsers}}</span></div>
+          <div class="dl-row"><span class="dl-label">Pwd Never Expires</span><span class="dl-val mono">{{.Env.PwdNeverExpiresUsers}}</span></div>
+          <div class="dl-row"><span class="dl-label">With Delegation</span><span class="dl-val mono">{{.Env.DelegatedUsers}}</span></div>
+        </div>
+
+        <div class="identity-card">
+          <div class="identity-card-head"><div class="identity-card-icon"><svg width="13" height="13"><use href="#i-target"/></svg></div><span class="identity-card-title">Computer Accounts</span></div>
+          <div class="dl-row"><span class="dl-label">Total</span><span class="dl-val mono">{{.Env.TotalComputers}}</span></div>
+          <div class="dl-row"><span class="dl-label">Enabled</span><span class="dl-val mono">{{.Env.EnabledComputers}}</span></div>
+          <div class="dl-row"><span class="dl-label">Stale</span><span class="dl-val mono">{{.Env.StaleComputers}}</span></div>
+          <div class="dl-row"><span class="dl-label">Legacy OS</span><span class="dl-val mono">{{.Env.LegacyComputers}}</span></div>
+          <div class="dl-row"><span class="dl-label">LAPS Protected</span><span class="dl-val mono">{{.Env.LAPSComputers}}</span></div>
+        </div>
+
+        <div class="identity-card">
+          <div class="identity-card-head"><div class="identity-card-icon"><svg width="13" height="13"><use href="#i-shield-sm"/></svg></div><span class="identity-card-title">Domain Controllers</span></div>
+          <div class="dl-row"><span class="dl-label">Total</span><span class="dl-val mono">{{.Env.TotalDCs}}</span></div>
+          <div class="dl-row"><span class="dl-label">Read-Only (RODC)</span><span class="dl-val mono">{{.Env.RODCs}}</span></div>
+          <div class="dl-row"><span class="dl-label">LDAP Signing Enforced</span><span class="dl-val mono">{{.Env.LDAPSigningDCs}}</span></div>
+          <div class="dl-row"><span class="dl-label">SMB Signing Required</span><span class="dl-val mono">{{.Env.SMBSigningDCs}}</span></div>
+        </div>
+
+        <div class="identity-card">
+          <div class="identity-card-head"><div class="identity-card-icon"><svg width="13" height="13"><use href="#i-shield-sm"/></svg></div><span class="identity-card-title">Special &amp; Groups</span></div>
+          <div class="dl-row"><span class="dl-label">Privileged Groups</span><span class="dl-val mono">{{.Env.PrivilegedGroupsCount}}</span></div>
+          <div class="dl-row"><span class="dl-label">gMSA Accounts</span><span class="dl-val mono">{{.Env.TotalGMSAs}}</span></div>
+          <div class="dl-row"><span class="dl-label">Default Administrator</span><span class="dl-val">{{if .Env.DefaultAdminActive}}<span class="badge warn">Active</span>{{else}}<span class="badge ok">Disabled</span>{{end}}</span></div>
+          <div class="dl-row"><span class="dl-label">Guest Account</span><span class="dl-val">{{if .Env.GuestEnabled}}<span class="badge critical">Enabled</span>{{else}}<span class="badge ok">Disabled</span>{{end}}</span></div>
+        </div>
+      </div>
+
+      {{if .Data.DCs}}
+      <div class="card card-pad" style="margin-bottom:14px">
+        <h3 class="card-title">Domain Controllers ({{len .Data.DCs}})</h3>
+        <div class="tbl-scroll">
+          <table class="tbl">
+            <thead><tr><th>Hostname</th><th>Operating System</th><th>RODC</th><th>SID</th></tr></thead>
+            <tbody>
+              {{range .Data.DCs}}
+              <tr><td class="mono" style="font-weight:600;color:var(--text-primary)">{{.Hostname}}</td><td>{{.OperatingSystem}}</td><td>{{if .IsRODC}}<span class="badge accent">RODC</span>{{else}}Writable{{end}}</td><td class="mono" style="font-size:12px">{{.SID}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {{end}}
+
+      {{if .Env.PrivGroups}}
+      <div class="card card-pad" style="margin-bottom:14px">
+        <h3 class="card-title">Privileged Groups ({{len .Env.PrivGroups}})</h3>
+        <div class="tbl-scroll" style="max-height:320px;overflow-y:auto">
+          <table class="tbl">
+            <thead><tr><th>Group Name</th><th>Members</th><th>SID</th></tr></thead>
+            <tbody>
+              {{range .Env.PrivGroups}}
+              <tr><td class="mono" style="font-weight:600;color:var(--text-primary)">{{.SAMAccountName}}</td><td class="mono">{{len .Members}}</td><td class="mono" style="font-size:12px">{{.SID}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {{end}}
+
+      {{if .Data.Accounts}}
+      <details class="f-card" open>
+        <summary class="f-head">
+          <div class="f-head-left"><span class="f-title">User Accounts Inventory ({{len .Data.Accounts}})</span></div>
+          <div class="f-meta"><svg class="f-chev" width="15" height="15"><use href="#i-chev"/></svg></div>
+        </summary>
+        <div class="f-body" style="padding:12px 18px">
+          <div class="tbl-scroll" style="max-height:360px;overflow-y:auto">
+            <table class="tbl">
+              <thead><tr><th>sAMAccountName</th><th>Enabled</th><th>AdminCount</th><th>Delegation</th><th>SPNs</th></tr></thead>
+              <tbody>
+                {{range .Data.Accounts}}
+                <tr>
+                  <td class="mono" style="font-weight:600;color:var(--text-primary)">{{.SAMAccountName}}</td>
+                  <td>{{if .IsEnabled}}<span class="badge ok">Enabled</span>{{else}}<span class="badge neutral">Disabled</span>{{end}}</td>
+                  <td class="mono">{{.AdminCount}}</td>
+                  <td class="mono">{{.DelegationType}}</td>
+                  <td class="mono">{{len .SPNs}}</td>
+                </tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+      {{end}}
+
+      {{if .Data.Computers}}
+      <details class="f-card">
+        <summary class="f-head">
+          <div class="f-head-left"><span class="f-title">Computer Accounts Inventory ({{len .Data.Computers}})</span></div>
+          <div class="f-meta"><svg class="f-chev" width="15" height="15"><use href="#i-chev"/></svg></div>
+        </summary>
+        <div class="f-body" style="padding:12px 18px">
+          <div class="tbl-scroll" style="max-height:360px;overflow-y:auto">
+            <table class="tbl">
+              <thead><tr><th>Name</th><th>Operating System</th><th>LAPS</th><th>Delegation</th></tr></thead>
+              <tbody>
+                {{range .Data.Computers}}
+                <tr>
+                  <td class="mono" style="font-weight:600;color:var(--text-primary)">{{.Name}}</td>
+                  <td>{{.OperatingSystem}}</td>
+                  <td>{{if .HasLAPS}}<span class="badge ok">Yes</span>{{else}}<span class="badge warn">No</span>{{end}}</td>
+                  <td class="mono">{{.DelegationType}}</td>
+                </tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+      {{end}}
+    </section>
+
+    <!-- 7. INFRASTRUCTURE, TRUSTS, DNS & PKI -->
+    <section id="infrastructure" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">Directory · 3 of 4</div>
+          <h2 class="section-title">Infrastructure, Trusts &amp; PKI</h2>
+          <p class="section-sub">ADCS Enterprise CAs, certificate templates, domain trusts, and AD-integrated DNS zones.</p>
+        </div>
+      </div>
+
+      {{if .Data.CAs}}
+      <div class="card card-pad" style="margin-bottom:14px">
+        <h3 class="card-title">Certificate Authorities ({{len .Data.CAs}})</h3>
+        <div class="tbl-scroll">
+          <table class="tbl">
+            <thead><tr><th>CA Name</th><th>Type</th><th>DNS Hostname</th><th>ESC6 Arbitrary SAN</th></tr></thead>
+            <tbody>
+              {{range .Data.CAs}}
+              <tr>
+                <td class="mono" style="font-weight:600;color:var(--text-primary)">{{.Name}}</td>
+                <td>{{caType .CAType}}</td>
+                <td class="mono">{{.DNSName}}</td>
+                <td>{{if .ArbitrarySANAllowed}}<span class="badge critical">Enabled (Risk)</span>{{else}}<span class="badge ok">Disabled</span>{{end}}</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {{end}}
+
+      {{if .Data.CertTemplates}}
+      <div class="card card-pad" style="margin-bottom:14px">
+        <h3 class="card-title">Certificate Templates ({{len .Data.CertTemplates}})</h3>
+        <div class="tbl-scroll" style="max-height:320px;overflow-y:auto">
+          <table class="tbl">
+            <thead><tr><th>Template Name</th><th>Enrollee Supplies Subject</th><th>Manager Approval</th><th>Min Key Size</th></tr></thead>
+            <tbody>
+              {{range .Data.CertTemplates}}
+              <tr>
+                <td class="mono" style="font-weight:600;color:var(--text-primary)">{{.Name}}</td>
+                <td>{{if .EnrolleeSuppliesSubject}}<span class="badge high">Yes</span>{{else}}No{{end}}</td>
+                <td>{{if .RequiresManagerApproval}}<span class="badge ok">Required</span>{{else}}None{{end}}</td>
+                <td class="mono">{{.MinKeySize}}</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {{else if not .Data.CAs}}
+      <div class="empty-box" style="margin-bottom:14px">{{if $.ShieldEmptyURI}}<img class="empty-spot" src="{{$.ShieldEmptyURI}}" alt="">{{end}}<h4>No ADCS Certificate Services Found</h4><p>The scan found no Certificate Authorities or templates in the Configuration partition.</p></div>
+      {{end}}
+
+      {{if .Data.Trusts}}
+      <div class="card card-pad" style="margin-bottom:14px">
+        <h3 class="card-title">Domain &amp; Forest Trusts ({{len .Data.Trusts}})</h3>
+        <div class="tbl-scroll">
+          <table class="tbl">
+            <thead><tr><th>Partner</th><th>Direction</th><th>Active</th></tr></thead>
+            <tbody>
+              {{range .Data.Trusts}}
+              <tr><td class="mono" style="font-weight:600;color:var(--text-primary)">{{.PartnerDN}}</td><td>{{trustDir .TrustDirection}}</td><td>{{if .IsActive}}<span class="badge ok">Active</span>{{else}}<span class="badge neutral">Inactive</span>{{end}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {{end}}
+
+      {{if .Data.DNSZones}}
+      <div class="card card-pad">
+        <h3 class="card-title">DNS Zones ({{len .Data.DNSZones}})</h3>
+        <div class="tbl-scroll">
+          <table class="tbl">
+            <thead><tr><th>Zone Name</th><th>AD-Integrated</th><th>Zone Transfers</th></tr></thead>
+            <tbody>
+              {{range .Data.DNSZones}}
+              <tr><td class="mono" style="font-weight:600;color:var(--text-primary)">{{.Name}}</td><td>{{if .IsADIntegrated}}Yes{{else}}No{{end}}</td><td>{{if .AllowAnyTransfer}}<span class="badge high">Open</span>{{else}}Restricted{{end}}</td></tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {{end}}
+    </section>
+
+    <!-- 8. GROUP POLICY & PASSWORD POLICY -->
+    <section id="group-policy" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">Directory · 4 of 4</div>
+          <h2 class="section-title">Group Policy &amp; Password Policy</h2>
+          <p class="section-sub">Domain password and lockout settings, Fine-Grained Password Policies, and Group Policy Objects.</p>
+        </div>
+      </div>
+
+      {{if and .Data.Domain (or .Data.Domain.PasswordPolicy .Data.Domain.LockoutPolicy)}}
+      <div class="grid-2" style="margin-bottom:14px">
+        {{if .Data.Domain.PasswordPolicy}}
+        <div class="card card-pad">
+          <h3 class="card-title">Default Domain Password Policy</h3>
+          <div style="margin-top:10px">
+            <div class="dl-row"><span class="dl-label">Minimum Length</span><span class="dl-val mono">{{.Data.Domain.PasswordPolicy.MinLength}} chars</span></div>
+            <div class="dl-row"><span class="dl-label">Max Password Age</span><span class="dl-val mono">{{.Data.Domain.PasswordPolicy.MaxAge}} days</span></div>
+            <div class="dl-row"><span class="dl-label">Password History</span><span class="dl-val mono">{{.Data.Domain.PasswordPolicy.HistoryCount}}</span></div>
+            <div class="dl-row"><span class="dl-label">Complexity Enabled</span><span class="dl-val">{{if .Data.Domain.PasswordPolicy.ComplexityEnabled}}<span class="badge ok">Enabled</span>{{else}}<span class="badge warn">Disabled</span>{{end}}</span></div>
+            <div class="dl-row"><span class="dl-label">Reversible Encryption</span><span class="dl-val">{{if .Data.Domain.PasswordPolicy.ReversibleEncryption}}<span class="badge critical">Enabled</span>{{else}}<span class="badge ok">Disabled</span>{{end}}</span></div>
+          </div>
+        </div>
+        {{end}}
+        {{if .Data.Domain.LockoutPolicy}}
+        <div class="card card-pad">
+          <h3 class="card-title">Account Lockout Policy</h3>
+          <div style="margin-top:10px">
+            <div class="dl-row"><span class="dl-label">Lockout Threshold</span><span class="dl-val mono">{{.Data.Domain.LockoutPolicy.Threshold}} attempts</span></div>
+            <div class="dl-row"><span class="dl-label">Lockout Duration</span><span class="dl-val mono">{{.Data.Domain.LockoutPolicy.Duration}} min</span></div>
+            <div class="dl-row"><span class="dl-label">Observation Window</span><span class="dl-val mono">{{.Data.Domain.LockoutPolicy.ObservationWindow}} min</span></div>
+          </div>
+        </div>
+        {{end}}
+      </div>
+      {{end}}
+
+      {{if .Data.GPOs}}
+      <div class="card card-pad">
+        <h3 class="card-title">Group Policy Objects ({{len .Data.GPOs}})</h3>
+        <div class="tbl-scroll" style="max-height:360px;overflow-y:auto">
+          <table class="tbl">
+            <thead><tr><th>GPO Name</th><th>GUID</th><th>cpassword</th><th>SYSVOL Path</th></tr></thead>
+            <tbody>
+              {{range .Data.GPOs}}
+              <tr>
+                <td style="font-weight:600;color:var(--text-primary)">{{.Name}}</td>
+                <td class="mono" style="font-size:12px">{{.GUID}}</td>
+                <td>{{if .HasCpassword}}<span class="badge critical">Detected</span>{{else}}<span class="badge ok">Clean</span>{{end}}</td>
+                <td class="mono" style="font-size:12px">{{.FileSysPath}}</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {{else}}
+      <div class="empty-box">{{if $.ShieldEmptyURI}}<img class="empty-spot" src="{{$.ShieldEmptyURI}}" alt="">{{end}}<h4>No Group Policy Objects Collected</h4><p>Run with <span class="mono">--sysvol</span> pointing to a local copy or mount of SYSVOL to parse GPO security policies.</p></div>
+      {{end}}
+    </section>
+
+    <!-- 9. COVERAGE & PASSED CONTROLS -->
+    <section id="coverage" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">Coverage appendix</div>
+          <h2 class="section-title">Checks Not Assessed ({{len .NotEvaluable}})</h2>
+          <p class="section-sub">Checks excluded from the posture score because required telemetry (SYSVOL, wire probes, or CA registry) was unavailable.</p>
+        </div>
+      </div>
+
+      <div class="grid-4" style="margin-bottom:14px">
+        <div class="kpi-box"><div class="kpi-lbl">Catalog rules</div><div class="kpi-val">{{.TotalChecks}}</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">Evaluated</div><div class="kpi-val" style="color:var(--accent)">{{.EvaluatedCount}}</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">Not assessed</div><div class="kpi-val">{{len .NotEvaluable}}</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">Coverage</div><div class="kpi-val">{{.CoveragePct}}%</div></div>
+      </div>
+
+      {{if .NotEvaluable}}
+      <details class="f-card" open>
+        <summary class="f-head">
+          <div class="f-head-left"><span class="f-title">Checks Not Evaluable ({{len .NotEvaluable}})</span></div>
+          <div class="f-meta"><svg class="f-chev" width="15" height="15"><use href="#i-chev"/></svg></div>
+        </summary>
+        <div class="f-body" style="padding:12px 18px">
+          <div class="tbl-scroll" style="max-height:380px;overflow-y:auto">
+            <table class="tbl">
+              <thead><tr><th style="width:128px;white-space:nowrap">Rule ID</th><th>Check</th><th>Category</th><th>Reason</th></tr></thead>
+              <tbody>
+                {{range .NotEvaluable}}
+                <tr><td class="mono" style="font-size:12px;white-space:nowrap">{{.TestID}}</td><td style="font-weight:600;color:var(--text-primary)">{{.Name}}</td><td>{{.Category}}</td><td>{{.NotEvaluableReason}}</td></tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+      {{end}}
+    </section>
+
+    <section id="passed" class="section">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker">Verified controls</div>
+          <h2 class="section-title">Passed Controls ({{len .Secure}})</h2>
+          <p class="section-sub">Active Directory rules evaluated cleanly with zero vulnerable exposures detected.</p>
+        </div>
+      </div>
+      {{if .Secure}}
+      <details class="f-card">
+        <summary class="f-head">
+          <div class="f-head-left"><span class="f-title">View {{len .Secure}} Passed Controls</span></div>
+          <div class="f-meta"><span class="badge ok">Secure</span><svg class="f-chev" width="15" height="15"><use href="#i-chev"/></svg></div>
+        </summary>
+        <div class="f-body" style="padding:12px 18px">
+          <div class="tbl-scroll" style="max-height:380px;overflow-y:auto">
+            <table class="tbl">
+              <thead><tr><th style="width:128px;white-space:nowrap">Rule ID</th><th>Check</th><th>Category</th><th>Severity</th><th>Status</th></tr></thead>
+              <tbody>
+                {{range .Secure}}
+                <tr><td class="mono" style="font-size:12px;white-space:nowrap">{{.TestID}}</td><td style="font-weight:600;color:var(--text-primary)">{{.Name}}</td><td>{{.Category}}</td><td><span class="badge {{string .Severity}}">{{string .Severity}}</span></td><td><span class="badge ok">Secure</span></td></tr>
+                {{end}}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+      {{end}}
+    </section>
+
+    <footer class="report-footer">
+      <span>Generated by <strong>KeylineAD</strong> (Apache-2.0) · {{.ScanDateFull}}</span>
+      <span class="mono">Re-scan after remediation: kad scan -d {{.Domain}}</span>
+    </footer>
+  </main>
+</div>
+
+<script>
+(function(){
+  function wireExpand(btnId, sel, expandLbl, collapseLbl) {
+    var btn = document.getElementById(btnId);
+    if (!btn) return;
+    btn.addEventListener('click', function () {
+      var cards = [].slice.call(document.querySelectorAll(sel));
+      var visible = cards.filter(function (c) { return !c.classList.contains('hidden-row'); });
+      var allOpen = visible.length && visible.every(function (c) { return c.open; });
+      visible.forEach(function (c) { c.open = !allOpen; });
+      btn.textContent = allOpen ? expandLbl : collapseLbl;
+    });
+  }
+  wireExpand('expandPathsBtn', '.ap-card', 'Expand all paths', 'Collapse all paths');
+  wireExpand('expandFindingsBtn', '.find-card', 'Expand all', 'Collapse all');
+
+  var curSev = 'all';
+  var easyOnly = false;
+  var searchEl = document.getElementById('findingSearch');
+  var easyBtn = document.getElementById('easyWinToggle');
+  var sevChips = [].slice.call(document.querySelectorAll('#sevFilterChips [data-sev]'));
+
+  function filterFindings() {
+    var q = (searchEl && searchEl.value || '').trim().toLowerCase();
+    [].slice.call(document.querySelectorAll('.find-card')).forEach(function (card) {
+      var sev = card.getAttribute('data-sev') || '';
+      var easy = card.getAttribute('data-easy') === 'true';
+      var hay = (card.getAttribute('data-text') || '').toLowerCase();
+      var okSev = curSev === 'all' || sev === curSev;
+      var okEasy = !easyOnly || easy;
+      var okQ = !q || hay.indexOf(q) !== -1;
+      card.classList.toggle('hidden-row', !(okSev && okEasy && okQ));
+    });
+    [].slice.call(document.querySelectorAll('[data-cat-group]')).forEach(function (grp) {
+      var visibleCards = grp.querySelectorAll('.find-card:not(.hidden-row)').length;
+      grp.style.display = visibleCards === 0 ? 'none' : '';
+    });
+  }
+
+  function setSev(sev) {
+    curSev = sev;
+    sevChips.forEach(function (c) { c.classList.toggle('active', c.getAttribute('data-sev') === sev); });
+    filterFindings();
+  }
+
+  sevChips.forEach(function (c) {
+    c.addEventListener('click', function () { setSev(c.getAttribute('data-sev')); });
+  });
+  if (easyBtn) {
+    easyBtn.addEventListener('click', function () {
+      easyOnly = !easyOnly;
+      easyBtn.classList.toggle('active', easyOnly);
+      filterFindings();
+    });
+  }
+  if (searchEl) searchEl.addEventListener('input', filterFindings);
+
+  [].slice.call(document.querySelectorAll('[data-sev-jump]')).forEach(function (pill) {
+    pill.addEventListener('click', function () { setSev(pill.getAttribute('data-sev-jump')); });
+  });
+
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('.copy-btn');
+    if (!b || !navigator.clipboard) return;
+    var wrap = b.closest('.cmd-block');
+    var code = wrap && wrap.querySelector('.cmd-code');
+    if (!code) return;
+    navigator.clipboard.writeText(code.textContent).then(function () {
+      b.textContent = 'Copied';
+      setTimeout(function () { b.textContent = 'Copy'; }, 1200);
+    }).catch(function () {});
+  });
+
+  var navLinks = [].slice.call(document.querySelectorAll('.sb-link[data-nav]'));
+  window.addEventListener('scroll', function () {
+    var y = window.scrollY + 110, cur = 'summary';
+    navLinks.forEach(function (l) {
+      var id = l.getAttribute('data-nav'), el = document.getElementById(id);
+      if (el && el.offsetTop <= y) cur = id;
+    });
+    navLinks.forEach(function (l) { l.classList.toggle('active', l.getAttribute('data-nav') === cur); });
+  }, { passive: true });
+})();
+</script>
+</body>
+</html>
