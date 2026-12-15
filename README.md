@@ -36,11 +36,15 @@
 | :---: | :---: |
 | ![Overview Dark](docs/screenshots/overview-dark.png) | ![Overview Light](docs/screenshots/overview-light.png) |
 
-### Attack Graph Explorer & Findings Inspector
+### Attack Graph Explorer, Full-Screen Mode & Findings Inspector
 
-| Attack Graph Explorer | Findings & Verification Inspector |
+| Attack Graph Explorer | Full-Screen BloodHound Mode |
 | :---: | :---: |
-| ![Attack Graph](docs/screenshots/attack-graph.png) | ![Findings Inspector](docs/screenshots/findings.png) |
+| ![Attack Graph](docs/screenshots/attack-graph.png) | ![Attack Graph Full Screen](docs/screenshots/attack-graph-fullscreen.png) |
+
+| Findings & Verification Inspector |
+| :---: |
+| ![Findings Inspector](docs/screenshots/findings.png) |
 
 ---
 
