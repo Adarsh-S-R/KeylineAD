@@ -1,4 +1,3 @@
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="logo/logo-compact-dark-transparent.png" />
@@ -8,36 +7,36 @@
 </p>
 
 <p align="center">
-  <strong>Offline-first Active Directory Security Posture Auditor &amp; Attack Graph Workbench</strong>
+  <strong>Active Directory Security Posture Auditor &amp; Attack Graph Workbench</strong>
 </p>
 
 <p align="center">
-  Single-binary Go CLI (<code>kad</code>), SQLite persistence, BloodHound-style Tier-0 attack graph, Cypher explorer, and standalone HTML reporting — with zero cloud dependencies or login walls.
+  Single-binary Go CLI (<code>kad</code>), local SQLite store, Tier-0 attack graph, Cypher explorer, and offline HTML reports.
 </p>
 
 ---
 
 ## Overview
 
-**KeylineAD (`kad`)** evaluates Active Directory security posture across LDAP/LDAPS, SMB/SYSVOL GPOs, ADCS PKI templates, and raw Security Descriptors (`nTSecurityDescriptor`), persists results in local SQLite, maps privilege escalation paths to Tier-0 assets, and serves an embedded offline web UI.
+**KeylineAD (`kad`)** audits Active Directory configuration and privilege escalation paths across LDAP/LDAPS, SMB/SYSVOL GPOs, ADCS PKI templates, and raw Security Descriptors (`nTSecurityDescriptor`). Results are saved in a local SQLite database and inspected through an embedded web UI without external services, Neo4j, or login setup.
 
-- **Fast CLI (`kad`) & Single Static Binary**: Short, collision-free `kad` command bundling HTML partials, CSS, JavaScript ES modules, SVG/PNG logos, and **Plus Jakarta Sans** font assets via `go:embed`.
-- **100% Offline & Air-Gap Friendly**: Runs cleanly on an internal pentest jumpbox over `ssh -L 8080:127.0.0.1:8080` with zero external CDN, Neo4j, or Docker requirements.
-- **SQLite Scan History & Drift Diffing**: Store multiple snapshots over time, record analyst overrides and custom crafted findings (`POST /api/v1/scans/{id}/findings`), and compare regressions or resolved Tier-0 paths across scans.
-- **Built-In BloodHound Explore & Cypher Engine**: Explore Tier-0 shortest paths, choke points, ADCS escalations, 1st-degree/transitive entity reachability, pre-built Cypher queries, and per-edge **Abuse Info / OPSEC / Remediation** directly in the UI without authentication barriers.
-- **SharpHound & BloodHound CE Interoperability**: Import SharpHound `.zip` / `.json` datasets (`kad import`), export BloodHound CE-compatible `.zip` bundles (`kad scans export -f bloodhound`), or optionally push directly to a companion BloodHound CE API instance.
+- **Single binary (`kad`)**: Web UI partials, CSS, JavaScript ES modules, logos, and fonts are embedded directly into the Go binary via `go:embed`.
+- **Jumpbox and air-gap friendly**: Run headless from a pentest pivot and forward the local UI port over SSH (`ssh -L 8080:127.0.0.1:8080 user@jumpbox`).
+- **Scan history & analyst overrides**: Compare score and Tier-0 path drift across SQLite snapshots, adjust check outcomes/severities, or add custom pentest findings (`POST /api/v1/scans/{id}/findings`).
+- **Built-in attack graph & Cypher engine**: Trace shortest paths to Tier-0, rank remediation choke points, run Cypher queries, search any AD entity, and review per-edge exploitation and remediation notes directly inside the UI.
+- **SharpHound & BloodHound CE support**: Import SharpHound `.zip` / `.json` captures (`kad import`), export BloodHound CE `.zip` archives (`kad scans export -f bloodhound`), or upload directly to a running BloodHound CE instance.
 
 ---
 
 ## Screenshots
 
-### Executive Posture Dashboard (Ink Dark & Ink Light)
+### Posture Dashboard (Dark & Light Themes)
 
 | Dark Theme | Light Theme |
 | :---: | :---: |
 | ![Overview Dark](docs/screenshots/overview-dark.png) | ![Overview Light](docs/screenshots/overview-light.png) |
 
-### BloodHound-Style Attack Graph Explorer & Findings Inspector
+### Attack Graph Explorer & Findings Inspector
 
 | Attack Graph Explorer | Findings & Verification Inspector |
 | :---: | :---: |
@@ -45,14 +44,14 @@
 
 ---
 
-## Core Capabilities
+## Capabilities
 
-| Area | Capabilities |
+| Component | Details |
 | :--- | :--- |
-| **Directory & Protocol Collection** | LDAP/LDAPS queries (NTLM, Pass-the-Hash `--nthash`, Kerberos `--ccache`), Security Descriptor ACL/ACE binary parser + GUID/SID resolution, SMB/SYSVOL GPO (`GptTmpl.inf`, `Registry.pol`, `Groups.xml` `cpassword`), DC network probes (LDAP signing, LDAPS channel binding, SMB signing, Spooler/WebClient). |
-| **Posture Rules & Scoring** | `134`-rule AD security catalog across Authentication, Kerberos, ADCS (ESC1–ESC17), Delegation, GPO/SYSVOL, PAM, and Directory hygiene (unimplemented checks safely tracked as `NotEvaluable`), weighted scoring (`0–100`), Easy-Win tagging, and pentest/remediation guidance. |
-| **Attack Graph & Cypher** | Directed Tier-0 path solver, top choke-point ranking, custom Cypher subset engine (`MATCH`, `WHERE`, `shortestPath`, `RETURN`, `LIMIT`), 10 preset BloodHound queries, node tagging (`isOwned`, `isTier0`), entity drill-down API, and interactive HTML5 Canvas UI (`Tier-0 Flow`, `Organic`, `Radial`). |
-| **Reporting & Exports** | Self-contained offline HTML executive & technical report, raw JSON snapshot, BloodHound CE `.zip` archive, and REST API (`127.0.0.1:8080`). |
+| **Collection & Parsing** | LDAP/LDAPS (`NTLM`, `--nthash` Pass-the-Hash, `--ccache` Kerberos), binary `nTSecurityDescriptor` ACL/ACE parser with SID resolution, SYSVOL/GPO parsers (`GptTmpl.inf`, `Registry.pol`, `Groups.xml` `cpassword`), and DC protocol probes (LDAP signing, LDAPS channel binding, SMB signing, Spooler/WebClient). |
+| **Posture Rules & Scoring** | `134`-rule AD security catalog covering Authentication, Kerberos, ADCS (`ESC1`-`ESC17`), Delegation, GPO/SYSVOL, PAM, and Directory hygiene (unimplemented checks report as `NotEvaluable`), weighted scoring (`0-100`), easy-win flags, and pentest/remediation notes. |
+| **Attack Graph & Cypher** | Tier-0 shortest-path solver, choke-point ranking, Cypher subset engine (`MATCH`, `WHERE`, `shortestPath`, `RETURN`, `LIMIT`), 10 preset queries, `isOwned` / `isTier0` tagging, entity drill-down API, and interactive canvas layouts (`Tier-0 Flow`, `Organic`, `Radial`). |
+| **Reporting & Exports** | Standalone single-file HTML report, raw ScanData JSON export, BloodHound CE `.zip` export, and REST API (`127.0.0.1:8080`). |
 
 ---
 
@@ -61,10 +60,10 @@
 ### 1. Install or Build
 
 ```bash
-# Install directly via Go (installs `kad` into $GOBIN)
+# Install via Go (places `kad` in $GOBIN)
 go install github.com/Adarsh-S-R/KeylineAD/cmd/kad@latest
 
-# Or clone and build from source
+# Or build from source
 git clone https://github.com/Adarsh-S-R/KeylineAD.git
 cd KeylineAD
 go build -o kad ./cmd/kad
@@ -85,20 +84,20 @@ kad scan -d corp.local --ccache /tmp/krb5cc_1000 --profile passive
 ### 3. Offline Analysis & SharpHound Import
 
 ```bash
-# Evaluate a raw ScanData JSON snapshot and store in SQLite
+# Evaluate an offline ScanData JSON snapshot and store in SQLite
 kad analyze scandata.json --db keylinead.db -f html -o report.html
 
-# Import SharpHound / BloodHound CE archive for Cypher & graph exploration
+# Import SharpHound / BloodHound CE archive for Cypher and path analysis
 kad import sharphound.zip --db keylinead.db
 ```
 
-### 4. Launch Local Web UI & API
+### 4. Start Web UI & API
 
 ```bash
 kad ui --db keylinead.db --listen 127.0.0.1:8080
 ```
 
-Open `http://127.0.0.1:8080` in your browser (or forward over SSH from an engagement jumpbox):
+Open `http://127.0.0.1:8080` locally or forward over SSH:
 
 ```bash
 ssh -L 8080:127.0.0.1:8080 user@jumpbox
@@ -106,46 +105,46 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox
 
 ---
 
-## CLI Reference
+## CLI Commands
 
-| Command | Description |
+| Command | Purpose |
 | :--- | :--- |
-| `kad scan` | Connect to target domain (`passive`, `standard`, or `full`), evaluate posture rules, build attack graph, save to SQLite, and export `html`, `json`, `bloodhound`, or `sqlite`. |
-| `kad analyze <file.json>` | Run all posture checks and attack graph resolution on an offline `ScanData` JSON snapshot. |
-| `kad import <bh.zip\|.json>` | Import SharpHound / BloodHound CE data into SQLite for Cypher and path exploration. |
-| `kad ui` | Start the local REST API and embedded Web UI server (`--listen 127.0.0.1:8080`). |
-| `kad scans list` | List stored scans in SQLite with scores, vulnerable counts, and Tier-0 path counts. |
-| `kad scans diff <old> <new>` | Compare score delta, regressions, and resolved attack paths between two scans. |
+| `kad scan` | Connect to a target domain (`passive`, `standard`, or `full`), evaluate rules, build the attack graph, save to SQLite, and export `html`, `json`, `bloodhound`, or `sqlite`. |
+| `kad analyze <file.json>` | Evaluate all checks and graph paths on a saved `ScanData` JSON file. |
+| `kad import <bh.zip\|.json>` | Import SharpHound / BloodHound CE output into SQLite for Cypher and path exploration. |
+| `kad ui` | Start the embedded Web UI and REST API (`--listen 127.0.0.1:8080`). |
+| `kad scans list` | List stored SQLite scans with scores, findings, and path counts. |
+| `kad scans diff <old> <new>` | Diff score changes, regressions, and resolved attack paths between two scans. |
 | `kad scans export <scanId>` | Export any stored scan to `bloodhound` (`.zip`), `html`, or `json`. |
-| `kad report <scan.json>` | Re-render a standalone HTML report from an existing scan JSON file. |
+| `kad report <scan.json>` | Re-render a standalone HTML report from a saved JSON scan. |
 
 ---
 
-## Architecture
+## Project Layout
 
 ```text
 KeylineAD/
-├── cmd/kad/                # Cobra CLI entrypoint (scan, analyze, import, ui, scans, report)
-├── docs/screenshots/       # Web UI screenshots rendered in this README
+├── cmd/kad/                # CLI entrypoint (scan, analyze, import, ui, scans, report)
+├── docs/screenshots/       # Web UI screenshots used in this README
 ├── internal/
 │   ├── acl/                # Raw nTSecurityDescriptor parser, rights decoder, SID resolver
-│   ├── api/                # Go 1.22 net/http REST API + embedded UI router
-│   ├── checks/             # Posture evaluation engine, guidance, and rule catalog implementations
-│   ├── collector/          # LDAP/LDAPS client, SYSVOL/GPO parsers, DC network probes
-│   ├── config/             # 134-rule catalog metadata, weights, and severity tiers
+│   ├── api/                # net/http REST API + embedded UI router
+│   ├── checks/             # Posture evaluation engine, guidance, and rule checks
+│   ├── collector/          # LDAP/LDAPS client, SYSVOL/GPO parsers, DC probes
+│   ├── config/             # 134-rule catalog metadata, weights, and severities
 │   ├── graph/              # Tier-0 attack graph builder, pathfinder, choke points, Cypher engine
-│   ├── input/              # SharpHound / BloodHound CE archive & JSON importer
-│   ├── model/              # Core ScanConfig, ScanData, CheckResult, and AD object structs
-│   ├── output/             # Single-file HTML report renderer, JSON writer, BloodHound CE exporter
-│   ├── scoring/            # Posture score calculation and severity summaries
-│   ├── store/              # Pure-Go SQLite persistence (scans, findings, overrides, graph edges)
-│   └── ui/                 # Embedded web UI (HTML partials, Ink dark/light CSS, ES modules, fonts)
-└── logo/                   # SVG, PNG, and favicon brand assets
+│   ├── input/              # SharpHound / BloodHound CE importer
+│   ├── model/              # ScanConfig, ScanData, CheckResult, and AD structs
+│   ├── output/             # Single-file HTML report, JSON writer, BloodHound CE exporter
+│   ├── scoring/            # Posture scoring and severity summaries
+│   ├── store/              # Pure-Go SQLite storage (scans, findings, overrides, graph)
+│   └── ui/                 # Embedded Web UI (HTML partials, CSS, ES modules, fonts)
+└── logo/                   # SVG, PNG, and favicon assets
 ```
 
 ---
 
-## Testing & Verification
+## Tests
 
 ```bash
 go test -v ./...
