@@ -286,6 +286,7 @@ td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:top}
           <div style="text-align:right">
             <div class="brand-sub">Posture score</div>
             <div><span class="score-big mono">{{.SR.Score}}</span> <span class="score-den mono">/ 100</span></div>
+            <div class="brand-sub">KeylineAD-native rules: <span class="mono">{{.SR.Summary.NativeScore}}</span> / 100 (not in posture score)</div>
           </div>
         </div>
         <div class="kpi-grid">
@@ -362,6 +363,7 @@ td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:top}
             <strong>{{.Name}}</strong>
             <span class="brand-sub" style="margin-left:8px">{{.Category}}</span>
             {{if .IsEasyWin}}<span class="tag out-NotEvaluable" style="margin-left:6px">Easy win</span>{{end}}
+            {{if .Native}}<span class="tag" style="margin-left:6px;background:rgba(24,156,224,0.14);color:var(--accent)">KeylineAD</span>{{end}}
             {{if .IsCustom}}<span class="tag" style="margin-left:6px;background:rgba(24,156,224,0.14);color:var(--accent)">Crafted</span>{{end}}
           </div>
           <div style="display:flex;gap:8px;align-items:center">
