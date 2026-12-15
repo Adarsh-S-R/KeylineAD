@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/offenlix/keylinead/internal/store"
+	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 )
 
 func TestAnalyzeCraftFindingsGraphAndExports(t *testing.T) {
@@ -92,7 +92,7 @@ func TestAnalyzeCraftFindingsGraphAndExports(t *testing.T) {
 	}
 
 	// 5. Embedded UI root, modular assets & dark/light logos
-	for _, assetPath := range []string{"/", "/fonts/PlusJakartaSans-Variable.woff2", "/css/tokens.css", "/css/layout.css", "/css/components.css", "/js/main.js", "/js/graph.js", "/logo-compact-dark-transparent.png", "/logo-compact-transparent.png", "/icon-dark.svg", "/icon.svg", "/favicon.svg", "/favicon.ico"} {
+	for _, assetPath := range []string{"/", "/fonts/PlusJakartaSans-Variable.woff2", "/css/tokens.css", "/css/layout.css", "/css/components.css", "/js/main.js", "/js/graph.js", "/js/edge-intel.js", "/logo-compact-dark-transparent.png", "/logo-compact-transparent.png", "/icon-dark.svg", "/icon.svg", "/favicon.svg", "/favicon.ico"} {
 		uiResp, err := http.Get(ts.URL + assetPath)
 		if err != nil {
 			t.Fatal(err)
@@ -137,6 +137,24 @@ func TestAnalyzeCraftFindingsGraphAndExports(t *testing.T) {
 	tagResp.Body.Close()
 	if tagResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on node tag, got %d", tagResp.StatusCode)
+	}
+
+	nodesResp, err := http.Get(ts.URL + "/api/v1/scans/" + scanID + "/nodes?q=asrep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodesResp.Body.Close()
+	if nodesResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on node search, got %d", nodesResp.StatusCode)
+	}
+
+	detResp, err := http.Get(ts.URL + "/api/v1/scans/" + scanID + "/nodes/S-1-5-21-10-20-30-1101/details")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detResp.Body.Close()
+	if detResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on node details, got %d", detResp.StatusCode)
 	}
 
 	cypResp, err := http.Post(ts.URL+"/api/v1/scans/"+scanID+"/cypher", "application/json", strings.NewReader(`{"query":"MATCH (u:User {isOwned:true}) RETURN u"}`))

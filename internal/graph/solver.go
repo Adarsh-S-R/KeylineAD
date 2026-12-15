@@ -233,6 +233,9 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 		collectNeighborhood(g, focusNode, true, 4, keepNodes, keepEdges)
 	case "outbound":
 		collectNeighborhood(g, focusNode, false, 4, keepNodes, keepEdges)
+	case "node":
+		collectNeighborhood(g, focusNode, true, 1, keepNodes, keepEdges)
+		collectNeighborhood(g, focusNode, false, 1, keepNodes, keepEdges)
 	case "all":
 		// Return connected subgraph first, capped at 300 edges to keep browser canvas fast
 		for _, e := range g.Edges {
@@ -475,4 +478,220 @@ func collectNeighborhood(g *Graph, focus string, inbound bool, depth int, keepNo
 		}
 		frontier = next
 	}
+}
+
+// SearchNodes searches graph entities by Name, ID, or DN and sorts owned/Tier-0/exact matches first.
+func SearchNodes(g *Graph, query, kind string, limit int) []Node {
+	if g == nil {
+		return nil
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	k := strings.ToLower(strings.TrimSpace(kind))
+	var out []Node
+	for _, n := range g.Nodes {
+		if k != "" && strings.ToLower(n.Kind) != k {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(n.Name + " " + n.ID + " " + n.DN)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, n)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if q != "" {
+			ei := strings.HasPrefix(strings.ToLower(out[i].Name), q)
+			ej := strings.HasPrefix(strings.ToLower(out[j].Name), q)
+			if ei != ej {
+				return ei
+			}
+		}
+		if out[i].IsOwned != out[j].IsOwned {
+			return out[i].IsOwned
+		}
+		if out[i].IsTier0 != out[j].IsTier0 {
+			return out[i].IsTier0
+		}
+		return out[i].Name < out[j].Name
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	if out == nil {
+		out = []Node{}
+	}
+	return out
+}
+
+// EntityBreakdown returns node counts by kind and edge counts by relationship type.
+func EntityBreakdown(g *Graph) (map[string]int, map[string]int) {
+	kinds := map[string]int{}
+	edges := map[string]int{}
+	if g == nil {
+		return kinds, edges
+	}
+	for _, n := range g.Nodes {
+		kinds[n.Kind]++
+	}
+	for _, e := range g.Edges {
+		edges[e.Kind]++
+	}
+	return kinds, edges
+}
+
+// GetNodeDetails computes BloodHound-style direct and transitive entity intelligence for nodeQuery.
+func GetNodeDetails(g *Graph, nodeQuery string) (NodeDetails, bool) {
+	if g == nil {
+		return NodeDetails{}, false
+	}
+	target, ok := ResolveNode(g, nodeQuery)
+	if !ok {
+		return NodeDetails{}, false
+	}
+
+	nodeMap := map[string]Node{}
+	for _, n := range g.Nodes {
+		nodeMap[n.ID] = n
+	}
+
+	adj := map[string][]Edge{}
+	revAdj := map[string][]Edge{}
+	for _, e := range g.Edges {
+		adj[e.Source] = append(adj[e.Source], e)
+		revAdj[e.Target] = append(revAdj[e.Target], e)
+	}
+
+	details := NodeDetails{
+		Node:           target,
+		Inbound:        []RelatedEdge{},
+		Outbound:       []RelatedEdge{},
+		InboundCounts:  map[string]int{},
+		OutboundCounts: map[string]int{},
+		PathsToTier0:   []AttackPath{},
+	}
+
+	for _, e := range revAdj[target.ID] {
+		peer := nodeMap[e.Source]
+		details.Inbound = append(details.Inbound, RelatedEdge{
+			Edge:      e,
+			PeerID:    peer.ID,
+			PeerKind:  peer.Kind,
+			PeerName:  peer.Name,
+			PeerTier0: peer.IsTier0,
+			PeerOwned: peer.IsOwned,
+		})
+		details.InboundCounts[e.Kind]++
+	}
+	sort.Slice(details.Inbound, func(i, j int) bool {
+		ai := details.Inbound[i].Edge.Kind != "MemberOf"
+		aj := details.Inbound[j].Edge.Kind != "MemberOf"
+		if ai != aj {
+			return ai
+		}
+		return details.Inbound[i].PeerName < details.Inbound[j].PeerName
+	})
+
+	for _, e := range adj[target.ID] {
+		peer := nodeMap[e.Target]
+		details.Outbound = append(details.Outbound, RelatedEdge{
+			Edge:      e,
+			PeerID:    peer.ID,
+			PeerKind:  peer.Kind,
+			PeerName:  peer.Name,
+			PeerTier0: peer.IsTier0,
+			PeerOwned: peer.IsOwned,
+		})
+		details.OutboundCounts[e.Kind]++
+	}
+	sort.Slice(details.Outbound, func(i, j int) bool {
+		ai := details.Outbound[i].Edge.Kind != "MemberOf"
+		aj := details.Outbound[j].Edge.Kind != "MemberOf"
+		if ai != aj {
+			return ai
+		}
+		return details.Outbound[i].PeerName < details.Outbound[j].PeerName
+	})
+
+	// Reverse BFS for transitive inbound reachability
+	revVisited := map[string]bool{target.ID: true}
+	frontier := []string{target.ID}
+	for d := 0; d < 6 && len(frontier) > 0; d++ {
+		var next []string
+		for _, cur := range frontier {
+			for _, e := range revAdj[cur] {
+				if !revVisited[e.Source] {
+					revVisited[e.Source] = true
+					next = append(next, e.Source)
+				}
+			}
+		}
+		frontier = next
+	}
+
+	// Forward BFS for reachable Tier-0 targets & paths
+	tier0Targets := map[string]bool{}
+	minHops := 0
+	if !target.IsTier0 {
+		type step struct {
+			nid   string
+			nodes []string
+			edges []Edge
+		}
+		q := []step{{nid: target.ID, nodes: []string{target.ID}}}
+		seen := map[string]bool{target.ID: true}
+		for len(q) > 0 && len(details.PathsToTier0) < 12 {
+			cur := q[0]
+			q = q[1:]
+			if len(cur.edges) >= 6 {
+				continue
+			}
+			for _, e := range adj[cur.nid] {
+				if containsStr(cur.nodes, e.Target) {
+					continue
+				}
+				nextEdges := append(append([]Edge(nil), cur.edges...), e)
+				nextNodes := append(append([]string(nil), cur.nodes...), e.Target)
+				peer := nodeMap[e.Target]
+				if peer.IsTier0 {
+					tier0Targets[peer.ID] = true
+					if minHops == 0 || len(nextEdges) < minHops {
+						minHops = len(nextEdges)
+					}
+					edgeIDs := make([]string, len(nextEdges))
+					parts := make([]string, len(nextEdges))
+					for i, pe := range nextEdges {
+						edgeIDs[i] = pe.ID
+						parts[i] = pe.Kind
+					}
+					details.PathsToTier0 = append(details.PathsToTier0, AttackPath{
+						ID:        fmt.Sprintf("nd-%d", len(details.PathsToTier0)+1),
+						StartID:   target.ID,
+						StartName: target.Name,
+						EndID:     peer.ID,
+						EndName:   peer.Name,
+						Length:    len(nextEdges),
+						NodeIDs:   nextNodes,
+						EdgeIDs:   edgeIDs,
+						Summary:   fmt.Sprintf("%s -[%s]-> %s", target.Name, strings.Join(parts, " -> "), peer.Name),
+					})
+					continue
+				}
+				if !seen[e.Target] {
+					seen[e.Target] = true
+					q = append(q, step{nid: e.Target, nodes: nextNodes, edges: nextEdges})
+				}
+			}
+		}
+	}
+
+	details.Metrics = NodeMetrics{
+		DirectInbound:     len(details.Inbound),
+		DirectOutbound:    len(details.Outbound),
+		TransitiveInbound: len(revVisited) - 1,
+		Tier0Targets:      len(tier0Targets),
+		ShortestHops:      minHops,
+	}
+	return details, true
 }

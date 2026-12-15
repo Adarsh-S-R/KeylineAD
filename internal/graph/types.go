@@ -99,3 +99,33 @@ type CypherResult struct {
 	Rows      []map[string]any `json:"rows"`
 	View      GraphView        `json:"view"`
 }
+
+// RelatedEdge pairs an attack/membership edge with the remote endpoint metadata.
+type RelatedEdge struct {
+	Edge      Edge   `json:"edge"`
+	PeerID    string `json:"peerId"`
+	PeerKind  string `json:"peerKind"`
+	PeerName  string `json:"peerName"`
+	PeerTier0 bool   `json:"peerTier0"`
+	PeerOwned bool   `json:"peerOwned"`
+}
+
+// NodeMetrics summarizes BloodHound-style direct and transitive control reachability.
+type NodeMetrics struct {
+	DirectInbound     int `json:"directInbound"`
+	DirectOutbound    int `json:"directOutbound"`
+	TransitiveInbound int `json:"transitiveInbound"`
+	Tier0Targets      int `json:"tier0Targets"`
+	ShortestHops      int `json:"shortestHops"`
+}
+
+// NodeDetails returns BloodHound Entity Info intelligence for a single graph node.
+type NodeDetails struct {
+	Node           Node           `json:"node"`
+	Metrics        NodeMetrics    `json:"metrics"`
+	Inbound        []RelatedEdge  `json:"inbound"`
+	Outbound       []RelatedEdge  `json:"outbound"`
+	InboundCounts  map[string]int `json:"inboundCounts"`
+	OutboundCounts map[string]int `json:"outboundCounts"`
+	PathsToTier0   []AttackPath   `json:"pathsToTier0"`
+}

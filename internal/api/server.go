@@ -18,15 +18,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/offenlix/keylinead/internal/acl"
-	"github.com/offenlix/keylinead/internal/checks"
-	"github.com/offenlix/keylinead/internal/graph"
-	"github.com/offenlix/keylinead/internal/input"
-	"github.com/offenlix/keylinead/internal/model"
-	"github.com/offenlix/keylinead/internal/output"
-	"github.com/offenlix/keylinead/internal/scoring"
-	"github.com/offenlix/keylinead/internal/store"
-	"github.com/offenlix/keylinead/internal/ui"
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
+	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
+	"github.com/Adarsh-S-R/KeylineAD/internal/input"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/output"
+	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
+	"github.com/Adarsh-S-R/KeylineAD/internal/store"
+	"github.com/Adarsh-S-R/KeylineAD/internal/ui"
 )
 
 // Server provides the local REST API and embedded KeylineAD Web UI.
@@ -61,6 +61,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/scans/{id}/graph", s.handleGetGraph)
 	mux.HandleFunc("POST /api/v1/scans/{id}/cypher", s.handleCypher)
 	mux.HandleFunc("GET /api/v1/scans/{id}/pathfind", s.handlePathfind)
+	mux.HandleFunc("GET /api/v1/scans/{id}/nodes", s.handleSearchNodes)
+	mux.HandleFunc("GET /api/v1/scans/{id}/nodes/{nodeId}/details", s.handleNodeDetails)
 	mux.HandleFunc("POST /api/v1/scans/{id}/nodes/{nodeId}/tag", s.handleNodeTag)
 	mux.HandleFunc("GET /api/v1/scans/{id}/inventory", s.handleGetInventory)
 	mux.HandleFunc("GET /api/v1/scans/{id}/export/html", s.handleExportHTML)
@@ -529,6 +531,45 @@ func (s *Server) handlePathfind(w http.ResponseWriter, r *http.Request) {
 	depth, _ := strconv.Atoi(q.Get("depth"))
 	view := graph.FindPath(g, from, to, mode, depth)
 	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleSearchNodes(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	_, g, _, err := s.store.GetScan(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	q := r.URL.Query().Get("q")
+	kind := r.URL.Query().Get("kind")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > 250 {
+		limit = 60
+	}
+	nodes := graph.SearchNodes(g, q, kind, limit)
+	kindCounts, edgeCounts := graph.EntityBreakdown(g)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"nodes":      nodes,
+		"kindCounts": kindCounts,
+		"edgeCounts": edgeCounts,
+		"stats":      g.Stats,
+	})
+}
+
+func (s *Server) handleNodeDetails(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	nodeID := r.PathValue("nodeId")
+	_, g, _, err := s.store.GetScan(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	details, ok := graph.GetNodeDetails(g, nodeID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "node not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, details)
 }
 
 func (s *Server) handleNodeTag(w http.ResponseWriter, r *http.Request) {
