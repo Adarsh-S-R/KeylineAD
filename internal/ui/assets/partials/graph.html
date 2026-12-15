@@ -1,26 +1,57 @@
 <section id="tab-graph" class="panel">
-  <div class="card cypher-bar-card">
-    <div class="cypher-row">
+  <!-- BloodHound Explore Top Toolbar -->
+  <div class="card bh-toolbar-card">
+    <div class="bh-search-row">
+      <div class="bh-search-wrap">
+        <svg class="ico bh-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="bhNodeSearch" type="search" placeholder="Search any AD User, Computer, Group, CA, Template, GPO, or Domain..." aria-label="Search attack graph entity" autocomplete="off" />
+        <div id="bhSearchResults" class="bh-search-dropdown hidden"></div>
+      </div>
+
+      <div class="pathfinder-row">
+        <input id="pfFrom" type="text" list="graphNodeNames" placeholder="Start node" aria-label="Pathfinder source" />
+        <span class="meta-sub">&rarr;</span>
+        <input id="pfTo" type="text" list="graphNodeNames" placeholder="Target node" aria-label="Pathfinder target" />
+        <button class="btn btn-primary btn-sm" id="pfShortestBtn">Shortest</button>
+        <button class="btn btn-sm" id="pfAllBtn">All paths</button>
+      </div>
+    </div>
+
+    <div class="bh-cypher-row">
       <span class="cypher-badge mono">CYPHER</span>
       <input id="cypherInput" class="mono cypher-input" type="text" placeholder="MATCH p = shortestPath((s)-[*1..6]->(t {isTier0:true})) RETURN p" aria-label="Cypher query" />
-      <button class="btn btn-primary btn-sm" id="runCypherBtn">Run query</button>
-      <span class="mono meta-sub" id="cypherStatus"></span>
-    </div>
-    <div class="graph-controls-row">
-      <div class="seg-group">
-        <button class="seg-btn active" data-gmode="tier0">Tier-0</button>
-        <button class="seg-btn" data-gmode="owned">Owned → Tier-0</button>
+      <button class="btn btn-sm" id="runCypherBtn">Run query</button>
+      <div class="seg-group" id="bhPresetTabs" title="Quick BloodHound views">
+        <button class="seg-btn active" data-gmode="tier0">Tier-0 paths</button>
+        <button class="seg-btn" data-gmode="owned">Owned &rarr; Tier-0</button>
         <button class="seg-btn" data-gmode="adcs">ADCS</button>
         <button class="seg-btn" data-gmode="chokepoints">Choke points</button>
         <button class="seg-btn" data-gmode="all">Full graph</button>
       </div>
-      <div class="pathfinder-row">
-        <input id="pfFrom" type="text" list="graphNodeNames" placeholder="Source node" aria-label="Pathfinder source" />
-        <span class="meta-sub">&rarr;</span>
-        <input id="pfTo" type="text" list="graphNodeNames" placeholder="Target node" aria-label="Pathfinder target" />
-        <button class="btn btn-sm" id="pfShortestBtn">Shortest</button>
-        <button class="btn btn-sm" id="pfAllBtn">All paths</button>
+    </div>
+
+    <div class="bh-filter-row">
+      <div class="bh-filter-group">
+        <span class="meta-label">Edge layer</span>
+        <div class="seg-group" id="edgeLayerGroup">
+          <button class="seg-btn active" data-elayer="all">All</button>
+          <button class="seg-btn" data-elayer="acl">ACL Abuse</button>
+          <button class="seg-btn" data-elayer="adcs">ADCS</button>
+          <button class="seg-btn" data-elayer="delegation">Delegation</button>
+          <button class="seg-btn" data-elayer="gpo">GPO / OU</button>
+          <button class="seg-btn" data-elayer="member">Membership</button>
+        </div>
       </div>
+
+      <div class="bh-filter-group">
+        <span class="meta-label">Layout</span>
+        <div class="seg-group" id="layoutModeGroup">
+          <button class="seg-btn active" data-layout="tier0">Tier-0 Flow</button>
+          <button class="seg-btn" data-layout="force">Organic</button>
+          <button class="seg-btn" data-layout="radial">Radial</button>
+        </div>
+      </div>
+
       <div class="focus-search">
         <input id="graphFocusInput" type="text" list="graphNodeNames" placeholder="Focus node" aria-label="Focus principal or SID" />
         <button class="btn btn-sm" id="graphOutboundBtn">Outbound</button>
@@ -31,9 +62,26 @@
     <datalist id="graphNodeNames"></datalist>
   </div>
 
+  <!-- Explore Canvas + BloodHound Entity / Abuse Drawer -->
   <div class="graph-layout">
     <div class="card graph-canvas-wrap" id="graphCanvasWrap">
       <canvas id="graphCanvas"></canvas>
+
+      <div class="graph-hud mono" id="graphHudPill">Loading graph...</div>
+
+      <div id="graphContextMenu" class="bh-ctx-menu hidden" role="menu">
+        <div class="bh-ctx-head" id="ctxNodeTitle">Node</div>
+        <button type="button" class="bh-ctx-item" data-ctx="set-from">Set as Starting Node</button>
+        <button type="button" class="bh-ctx-item" data-ctx="set-to">Set as Target Node</button>
+        <button type="button" class="bh-ctx-item" data-ctx="path-tier0">Shortest Paths to Tier-0</button>
+        <button type="button" class="bh-ctx-item" data-ctx="expand-node">Focus 1-Hop Neighborhood</button>
+        <button type="button" class="bh-ctx-item" data-ctx="outbound">Explore Outbound Control</button>
+        <button type="button" class="bh-ctx-item" data-ctx="inbound">Explore Inbound Control</button>
+        <hr class="ctx-sep" />
+        <button type="button" class="bh-ctx-item" data-ctx="toggle-owned" id="ctxToggleOwned">Mark as Owned</button>
+        <button type="button" class="bh-ctx-item" data-ctx="toggle-tier0" id="ctxToggleTier0">Mark as Tier-0</button>
+      </div>
+
       <div class="graph-legend">
         <span class="leg"><i class="dot tier0"></i>Tier-0</span>
         <span class="leg"><i class="dot owned"></i>Owned</span>
@@ -52,24 +100,27 @@
 
     <aside class="card graph-sidebar">
       <div class="seg-group side-tabs" id="graphSideTabs">
-        <button class="seg-btn active" data-gside="paths">Paths (<span class="mono" id="pathListCount">0</span>)</button>
-        <button class="seg-btn" data-gside="queries">Saved queries</button>
+        <button class="seg-btn active" data-gside="explore">Entity / Edge</button>
+        <button class="seg-btn" data-gside="paths">Paths (<span class="mono" id="pathListCount">0</span>)</button>
+        <button class="seg-btn" data-gside="queries">Queries</button>
         <button class="seg-btn" data-gside="rows">Table (<span class="mono" id="cypherRowCount">0</span>)</button>
       </div>
 
-      <div id="gside-paths" class="gside-panel">
+      <div id="gside-explore" class="gside-panel">
+        <div id="graphSelectionInfo" class="graph-sel-info"></div>
+      </div>
+
+      <div id="gside-paths" class="gside-panel hidden">
         <div id="pathList" class="path-list"></div>
       </div>
+
       <div id="gside-queries" class="gside-panel hidden">
         <div id="savedQueryList" class="path-list"></div>
       </div>
+
       <div id="gside-rows" class="gside-panel hidden">
         <div id="cypherRowsWrap" class="cypher-rows-wrap"></div>
       </div>
-
-      <hr class="sep" />
-      <div class="meta-label">Inspector</div>
-      <div id="graphSelectionInfo" class="graph-sel-info">Select any node, edge, path, or run a Cypher query</div>
     </aside>
   </div>
 </section>

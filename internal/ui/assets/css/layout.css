@@ -250,8 +250,8 @@
 }
 
 .page-header {
-  height: 54px;
-  padding: 0 24px;
+  min-height: 72px;
+  padding: 18px 28px 16px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -261,17 +261,17 @@
 }
 
 .page-title {
-  font-size: 18px;
-  line-height: 22px;
+  font-size: 20px;
+  line-height: 24px;
   font-weight: 700;
   letter-spacing: -0.015em;
 }
 
 .page-subtitle {
   font-size: 12.5px;
-  line-height: 16px;
+  line-height: 17px;
   color: var(--text-muted);
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 .header-actions {
@@ -281,7 +281,7 @@
 }
 
 .content {
-  padding: 16px 24px;
+  padding: 20px 28px 28px;
   max-width: 1600px;
   width: 100%;
 }

@@ -7,8 +7,8 @@ import {
   populateCategories, loadFindings, openInspector, saveFindingEdit, deleteCustomFinding, submitCraftFinding
 } from "./findings.js";
 import {
-  syncGraphModeBtns, loadSavedQueries, loadGraph, runCypher, runPathfind,
-  fitGraphToView, zoomAroundCenter, drawGraph, scheduleDraw, setupCanvasEvents
+  syncGraphModeBtns, switchGraphSideTab, loadSavedQueries, loadGraph, runCypher, runPathfind,
+  fitGraphToView, zoomAroundCenter, drawGraph, scheduleDraw, relayoutAndFit, renderExploreSummary, setupCanvasEvents
 } from "./graph.js";
 import { loadInventory, renderInventory } from "./inventory.js";
 
@@ -57,6 +57,8 @@ async function refreshScans(preferredId) {
     state.activeScanId = null;
     state.scanDetail = null;
     state.selectedFinding = null;
+    state.selectedNodeId = null;
+    state.graphSummary = null;
     state.graphLayout = [];
     state.graphEdges = [];
     qs("findingInspector").classList.add("hidden");
@@ -70,6 +72,7 @@ async function refreshScans(preferredId) {
     qs("findingsBody").innerHTML = "";
     qs("invTableWrap").innerHTML = "";
     if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
+    renderExploreSummary();
     setScanActionsEnabled(false);
     drawGraph();
     return;
@@ -99,10 +102,13 @@ async function loadScan(scanId) {
   if (!scanId) return;
   state.activeScanId = scanId;
   state.selectedFinding = null;
+  state.selectedNodeId = null;
+  state.graphSummary = null;
   qs("findingInspector").classList.add("hidden");
   document.querySelector(".findings-layout").classList.remove("with-insp");
   qs("diffOutput").textContent = "Select a baseline scan to compare score delta and path changes";
   if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
+  if (qs("bhNodeSearch")) qs("bhNodeSearch").value = "";
 
   const detail = await api(`/api/v1/scans/${encodeURIComponent(scanId)}`);
   state.scanDetail = detail;
@@ -298,14 +304,26 @@ function bindUI() {
   qs("pfShortestBtn").addEventListener("click", () => runPathfind("shortest"));
   qs("pfAllBtn").addEventListener("click", () => runPathfind("all"));
 
-  document.querySelectorAll("[data-gside]").forEach((btn) => {
+  document.querySelectorAll("[data-elayer]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll("[data-gside]").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll("[data-elayer]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
-      ["paths", "queries", "rows"].forEach((k) => {
-        qs(`gside-${k}`).classList.toggle("hidden", k !== btn.dataset.gside);
-      });
+      state.edgeLayer = btn.dataset.elayer;
+      scheduleDraw();
     });
+  });
+
+  document.querySelectorAll("[data-layout]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-layout]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.graphLayoutMode = btn.dataset.layout;
+      relayoutAndFit();
+    });
+  });
+
+  document.querySelectorAll("[data-gside]").forEach((btn) => {
+    btn.addEventListener("click", () => switchGraphSideTab(btn.dataset.gside));
   });
 
   qs("graphOutboundBtn").addEventListener("click", () => {
