@@ -2,8 +2,7 @@ package model
 
 import "time"
 
-// ── Scan config ──────────────────────────────────────────────────────────────
-
+// Scan config
 type ScanConfig struct {
 	Domain      string
 	Server      string // DC IP or FQDN; auto-discovered if empty
@@ -27,8 +26,7 @@ const (
 	ProfileFull                    // + all wire probes
 )
 
-// ── Core AD object types ─────────────────────────────────────────────────────
-
+// Core AD object types
 type Account struct {
 	ID                      string
 	SAMAccountName          string
@@ -146,8 +144,7 @@ type Trust struct {
 	IsActive       bool
 }
 
-// ── ADCS ─────────────────────────────────────────────────────────────────────
-
+// ADCS
 type CertificateAuthority struct {
 	Name              string
 	DN                string
@@ -191,8 +188,7 @@ type CertTemplate struct {
 	ACEs                  []ACE
 }
 
-// ── GPO ──────────────────────────────────────────────────────────────────────
-
+// GPO
 type GPO struct {
 	GUID            string
 	Name            string
@@ -240,8 +236,7 @@ type FineGrainedPasswordPolicy struct {
 	LockoutPolicy
 }
 
-// ── DNS ──────────────────────────────────────────────────────────────────────
-
+// DNS
 type DNSZone struct {
 	Name             string
 	IsADIntegrated   bool
@@ -250,8 +245,7 @@ type DNSZone struct {
 	AXFRSucceeded    bool
 }
 
-// ── ACL / ACE ────────────────────────────────────────────────────────────────
-
+// ACL / ACE
 type ACE struct {
 	PrincipalSID   string
 	PrincipalName  string
@@ -273,8 +267,7 @@ type ObjectACL struct {
 	ACEs        []ACE
 }
 
-// ── gMSA / MSA ───────────────────────────────────────────────────────────────
-
+// gMSA / MSA
 type ManagedServiceAccount struct {
 	ID              string
 	SAMAccountName  string
@@ -285,8 +278,7 @@ type ManagedServiceAccount struct {
 	SPNs            []string
 }
 
-// ── Domain environment ───────────────────────────────────────────────────────
-
+// Domain environment
 type DomainInfo struct {
 	FQDN                   string
 	NetBIOS                string
@@ -306,8 +298,7 @@ type DomainInfo struct {
 	OUCount                int
 }
 
-// ── ScanData — top-level collection result ───────────────────────────────────
-
+// ScanData - top-level collection result
 type ScanData struct {
 	RunDate       time.Time
 	Version       string
@@ -328,8 +319,7 @@ type ScanData struct {
 	DSHeuristics  string
 }
 
-// ── Check result types ───────────────────────────────────────────────────────
-
+// Check result types
 type Outcome string
 
 const (

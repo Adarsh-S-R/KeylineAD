@@ -46,7 +46,7 @@ export async function loadFindings() {
     tdOut.appendChild(el("span", `tag out-${f.Outcome}`, f.Outcome));
     tr.appendChild(tdOut);
 
-    tr.appendChild(el("td", "num mono", f.AffectedCount > 0 ? String(f.AffectedCount) : "—"));
+    tr.appendChild(el("td", "num mono", f.AffectedCount > 0 ? String(f.AffectedCount) : "-"));
     tr.addEventListener("click", () => {
       document.querySelectorAll("#findingsBody tr").forEach((r) => r.classList.remove("selected"));
       tr.classList.add("selected");

@@ -78,9 +78,9 @@ function renderEnvFacts(d) {
     ["Users / Computers", `${es.accounts || 0} / ${es.computers || 0}`],
     ["DCs / GPOs", `${es.dcs || 0} / ${es.gpos || 0}`],
     ["CAs / Templates", `${es.cas || 0} / ${es.certTemplates || 0}`],
-    ["KRBTGT age", dom.KRBTGTPasswordAge ? `${dom.KRBTGTPasswordAge}d` : "—"],
-    ["MAQ", dom.MachineAccountQuota !== undefined ? String(dom.MachineAccountQuota) : "—"],
-    ["Recycle Bin", dom.IsRecycleBinEnabled === undefined ? "—" : (dom.IsRecycleBinEnabled ? "Enabled" : "Disabled")]
+    ["KRBTGT age", dom.KRBTGTPasswordAge ? `${dom.KRBTGTPasswordAge}d` : "-"],
+    ["MAQ", dom.MachineAccountQuota !== undefined ? String(dom.MachineAccountQuota) : "-"],
+    ["Recycle Bin", dom.IsRecycleBinEnabled === undefined ? "-" : (dom.IsRecycleBinEnabled ? "Enabled" : "Disabled")]
   ];
   facts.forEach(([k, v]) => {
     const box = el("div", "env-fact");

@@ -74,7 +74,7 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Weak Kerberos encryption (DES/RC4 only, no AES — UAC 0x200000 = USE_DES_KEY_ONLY)
+	// Weak Kerberos encryption (DES/RC4 only, no AES - UAC 0x200000 = USE_DES_KEY_ONLY)
 	Registry["a0000003-0000-4000-8000-000000000003"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
@@ -189,7 +189,7 @@ func registerAuthChecks() {
 			}
 		}
 		// Fall back to domain default (collected separately)
-		// If no GPO data, check if any FGPP covers all users — otherwise vulnerable
+		// If no GPO data, check if any FGPP covers all users - otherwise vulnerable
 		return vulnerable(1)
 	}
 
@@ -207,7 +207,7 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Stale accounts — never logged on + enabled
+	// Stale accounts - never logged on + enabled
 	Registry["a7f2b05d-4e67-4i5h-1f89-0d1e2f3a4b5c"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {

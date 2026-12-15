@@ -30,7 +30,7 @@ func main() {
 func rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "kad",
-		Short: "KeylineAD (kad) — Active Directory posture & attack-graph workbench",
+		Short: "KeylineAD (kad) - Active Directory posture & attack-graph workbench",
 		Long:  "KeylineAD (kad): open-source Active Directory security audit, BloodHound CE export, SQLite store, and local web UI.",
 	}
 	root.AddCommand(scanCmd())

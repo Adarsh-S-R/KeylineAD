@@ -132,7 +132,7 @@ const richHTMLTemplate = `<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>KeylineAD Security Report — {{.SR.Domain}}</title>
+<title>KeylineAD Security Report - {{.SR.Domain}}</title>
 <style>
 :root,[data-theme="dark"]{
   --bg-deep:#07080d;--bg-page:#0b0d14;--bg-card:#11141c;--bg-raised:#1a1e28;

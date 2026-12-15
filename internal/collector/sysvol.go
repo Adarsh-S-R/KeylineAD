@@ -165,8 +165,7 @@ func ApplyToGPOs(gpos []model.GPO, result *SysvolResult) []model.GPO {
 	return gpos
 }
 
-// ── GptTmpl.inf parser ────────────────────────────────────────────────────────
-
+// GptTmpl.inf parser
 func parseGptTmpl(data []byte, s *GPOSettings) {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	var section string
@@ -234,8 +233,7 @@ func parseGptTmpl(data []byte, s *GPOSettings) {
 	}
 }
 
-// ── Registry.pol parser ───────────────────────────────────────────────────────
-
+// Registry.pol parser
 var regPolMagic = []byte{0x50, 0x52, 0x65, 0x67, 0x01, 0x00, 0x00, 0x00}
 
 func parseRegistryPol(data []byte, s *GPOSettings) {
@@ -278,8 +276,7 @@ func parseRegistryPol(data []byte, s *GPOSettings) {
 	}
 }
 
-// ── GPP cpassword scanner ─────────────────────────────────────────────────────
-
+// GPP cpassword scanner
 var cpassRe = regexp.MustCompile(`cpassword="([^"]+)"`)
 var userNameRe = regexp.MustCompile(`userName="([^"]+)"`)
 
@@ -301,8 +298,7 @@ func scanCpassword(file string, data []byte) []CpasswordFinding {
 	return findings
 }
 
-// ── Script password scanner ───────────────────────────────────────────────────
-
+// Script password scanner
 func scanScriptPasswords(file, content string, patterns []*regexp.Regexp) []ScriptPasswordFinding {
 	var findings []ScriptPasswordFinding
 	lines := strings.Split(content, "\n")
@@ -321,8 +317,7 @@ func scanScriptPasswords(file, content string, patterns []*regexp.Regexp) []Scri
 	return findings
 }
 
-// ── File helpers ──────────────────────────────────────────────────────────────
-
+// File helpers
 func readFilePath(path string) ([]byte, error) {
 	return io.ReadAll(func() io.Reader {
 		// lazy open
@@ -335,7 +330,7 @@ func readFilePath(path string) ([]byte, error) {
 }
 
 func openFile(path string) (io.ReadCloser, error) {
-	// os.Open via standard library — avoids import cycle
+	// os.Open via standard library - avoids import cycle
 	// Using a var to allow test injection
 	return defaultOpen(path)
 }

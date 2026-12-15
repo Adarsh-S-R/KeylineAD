@@ -262,7 +262,7 @@ function renderCypherTable(cols, rows) {
   const tbody = el("tbody");
   rows.slice(0, 150).forEach((row) => {
     const tr = el("tr");
-    cols.forEach((c) => tr.appendChild(el("td", "mono", row[c] ?? "—")));
+    cols.forEach((c) => tr.appendChild(el("td", "mono", row[c] ?? "-")));
     tbody.appendChild(tr);
   });
   table.appendChild(tbody);
@@ -328,8 +328,7 @@ function renderPathDetails(p) {
   box.appendChild(sec);
 }
 
-// ── LAYOUT ENGINES (TIER-0 FLOW / ORGANIC FORCE / RADIAL) ────────────────────
-
+// LAYOUT ENGINES (TIER-0 FLOW / ORGANIC FORCE / RADIAL)
 function layoutGraph(view) {
   const nodes = (view.nodes || []).map((n, i) => ({ ...n, idx: i, x: 0, y: 0, vx: 0, vy: 0 }));
   const edges = view.edges || [];
@@ -481,8 +480,7 @@ function layoutGraph(view) {
   state.graphEdges = edges;
 }
 
-// ── CANVAS VECTOR GLYPHS & BLOODHOUND RENDERER ───────────────────────────────
-
+// CANVAS VECTOR GLYPHS & BLOODHOUND RENDERER
 function drawPillLabel(ctx, text, x, y, bg, fg, font, borderCol = null) {
   ctx.font = font;
   const metrics = ctx.measureText(text);
@@ -991,8 +989,7 @@ export function setupCanvasEvents() {
   }
 }
 
-// ── BLOODHOUND EXPLORE DRAWER (SUMMARY / ENTITY INFO / EDGE ABUSE) ─────────
-
+// BLOODHOUND EXPLORE DRAWER (SUMMARY / ENTITY INFO / EDGE ABUSE)
 export function renderExploreSummary() {
   const box = qs("graphSelectionInfo");
   if (!box) return;
@@ -1152,11 +1149,11 @@ function renderNodeDetails(details) {
   const propGrid = el("div", "bh-prop-grid");
   const baseProps = [
     ["Object ID", n.id],
-    ["Distinguished Name", n.dn || "—"],
-    ["Domain", n.domain || "—"]
+    ["Distinguished Name", n.dn || "-"],
+    ["Domain", n.domain || "-"]
   ];
   Object.entries(n.props || {}).forEach(([k, v]) => {
-    const val = Array.isArray(v) ? (v.length ? v.join(", ") : "—") : String(v);
+    const val = Array.isArray(v) ? (v.length ? v.join(", ") : "-") : String(v);
     baseProps.push([k, val]);
   });
   baseProps.forEach(([k, v]) => {

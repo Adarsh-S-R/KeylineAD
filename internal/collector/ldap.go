@@ -168,8 +168,7 @@ func (c *Client) searchBase(dn string, attrs []string) (*ldap.Entry, error) {
 	return sr.Entries[0], nil
 }
 
-// ── Domain info ───────────────────────────────────────────────────────────────
-
+// Domain info
 func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 	attrs := []string{
 		"dc", "distinguishedName", "objectSid", "msDS-Behavior-Version",
@@ -273,8 +272,7 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 	return info, nil
 }
 
-// ── Domain Controllers ────────────────────────────────────────────────────────
-
+// Domain Controllers
 func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 	entries, err := c.searchWithSDFlags(
 		"OU=Domain Controllers,"+c.baseDN,
@@ -322,8 +320,7 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 	return dcs, nil
 }
 
-// ── Users ─────────────────────────────────────────────────────────────────────
-
+// Users
 func (c *Client) CollectAccounts() ([]model.Account, error) {
 	entries, err := c.search(
 		c.baseDN,
@@ -413,8 +410,7 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 	return accounts, nil
 }
 
-// ── Computers ─────────────────────────────────────────────────────────────────
-
+// Computers
 func (c *Client) CollectComputers() ([]model.Computer, error) {
 	entries, err := c.search(
 		c.baseDN,
@@ -481,8 +477,7 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 	return computers, nil
 }
 
-// ── Groups ────────────────────────────────────────────────────────────────────
-
+// Groups
 var privilegedGroupSIDs = map[string]bool{
 	"S-1-5-32-544":  true, // Administrators
 	"S-1-5-32-548":  true, // Account Operators
@@ -524,8 +519,7 @@ func (c *Client) CollectGroups() ([]model.Group, error) {
 	return groups, nil
 }
 
-// ── OUs ───────────────────────────────────────────────────────────────────────
-
+// OUs
 func (c *Client) CollectOUs() ([]model.OU, error) {
 	entries, err := c.searchWithSDFlags(
 		c.baseDN,
@@ -566,8 +560,7 @@ func (c *Client) CollectOUs() ([]model.OU, error) {
 	return ous, nil
 }
 
-// ── Trusts ────────────────────────────────────────────────────────────────────
-
+// Trusts
 func (c *Client) CollectTrusts() ([]model.Trust, error) {
 	entries, err := c.search(
 		c.baseDN,
@@ -592,8 +585,7 @@ func (c *Client) CollectTrusts() ([]model.Trust, error) {
 	return trusts, nil
 }
 
-// ── ADCS — CAs and Templates ──────────────────────────────────────────────────
-
+// ADCS - CAs and Templates
 func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTemplate, error) {
 	pkiBase := "CN=Public Key Services,CN=Services," + c.configDN
 
@@ -697,8 +689,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 	return cas, templates, nil
 }
 
-// ── GPOs (LDAP portion — no SYSVOL) ──────────────────────────────────────────
-
+// GPOs (LDAP portion - no SYSVOL)
 func (c *Client) CollectGPOs() ([]model.GPO, error) {
 	entries, err := c.searchWithSDFlags(
 		"CN=Policies,CN=System,"+c.baseDN,
@@ -724,8 +715,7 @@ func (c *Client) CollectGPOs() ([]model.GPO, error) {
 	return gpos, nil
 }
 
-// ── Password policy ───────────────────────────────────────────────────────────
-
+// Password policy
 func (c *Client) CollectPasswordPolicy() (*model.PasswordPolicy, *model.LockoutPolicy, error) {
 	entry, err := c.searchBase(c.baseDN, []string{
 		"minPwdLength", "maxPwdAge", "minPwdAge", "pwdHistoryLength",
@@ -756,8 +746,7 @@ func (c *Client) CollectPasswordPolicy() (*model.PasswordPolicy, *model.LockoutP
 	return pp, lp, nil
 }
 
-// ── Fine-grained password policies ───────────────────────────────────────────
-
+// Fine-grained password policies
 func (c *Client) CollectFGPPs() ([]model.FineGrainedPasswordPolicy, error) {
 	entries, err := c.search(
 		"CN=Password Settings Container,CN=System,"+c.baseDN,
@@ -797,8 +786,7 @@ func (c *Client) CollectFGPPs() ([]model.FineGrainedPasswordPolicy, error) {
 	return fgpps, nil
 }
 
-// ── ACLs on critical objects ──────────────────────────────────────────────────
-
+// ACLs on critical objects
 func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 	// Targets: domain root, AdminSDHolder, DC OU, Schema, PKI Containers
 	pkiBase := "CN=Public Key Services,CN=Services," + c.configDN
@@ -869,8 +857,7 @@ func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 	return acls, nil
 }
 
-// ── gMSAs ─────────────────────────────────────────────────────────────────────
-
+// gMSAs
 func (c *Client) CollectGMSAs() ([]model.ManagedServiceAccount, error) {
 	entries, err := c.search(
 		c.baseDN,
@@ -903,8 +890,7 @@ func (c *Client) CollectGMSAs() ([]model.ManagedServiceAccount, error) {
 	return accounts, nil
 }
 
-// ── DNS zones ─────────────────────────────────────────────────────────────────
-
+// DNS zones
 func (c *Client) CollectDNSZones() ([]model.DNSZone, error) {
 	var zones []model.DNSZone
 	for _, base := range []string{
@@ -929,8 +915,7 @@ func (c *Client) CollectDNSZones() ([]model.DNSZone, error) {
 	return zones, nil
 }
 
-// ── dSHeuristics ─────────────────────────────────────────────────────────────
-
+// dSHeuristics
 func (c *Client) GetDSHeuristics() (string, error) {
 	entry, err := c.searchBase(
 		"CN=Directory Service,CN=Windows NT,CN=Services,"+c.configDN,
@@ -942,8 +927,7 @@ func (c *Client) GetDSHeuristics() (string, error) {
 	return entry.GetAttributeValue("dSHeuristics"), nil
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
+// Helpers
 func attrInt(e *ldap.Entry, attr string) int {
 	v, _ := strconv.Atoi(e.GetAttributeValue(attr))
 	return v

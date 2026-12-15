@@ -24,7 +24,7 @@ func init() {
 
 func registerADCSChecks() {
 
-	// ESC1 — Enrollee-supplied subject + no manager approval + allows low-priv enrollment
+	// ESC1 - Enrollee-supplied subject + no manager approval + allows low-priv enrollment
 	Registry["530034b1-0bb6-42b6-948c-d4b5b31b2bcc"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -45,7 +45,7 @@ func registerADCSChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// ESC2 — Any Purpose EKU or no EKU
+	// ESC2 - Any Purpose EKU or no EKU
 	Registry["236cd07a-f827-48b5-b156-a1c1ee5ee0d7"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -64,7 +64,7 @@ func registerADCSChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// ESC3 — Certificate Request Agent EKU (enrollment agent template)
+	// ESC3 - Certificate Request Agent EKU (enrollment agent template)
 	Registry["a05fac71-9145-40f1-b5de-ab95d127677c"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -84,7 +84,7 @@ func registerADCSChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// ESC4 — Non-privileged write rights over template (WriteDacl/WriteOwner/WriteProperty/GenericAll)
+	// ESC4 - Non-privileged write rights over template (WriteDacl/WriteOwner/WriteProperty/GenericAll)
 	Registry["2ee41bda-19d8-42e6-bdb2-64aaf3a11259"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -113,7 +113,7 @@ func registerADCSChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// ESC5 — Non-privileged write rights over CA or PKI container objects
+	// ESC5 - Non-privileged write rights over CA or PKI container objects
 	Registry["b1c2d3e4-f5a6-4789-8abc-def012345610"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -144,7 +144,7 @@ func registerADCSChecks() {
 		return secure()
 	}
 
-	// ESC6 — CA has EDITF_ATTRIBUTESUBJECTALTNAME2 set (arbitrary SAN)
+	// ESC6 - CA has EDITF_ATTRIBUTESUBJECTALTNAME2 set (arbitrary SAN)
 	Registry["b1c2d3e4-f5a6-4789-8abc-def012345611"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -165,7 +165,7 @@ func registerADCSChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// ESC7 — CA ACL grants ManageCA or ManageCertificates to non-admins
+	// ESC7 - CA ACL grants ManageCA or ManageCertificates to non-admins
 	Registry["b1c2d3e4-f5a6-4789-8abc-def012345612"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -183,7 +183,7 @@ func registerADCSChecks() {
 				if ace.AccessMask&0x1 != 0 || ace.AccessMask&0x2 != 0 || ace.AccessMask&0x10000000 != 0 {
 					affected = append(affected, model.AffectedObject{
 						Type:        "ca",
-						DisplayName: ca.Name + " — " + acl.WellKnownSIDName(ace.PrincipalSID),
+						DisplayName: ca.Name + " - " + acl.WellKnownSIDName(ace.PrincipalSID),
 						DN:          ca.DN,
 					})
 					break
@@ -196,7 +196,7 @@ func registerADCSChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// ESC8 — Web enrollment allows NTLM relay (HTTP endpoint detected)
+	// ESC8 - Web enrollment allows NTLM relay (HTTP endpoint detected)
 	Registry["fd77a575-a08b-42a9-9333-3497858d0f78"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -217,7 +217,7 @@ func registerADCSChecks() {
 		return secure()
 	}
 
-	// ESC9 — CT_FLAG_NO_SECURITY_EXTENSION (0x80000) in msPKI-Certificate-Name-Flag
+	// ESC9 - CT_FLAG_NO_SECURITY_EXTENSION (0x80000) in msPKI-Certificate-Name-Flag
 	Registry["b1c2d3e4-f5a6-4789-8abc-def012345615"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -236,7 +236,7 @@ func registerADCSChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// ESC10 — Weak certificate mapping on DCs (registry: CertificateMappingMethods, StrongCertificateBindingEnforcement)
+	// ESC10 - Weak certificate mapping on DCs (registry: CertificateMappingMethods, StrongCertificateBindingEnforcement)
 	Registry["b1c2d3e4-f5a6-4789-8abc-def012345616"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -256,7 +256,7 @@ func registerADCSChecks() {
 		return secure()
 	}
 
-	// ESC11 — CA RPC interface not enforced encrypted
+	// ESC11 - CA RPC interface not enforced encrypted
 	Registry["b1c2d3e4-f5a6-4789-8abc-def012345613"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -276,7 +276,7 @@ func registerADCSChecks() {
 		return secure()
 	}
 
-	// ESC13 — Template has issuance policy linked to group with OID group link
+	// ESC13 - Template has issuance policy linked to group with OID group link
 	Registry["b1c2d3e4-f5a6-4789-8abc-def012345617"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -293,7 +293,7 @@ func registerADCSChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// ESC14 — Writable msDS-KeyCredentialLink on target objects
+	// ESC14 - Writable msDS-KeyCredentialLink on target objects
 	Registry["a0000016-0000-4000-8000-000000000016"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.ACLs) == 0 {
 			return notEvaluable("ACLs not collected")
@@ -317,7 +317,7 @@ func registerADCSChecks() {
 		return secure()
 	}
 
-	// ESC15 — SchemaV1 template, application policy allows arbitrary usage
+	// ESC15 - SchemaV1 template, application policy allows arbitrary usage
 	Registry["b1c2d3e4-f5a6-4789-8abc-def012345618"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -335,7 +335,7 @@ func registerADCSChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// ESC16 — CA has SIDSecurityExtension disabled
+	// ESC16 - CA has SIDSecurityExtension disabled
 	Registry["b1c2d3e4-f5a6-4789-8abc-def012345614"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -356,7 +356,7 @@ func registerADCSChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// ESC17 — Server Auth template with enrollee-supplied subject on DC
+	// ESC17 - Server Auth template with enrollee-supplied subject on DC
 	Registry["6b1f2c7d-4e3a-4b9c-8d1e-5a6f7b8c9d10"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -380,8 +380,7 @@ func registerADCSChecks() {
 	}
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
+// Helpers
 func hasEKU(ekus []string, target string) bool {
 	for _, e := range ekus {
 		if e == target {

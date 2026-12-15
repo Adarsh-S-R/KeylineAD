@@ -39,7 +39,7 @@ export function renderInventory() {
     const tr = el("tr");
     cols.forEach((c) => {
       const v = row[c];
-      const txt = Array.isArray(v) ? (v.length ? v.join(", ") : "—") : (v === "" || v === null || v === undefined ? "—" : String(v));
+      const txt = Array.isArray(v) ? (v.length ? v.join(", ") : "-") : (v === "" || v === null || v === undefined ? "-" : String(v));
       tr.appendChild(el("td", "mono", txt));
     });
     tbody.appendChild(tr);

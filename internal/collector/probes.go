@@ -48,7 +48,7 @@ func probeLDAPSigning(host string, cfg ProbeConfig) *bool {
 	}
 	defer conn.Close()
 
-	// Anonymous bind — if it succeeds, signing not enforced
+	// Anonymous bind - if it succeeds, signing not enforced
 	err = conn.UnauthenticatedBind("")
 	required := err != nil && isLDAPSigningError(err)
 	return &required
@@ -99,7 +99,7 @@ func probeSMBSigning(host string, cfg ProbeConfig) *bool {
 		return nil
 	}
 
-	// Read response — at least 72 bytes for SMB2 header + negotiate body
+	// Read response - at least 72 bytes for SMB2 header + negotiate body
 	buf := make([]byte, 512)
 	n, err := conn.Read(buf)
 	if err != nil || n < 72 {
@@ -176,7 +176,7 @@ func probeSpooler(host string, cfg ProbeConfig) *bool {
 		return nil
 	}
 	conn.Close()
-	// Spooler detection needs SMB named pipe — full probe requires auth
+	// Spooler detection needs SMB named pipe - full probe requires auth
 	// For passive check: port open → possible
 	v := true
 	return &v
@@ -206,8 +206,7 @@ func NTLMv1Allowed(dcs []model.DomainController) *bool {
 	return nil
 }
 
-// ── SMB2 Negotiate request builder ───────────────────────────────────────────
-
+// SMB2 Negotiate request builder
 func buildSMB2NegotiateRequest() []byte {
 	// Minimal SMB2 NEGOTIATE (dialect 0x0300 = SMB 3.0)
 	smb2Body := []byte{

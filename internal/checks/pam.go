@@ -70,7 +70,7 @@ func registerPAMChecks() {
 		return secure()
 	}
 
-	// LAPS Not in Use — no computer has ms-Mcs-AdmPwdExpirationTime
+	// LAPS Not in Use - no computer has ms-Mcs-AdmPwdExpirationTime
 	Registry["65e060ec-e127-4600-b72e-b98f044c5952"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Computers) == 0 {
 			return notEvaluable("no computers found in domain")
@@ -91,7 +91,7 @@ func registerPAMChecks() {
 		return secure()
 	}
 
-	// Possible DCShadow Activity — look for stale/unauthorized DC objects outside DC OU
+	// Possible DCShadow Activity - look for stale/unauthorized DC objects outside DC OU
 	Registry["3bea0759-0da8-4826-b0bb-a49db9cb0eec"] = func(data *model.ScanData) model.CheckResult {
 		dcOU := strings.ToLower("OU=Domain Controllers")
 		for _, c := range data.Computers {
@@ -155,7 +155,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Risky DCSync Permissions — non-admin accounts with DS-Replication-Get-Changes-All or GenericAll
+	// Risky DCSync Permissions - non-admin accounts with DS-Replication-Get-Changes-All or GenericAll
 	Registry["24f81c7a-30c3-4b63-af84-e27b3b219b04"] = func(data *model.ScanData) model.CheckResult {
 		// Requires ACL collection; mark as NotEvaluable if no ACLs
 		for _, a := range data.ACLs {
@@ -276,7 +276,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Disabled Privileged Accounts (cleanup hygiene — disabled accounts in priv groups)
+	// Disabled Privileged Accounts (cleanup hygiene - disabled accounts in priv groups)
 	Registry["fbebf0fd-f30c-4ad8-8624-10d28d9e7f78"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
@@ -321,7 +321,7 @@ func registerPAMChecks() {
 		return secure()
 	}
 
-	// Possible Duplicated Accounts — same SID in sIDHistory as another account's objectSid
+	// Possible Duplicated Accounts - same SID in sIDHistory as another account's objectSid
 	Registry["c2d4d80a-dacc-46f0-bfdd-d8b71ff4e819"] = func(data *model.ScanData) model.CheckResult {
 		sidSet := map[string]bool{}
 		for _, a := range data.Accounts {

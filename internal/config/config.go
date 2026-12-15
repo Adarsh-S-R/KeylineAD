@@ -2,7 +2,7 @@ package config
 
 import "github.com/Adarsh-S-R/KeylineAD/internal/model"
 
-// Default check metadata — weight, star rating, category, severity, easywin
+// Default check metadata - weight, star rating, category, severity, easywin
 // Source: InsightRecon portal catalog (134 checks, reverse-engineered)
 
 type CheckMeta struct {
@@ -16,7 +16,7 @@ type CheckMeta struct {
 }
 
 var CheckCatalog = []CheckMeta{
-	// ── Authentication and Authorization (24) ────────────────────────────────
+	// Authentication and Authorization (24)
 	{"a0000002-0000-4000-8000-000000000002", "AS-REP Roastable Accounts", "Authentication and Authorization", model.SeverityCritical, 10, 3, true},
 	{"b1c2d3e4-f5a6-4789-8abc-def012345608", "Accounts with Blank Passwords", "Authentication and Authorization", model.SeverityCritical, 10, 2, true},
 	{"b1c2d3e4-f5a6-4789-8abc-def012345607", "Default Administrator Account in Use", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
@@ -42,7 +42,7 @@ var CheckCatalog = []CheckMeta{
 	{"a3f8b61d-0e23-4o1n-7l45-6d7e8f9a0b1c", "No Entra ID Conditional Access Signals", "Authentication and Authorization", model.SeverityLow, 1, 1, false},
 	{"b4a9c72e-1f34-4p2o-8m56-7e8f9a0b1c2d", "Legacy Authentication Protocols Detected", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
 
-	// ── Directory Services Issues (31) ───────────────────────────────────────
+	// Directory Services Issues (31)
 	{"7a2f9b1e-5c3d-4a8b-9f2e-1d4c7a3b8f2e", "AD Recycle Bin Not Enabled", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"3c5d7e9f-1a2b-4c6d-8e0f-2a4b6c8d0e2f", "Accidental Deletion Protection Not on OUs", "Directory Services Issues", model.SeverityLow, 1, 2, true},
 	{"b9f2e4a6-7c8d-4e0f-a2b4-c6d8e0f2a4b6", "Legacy Domain Functional Level Detected", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
@@ -74,7 +74,7 @@ var CheckCatalog = []CheckMeta{
 	{"b9c0d1e2-f3a4-4567-0123-567890123497", "LDAP Null Base Search Allowed", "Directory Services Issues", model.SeverityLow, 1, 1, false},
 	{"c0d1e2f3-a4b5-4678-1234-678901234508", "Replication Failure Detected", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
 
-	// ── Policy and Configuration Management (45) ────────────────────────────
+	// Policy and Configuration Management (45)
 	{"530034b1-0bb6-42b6-948c-d4b5b31b2bcc", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"236cd07a-f827-48b5-b156-a1c1ee5ee0d7", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"a05fac71-9145-40f1-b5de-ab95d127677c", "Misconfigured Enrollment Agent Templates in ADCS (ESC3)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
@@ -122,7 +122,7 @@ var CheckCatalog = []CheckMeta{
 	{"55ff792b-6965-4122-9198-afea82bcd3ea", "Weak Hashing Algorithm in Use", "Policy and Configuration Management", model.SeverityLow, 1, 3, false},
 	{"13cef306-b1c7-4489-97f3-d59fa67c704a", "Weak PowerShell Logging", "Policy and Configuration Management", model.SeverityLow, 1, 1, true},
 
-	// ── Privileged Access Management (34) ────────────────────────────────────
+	// Privileged Access Management (34)
 	{"530034b1-0bb6-42b6-948c-d4b5b31b2bcd", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Privileged Access Management", model.SeverityCritical, 10, 3, true},
 	{"a0000010-0000-4000-8000-000000000010", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"b1c2d3e4-f5a6-4789-8abc-def012345602", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},

@@ -15,7 +15,7 @@ func init() {
 	registerAuthChecks()
 	registerDirectoryChecks()
 	registerPAMChecks()
-	// registerPolicyChecks() — GPO/registry checks added in phase 2
+	// registerPolicyChecks() - GPO/registry checks added in phase 2
 }
 
 // RunAll evaluates all registered checks and returns results.
@@ -29,7 +29,7 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 	for _, meta := range config.CheckCatalog {
 		fn, ok := Registry[meta.TestID]
 		if !ok {
-			// No implementation yet — mark NotEvaluable
+			// No implementation yet - mark NotEvaluable
 			results = append(results, model.CheckResult{
 				TestID:             meta.TestID,
 				Name:               meta.Name,
