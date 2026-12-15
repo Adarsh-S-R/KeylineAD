@@ -23,7 +23,7 @@
 - **Single binary (`kad`)**: Web UI partials, CSS, JavaScript ES modules, logos, and fonts are embedded directly into the Go binary via `go:embed`.
 - **Jumpbox and air-gap friendly**: Run headless from a pentest pivot and forward the local UI port over SSH (`ssh -L 8080:127.0.0.1:8080 user@jumpbox`).
 - **Scan history & analyst overrides**: Compare score and Tier-0 path drift across SQLite snapshots, adjust check outcomes/severities, or add custom pentest findings (`POST /api/v1/scans/{id}/findings`).
-- **Built-in attack graph & Cypher engine**: Trace shortest paths to Tier-0, rank remediation choke points, run Cypher queries, search any AD entity, and review per-edge exploitation and remediation notes directly inside the UI.
+- **Built-in attack graph & Cypher engine**: Trace shortest paths to Tier-0, rank remediation choke points, run Cypher queries, toggle full-screen BloodHound-style graph exploration, search any AD entity, and copy per-edge Linux/Windows abuse commands and remediation notes directly inside the UI.
 - **SharpHound & BloodHound CE support**: Import SharpHound `.zip` / `.json` captures (`kad import`), export BloodHound CE `.zip` archives (`kad scans export -f bloodhound`), or upload directly to a running BloodHound CE instance.
 
 ---
@@ -50,7 +50,7 @@
 | :--- | :--- |
 | **Collection & Parsing** | LDAP/LDAPS (`NTLM`, `--nthash` Pass-the-Hash, `--ccache` Kerberos), binary `nTSecurityDescriptor` ACL/ACE parser with SID resolution, SYSVOL/GPO parsers (`GptTmpl.inf`, `Registry.pol`, `Groups.xml` `cpassword`), and DC protocol probes (LDAP signing, LDAPS channel binding, SMB signing, Spooler/WebClient). |
 | **Posture Rules & Scoring** | `134`-rule AD security catalog covering Authentication, Kerberos, ADCS (`ESC1`-`ESC17`), Delegation, GPO/SYSVOL, PAM, and Directory hygiene (unimplemented checks report as `NotEvaluable`), weighted scoring (`0-100`), easy-win flags, and pentest/remediation notes. |
-| **Attack Graph & Cypher** | Tier-0 shortest-path solver, choke-point ranking, Cypher subset engine (`MATCH`, `WHERE`, `shortestPath`, `RETURN`, `LIMIT`), 10 preset queries, `isOwned` / `isTier0` tagging, entity drill-down API, and interactive canvas layouts (`Tier-0 Flow`, `Organic`, `Radial`). |
+| **Attack Graph & Cypher** | Tier-0 shortest-path solver, choke-point ranking, Cypher subset engine (`MATCH`, `WHERE`, `shortestPath`, `RETURN`, `LIMIT`), 10 preset queries, `isOwned` / `isTier0` tagging, entity drill-down API, target-aware Linux/Windows edge abuse command generator, full-screen interactive canvas (`Tier-0 Flow`, `Organic`, `Radial`). |
 | **Reporting & Exports** | Standalone single-file HTML report, raw ScanData JSON export, BloodHound CE `.zip` export, and REST API (`127.0.0.1:8080`). |
 
 ---
