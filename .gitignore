@@ -18,3 +18,7 @@
 # OS / editor noise
 .DS_Store
 Thumbs.db
+
+# Remotion demo video dependencies and cache
+demo-video/node_modules/
+demo-video/.remotion/
