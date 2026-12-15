@@ -49,6 +49,75 @@ function gradeBand(score) {
   return "Poor posture";
 }
 
+let recoverSeq = 0;
+
+const RECOVER_STEPS = [
+  ["critical", "Critical", "var(--sev-crit)"],
+  ["high", "High", "var(--sev-high)"],
+  ["moderate", "Moderate", "var(--sev-mod)"],
+  ["low", "Low", "var(--sev-low)"]
+];
+
+// Projects the parity score after fixing every vulnerable rule up to each severity, using the read-only simulate endpoint.
+async function renderRecovery(d) {
+  const block = qs("recoverBlock");
+  if (!block) return;
+  const seq = ++recoverSeq;
+  const scanId = state.activeScanId;
+  const vulnerable = (d.checks || []).filter((c) => c.Outcome === "Vulnerable" && !c.Native);
+  if (!scanId || vulnerable.length === 0) {
+    block.classList.add("hidden");
+    return;
+  }
+  const cumulative = [];
+  let ids = [];
+  for (const [sev] of RECOVER_STEPS) {
+    ids = ids.concat(vulnerable.filter((c) => c.Severity === sev).map((c) => c.TestID));
+    cumulative.push(ids.slice());
+  }
+  try {
+    const results = await Promise.all(cumulative.map((fixFindings) =>
+      fixFindings.length === 0
+        ? Promise.resolve(null)
+        : api(`/api/v1/scans/${encodeURIComponent(scanId)}/simulate`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ fixFindings })
+          })
+    ));
+    if (seq !== recoverSeq) return;
+    const base = d.score || 0;
+    let prev = base;
+    const track = qs("recoverTrack");
+    const steps = qs("recoverSteps");
+    track.innerHTML = "";
+    steps.innerHTML = "";
+    const cur = el("div", "recover-seg recover-base");
+    cur.style.width = `${base}%`;
+    track.appendChild(cur);
+    RECOVER_STEPS.forEach(([, label, color], i) => {
+      const score = results[i] ? results[i].after.score : prev;
+      const gain = Math.max(0, score - prev);
+      const cell = el("div", "recover-step");
+      cell.appendChild(el("span", "recover-k", label));
+      cell.appendChild(el("span", "recover-v mono", gain > 0 ? `+${gain} → ${score}` : "no change"));
+      cell.style.setProperty("--step-color", color);
+      steps.appendChild(cell);
+      if (gain > 0) {
+        const seg = el("div", "recover-seg");
+        seg.style.width = `${gain}%`;
+        seg.style.background = color;
+        track.appendChild(seg);
+      }
+      prev = Math.max(prev, score);
+    });
+    qs("recoverBadge").textContent = `${base} → ${prev}`;
+    block.classList.remove("hidden");
+  } catch (err) {
+    if (seq === recoverSeq) block.classList.add("hidden");
+  }
+}
+
 function plural(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
 }
@@ -182,10 +251,6 @@ export function renderOverview(d) {
   qs("kpiHigh").textContent = String(sum.High || 0);
   qs("kpiMod").textContent = String(sum.Moderate || 0);
   qs("kpiEasy").textContent = String(sum.EasyWins || 0);
-  qs("legCrit").textContent = String(sum.Critical || 0);
-  qs("legHigh").textContent = String(sum.High || 0);
-  qs("legMod").textContent = String(sum.Moderate || 0);
-  qs("legLow").textContent = String(sum.Low || 0);
 
   qs("navVulnCount").textContent = String(sum.Vulnerable || 0);
   qs("navPathCount").textContent = String(gs.pathCount || 0);
@@ -195,9 +260,6 @@ export function renderOverview(d) {
   renderEnvFacts(d);
   renderSurfaceChart(d);
 
-  const rawVuln = (sum.Critical || 0) + (sum.High || 0) + (sum.Moderate || 0) + (sum.Low || 0);
-  const vulnTotal = Math.max(1, rawVuln);
-  qs("vulnTotalBadge").textContent = `${sum.Vulnerable || 0} flagged`;
   const failing = sum.Vulnerable || 0;
   const evaluatedN = failing + (sum.Secure || 0);
   qs("compSummary").textContent = evaluatedN > 0
@@ -212,20 +274,7 @@ export function renderOverview(d) {
   qs("heroCoverage").textContent = `${covPct}%`;
   qs("heroChokes").textContent = String((d.chokePoints || []).length);
   if (qs("heroAuditMeta")) qs("heroAuditMeta").textContent = gradeBand(d.score || 0);
-  const sbar = qs("severityStackedBar");
-  sbar.innerHTML = "";
-  [
-    ["crit", sum.Critical || 0],
-    ["high", sum.High || 0],
-    ["mod", sum.Moderate || 0],
-    ["low", sum.Low || 0]
-  ].forEach(([cls, count]) => {
-    if (count > 0) {
-      const seg = el("div", `comp-seg ${cls}`);
-      seg.style.width = `${(count / vulnTotal) * 100}%`;
-      sbar.appendChild(seg);
-    }
-  });
+  renderRecovery(d);
 
   const cats = {};
   for (const c of d.checks || []) {

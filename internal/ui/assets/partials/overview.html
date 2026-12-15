@@ -44,30 +44,13 @@
               </div>
             </div>
 
-            <div class="hero-bar-block">
+            <div class="hero-bar-block" id="recoverBlock">
               <div class="comp-bar-head">
-                <span>Vulnerable findings by severity</span>
-                <span class="mono hero-badge-val" id="vulnTotalBadge">0 flagged</span>
+                <span>Score if fixed, most severe first</span>
+                <span class="mono hero-badge-val" id="recoverBadge">--</span>
               </div>
-              <div class="comp-bar" id="severityStackedBar"></div>
-              <div class="hero-sev-cols">
-                <div class="sev-stat crit">
-                  <span class="sev-stat-v mono" id="legCrit">0</span>
-                  <span class="sev-stat-k">Critical</span>
-                </div>
-                <div class="sev-stat high">
-                  <span class="sev-stat-v mono" id="legHigh">0</span>
-                  <span class="sev-stat-k">High</span>
-                </div>
-                <div class="sev-stat mod">
-                  <span class="sev-stat-v mono" id="legMod">0</span>
-                  <span class="sev-stat-k">Moderate</span>
-                </div>
-                <div class="sev-stat low">
-                  <span class="sev-stat-v mono" id="legLow">0</span>
-                  <span class="sev-stat-k">Low</span>
-                </div>
-              </div>
+              <div class="recover-track" id="recoverTrack"></div>
+              <div class="recover-steps" id="recoverSteps"></div>
             </div>
           </div>
         </div>
