@@ -17,6 +17,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/output"
 	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
+	"github.com/Adarsh-S-R/KeylineAD/internal/simulate"
 	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -147,6 +148,8 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Output format: html|json|bloodhound|sqlite")
 	cmd.Flags().StringVar(&profile, "profile", "standard", "Scan profile: passive|standard|full")
 	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to disable)")
+	cmd.Flags().StringVar(&cfg.SysvolPath, "sysvol", "", "Local path to a copy/mount of SYSVOL\\<domain> (enables GPP cpassword, GptTmpl.inf, registry.pol checks)")
+	cmd.Flags().BoolVar(&cfg.AllACLs, "all-acls", false, "Collect DACLs for every user, group and computer (larger scan; enables multi-hop ACL attack paths)")
 	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", false, "Verify TLS certificate on LDAPS")
 	_ = cmd.MarkFlagRequired("domain")
 	return cmd
@@ -376,6 +379,34 @@ func scansCmd() *cobra.Command {
 		},
 	}
 
+	var simFix []string
+	var simTop int
+	simCmd := &cobra.Command{
+		Use:   "simulate [scanID]",
+		Short: "Preview score and Tier-0 path changes if findings or choke points were fixed (read-only)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := store.Open(dbPath)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			sr, g, _, err := st.GetScan(args[0])
+			if err != nil {
+				return err
+			}
+			res, err := simulate.Run(sr, g, simulate.Request{FixFindings: simFix, TopChokePoints: simTop})
+			if err != nil {
+				return err
+			}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(res)
+		},
+	}
+	simCmd.Flags().StringSliceVar(&simFix, "fix", nil, "Check test IDs to treat as fixed (repeatable)")
+	simCmd.Flags().IntVar(&simTop, "choke-points", 0, "Also remove the N highest-impact choke-point edges")
+
 	var expFmt, expOut string
 	exportCmd := &cobra.Command{
 		Use:   "export [scanID]",
@@ -413,7 +444,7 @@ func scansCmd() *cobra.Command {
 	exportCmd.Flags().StringVarP(&expFmt, "format", "f", "bloodhound", "Export format: bloodhound|html|json")
 	exportCmd.Flags().StringVarP(&expOut, "output", "o", "", "Output file path")
 
-	cmd.AddCommand(listCmd, diffCmd, exportCmd)
+	cmd.AddCommand(listCmd, diffCmd, simCmd, exportCmd)
 	return cmd
 }
 
@@ -446,7 +477,13 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		return nil, fmt.Errorf("domain info: %w", err)
 	}
 	data.Domain = di
+	if pp, lp, ppErr := c.CollectPasswordPolicy(); ppErr != nil {
+		logWarn("domain password policy", ppErr)
+	} else {
+		di.PasswordPolicy, di.LockoutPolicy = pp, lp
+	}
 
+	c.CollectForestSettings(di)
 	if data.DCs, err = c.CollectDomainControllers(); err != nil {
 		return nil, fmt.Errorf("DCs: %w", err)
 	}
@@ -472,6 +509,30 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 
 	gpos, gpoErr := c.CollectGPOs()
 	logWarn("GPOs", gpoErr)
+	sysvolRoot := ""
+	if cfg != nil {
+		sysvolRoot = cfg.SysvolPath
+		if sysvolRoot == "" && cfg.Profile != model.ProfilePassive && cfg.CCachePath == "" && cfg.Username != "" && len(gpos) > 0 {
+			host := cfg.Server
+			if host == "" {
+				host = cfg.Domain
+			}
+			fmt.Fprintf(os.Stderr, "[*] Fetching SYSVOL policy files over SMB from %s...\n", host)
+			root, cleanup, fetchErr := collector.FetchSYSVOL(cfg, host, gpos)
+			logWarn("SYSVOL over SMB (use --sysvol with a mounted copy as a fallback)", fetchErr)
+			if fetchErr == nil {
+				defer cleanup()
+				sysvolRoot = root
+			}
+		}
+	}
+	if sysvolRoot != "" {
+		sv, svErr := collector.WalkSYSVOL(sysvolRoot, gpos)
+		logWarn("SYSVOL", svErr)
+		if sv != nil {
+			gpos = collector.ApplyToGPOs(gpos, sv)
+		}
+	}
 	data.GPOs = gpos
 
 	fgpps, fgppErr := c.CollectFGPPs()
@@ -490,9 +551,19 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	logWarn("dSHeuristics", dshErr)
 	data.DSHeuristics = dsh
 
+	dispSpecs, dsErr := c.CollectDisplaySpecifiers()
+	logWarn("display specifiers", dsErr)
+	data.DisplaySpecifiers = dispSpecs
+
 	acls, aclErr := c.CollectCriticalACLs()
 	logWarn("ACLs", aclErr)
 	data.ACLs = acls
+	if cfg != nil && cfg.AllACLs {
+		fmt.Fprintf(os.Stderr, "[*] Collecting DACLs for all users, groups and computers...\n")
+		more, moreErr := c.CollectAllObjectACLs(data.ACLs)
+		logWarn("all-object ACLs", moreErr)
+		data.ACLs = append(data.ACLs, more...)
+	}
 
 	if cfg != nil && cfg.Profile == model.ProfileFull {
 		fmt.Fprintf(os.Stderr, "[*] Running DC network probes...\n")

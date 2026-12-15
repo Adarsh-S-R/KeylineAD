@@ -20,11 +20,13 @@ import (
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
+	"github.com/Adarsh-S-R/KeylineAD/internal/config"
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/input"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/output"
 	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
+	"github.com/Adarsh-S-R/KeylineAD/internal/simulate"
 	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 	"github.com/Adarsh-S-R/KeylineAD/internal/ui"
 )
@@ -44,6 +46,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/catalog", s.handleCatalog)
 	mux.HandleFunc("GET /api/v1/queries", s.handleListQueries)
 	mux.HandleFunc("GET /api/v1/scans", s.handleListScans)
 	mux.HandleFunc("DELETE /api/v1/scans", s.handleClearScans)
@@ -53,6 +56,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/scans/{id}", s.handleDeleteScan)
 	mux.HandleFunc("GET /api/v1/scans/{id}/diff/{otherId}", s.handleDiffScans)
 
+	mux.HandleFunc("POST /api/v1/scans/{id}/simulate", s.handleSimulate)
 	mux.HandleFunc("GET /api/v1/scans/{id}/findings", s.handleGetFindings)
 	mux.HandleFunc("POST /api/v1/scans/{id}/findings", s.handleCraftFinding)
 	mux.HandleFunc("PUT /api/v1/scans/{id}/findings/{testId}", s.handleUpdateFinding)
@@ -97,6 +101,52 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status": "ok",
 		"tool":   "KeylineAD",
 		"time":   time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
+	all := config.AllChecks()
+	type item struct {
+		TestID      string         `json:"testId"`
+		Name        string         `json:"name"`
+		Category    string         `json:"category"`
+		Severity    model.Severity `json:"severity"`
+		Weight      int            `json:"weight"`
+		StarRating  int            `json:"starRating"`
+		IsEasyWin   bool           `json:"isEasyWin"`
+		Native      bool           `json:"native"`
+		Implemented bool           `json:"implemented"`
+		Reason      string         `json:"reason,omitempty"`
+	}
+	items := make([]item, 0, len(all))
+	implCount := 0
+	for _, m := range all {
+		_, ok := checks.Registry[m.TestID]
+		reason := ""
+		if ok {
+			implCount++
+		} else {
+			reason = config.PendingReason(m.TestID)
+		}
+		items = append(items, item{
+			TestID:      m.TestID,
+			Name:        m.Name,
+			Category:    m.Category,
+			Severity:    m.Severity,
+			Weight:      m.Weight,
+			StarRating:  m.StarRating,
+			IsEasyWin:   m.IsEasyWin,
+			Native:      model.IsNativeID(m.TestID),
+			Implemented: ok,
+			Reason:      reason,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total":       len(items),
+		"parity":      len(config.CheckCatalog),
+		"native":      len(config.NativeCatalog),
+		"implemented": implCount,
+		"rules":       items,
 	})
 }
 
@@ -255,6 +305,31 @@ func (s *Server) handleDiffScans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, diff)
+}
+
+// handleSimulate previews the posture after virtual fixes; it never writes to the store.
+func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var req simulate.Request
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if req.TopChokePoints < 0 || req.TopChokePoints > 100 {
+		writeErr(w, http.StatusBadRequest, "topChokePoints must be 0-100")
+		return
+	}
+	sr, g, _, err := s.store.GetScan(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	res, err := simulate.Run(sr, g, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleGetFindings(w http.ResponseWriter, r *http.Request) {

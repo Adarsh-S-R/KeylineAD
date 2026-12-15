@@ -92,7 +92,7 @@ func TestAnalyzeCraftFindingsGraphAndExports(t *testing.T) {
 	}
 
 	// 5. Embedded UI root, modular assets & dark/light logos
-	for _, assetPath := range []string{"/", "/fonts/PlusJakartaSans-Variable.woff2", "/css/tokens.css", "/css/layout.css", "/css/components.css", "/js/main.js", "/js/graph.js", "/js/edge-intel.js", "/js/ui-controls.js", "/logo-compact-dark-transparent.png", "/logo-compact-transparent.png", "/icon-dark.svg", "/icon.svg", "/favicon.svg", "/favicon.ico"} {
+	for _, assetPath := range []string{"/", "/fonts/PlusJakartaSans-Variable.woff2", "/css/tokens.css", "/css/layout.css", "/css/components.css", "/js/main.js", "/js/graph.js", "/js/edge-intel.js", "/js/ui-controls.js", "/js/docs.js", "/logo-compact-dark-transparent.png", "/logo-compact-transparent.png", "/icon-dark.svg", "/icon.svg", "/favicon.svg", "/favicon.ico"} {
 		uiResp, err := http.Get(ts.URL + assetPath)
 		if err != nil {
 			t.Fatal(err)
@@ -183,6 +183,21 @@ func TestAnalyzeCraftFindingsGraphAndExports(t *testing.T) {
 	impResp.Body.Close()
 	if impResp.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201 on BH zip import, got %d", impResp.StatusCode)
+	}
+
+	catResp, err := http.Get(ts.URL + "/api/v1/catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer catResp.Body.Close()
+	if catResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on catalog, got %d", catResp.StatusCode)
+	}
+	var catOut struct {
+		Total int `json:"total"`
+	}
+	if err := json.NewDecoder(catResp.Body).Decode(&catOut); err != nil || catOut.Total < 134 {
+		t.Fatalf("unexpected catalog response: %+v err=%v", catOut, err)
 	}
 
 	// 8. Clear all scans (Reset workspace)
