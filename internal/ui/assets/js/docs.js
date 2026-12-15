@@ -47,7 +47,7 @@ export async function loadDocs() {
 
       const summary = qs("docsCatalogSummary");
       if (summary) {
-        summary.textContent = `${catRes.total || catalogRules.length} rules · ${catRes.implemented || 0} implemented · ${catRes.native || 0} KeylineAD native`;
+        summary.textContent = `${catRes.total || catalogRules.length} rules · ${catRes.implemented || 0} implemented`;
       }
 
       const cats = Array.from(new Set(catalogRules.map((r) => r.category).filter(Boolean))).sort();
@@ -103,13 +103,10 @@ function renderCatalogRows() {
   if (!tbody) return;
   const q = (qs("docRuleSearch")?.value || "").trim().toLowerCase();
   const cat = qs("docRuleCat")?.value || "";
-  const origin = qs("docRuleOrigin")?.value || "";
   const status = qs("docRuleStatus")?.value || "";
 
   const filtered = catalogRules.filter((r) => {
     if (cat && r.category !== cat) return false;
-    if (origin === "native" && !r.native) return false;
-    if (origin === "parity" && r.native) return false;
     if (status === "implemented" && !r.implemented) return false;
     if (status === "pending" && r.implemented) return false;
     if (q && !r.name.toLowerCase().includes(q) && !r.testId.toLowerCase().includes(q) && !r.category.toLowerCase().includes(q)) {
@@ -122,7 +119,7 @@ function renderCatalogRows() {
   if (filtered.length === 0) {
     const tr = el("tr");
     const td = el("td", "choke-sub", "No rules match the selected filter.");
-    td.colSpan = 6;
+    td.colSpan = 5;
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
@@ -140,10 +137,6 @@ function renderCatalogRows() {
     tr.appendChild(tdSev);
 
     tr.appendChild(el("td", "mono", `${r.weight} x ${r.starRating}`));
-
-    const tdOrg = el("td");
-    tdOrg.appendChild(el("span", `tag ${r.native ? "tag-custom" : "out-NotEvaluable"}`, r.native ? "KeylineAD" : "Parity"));
-    tr.appendChild(tdOrg);
 
     const tdStat = el("td");
     const statTag = el("span", `tag ${r.implemented ? "out-Secure" : "out-NotEvaluable"}`, r.implemented ? "Implemented" : "NotEvaluable");
@@ -178,7 +171,7 @@ function toggleRuleDetail(tr, r) {
   }
   const row = el("tr", "docs-rule-detail");
   const td = el("td");
-  td.colSpan = 6;
+  td.colSpan = 5;
   const box = el("div", "docs-rule-box");
 
   const facts = el("div", "docs-rule-facts");

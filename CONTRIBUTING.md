@@ -28,7 +28,7 @@ See the layout section in [README.md](README.md). In short: collectors live in `
 
 ## Adding or changing a check
 
-1. Add catalog metadata (ID, name, category, severity, weight, star) in `internal/config`. Rules specific to KeylineAD go in `native.go` with a `kad-NNNN` ID; they never affect the parity score.
+1. Add catalog metadata (ID, name, category, severity, weight, star) in `internal/config`. Use the next free ID for the area, in the form `kad-<area>-<nnn>` (`auth`, `dir`, `cfg`, `pam`), or `kad-adcs-esc<N>` for ADCS escalation rules. IDs are permanent: never reuse or renumber one.
 2. Implement the check in `internal/checks` and register it in that file's `init()` via `Registry[<test id>]`.
 3. Return `NotEvaluable` with a specific reason when the data needed was not collected. Never guess "Secure" or "Vulnerable" from missing data.
 4. Add unit tests with a small `model.ScanData` fixture covering vulnerable, secure, and not-evaluable cases.

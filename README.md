@@ -54,7 +54,7 @@
 | Component | Details |
 | :--- | :--- |
 | **Collection & Parsing** | LDAP/LDAPS (password, `--nthash` NTLM pass-the-hash, `--ccache` Kerberos; `--ccache` needs the DC hostname in `-s`), automatic SMB SYSVOL fetch (`--sysvol` overrides with a local copy), optional `--all-acls` DACL collection for multi-hop ACL paths, binary `nTSecurityDescriptor` ACL/ACE parser with SID resolution, SYSVOL/GPO parsers (`GptTmpl.inf`, `Registry.pol`, `Groups.xml` `cpassword`), and DC protocol probes with `--profile full` (LDAP signing, LDAPS channel binding, SMB signing, SMBv1). |
-| **Posture Rules & Scoring** | `134`-rule parity catalog plus `6` KeylineAD-native rules (`kad-*` IDs, scored separately so they never alter the parity score) covering Authentication, Kerberos, ADCS (`ESC1`-`ESC17`), Delegation, GPO/SYSVOL, PAM, and Directory hygiene (rules that need data we cannot collect yet report `NotEvaluable` with the reason; 115 of 134 parity rules are implemented), weighted scoring (`0-100`), easy-win flags, and pentest/remediation notes. |
+| **Posture Rules & Scoring** | `139`-rule catalog with stable `kad-<area>-<nnn>` IDs covering Authentication, Kerberos, ADCS (`ESC1`-`ESC17`), Delegation, GPO/SYSVOL, PAM, and Directory hygiene (rules that need data we cannot collect yet report `NotEvaluable` with the reason; 120 of 139 rules are implemented), weighted scoring (`0-100`), easy-win flags, and pentest/remediation notes. |
 | **Attack Graph & Cypher** | Tier-0 shortest-path solver, choke-point ranking, Cypher subset engine (`MATCH`, `WHERE`, `shortestPath`, `RETURN`, `LIMIT`), 14 preset queries, `isOwned` / `isTier0` tagging, entity drill-down API, target-aware Linux/Windows edge abuse command generator, full-screen interactive canvas (`Tier-0 Flow`, `Organic`, `Radial`). |
 | **Reporting & Exports** | Standalone single-file HTML report, raw ScanData JSON export, BloodHound CE `.zip` export, and REST API (`127.0.0.1:8080`). |
 
@@ -147,7 +147,7 @@ KeylineAD/
 │   ├── api/                # net/http REST API + embedded UI router
 │   ├── checks/             # Posture evaluation engine, guidance, and rule checks
 │   ├── collector/          # LDAP/LDAPS client, SYSVOL/GPO parsers, DC probes
-│   ├── config/             # 134-rule parity catalog + KeylineAD-native rules, weights, and severities
+│   ├── config/             # Rule catalog (IDs, weights, severities) and pending-rule reasons
 │   ├── graph/              # Tier-0 attack graph builder, pathfinder, choke points, Cypher engine
 │   ├── input/              # SharpHound / BloodHound CE importer
 │   ├── model/              # ScanConfig, ScanData, CheckResult, and AD structs
@@ -165,7 +165,7 @@ KeylineAD/
 
 - Several ADCS checks (`ESC6`, `ESC8`, `ESC10`, `ESC11`, `ESC16`) need CA registry, RPC, or HTTP data that `kad` does not collect remotely yet. They report `NotEvaluable` unless you supply the data through `kad analyze` JSON.
 - Host edges (`AdminTo`, `HasSession`, `CanRDP`) come only from a SharpHound import.
-- Nineteen parity rules are still `NotEvaluable`; the in-app Docs page lists each one with its reason.
+- Nineteen rules are still `NotEvaluable`; the in-app Docs page lists each one with its reason.
 - Checks are unit-tested against fixtures. Validate results on a lab domain before relying on them.
 
 ---

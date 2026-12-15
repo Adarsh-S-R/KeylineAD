@@ -213,7 +213,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
               <tr><td>Severity</td><td>Critical, High, Moderate or Low impact of a failing rule.</td></tr>
               <tr><td>Weight &times; star</td><td>How much a rule counts in the score. Weight follows severity; the star rating is how hard the fix is.</td></tr>
               <tr><td>Audit coverage</td><td>Share of rules that could be evaluated (Secure + Vulnerable). The score reflects only those rules, so a low coverage score is partial.</td></tr>
-              <tr><td>Parity vs. KeylineAD native</td><td>Parity rules make up the posture score. Native rules (<code>kad-</code> IDs, tagged <em>KeylineAD</em>) are extra checks scored separately and never change the posture score.</td></tr>
+              <tr><td>Rule ID</td><td>A permanent label such as <code>kad-auth-001</code> or <code>kad-adcs-esc8</code>: <code>kad-</code>, the area (<code>auth</code>, <code>dir</code>, <code>cfg</code>, <code>pam</code>, or <code>adcs</code> for ADCS escalation rules), then a number. IDs never change once released, so you can reference a rule in tickets and compare scans over time.</td></tr>
               <tr><td>Easy win</td><td>A failing rule that is quick and low-risk to fix.</td></tr>
               <tr><td>Crafted / custom finding</td><td>A finding you added by hand with <strong>Craft finding</strong>.</td></tr>
               <tr><td>Override</td><td>A change you make to a rule's outcome or severity in one scan, with notes.</td></tr>
@@ -419,7 +419,7 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
           <span class="meta-sub">Severity Weight &times; Star Difficulty</span>
         </div>
         <p class="docs-lead">
-          Only evaluated <code>Secure</code> and <code>Vulnerable</code> parity checks count toward the domain posture score; <code>NotEvaluable</code> checks and KeylineAD-native rules (<code>kad-*</code>) never penalize or skew parity scores (native rules are tracked separately as <code>NativeScore</code>).
+          Only evaluated <code>Secure</code> and <code>Vulnerable</code> rules count toward the domain posture score. <code>NotEvaluable</code> rules (the data they need was not collected) neither help nor hurt it.
         </p>
         <ul class="docs-ul">
           <li><strong>Weight</strong> follows severity (critical 10, high 5, moderate 2, low 1; catalog rules may use their own value). <strong>Star rating</strong> is remediation difficulty.</li>
@@ -445,7 +445,7 @@ Grades:  90-100 = A  |  75-89 = B  |  60-74 = C  |  40-59 = D  |  &lt; 40 = F</p
             <thead><tr><th>Method</th><th>Endpoint</th><th>Description</th></tr></thead>
             <tbody>
               <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/health</td><td>Server health and active build info.</td></tr>
-              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/catalog</td><td>Full 134 parity + native security rules catalog with implementation status.</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/catalog</td><td>Full security rule catalog with implementation status, guidance, and the reason for any rule not evaluated yet</td></tr>
               <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/queries</td><td>List all prebuilt Cypher queries.</td></tr>
               <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans</td><td>List all SQLite scans (or <code>DELETE /api/v1/scans</code> to reset DB).</td></tr>
               <tr><td><span class="tag out-NotEvaluable mono">POST</span></td><td class="mono">/api/v1/analyze</td><td>Upload raw <code>ScanData</code> JSON to evaluate, graph, and store.</td></tr>
@@ -477,13 +477,8 @@ Grades:  90-100 = A  |  75-89 = B  |  60-74 = C  |  40-59 = D  |  &lt; 40 = F</p
         <p class="docs-lead">Every rule KeylineAD knows about. <strong>Click a row</strong> to see what it checks, how to verify and fix it, and why it is not evaluated yet when that applies. If a scan is loaded, the row also shows that rule's result there, with a button to open it in Findings.</p>
 
         <div class="docs-rule-filters">
-          <input id="docRuleSearch" type="search" placeholder="Search rules by name or UUID..." aria-label="Search documentation rules" />
+          <input id="docRuleSearch" type="search" placeholder="Search rules by name or ID..." aria-label="Search documentation rules" />
           <select id="docRuleCat" aria-label="Filter rules by category"><option value="">All categories</option></select>
-          <select id="docRuleOrigin" aria-label="Filter rules by origin">
-            <option value="">All origins</option>
-            <option value="parity">Parity</option>
-            <option value="native">KeylineAD Native</option>
-          </select>
           <select id="docRuleStatus" aria-label="Filter rules by status">
             <option value="">All statuses</option>
             <option value="implemented">Implemented</option>
@@ -494,7 +489,7 @@ Grades:  90-100 = A  |  75-89 = B  |  60-74 = C  |  40-59 = D  |  &lt; 40 = F</p
         <div class="docs-table-wrap docs-catalog-wrap">
           <table class="docs-tbl">
             <thead>
-              <tr><th>Rule</th><th>Category</th><th>Severity</th><th>Weight &times; Star</th><th>Origin</th><th>Status</th></tr>
+              <tr><th>Rule</th><th>Category</th><th>Severity</th><th>Weight &times; Star</th><th>Status</th></tr>
             </thead>
             <tbody id="docRuleBody"></tbody>
           </table>
