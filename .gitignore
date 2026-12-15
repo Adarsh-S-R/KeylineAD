@@ -23,5 +23,7 @@ Thumbs.db
 demo-video/node_modules/
 demo-video/.remotion/
 
-# Demo video generation project (not part of the tool)
+# Demo video generation project and media artifacts
 /demo-video/
+*.mp4
+*.wav
