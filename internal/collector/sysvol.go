@@ -16,24 +16,26 @@ import (
 
 // SysvolResult holds data extracted from SYSVOL.
 type SysvolResult struct {
-	GPOSettings   map[string]*GPOSettings // GUID → settings
-	Cpasswords    []CpasswordFinding
+	GPOSettings     map[string]*GPOSettings // GUID → settings
+	Cpasswords      []CpasswordFinding
 	ScriptPasswords []ScriptPasswordFinding
 }
 
 type GPOSettings struct {
-	GUID            string
-	PasswordPolicy  *model.PasswordPolicy
-	LockoutPolicy   *model.LockoutPolicy
-	SecurityOptions map[string]string // key → value from [Registry Values]
-	PrivilegeRights map[string][]string
+	GUID             string
+	PasswordPolicy   *model.PasswordPolicy
+	LockoutPolicy    *model.LockoutPolicy
+	SecurityOptions  map[string]string // key → value from [Registry Values]
+	PrivilegeRights  map[string][]string
 	RestrictedGroups map[string][]string
-	RegistryPol     map[string]RegistryPolEntry
+	RegistryPol      map[string]RegistryPolEntry
+	AuditPolicy      map[string]int
+	AdvancedAudit    map[string]int
 }
 
 type CpasswordFinding struct {
-	File     string
-	User     string
+	File      string
+	User      string
 	Cpassword string
 }
 
@@ -67,17 +69,25 @@ func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 	for _, gpo := range gpos {
 		guid := strings.Trim(gpo.GUID, "{}")
 		settings := &GPOSettings{
-			GUID:            guid,
-			SecurityOptions: map[string]string{},
-			PrivilegeRights: map[string][]string{},
+			GUID:             guid,
+			SecurityOptions:  map[string]string{},
+			PrivilegeRights:  map[string][]string{},
 			RestrictedGroups: map[string][]string{},
-			RegistryPol:     map[string]RegistryPolEntry{},
+			RegistryPol:      map[string]RegistryPolEntry{},
+			AuditPolicy:      map[string]int{},
+			AdvancedAudit:    map[string]int{},
 		}
 
 		// Machine GPT template: GptTmpl.inf
 		gptPath := filepath.Join(sysvolRoot, "Policies", "{"+guid+"}", "Machine", "Microsoft", "Windows NT", "SecEdit", "GptTmpl.inf")
 		if data, err := readFileUTF16(gptPath); err == nil {
 			parseGptTmpl(data, settings)
+		}
+
+		// Advanced audit policy
+		auditPath := filepath.Join(sysvolRoot, "Policies", "{"+guid+"}", "Machine", "Microsoft", "Windows NT", "Audit", "audit.csv")
+		if data, err := readFilePath(auditPath); err == nil {
+			parseAuditCSV(data, settings)
 		}
 
 		// Machine registry.pol
@@ -133,7 +143,7 @@ func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 // ApplyToGPOs updates GPO structs with parsed SYSVOL settings.
 func ApplyToGPOs(gpos []model.GPO, result *SysvolResult) []model.GPO {
 	for i, gpo := range gpos {
-		settings, ok := result.GPOSettings[gpo.GUID]
+		settings, ok := result.GPOSettings["{"+strings.Trim(gpo.GUID, "{}")+"}"]
 		if !ok {
 			continue
 		}
@@ -142,10 +152,23 @@ func ApplyToGPOs(gpos []model.GPO, result *SysvolResult) []model.GPO {
 		gpos[i].SecurityOptions = settings.SecurityOptions
 		gpos[i].PrivilegeRights = settings.PrivilegeRights
 		gpos[i].RestrictedGroups = settings.RestrictedGroups
+		gpos[i].AuditPolicy = settings.AuditPolicy
+		gpos[i].AdvancedAudit = settings.AdvancedAudit
+		guidTag := strings.ToLower("{" + strings.Trim(gpo.GUID, "{}") + "}")
 		gpos[i].HasCpassword = false
+		for _, f := range result.Cpasswords {
+			if strings.Contains(strings.ToLower(f.File), guidTag) {
+				gpos[i].HasCpassword = true
+				gpos[i].OrphanedGPPPasswordFiles = append(gpos[i].OrphanedGPPPasswordFiles, f.File)
+			}
+		}
+		for _, f := range result.ScriptPasswords {
+			if strings.Contains(strings.ToLower(f.File), guidTag) {
+				gpos[i].SysvolScriptPasswordFiles = append(gpos[i].SysvolScriptPasswordFiles, f.File)
+			}
+		}
 
 		// LDAP signing from [Registry Values]
-		// HKLM\System\CurrentControlSet\Services\NTDS\Parameters\LDAPServerIntegrity
 		if v, ok := settings.SecurityOptions["MACHINE\\System\\CurrentControlSet\\Services\\NTDS\\Parameters\\LDAPServerIntegrity"]; ok {
 			switch v {
 			case "4,2":
@@ -155,11 +178,22 @@ func ApplyToGPOs(gpos []model.GPO, result *SysvolResult) []model.GPO {
 			}
 		}
 
-		// SMB signing from registry.pol
-		if e, ok := settings.RegistryPol["MACHINE\\System\\CurrentControlSet\\Services\\LanManServer\\Parameters\\RequireSecuritySignature"]; ok {
-			if len(e.Data) >= 4 && binary.LittleEndian.Uint32(e.Data) == 1 {
-				gpos[i].SMBSigningRequired = true
+		// registry.pol entries, keyed "keypath\\valuename" lowercased (no hive prefix)
+		gpos[i].RegistrySettings = map[string]interface{}{}
+		for k, e := range settings.RegistryPol {
+			var val interface{}
+			switch {
+			case e.ValueType == 4 && len(e.Data) >= 4:
+				val = binary.LittleEndian.Uint32(e.Data)
+			case e.ValueType == 1 || e.ValueType == 2:
+				val = strings.TrimRight(utf16LEToString(e.Data), "\x00")
+			default:
+				continue
 			}
+			gpos[i].RegistrySettings[strings.ToLower(k)] = val
+		}
+		if v, ok := gpos[i].RegistrySettings["system\\currentcontrolset\\services\\lanmanserver\\parameters\\requiresecuritysignature"].(uint32); ok && v == 1 {
+			gpos[i].SMBSigningRequired = true
 		}
 	}
 	return gpos
@@ -215,6 +249,8 @@ func parseGptTmpl(data []byte, s *GPOSettings) {
 				lp.Duration = parseInt(val)
 				hasLP = true
 			}
+		case "event audit":
+			s.AuditPolicy[key] = parseInt(val)
 		case "registry values":
 			s.SecurityOptions[key] = val
 		case "privilege rights":
@@ -346,31 +382,16 @@ func readFileUTF16(path string) ([]byte, error) {
 	return decodeUTF16(raw), nil
 }
 
+// decodeUTF16 converts UTF-16LE (BOM or NUL-interleaved ASCII) to UTF-8 and passes other encodings through.
 func decodeUTF16(b []byte) []byte {
-	if len(b) < 2 {
-		return b
+	bom := len(b) >= 2 && b[0] == 0xFF && b[1] == 0xFE
+	if !bom && !(len(b) >= 2 && b[0] != 0 && b[1] == 0) {
+		return bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
 	}
-	// Check for BOM
-	if b[0] == 0xFF && b[1] == 0xFE {
+	if bom {
 		b = b[2:]
 	}
-	if len(b)%2 != 0 {
-		return b
-	}
-	u16 := make([]uint16, len(b)/2)
-	for i := range u16 {
-		u16[i] = binary.LittleEndian.Uint16(b[i*2:])
-	}
-	runes := utf16.Decode(u16)
-	var out []byte
-	for _, r := range runes {
-		if r < 128 {
-			out = append(out, byte(r))
-		} else {
-			out = append(out, []byte(string(r))...)
-		}
-	}
-	return out
+	return []byte(utf16LEToString(b[:len(b)&^1]))
 }
 
 func utf16LEToString(b []byte) string {
@@ -395,4 +416,16 @@ func parseInt(s string) int {
 		}
 	}
 	return n
+}
+
+// parseAuditCSV reads Advanced Audit Policy rows: Machine Name,Policy Target,Subcategory,GUID,Inclusion,Exclusion,Setting Value.
+func parseAuditCSV(data []byte, s *GPOSettings) {
+	text := strings.ReplaceAll(string(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))), "\r", "")
+	for i, line := range strings.Split(text, "\n") {
+		f := strings.Split(line, ",")
+		if i == 0 || len(f) < 7 {
+			continue
+		}
+		s.AdvancedAudit[strings.TrimSpace(f[2])] = parseInt(strings.TrimSpace(f[6]))
+	}
 }

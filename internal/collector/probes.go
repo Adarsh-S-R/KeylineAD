@@ -7,8 +7,8 @@ import (
 	"net"
 	"time"
 
-	"github.com/go-ldap/ldap/v3"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/go-ldap/ldap/v3"
 )
 
 // ProbeConfig holds settings for network probes.
@@ -32,8 +32,6 @@ func (c *Client) RunProbes(dcs []model.DomainController, cfg model.ScanConfig) [
 		dcs[i].LDAPSChannelBinding = probeLDAPSChannelBinding(host, cfg, pcfg)
 		dcs[i].SMBSigningRequired = probeSMBSigning(host, pcfg)
 		dcs[i].SupportsSMB1 = probeSMBv1(host, pcfg)
-		dcs[i].SpoolerRunning = probeSpooler(host, pcfg)
-		dcs[i].WebClientRunning = probeWebClient(host, pcfg)
 	}
 	return dcs
 }
@@ -141,10 +139,10 @@ func probeSMBv1(host string, cfg ProbeConfig) *bool {
 	smb1Neg := []byte{
 		0x00, 0x00, 0x00, 0x2f, // NetBIOS length
 		0xff, 0x53, 0x4d, 0x42, // \xffSMB
-		0x72, // Command: Negotiate
+		0x72,                   // Command: Negotiate
 		0x00, 0x00, 0x00, 0x00, // NT Status
-		0x08,             // Flags
-		0x01, 0xc0,       // Flags2
+		0x08,       // Flags
+		0x01, 0xc0, // Flags2
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // Pad
 		0x00, 0x00, // TID
 		0xff, 0xfe, // PID
@@ -167,43 +165,6 @@ func probeSMBv1(host string, cfg ProbeConfig) *bool {
 	// SMBv1 response has \xffSMB at offset 4
 	v1 := n >= 8 && buf[4] == 0xff && buf[5] == 'S' && buf[6] == 'M' && buf[7] == 'B'
 	return &v1
-}
-
-// probeSpooler checks if the Print Spooler RPC endpoint is responding (port 445, pipe \PIPE\spoolss).
-func probeSpooler(host string, cfg ProbeConfig) *bool {
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:445", host), cfg.Timeout)
-	if err != nil {
-		return nil
-	}
-	conn.Close()
-	// Spooler detection needs SMB named pipe - full probe requires auth
-	// For passive check: port open → possible
-	v := true
-	return &v
-}
-
-// probeWebClient checks if the WebDAV WebClient service is exposed (port 80 or DAV path).
-func probeWebClient(host string, cfg ProbeConfig) *bool {
-	// WebClient exposes port 80 on member servers; on DCs typically not
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:80", host), cfg.Timeout/2)
-	if err != nil {
-		f := false
-		return &f
-	}
-	conn.Close()
-	v := true
-	return &v
-}
-
-// NTLMv1Allowed checks if LM Compatibility Level allows NTLMv1 (level < 3).
-func NTLMv1Allowed(dcs []model.DomainController) *bool {
-	for _, dc := range dcs {
-		if dc.LMCompatibilityLevel != nil {
-			v := *dc.LMCompatibilityLevel < 3
-			return &v
-		}
-	}
-	return nil
 }
 
 // SMB2 Negotiate request builder

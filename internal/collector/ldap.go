@@ -1,63 +1,55 @@
 package collector
 
 import (
-	"crypto/tls"
+	"errors"
 	"fmt"
 	"math/big"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/go-ldap/ldap/v3"
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/go-ldap/ldap/v3"
 )
 
 // Client wraps an authenticated LDAP connection with domain context.
 type Client struct {
-	conn        *ldap.Conn
-	baseDN      string
-	domainFQDN  string
-	configDN    string
-	schemaDN    string
-	server      string
+	conn       *ldap.Conn
+	baseDN     string
+	domainFQDN string
+	configDN   string
+	schemaDN   string
+	server     string
 }
 
-// Connect establishes an LDAP connection and authenticates.
+// Connect establishes an LDAP connection and authenticates with the credential type in cfg.
+// Plain LDAP is tried first; LDAPS is used when the port is closed or the DC demands signing.
 func Connect(cfg *model.ScanConfig) (*Client, error) {
+	if err := validateAuth(cfg); err != nil {
+		return nil, err
+	}
 	server := cfg.Server
 	if server == "" {
 		server = cfg.Domain
 	}
 
-	addr := fmt.Sprintf("%s:389", server)
-	conn, err := ldap.Dial("tcp", addr)
-	if err != nil {
-		// Try LDAPS on 636
-		tlsCfg := &tls.Config{InsecureSkipVerify: !cfg.TLSVerify, ServerName: server}
-		conn, err = ldap.DialTLS("tcp", fmt.Sprintf("%s:636", server), tlsCfg)
-		if err != nil {
-			return nil, fmt.Errorf("LDAP connect failed: %w", err)
+	conn, err := dialAndBind(cfg, server, false)
+	if err != nil && (errors.Is(err, errDial) || isStrongAuthRequired(err)) {
+		var tlsErr error
+		if conn, tlsErr = dialAndBind(cfg, server, true); tlsErr != nil {
+			return nil, fmt.Errorf("LDAP connect failed: %v; LDAPS fallback: %w", err, tlsErr)
 		}
-	}
-
-	// Authenticate
-	if cfg.Username != "" && cfg.Password != "" {
-		user := cfg.Username
-		if !strings.Contains(user, "@") && !strings.Contains(user, "\\") {
-			user = fmt.Sprintf("%s@%s", user, cfg.Domain)
-		}
-		if err := conn.Bind(user, cfg.Password); err != nil {
-			return nil, fmt.Errorf("LDAP bind failed: %w", err)
-		}
+	} else if err != nil {
+		return nil, err
 	}
 
 	// Discover base DN from rootDSE
 	sr, err := conn.Search(&ldap.SearchRequest{
-		BaseDN:       "",
-		Scope:        ldap.ScopeBaseObject,
-		Filter:       "(objectClass=*)",
-		Attributes:   []string{"defaultNamingContext", "configurationNamingContext", "schemaNamingContext", "dnsHostName"},
+		BaseDN:     "",
+		Scope:      ldap.ScopeBaseObject,
+		Filter:     "(objectClass=*)",
+		Attributes: []string{"defaultNamingContext", "configurationNamingContext", "schemaNamingContext", "dnsHostName"},
 	})
 	if err != nil || len(sr.Entries) == 0 {
 		return nil, fmt.Errorf("rootDSE query failed: %w", err)
@@ -215,8 +207,8 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 	)
 
 	info := &model.DomainInfo{
-		FQDN:                dnToFQDN(c.baseDN),
-		NetBIOS:             entry.GetAttributeValue("dc"),
+		FQDN:                  dnToFQDN(c.baseDN),
+		NetBIOS:               entry.GetAttributeValue("dc"),
 		DomainFunctionalLevel: attrInt(entry, "msDS-Behavior-Version"),
 		MachineAccountQuota:   attrInt(entry, "ms-DS-MachineAccountQuota"),
 	}
@@ -280,8 +272,9 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 		[]string{
 			"distinguishedName", "dNSHostName", "objectSid", "operatingSystem",
 			"operatingSystemVersion", "userAccountControl", "lastLogonTimestamp",
-			"whenCreated", "msDS-IsRODC", "servicePrincipalName",
-			"msDS-SupportedEncryptionTypes", "nTSecurityDescriptor",
+			"whenCreated", "msDS-isRODC", "servicePrincipalName",
+			"msDS-SupportedEncryptionTypes", "nTSecurityDescriptor", "managedBy",
+			"msDS-RevealOnDemandGroup", "msDS-NeverRevealGroup", "msDS-RevealedList",
 		},
 	)
 	if err != nil {
@@ -295,7 +288,11 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 			DN:              e.GetAttributeValue("distinguishedName"),
 			Hostname:        e.GetAttributeValue("dNSHostName"),
 			OperatingSystem: e.GetAttributeValue("operatingSystem"),
-			IsRODC:          (uac & 0x2000000) != 0,
+			IsRODC:          (uac&0x4000000) != 0 || strings.EqualFold(e.GetAttributeValue("msDS-isRODC"), "TRUE"), // PARTIAL_SECRETS_ACCOUNT
+			ManagedBy:       e.GetAttributeValue("managedBy"),
+			RevealOnDemand:  e.GetAttributeValues("msDS-RevealOnDemandGroup"),
+			NeverReveal:     e.GetAttributeValues("msDS-NeverRevealGroup"),
+			RevealedList:    e.GetAttributeValues("msDS-RevealedList"),
 		}
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
 			dc.SID = formatSID(sidBytes)
@@ -344,25 +341,25 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 	for _, e := range entries {
 		uac := attrInt64(e, "userAccountControl")
 		acc := model.Account{
-			DN:                   e.GetAttributeValue("distinguishedName"),
-			SAMAccountName:       e.GetAttributeValue("sAMAccountName"),
-			DisplayName:          e.GetAttributeValue("displayName"),
-			UPN:                  e.GetAttributeValue("userPrincipalName"),
-			Email:                e.GetAttributeValue("mail"),
-			Department:           e.GetAttributeValue("department"),
-			Title:                e.GetAttributeValue("title"),
-			Manager:              e.GetAttributeValue("manager"),
-			UAC:                  uac,
-			IsEnabled:            (uac & 0x2) == 0,
-			PasswordNeverExpires: (uac & 0x10000) != 0,
-			PasswordNotRequired:  (uac & 0x20) != 0,
-			AdminCount:           attrInt(e, "adminCount"),
-			MemberOf:             e.GetAttributeValues("memberOf"),
-			SPNs:                 e.GetAttributeValues("servicePrincipalName"),
+			DN:                    e.GetAttributeValue("distinguishedName"),
+			SAMAccountName:        e.GetAttributeValue("sAMAccountName"),
+			DisplayName:           e.GetAttributeValue("displayName"),
+			UPN:                   e.GetAttributeValue("userPrincipalName"),
+			Email:                 e.GetAttributeValue("mail"),
+			Department:            e.GetAttributeValue("department"),
+			Title:                 e.GetAttributeValue("title"),
+			Manager:               e.GetAttributeValue("manager"),
+			UAC:                   uac,
+			IsEnabled:             (uac & 0x2) == 0,
+			PasswordNeverExpires:  (uac & 0x10000) != 0,
+			PasswordNotRequired:   (uac & 0x20) != 0,
+			AdminCount:            attrInt(e, "adminCount"),
+			MemberOf:              e.GetAttributeValues("memberOf"),
+			SPNs:                  e.GetAttributeValues("servicePrincipalName"),
 			AltSecurityIdentities: e.GetAttributeValues("altSecurityIdentities"),
-			AllowedToDelegateTo:  e.GetAttributeValues("msDS-AllowedToDelegateTo"),
-			HasUserPassword:      len(e.GetRawAttributeValue("userPassword")) > 0,
-			HasUnixUserPassword:  len(e.GetRawAttributeValue("unixUserPassword")) > 0,
+			AllowedToDelegateTo:   e.GetAttributeValues("msDS-AllowedToDelegateTo"),
+			HasUserPassword:       len(e.GetRawAttributeValue("userPassword")) > 0,
+			HasUnixUserPassword:   len(e.GetRawAttributeValue("unixUserPassword")) > 0,
 		}
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
 			acc.SID = formatSID(sidBytes)
@@ -433,14 +430,14 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 	for _, e := range entries {
 		uac := attrInt64(e, "userAccountControl")
 		comp := model.Computer{
-			DN:                 e.GetAttributeValue("distinguishedName"),
-			Name:               strings.TrimSuffix(e.GetAttributeValue("sAMAccountName"), "$"),
-			OperatingSystem:    e.GetAttributeValue("operatingSystem"),
-			OperatingSystemVer: e.GetAttributeValue("operatingSystemVersion"),
-			IsEnabled:          (uac & 0x2) == 0,
-			UAC:                uac,
-			MemberOf:           e.GetAttributeValues("memberOf"),
-			SPNs:               e.GetAttributeValues("servicePrincipalName"),
+			DN:                  e.GetAttributeValue("distinguishedName"),
+			Name:                strings.TrimSuffix(e.GetAttributeValue("sAMAccountName"), "$"),
+			OperatingSystem:     e.GetAttributeValue("operatingSystem"),
+			OperatingSystemVer:  e.GetAttributeValue("operatingSystemVersion"),
+			IsEnabled:           (uac & 0x2) == 0,
+			UAC:                 uac,
+			MemberOf:            e.GetAttributeValues("memberOf"),
+			SPNs:                e.GetAttributeValues("servicePrincipalName"),
 			AllowedToDelegateTo: e.GetAttributeValues("msDS-AllowedToDelegateTo"),
 		}
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
@@ -479,14 +476,14 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 
 // Groups
 var privilegedGroupSIDs = map[string]bool{
-	"S-1-5-32-544":  true, // Administrators
-	"S-1-5-32-548":  true, // Account Operators
-	"S-1-5-32-549":  true, // Server Operators
-	"S-1-5-32-550":  true, // Print Operators
-	"S-1-5-32-551":  true, // Backup Operators
-	"S-1-5-32-552":  true, // Replicator
-	"S-1-5-32-557":  true, // Incoming Forest Trust Builders
-	"S-1-5-32-562":  true, // Distributed COM Users
+	"S-1-5-32-544": true, // Administrators
+	"S-1-5-32-548": true, // Account Operators
+	"S-1-5-32-549": true, // Server Operators
+	"S-1-5-32-550": true, // Print Operators
+	"S-1-5-32-551": true, // Backup Operators
+	"S-1-5-32-552": true, // Replicator
+	"S-1-5-32-557": true, // Incoming Forest Trust Builders
+	"S-1-5-32-562": true, // Distributed COM Users
 }
 
 func (c *Client) CollectGroups() ([]model.Group, error) {
@@ -534,8 +531,9 @@ func (c *Client) CollectOUs() ([]model.OU, error) {
 	var ous []model.OU
 	for _, e := range entries {
 		ou := model.OU{
-			DN:   e.GetAttributeValue("distinguishedName"),
-			Name: e.GetAttributeValue("name"),
+			DN:                e.GetAttributeValue("distinguishedName"),
+			Name:              e.GetAttributeValue("name"),
+			BlocksInheritance: attrInt(e, "gPOptions")&1 != 0,
 		}
 		// Parse gPLink for linked GPO GUIDs
 		gplink := e.GetAttributeValue("gPLink")
@@ -673,8 +671,8 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 			DN:                      e.GetAttributeValue("distinguishedName"),
 			SchemaVersion:           attrInt(e, "msPKI-Template-Schema-Version"),
 			OwnerSID:                ownerSID,
-			EnrolleeSuppliesSubject: (nameFlag & 0x1) != 0,       // CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT
-			RequiresManagerApproval: (enrollFlag & 0x2) != 0,    // CT_FLAG_PEND_ALL_REQUESTS
+			EnrolleeSuppliesSubject: (nameFlag & 0x1) != 0,   // CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT
+			RequiresManagerApproval: (enrollFlag & 0x2) != 0, // CT_FLAG_PEND_ALL_REQUESTS
 			AuthorizedSignatures:    attrInt(e, "msPKI-RA-Signature"),
 			EKUs:                    e.GetAttributeValues("pKIExtendedKeyUsage"),
 			ApplicationPolicies:     e.GetAttributeValues("msPKI-Certificate-Application-Policy"),
@@ -682,6 +680,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 			EnrollmentFlag:          enrollFlag,
 			PrivateKeyFlag:          attrInt64(e, "msPKI-Private-Key-Flag"),
 			CertificateNameFlag:     nameFlag,
+			MinKeySize:              attrInt(e, "msPKI-Minimal-Key-Size"),
 			ACEs:                    tmplACEs,
 		}
 		templates = append(templates, t)
