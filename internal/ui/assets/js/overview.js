@@ -41,6 +41,18 @@ function renderScoreGauge(score) {
   wrap.appendChild(svg);
 }
 
+function gradeBand(score) {
+  if (score >= 90) return "Strong posture";
+  if (score >= 75) return "Good posture";
+  if (score >= 60) return "Fair posture";
+  if (score >= 40) return "Weak posture";
+  return "Poor posture";
+}
+
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
 function renderOutcomeBar(sum) {
   const bar = qs("outcomeStackedBar");
   const badge = qs("passRateBadge");
@@ -50,6 +62,9 @@ function renderOutcomeBar(sum) {
   const total = Math.max(1, v + s + ne);
   const passPct = s + v > 0 ? Math.round((s / (s + v)) * 100) : 0;
   if (badge) badge.textContent = `${passPct}% pass`;
+  if (qs("lgSec")) qs("lgSec").textContent = String(s);
+  if (qs("lgVuln")) qs("lgVuln").textContent = String(v);
+  if (qs("lgNe")) qs("lgNe").textContent = String(ne);
 
   [
     ["low", s],
@@ -191,7 +206,7 @@ export function renderOverview(d) {
   qs("heroEvaluated").textContent = `${evalCount} / ${totalChecks}`;
   qs("heroCoverage").textContent = `${covPct}%`;
   qs("heroChokes").textContent = String((d.chokePoints || []).length);
-  if (qs("heroAuditMeta")) qs("heroAuditMeta").textContent = `${covPct}% check coverage`;
+  if (qs("heroAuditMeta")) qs("heroAuditMeta").textContent = gradeBand(d.score || 0);
   const sbar = qs("severityStackedBar");
   sbar.innerHTML = "";
   [
@@ -216,14 +231,17 @@ export function renderOverview(d) {
   }
   const catBox = qs("categoryBars");
   catBox.innerHTML = "";
-  Object.entries(cats).forEach(([name, counts]) => {
+  const catRank = ([, c]) => (c.sec + c.vuln > 0 ? c.sec / (c.sec + c.vuln) : 2);
+  Object.entries(cats).sort((a, b) => catRank(a) - catRank(b)).forEach(([name, counts]) => {
     const evalTot = counts.vuln + counts.sec;
     const allTot = Math.max(1, evalTot + counts.ne);
     const pct = evalTot > 0 ? Math.round((counts.sec / evalTot) * 100) : 0;
     const row = el("div", "cat-viz-row");
     const meta = el("div", "cat-meta");
-    meta.appendChild(el("span", "", name));
-    meta.appendChild(el("span", "mono", `${pct}% (${counts.sec}/${counts.vuln})`));
+    const nameEl = el("span", "cat-name", name);
+    nameEl.title = name;
+    meta.appendChild(nameEl);
+    meta.appendChild(el("span", "mono cat-pct", evalTot > 0 ? `${pct}%` : "n/a"));
     const bar = el("div", "cat-stacked");
     if (counts.sec > 0) {
       const s = el("div", "comp-seg low");
@@ -243,6 +261,7 @@ export function renderOverview(d) {
     }
     row.appendChild(meta);
     row.appendChild(bar);
+    row.appendChild(el("div", "cat-sub", `${counts.sec} secure · ${counts.vuln} vulnerable · ${counts.ne} not evaluable`));
     catBox.appendChild(row);
   });
 
@@ -259,7 +278,7 @@ export function renderOverview(d) {
       left.appendChild(el("div", "choke-title", `${cp.sourceName} · ${cp.edgeKind} → ${cp.targetName}`));
       left.appendChild(el("div", "choke-sub", cp.remediation || cp.proof || ""));
       item.appendChild(left);
-      item.appendChild(el("div", "choke-count mono", `${cp.pathsCount} paths`));
+      item.appendChild(el("div", "choke-count mono", plural(cp.pathsCount, "path", "paths")));
       item.addEventListener("click", () => {
         state.graphMode = "chokepoints";
         hooks.syncGraphModeBtns();

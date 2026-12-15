@@ -21,7 +21,7 @@
               <span class="tag sev-critical mono" id="heroGradePill">Grade --</span>
             </div>
             <div class="gauge-wrap" id="scoreGaugeWrap"></div>
-            <div class="hero-rail-foot mono" id="heroAuditMeta">0 / 0 evaluated</div>
+            <div class="hero-rail-foot" id="heroAuditMeta">--</div>
           </div>
 
           <div class="hero-detail-col">
@@ -38,6 +38,11 @@
                   <span class="mono hero-badge-val" id="passRateBadge">0% pass</span>
                 </div>
                 <div class="comp-bar" id="outcomeStackedBar"></div>
+                <div class="bar-legend">
+                  <span class="lg lg-sec">Secure <b class="mono" id="lgSec">0</b></span>
+                  <span class="lg lg-vuln">Vulnerable <b class="mono" id="lgVuln">0</b></span>
+                  <span class="lg lg-ne">Not evaluable <b class="mono" id="lgNe">0</b></span>
+                </div>
               </div>
 
               <div class="hero-bar-block">
@@ -48,20 +53,20 @@
                 <div class="comp-bar" id="severityStackedBar"></div>
                 <div class="hero-sev-cols">
                   <div class="sev-stat crit">
-                    <span class="sev-stat-k">Critical</span>
                     <span class="sev-stat-v mono" id="legCrit">0</span>
+                    <span class="sev-stat-k">Critical</span>
                   </div>
                   <div class="sev-stat high">
-                    <span class="sev-stat-k">High</span>
                     <span class="sev-stat-v mono" id="legHigh">0</span>
+                    <span class="sev-stat-k">High</span>
                   </div>
                   <div class="sev-stat mod">
-                    <span class="sev-stat-k">Moderate</span>
                     <span class="sev-stat-v mono" id="legMod">0</span>
+                    <span class="sev-stat-k">Moderate</span>
                   </div>
                   <div class="sev-stat low">
-                    <span class="sev-stat-k">Low</span>
                     <span class="sev-stat-v mono" id="legLow">0</span>
+                    <span class="sev-stat-k">Low</span>
                   </div>
                 </div>
               </div>
