@@ -443,7 +443,7 @@ button:disabled {
 .hero-score-rail .gauge-wrap {
   flex: 1;
   width: 100%;
-  min-height: 150px;
+  min-height: 136px;
 }
 
 .hero-grade {
@@ -464,8 +464,8 @@ button:disabled {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 16px;
+  justify-content: center;
+  gap: 22px;
   padding-top: 4px;
 }
 
@@ -497,50 +497,6 @@ button:disabled {
 .hero-badge-val {
   font-weight: 600;
   color: var(--text-primary);
-}
-
-.recover-track {
-  display: flex;
-  height: 10px;
-  border-radius: 5px;
-  overflow: hidden;
-  background: var(--bg-raised);
-  gap: 2px;
-}
-
-.recover-seg {
-  height: 100%;
-  min-width: 2px;
-}
-
-.recover-base {
-  background: var(--text-muted);
-}
-
-.recover-steps {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.recover-step {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding-left: 9px;
-  border-left: 3px solid var(--step-color, var(--border-strong));
-}
-
-.recover-k {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.recover-v {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-  white-space: nowrap;
 }
 
 .hero-foot {
@@ -2327,10 +2283,6 @@ body.graph-fullscreen .path-list {
   .hero-foot-cell + .hero-foot-cell {
     padding-left: 0;
     border-left: 0;
-  }
-  .recover-steps {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
   }
   .cat-viz-list,
   .kpi-row {
