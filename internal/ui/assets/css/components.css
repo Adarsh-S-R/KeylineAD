@@ -1316,8 +1316,8 @@ tbody td:first-child {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 14px;
-  margin-bottom: 14px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
 }
 
 .bh-cypher-row {
@@ -1325,12 +1325,12 @@ tbody td:first-child {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .bh-cypher-row .ink-select-wrap {
-  min-width: 195px;
-  max-width: 245px;
+  min-width: 190px;
+  max-width: 240px;
 }
 
 .bh-search-row,
@@ -1338,14 +1338,29 @@ tbody td:first-child {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
+}
+
+.bh-filter-selects {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bh-filter-selects .ink-select-wrap {
+  min-width: 146px;
+}
+
+.bh-filter-selects .ink-select-btn {
+  height: 28px;
+  font-size: 12px;
 }
 
 .bh-search-wrap {
   position: relative;
-  flex: 1.25;
-  min-width: 260px;
+  flex: 1 1 220px;
+  min-width: 210px;
 }
 
 .bh-search-ico {
@@ -1444,7 +1459,7 @@ tbody td:first-child {
 
 .pathfinder-row input,
 .focus-search input {
-  width: 146px;
+  width: 132px;
   height: 30px;
   font-size: 12.5px;
 }
@@ -1477,8 +1492,8 @@ tbody td:first-child {
 
 .graph-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1.05fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr) 390px;
+  gap: 12px;
   transition: grid-template-columns 220ms cubic-bezier(0.22, 1, 0.36, 1), gap 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -1568,7 +1583,7 @@ body.graph-fullscreen .path-list {
 .graph-canvas-wrap {
   position: relative;
   padding: 0;
-  height: clamp(500px, calc(100vh - 250px), 760px);
+  height: clamp(440px, calc(100vh - 284px), 780px);
   overflow: hidden;
   margin-bottom: 0;
 }
@@ -1583,10 +1598,17 @@ body.graph-fullscreen .path-list {
   background-size: 24px 24px;
 }
 
-.graph-hud {
+.graph-hud-bar {
   position: absolute;
-  top: 12px;
-  left: 12px;
+  top: 10px;
+  left: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.graph-hud {
   padding: 5px 10px;
   border-radius: 7px;
   background: var(--bg-card);
@@ -1594,7 +1616,18 @@ body.graph-fullscreen .path-list {
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-secondary);
-  pointer-events: none;
+}
+
+.graph-focus-chip {
+  pointer-events: auto;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .bh-ctx-menu {
@@ -1650,15 +1683,16 @@ body.graph-fullscreen .path-list {
 
 .graph-legend {
   position: absolute;
-  bottom: 12px;
-  left: 12px;
+  bottom: 10px;
+  left: 10px;
+  max-width: calc(100% - 256px);
   background: var(--bg-card);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  padding: 6px 10px;
+  padding: 5px 9px;
   display: flex;
-  gap: 10px;
-  font-size: 11.5px;
+  gap: 8px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--text-secondary);
   flex-wrap: wrap;
@@ -1666,8 +1700,8 @@ body.graph-fullscreen .path-list {
 
 .graph-zoom-controls {
   position: absolute;
-  right: 12px;
-  bottom: 12px;
+  right: 10px;
+  bottom: 10px;
   display: inline-flex;
   gap: 4px;
   padding: 4px;
@@ -1695,7 +1729,7 @@ body.graph-fullscreen .path-list {
 .dot.gpo { background: var(--sev-high); }
 
 .graph-sidebar {
-  height: clamp(500px, calc(100vh - 250px), 760px);
+  height: clamp(440px, calc(100vh - 284px), 780px);
   overflow: auto;
   margin-bottom: 0;
   padding: 14px 16px;

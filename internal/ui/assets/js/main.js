@@ -175,28 +175,40 @@ async function submitPushBHCE(e) {
   }
 }
 
+function activateTab(rawTab, updateHash = true) {
+  const tab = TAB_TITLES[rawTab] ? rawTab : "overview";
+  const btn = document.querySelector(`.nav-item[data-tab="${tab}"]`);
+  const panel = qs(`tab-${tab}`);
+  if (!btn || !panel) return;
+  document.querySelectorAll(".nav-item[data-tab]").forEach((b) => {
+    const active = b === btn;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", String(active));
+  });
+  document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+  panel.classList.add("active");
+  qs("pageTitle").textContent = TAB_TITLES[tab] || "KeylineAD";
+  if (updateHash && window.location.hash !== `#${tab}`) {
+    window.location.hash = `#${tab}`;
+  }
+  if (tab !== "graph") setGraphFullscreen(false);
+  if (tab === "graph") loadGraph();
+  if (tab === "inventory") loadInventory();
+  if (tab === "docs") loadDocs();
+}
+
 function bindUI() {
   document.querySelectorAll("[data-theme-set]").forEach((btn) => {
     btn.addEventListener("click", () => applyTheme(btn.dataset.themeSet));
   });
 
   document.querySelectorAll(".nav-item[data-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const tab = btn.dataset.tab;
-      document.querySelectorAll(".nav-item[data-tab]").forEach((b) => {
-        b.classList.remove("active");
-        b.setAttribute("aria-selected", "false");
-      });
-      document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      btn.setAttribute("aria-selected", "true");
-      qs(`tab-${tab}`).classList.add("active");
-      qs("pageTitle").textContent = TAB_TITLES[tab] || "KeylineAD";
-      if (tab !== "graph") setGraphFullscreen(false);
-      if (tab === "graph") loadGraph();
-      if (tab === "inventory") loadInventory();
-      if (tab === "docs") loadDocs();
-    });
+    btn.addEventListener("click", () => activateTab(btn.dataset.tab, true));
+  });
+
+  window.addEventListener("hashchange", () => {
+    const h = window.location.hash.replace(/^#/, "");
+    if (TAB_TITLES[h]) activateTab(h, false);
   });
 
   qs("scanSelect").addEventListener("change", (e) => loadScan(e.target.value));
@@ -342,39 +354,28 @@ function bindUI() {
   qs("pfShortestBtn").addEventListener("click", () => runPathfind("shortest"));
   qs("pfAllBtn").addEventListener("click", () => runPathfind("all"));
 
-  document.querySelectorAll("[data-elayer]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("[data-elayer]").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      state.edgeLayer = btn.dataset.elayer;
-      scheduleDraw();
-    });
+  qs("edgeLayerSelect")?.addEventListener("change", (e) => {
+    state.edgeLayer = e.target.value;
+    scheduleDraw();
   });
 
-  document.querySelectorAll("[data-layout]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll("[data-layout]").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      state.graphLayoutMode = btn.dataset.layout;
-      relayoutAndFit();
-    });
+  qs("layoutModeSelect")?.addEventListener("change", (e) => {
+    state.graphLayoutMode = e.target.value;
+    relayoutAndFit();
   });
 
   document.querySelectorAll("[data-gside]").forEach((btn) => {
     btn.addEventListener("click", () => switchGraphSideTab(btn.dataset.gside));
   });
 
-  qs("graphOutboundBtn").addEventListener("click", () => {
-    state.graphMode = "outbound";
-    syncGraphModeBtns();
+  qs("graphFocusClearBtn")?.addEventListener("click", () => {
+    qs("graphFocusInput").value = "";
+    if (state.graphMode === "node" || state.graphMode === "outbound" || state.graphMode === "inbound") {
+      state.graphMode = "tier0";
+      syncGraphModeBtns();
+    }
     loadGraph();
   });
-  qs("graphInboundBtn").addEventListener("click", () => {
-    state.graphMode = "inbound";
-    syncGraphModeBtns();
-    loadGraph();
-  });
-  qs("graphResetViewBtn").addEventListener("click", () => fitGraphToView(true));
   qs("graphFullscreenBtn")?.addEventListener("click", toggleGraphFullscreen);
   qs("graphCanvasFullscreenBtn")?.addEventListener("click", toggleGraphFullscreen);
   qs("graphDrawerToggleBtn")?.addEventListener("click", toggleGraphDrawer);
@@ -448,6 +449,10 @@ async function init() {
   bindUI();
   await loadSavedQueries();
   await refreshScans();
+  const initialTab = window.location.hash.replace(/^#/, "");
+  if (TAB_TITLES[initialTab] && initialTab !== "overview") {
+    activateTab(initialTab, false);
+  }
 }
 
 window.addEventListener("DOMContentLoaded", init);

@@ -4,7 +4,7 @@
     <div class="bh-search-row">
       <div class="bh-search-wrap">
         <svg class="ico bh-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input id="bhNodeSearch" type="search" placeholder="Search any AD User, Computer, Group, CA, Template, GPO, or Domain..." aria-label="Search attack graph entity" autocomplete="off" />
+        <input id="bhNodeSearch" type="search" placeholder="Search User, Computer, Group, CA, Template, GPO, Domain..." aria-label="Search attack graph entity" autocomplete="off" />
         <div id="bhSearchResults" class="bh-search-dropdown hidden"></div>
       </div>
 
@@ -13,17 +13,22 @@
         <span class="meta-sub">&rarr;</span>
         <input id="pfTo" type="text" list="graphNodeNames" placeholder="Target node" aria-label="Pathfinder target" />
         <button class="btn btn-primary btn-sm" id="pfShortestBtn">Shortest</button>
-        <button class="btn btn-sm" id="pfAllBtn">All paths</button>
+        <button class="btn btn-sm" id="pfAllBtn">All</button>
       </div>
+
+      <button class="btn btn-sm" id="graphFullscreenBtn" aria-pressed="false" title="Toggle full-screen Attack Graph (G)">Full screen</button>
     </div>
 
     <div class="bh-cypher-row">
       <span class="cypher-badge mono">CYPHER</span>
       <input id="cypherInput" class="mono cypher-input" type="text" placeholder="MATCH p = shortestPath((s)-[*1..6]->(t {isTier0:true})) RETURN p" aria-label="Cypher query" />
-      <button class="btn btn-sm" id="runCypherBtn">Run query</button>
+      <button class="btn btn-sm" id="runCypherBtn">Run</button>
       <select id="cypherPresetSelect" class="bh-cypher-select" aria-label="Prebuilt Cypher queries">
         <option value="">Prebuilt queries...</option>
       </select>
+    </div>
+
+    <div class="bh-filter-row">
       <div class="seg-group" id="bhPresetTabs" title="Quick BloodHound views">
         <button class="seg-btn active" data-gmode="tier0">Tier-0 paths</button>
         <button class="seg-btn" data-gmode="owned">Owned &rarr; Tier-0</button>
@@ -31,38 +36,26 @@
         <button class="seg-btn" data-gmode="chokepoints">Choke points</button>
         <button class="seg-btn" data-gmode="all">Full graph</button>
       </div>
-    </div>
 
-    <div class="bh-filter-row">
-      <div class="bh-filter-group">
-        <span class="meta-label">Edge layer</span>
-        <div class="seg-group" id="edgeLayerGroup">
-          <button class="seg-btn active" data-elayer="all">All</button>
-          <button class="seg-btn" data-elayer="acl">ACL Abuse</button>
-          <button class="seg-btn" data-elayer="adcs">ADCS</button>
-          <button class="seg-btn" data-elayer="delegation">Delegation</button>
-          <button class="seg-btn" data-elayer="gpo">GPO / OU</button>
-          <button class="seg-btn" data-elayer="member">Membership</button>
-        </div>
-      </div>
+      <div class="bh-filter-selects">
+        <select id="edgeLayerSelect" class="bh-compact-select" aria-label="Edge layer filter">
+          <option value="all" selected>Edges: All</option>
+          <option value="acl">Edges: ACL Abuse</option>
+          <option value="adcs">Edges: ADCS</option>
+          <option value="delegation">Edges: Delegation</option>
+          <option value="gpo">Edges: GPO / OU</option>
+          <option value="member">Edges: Membership</option>
+        </select>
 
-      <div class="bh-filter-group">
-        <span class="meta-label">Layout</span>
-        <div class="seg-group" id="layoutModeGroup">
-          <button class="seg-btn active" data-layout="tier0">Tier-0 Flow</button>
-          <button class="seg-btn" data-layout="force">Organic</button>
-          <button class="seg-btn" data-layout="radial">Radial</button>
-        </div>
-      </div>
-
-      <div class="focus-search">
-        <input id="graphFocusInput" type="text" list="graphNodeNames" placeholder="Focus node" aria-label="Focus principal or SID" />
-        <button class="btn btn-sm" id="graphOutboundBtn">Outbound</button>
-        <button class="btn btn-sm" id="graphInboundBtn">Inbound</button>
-        <button class="btn btn-sm" id="graphResetViewBtn" title="Fit graph to view (F)">Fit view</button>
-        <button class="btn btn-sm" id="graphFullscreenBtn" aria-pressed="false" title="Toggle full-screen Attack Graph (G)">Full screen</button>
+        <select id="layoutModeSelect" class="bh-compact-select" aria-label="Graph layout">
+          <option value="tier0" selected>Layout: Tier-0 Flow</option>
+          <option value="force">Layout: Organic</option>
+          <option value="radial">Layout: Radial</option>
+        </select>
       </div>
     </div>
+
+    <input id="graphFocusInput" type="hidden" />
     <datalist id="graphNodeNames"></datalist>
   </div>
 
@@ -71,7 +64,10 @@
     <div class="card graph-canvas-wrap" id="graphCanvasWrap">
       <canvas id="graphCanvas" tabindex="0" aria-label="Interactive Active Directory attack graph canvas. Use mouse drag to pan, wheel or plus/minus keys to zoom, and F key to fit view."></canvas>
 
-      <div class="graph-hud mono" id="graphHudPill" aria-live="polite">Loading graph...</div>
+      <div class="graph-hud-bar">
+        <div class="graph-hud mono" id="graphHudPill" aria-live="polite">Loading graph...</div>
+        <button type="button" class="graph-focus-chip hidden mono" id="graphFocusClearBtn" title="Clear node focus filter"></button>
+      </div>
 
       <div id="graphContextMenu" class="bh-ctx-menu hidden" role="menu">
         <div class="bh-ctx-head" id="ctxNodeTitle">Node</div>
@@ -87,13 +83,13 @@
       </div>
 
       <div class="graph-legend" aria-label="Graph entity legend">
-        <span class="leg" title="High-value Tier-0 ring & amber crown"><i class="dot tier0"></i>Tier-0 (Crown)</span>
-        <span class="leg" title="Compromised owned principal"><i class="dot owned"></i>Owned (Target)</span>
+        <span class="leg" title="High-value Tier-0 ring & amber crown"><i class="dot tier0"></i>Tier-0</span>
+        <span class="leg" title="Compromised owned principal"><i class="dot owned"></i>Owned</span>
         <span class="leg"><i class="dot user"></i>User</span>
-        <span class="leg"><i class="dot comp"></i>Computer</span>
+        <span class="leg"><i class="dot comp"></i>Host</span>
         <span class="leg"><i class="dot group"></i>Group</span>
         <span class="leg"><i class="dot adcs"></i>ADCS</span>
-        <span class="leg"><i class="dot gpo"></i>GPO / OU</span>
+        <span class="leg"><i class="dot gpo"></i>GPO/OU</span>
       </div>
       <div class="graph-zoom-controls" aria-label="Graph canvas controls">
         <button type="button" class="btn btn-sm" id="graphZoomInBtn" title="Zoom in (+)">+</button>
@@ -108,7 +104,7 @@
 
     <aside class="card graph-sidebar">
       <div class="seg-group side-tabs" id="graphSideTabs" role="tablist" aria-label="Attack graph details tabs">
-        <button class="seg-btn active" role="tab" aria-selected="true" data-gside="explore" title="Entity / Edge details">Details</button>
+        <button class="seg-btn active" role="tab" aria-selected="true" data-gside="explore">Entity / Edge</button>
         <button class="seg-btn" role="tab" aria-selected="false" data-gside="paths">Paths (<span class="mono" id="pathListCount">0</span>)</button>
         <button class="seg-btn" role="tab" aria-selected="false" data-gside="queries">Queries</button>
         <button class="seg-btn" role="tab" aria-selected="false" data-gside="rows">Table (<span class="mono" id="cypherRowCount">0</span>)</button>

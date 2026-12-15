@@ -224,6 +224,16 @@ function updateHud() {
   const p = (state.graphView?.paths || []).length;
   const z = Math.round(state.cam.zoom * 100);
   hud.textContent = `${n} nodes · ${e} edges · ${p} paths · ${z}%`;
+  const chip = qs("graphFocusClearBtn");
+  const focused = (qs("graphFocusInput")?.value || "").trim();
+  if (chip) {
+    if (focused) {
+      chip.textContent = `Focus: ${focused} x`;
+      chip.classList.remove("hidden");
+    } else {
+      chip.classList.add("hidden");
+    }
+  }
 }
 
 function applyGraphView(view, statusText) {
