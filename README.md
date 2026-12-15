@@ -24,6 +24,7 @@
 - **Jumpbox and air-gap friendly**: Run headless from a pentest pivot and forward the local UI port over SSH (`ssh -L 8080:127.0.0.1:8080 user@jumpbox`).
 - **Scan history & analyst overrides**: Compare score and Tier-0 path drift across SQLite snapshots, adjust check outcomes/severities, or add custom pentest findings (`POST /api/v1/scans/{id}/findings`).
 - **Built-in attack graph & Cypher engine**: Trace shortest paths to Tier-0, rank remediation choke points, run Cypher queries, toggle full-screen BloodHound-style graph exploration, search any AD entity, and copy per-edge Linux/Windows abuse commands and remediation notes directly inside the UI.
+- **Remediation simulator**: Preview the score and Tier-0 path impact of fixing chosen findings or the top choke-point edges before touching production (`kad scans simulate`, read-only).
 - **SharpHound & BloodHound CE support**: Import SharpHound `.zip` / `.json` captures (`kad import`), export BloodHound CE `.zip` archives (`kad scans export -f bloodhound`), or upload directly to a running BloodHound CE instance.
 
 ---
@@ -76,14 +77,17 @@ go build -o kad ./cmd/kad
 ### 2. Run an Active Directory Scan
 
 ```bash
-# Standard scan (LDAP + protocol probes + SYSVOL), persisted to SQLite + HTML report
+# Standard scan (LDAP + SYSVOL fetched over SMB), persisted to SQLite + HTML report;
+# add --profile full for DC protocol probes, --all-acls for multi-hop ACL paths
 kad scan -d corp.local -s 10.10.10.10 -u svc_audit -p 'Password!' \
   --db keylinead.db -o corp_report.html
 
 # Pass-the-Hash or Kerberos ccache
-kad scan -d corp.local -u admin --nthash <nt_hash> --profile full -f bloodhound -o bh_export.zip
+kad scan -d corp.local -s 10.10.10.10 -u admin --nthash <nt_hash> --profile full -f bloodhound -o bh_export.zip
 kad scan -d corp.local -s dc01.corp.local --ccache /tmp/krb5cc_1000 --profile passive
 ```
+
+> `--sysvol <path>` uses a local or mounted copy of `SYSVOL\<domain>` instead of the SMB fetch (required for Kerberos-only `--ccache` scans). Only one of `-p`, `--nthash`, `--ccache` may be used.
 
 ### 3. Offline Analysis & SharpHound Import
 
@@ -95,7 +99,14 @@ kad analyze scandata.json --db keylinead.db -f html -o report.html
 kad import sharphound.zip --db keylinead.db
 ```
 
-### 4. Start Web UI & API
+### 4. What-If Remediation
+
+```bash
+# Score and Tier-0 path impact of fixing one finding plus the 3 highest-impact choke points
+kad scans simulate KL-1234567890 --db keylinead.db --fix <testId> --choke-points 3
+```
+
+### 5. Start Web UI & API
 
 ```bash
 kad ui --db keylinead.db --listen 127.0.0.1:8080
@@ -130,7 +141,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox
 ```text
 KeylineAD/
 ├── cmd/kad/                # CLI entrypoint (scan, analyze, import, ui, scans, report)
-├── docs/screenshots/       # Web UI screenshots used in this README
+├── docs/                   # Screenshots and demo video used by this README
 ├── internal/
 │   ├── acl/                # Raw nTSecurityDescriptor parser, rights decoder, SID resolver
 │   ├── api/                # net/http REST API + embedded UI router
@@ -141,11 +152,27 @@ KeylineAD/
 │   ├── input/              # SharpHound / BloodHound CE importer
 │   ├── model/              # ScanConfig, ScanData, CheckResult, and AD structs
 │   ├── output/             # Single-file HTML report, JSON writer, BloodHound CE exporter
+│   ├── simulate/           # Read-only remediation what-if simulator
 │   ├── scoring/            # Posture scoring and severity summaries
 │   ├── store/              # Pure-Go SQLite storage (scans, findings, overrides, graph)
 │   └── ui/                 # Embedded Web UI (HTML partials, CSS, ES modules, fonts)
 └── logo/                   # SVG, PNG, and favicon assets
 ```
+
+---
+
+## Known Limitations
+
+- Several ADCS checks (`ESC6`, `ESC8`, `ESC10`, `ESC11`, `ESC16`) need CA registry, RPC, or HTTP data that `kad` does not collect remotely yet. They report `NotEvaluable` unless you supply the data through `kad analyze` JSON.
+- Host edges (`AdminTo`, `HasSession`, `CanRDP`) come only from a SharpHound import.
+- Nineteen parity rules are still `NotEvaluable`; the in-app Docs page lists each one with its reason.
+- Checks are unit-tested against fixtures. Validate results on a lab domain before relying on them.
+
+---
+
+## Responsible Use
+
+Run KeylineAD only against environments you own or are explicitly authorized to assess. Scan output contains sensitive directory data: store `*.db` files, reports, and BloodHound archives securely and never share them unscrubbed.
 
 ---
 
@@ -155,3 +182,13 @@ KeylineAD/
 go test -v ./...
 go vet ./...
 ```
+
+---
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, how to add a check, and commit conventions.
+
+## License
+
+KeylineAD is released under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution and third-party notes.
