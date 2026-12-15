@@ -49,7 +49,7 @@ func BuiltinQueries() []SavedQuery {
 		{
 			ID:          "adcs-esc",
 			Category:    "ADCS",
-			Name:        "ADCS Escalation Paths (ESC1–ESC8)",
+			Name:        "ADCS Escalation Paths (ESC1-ESC8)",
 			Description: "Certificate template enrollment, CA misconfigurations, and privilege escalation chains",
 			Cypher:      "MATCH p = (s)-[r:Enroll|ESC1|ESC2|ESC3|ESC4|ESC6|ESC8|WriteProperty*1..3]->(t) RETURN p LIMIT 100",
 		},
@@ -81,6 +81,34 @@ func BuiltinQueries() []SavedQuery {
 			Description: "Computers configured with unconstrained Kerberos delegation",
 			Cypher:      "MATCH (c:Computer {delegation:\"unconstrained\"}) RETURN c",
 		},
+		{
+			ID:          "all-kerberoast",
+			Category:    "Kerberos",
+			Name:        "All Kerberoastable Users",
+			Description: "All enabled user accounts with Service Principal Names registered",
+			Cypher:      "MATCH (u:User {hasspn:true}) WHERE u.enabled = true RETURN u",
+		},
+		{
+			ID:          "shadow-creds-acl",
+			Category:    "Credentials",
+			Name:        "Shadow Credentials & KeyCredentialLink Abuse",
+			Description: "Principals holding AddKeyCredentialLink or GenericWrite privilege on accounts or hosts",
+			Cypher:      "MATCH p = (s)-[r:AddKeyCredentialLink|GenericWrite]->(t) WHERE s.isTier0 = false RETURN p LIMIT 100",
+		},
+		{
+			ID:          "owned-principals",
+			Category:    "Owned Foothold",
+			Name:        "All Owned Principals",
+			Description: "Every node currently tagged as Owned in this engagement",
+			Cypher:      "MATCH (n {isOwned:true}) RETURN n",
+		},
+		{
+			ID:          "tier0-assets",
+			Category:    "Tier-0",
+			Name:        "All High-Value Tier-0 Assets",
+			Description: "Domain Admins, Domain Controllers, Enterprise CAs, and crown-jewel Tier-0 objects",
+			Cypher:      "MATCH (n {isTier0:true}) RETURN n",
+		},
 	}
 }
 
@@ -91,10 +119,11 @@ type nodeSpec struct {
 }
 
 type relSpec struct {
-	alias   string
-	kinds   []string
-	minHops int
-	maxHops int
+	alias         string
+	kinds         []string
+	minHops       int
+	maxHops       int
+	bidirectional bool
 }
 
 type parsedMatch struct {
@@ -120,9 +149,14 @@ var (
 func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 	started := time.Now()
 	res := CypherResult{
-		Query: strings.TrimSpace(query),
+		Query:   strings.TrimSpace(query),
+		Columns: []string{},
+		Rows:    []map[string]any{},
 		View: GraphView{
-			Mode: "cypher",
+			Mode:  "cypher",
+			Nodes: []Node{},
+			Edges: []Edge{},
+			Paths: []AttackPath{},
 		},
 	}
 	if g == nil {
@@ -142,8 +176,8 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 
 	keepNodes := map[string]bool{}
 	keepEdges := map[string]bool{}
-	var paths []AttackPath
-	var rows []map[string]any
+	paths := []AttackPath{}
+	rows := []map[string]any{}
 
 	// Case 1: single-node MATCH (u:User ...)
 	if pm.rel == nil {
@@ -175,6 +209,11 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 		adj := map[string][]Edge{}
 		for _, e := range g.Edges {
 			adj[e.Source] = append(adj[e.Source], e)
+			if pm.rel.bidirectional {
+				rev := e
+				rev.Source, rev.Target = e.Target, e.Source
+				adj[rev.Source] = append(adj[rev.Source], rev)
+			}
 		}
 
 		var starts []Node
@@ -274,8 +313,10 @@ func bfsCypherPaths(
 	queue := []state{{nid: start.ID, nodes: []string{start.ID}}}
 	visited := map[string]bool{start.ID: true}
 	shortestLen := -1
+	steps := 0
 
-	for len(queue) > 0 {
+	for len(queue) > 0 && steps < 15000 {
+		steps++
 		cur := queue[0]
 		queue = queue[1:]
 		depth := len(cur.edges)
@@ -288,6 +329,9 @@ func bfsCypherPaths(
 
 		for _, e := range adj[cur.nid] {
 			if !matchRelKinds(e.Kind, pm.rel.kinds) {
+				continue
+			}
+			if containsStr(cur.nodes, e.Target) {
 				continue
 			}
 			nextNode, ok := nodeMap[e.Target]
@@ -394,12 +438,21 @@ func parseCypher(raw string) (parsedMatch, error) {
 	}
 
 	endRel := strings.Index(pattern[arrowIdx:], "]->")
+	relLen := 3
+	bidirectional := false
 	if endRel < 0 {
-		return pm, fmt.Errorf("invalid relationship pattern: expected -[...]->")
+		endRel = strings.Index(pattern[arrowIdx:], "]-(")
+		if endRel >= 0 {
+			relLen = 2
+			bidirectional = true
+		}
+	}
+	if endRel < 0 {
+		return pm, fmt.Errorf("invalid relationship pattern: expected -[...]-> or -[...]-")
 	}
 	leftRaw := strings.TrimSpace(pattern[:arrowIdx])
 	relRaw := strings.TrimSpace(pattern[arrowIdx+2 : arrowIdx+endRel])
-	rightRaw := strings.TrimSpace(pattern[arrowIdx+endRel+3:])
+	rightRaw := strings.TrimSpace(pattern[arrowIdx+endRel+relLen:])
 
 	left, err := parseNodeSpec(leftRaw)
 	if err != nil {
@@ -413,6 +466,7 @@ func parseCypher(raw string) (parsedMatch, error) {
 	if err != nil {
 		return pm, err
 	}
+	rel.bidirectional = bidirectional
 	pm.left = left
 	pm.right = &right
 	pm.rel = &rel

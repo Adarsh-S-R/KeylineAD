@@ -45,4 +45,22 @@ func TestBuiltinQueriesAndCypher(t *testing.T) {
 	if len(pf.Paths) != 1 || pf.Paths[0].StartID != "U1" || pf.Paths[0].EndID != "DA" {
 		t.Fatalf("unexpected FindPath result: %+v", pf.Paths)
 	}
+
+	// Empty match must return non-nil slices for clean JSON [] serialization
+	emptyRes, err := ExecuteCypher(g, `MATCH (u:User {name:"NOBODY"}) RETURN u`)
+	if err != nil {
+		t.Fatalf("empty cypher query failed: %v", err)
+	}
+	if emptyRes.Rows == nil || emptyRes.View.Nodes == nil || emptyRes.View.Edges == nil {
+		t.Fatalf("expected non-nil empty slices in cypher result")
+	}
+
+	// Bidirectional -[...]- relationship support
+	biRes, err := ExecuteCypher(g, `MATCH (a:Group)-[r:MemberOf]-(b:User) RETURN a, r, b`)
+	if err != nil {
+		t.Fatalf("bidirectional cypher query failed: %v", err)
+	}
+	if len(biRes.Rows) == 0 {
+		t.Fatalf("expected bidirectional MemberOf match")
+	}
 }

@@ -66,7 +66,7 @@ type GraphStats struct {
 type Graph struct {
 	Nodes       []Node       `json:"nodes"`
 	Edges       []Edge       `json:"edges"`
-	Paths       []AttackPath `json:"paths,omitempty"`
+	Paths       []AttackPath `json:"paths"`
 	ChokePoints []ChokePoint `json:"chokePoints,omitempty"`
 	Stats       GraphStats   `json:"stats"`
 }
@@ -77,7 +77,7 @@ type GraphView struct {
 	FocusNode   string       `json:"focusNode,omitempty"`
 	Nodes       []Node       `json:"nodes"`
 	Edges       []Edge       `json:"edges"`
-	Paths       []AttackPath `json:"paths,omitempty"`
+	Paths       []AttackPath `json:"paths"`
 	ChokePoints []ChokePoint `json:"chokePoints,omitempty"`
 	Stats       GraphStats   `json:"stats"`
 }
