@@ -256,13 +256,20 @@
 
 .page-header {
   min-height: 80px;
-  padding: 18px 18px 16px 28px;
   border-bottom: 1px solid var(--border);
+  background: transparent;
+}
+
+.page-header-inner {
+  min-height: 80px;
+  padding: 18px 28px 16px;
+  max-width: 1600px;
+  width: 100%;
+  margin: 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  background: transparent;
 }
 
 .page-title {
@@ -286,9 +293,10 @@
 }
 
 .content {
-  padding: 20px 18px 20px 28px;
+  padding: 20px 28px 24px;
   max-width: 1600px;
   width: 100%;
+  margin: 0 auto;
 }
 
 .panel {
@@ -360,7 +368,7 @@
     border-right: 0;
     border-bottom: 1px solid var(--border);
   }
-  .page-header,
+  .page-header-inner,
   .content {
     padding-left: 20px;
     padding-right: 20px;
