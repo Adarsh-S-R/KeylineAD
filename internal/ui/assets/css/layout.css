@@ -81,18 +81,23 @@
   color: var(--text-primary);
 }
 
-.sidebar-scan select {
+.sidebar-scan select,
+.sidebar-scan .kl-select-trigger {
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  height: 30px;
-  padding: 0 8px;
+  height: 32px;
+  padding: 0 9px;
   font-size: 12px;
   font-weight: 500;
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--bg-page);
-  overflow: hidden;
-  text-overflow: ellipsis;
+  border-color: var(--border-strong);
+}
+
+.sidebar-scan .kl-select-menu {
+  width: 100%;
+  min-width: 100%;
 }
 
 .scan-mini-actions {

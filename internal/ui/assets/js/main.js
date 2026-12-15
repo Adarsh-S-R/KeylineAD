@@ -11,6 +11,7 @@ import {
   fitGraphToView, zoomAroundCenter, drawGraph, scheduleDraw, relayoutAndFit, renderExploreSummary, setupCanvasEvents
 } from "./graph.js";
 import { loadInventory, renderInventory } from "./inventory.js";
+import { enhanceSelects, syncSelectUI } from "./ui-controls.js";
 
 function applyTheme(theme) {
   state.theme = theme === "light" ? "light" : "dark";
@@ -74,6 +75,7 @@ async function refreshScans(preferredId) {
     if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
     renderExploreSummary();
     setScanActionsEnabled(false);
+    syncSelectUI();
     drawGraph();
     return;
   }
@@ -86,8 +88,19 @@ async function refreshScans(preferredId) {
     const opt = el("option", "", label);
     opt.value = s.scanId;
     opt.title = label;
+    opt.dataset.domain = s.domain;
+    opt.dataset.score = String(s.score);
+    opt.dataset.scanid = s.scanId;
+    opt.dataset.display = `${s.domain} · ${s.scanId}`;
     sel.appendChild(opt);
-    baseSel.appendChild(el("option", "", label)).value = s.scanId;
+
+    const bopt = el("option", "", label);
+    bopt.value = s.scanId;
+    bopt.dataset.domain = s.domain;
+    bopt.dataset.score = String(s.score);
+    bopt.dataset.scanid = s.scanId;
+    bopt.dataset.display = `${s.domain} (${s.score}/100) · ${s.scanId}`;
+    baseSel.appendChild(bopt);
   }
 
   const targetId = preferredId && state.scans.some((s) => s.scanId === preferredId)
@@ -95,6 +108,8 @@ async function refreshScans(preferredId) {
     : state.scans[0].scanId;
   sel.value = targetId;
   if (state.scans.length > 1) baseSel.value = state.scans[1].scanId;
+  syncSelectUI(sel);
+  syncSelectUI(baseSel);
   await loadScan(targetId);
 }
 
@@ -382,6 +397,7 @@ async function init() {
   hooks.syncGraphModeBtns = syncGraphModeBtns;
 
   initTheme();
+  enhanceSelects();
   bindUI();
   await loadSavedQueries();
   await refreshScans();

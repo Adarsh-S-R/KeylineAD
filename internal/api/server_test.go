@@ -92,7 +92,7 @@ func TestAnalyzeCraftFindingsGraphAndExports(t *testing.T) {
 	}
 
 	// 5. Embedded UI root, modular assets & dark/light logos
-	for _, assetPath := range []string{"/", "/fonts/PlusJakartaSans-Variable.woff2", "/css/tokens.css", "/css/layout.css", "/css/components.css", "/js/main.js", "/js/graph.js", "/js/edge-intel.js", "/logo-compact-dark-transparent.png", "/logo-compact-transparent.png", "/icon-dark.svg", "/icon.svg", "/favicon.svg", "/favicon.ico"} {
+	for _, assetPath := range []string{"/", "/fonts/PlusJakartaSans-Variable.woff2", "/css/tokens.css", "/css/layout.css", "/css/components.css", "/js/main.js", "/js/graph.js", "/js/edge-intel.js", "/js/ui-controls.js", "/logo-compact-dark-transparent.png", "/logo-compact-transparent.png", "/icon-dark.svg", "/icon.svg", "/favicon.svg", "/favicon.ico"} {
 		uiResp, err := http.Get(ts.URL + assetPath)
 		if err != nil {
 			t.Fatal(err)

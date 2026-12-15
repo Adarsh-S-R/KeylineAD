@@ -9,6 +9,7 @@
 
 :root,
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg-deep: #07080d;
   --bg-page: #0b0d14;
   --bg-card: #11141c;
@@ -45,6 +46,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg-deep: #eceff4;
   --bg-page: #f5f7fa;
   --bg-card: #ffffff;

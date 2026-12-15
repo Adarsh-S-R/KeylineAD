@@ -1,4 +1,5 @@
 import { state, hooks, qs, el, api, showToast } from "./state.js";
+import { syncSelectUI } from "./ui-controls.js";
 
 export function populateCategories(checks) {
   const sel = qs("findCategory");
@@ -12,6 +13,7 @@ export function populateCategories(checks) {
     sel.appendChild(o);
   });
   sel.value = cur;
+  syncSelectUI(sel);
 }
 
 export async function loadFindings() {
@@ -83,6 +85,8 @@ export function openInspector(f) {
   qs("editOutcome").value = f.Outcome;
   qs("editSeverity").value = f.Severity;
   qs("editNotes").value = f.AnalystNotes || "";
+  syncSelectUI("editOutcome");
+  syncSelectUI("editSeverity");
   qs("deleteFindingBtn").classList.toggle("hidden", !f.IsCustom);
 }
 
@@ -139,6 +143,8 @@ export async function submitCraftFinding(e) {
     })
   });
   qs("craftForm").reset();
+  syncSelectUI("cSeverity");
+  syncSelectUI("cOutcome");
   qs("craftModal").classList.add("hidden");
   showToast(`Crafted finding saved · Score ${res.score}/100`);
   await hooks.refreshScans(state.activeScanId);
