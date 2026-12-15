@@ -1,19 +1,25 @@
 import { state, hooks, qs, el, svgEl, api } from "./state.js";
 
 function scoreGrade(score) {
-  if (score >= 90) return ["A", "var(--sev-low)"];
-  if (score >= 75) return ["B", "var(--accent)"];
-  if (score >= 60) return ["C", "var(--sev-mod)"];
-  if (score >= 40) return ["D", "var(--sev-high)"];
-  return ["F", "var(--sev-crit)"];
+  if (score >= 90) return ["A", "var(--sev-low)", "sev-low"];
+  if (score >= 75) return ["B", "var(--accent)", "tag-custom"];
+  if (score >= 60) return ["C", "var(--sev-mod)", "sev-moderate"];
+  if (score >= 40) return ["D", "var(--sev-high)", "sev-high"];
+  return ["F", "var(--sev-crit)", "sev-critical"];
 }
 
 function renderScoreGauge(score) {
   const wrap = qs("scoreGaugeWrap");
   wrap.innerHTML = "";
-  const [grade, color] = scoreGrade(score);
-  const svg = svgEl("svg", { viewBox: "0 0 136 128", width: "136", height: "128" });
-  const cx = 68, cy = 62, r = 46;
+  const [grade, color, pillCls] = scoreGrade(score);
+  const pill = qs("heroGradePill");
+  if (pill) {
+    pill.className = `tag ${pillCls} mono`;
+    pill.textContent = `Grade ${grade}`;
+  }
+
+  const svg = svgEl("svg", { viewBox: "0 0 152 136", width: "152", height: "136" });
+  const cx = 76, cy = 70, r = 52;
   const startAngle = 135 * (Math.PI / 180);
   const sweepMax = 270 * (Math.PI / 180);
   const endAngle = startAngle + sweepMax;
@@ -26,44 +32,36 @@ function renderScoreGauge(score) {
     return `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`;
   };
 
-  svg.appendChild(svgEl("path", { d: arcPath(startAngle, endAngle), fill: "none", stroke: "var(--bg-raised)", "stroke-width": "9", "stroke-linecap": "round" }));
+  svg.appendChild(svgEl("path", { d: arcPath(startAngle, endAngle), fill: "none", stroke: "var(--bg-raised)", "stroke-width": "8.5", "stroke-linecap": "round" }));
   if (score > 0) {
-    svg.appendChild(svgEl("path", { d: arcPath(startAngle, valAngle), fill: "none", stroke: color, "stroke-width": "9", "stroke-linecap": "round" }));
+    svg.appendChild(svgEl("path", { d: arcPath(startAngle, valAngle), fill: "none", stroke: color, "stroke-width": "8.5", "stroke-linecap": "round" }));
   }
-  svg.appendChild(svgEl("text", { x: cx, y: cy + 3, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "27", "font-weight": "700", class: "mono" }, String(score)));
-  svg.appendChild(svgEl("text", { x: cx, y: cy + 22, "text-anchor": "middle", fill: color, "font-size": "12", "font-weight": "600", class: "mono" }, `Grade ${grade}`));
-  svg.appendChild(svgEl("text", { x: cx, y: "121", "text-anchor": "middle", fill: "var(--text-muted)", "font-size": "11.5", "font-weight": "500" }, "Posture score"));
+  svg.appendChild(svgEl("text", { x: cx, y: cy + 4, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "32", "font-weight": "700", class: "mono" }, String(score)));
+  svg.appendChild(svgEl("text", { x: cx, y: cy + 23, "text-anchor": "middle", fill: "var(--text-muted)", "font-size": "11.5", "font-weight": "500", class: "mono" }, "of 100"));
   wrap.appendChild(svg);
 }
 
-function renderOutcomeDonut(sum) {
-  const wrap = qs("outcomeDonutWrap");
-  wrap.innerHTML = "";
+function renderOutcomeBar(sum) {
+  const bar = qs("outcomeStackedBar");
+  const badge = qs("passRateBadge");
+  if (!bar) return;
+  bar.innerHTML = "";
   const v = sum.Vulnerable || 0, s = sum.Secure || 0, ne = sum.NotEvaluable || 0;
   const total = Math.max(1, v + s + ne);
-  const r = 27, c = 2 * Math.PI * r;
-  const svg = svgEl("svg", { viewBox: "0 0 72 72", width: "72", height: "72" });
-  svg.appendChild(svgEl("circle", { cx: 36, cy: 36, r, fill: "none", stroke: "var(--bg-raised)", "stroke-width": "8" }));
-
-  let offset = 0;
-  [
-    [s, "var(--sev-low)"],
-    [v, "var(--sev-crit)"],
-    [ne, "var(--text-muted)"]
-  ].forEach(([cnt, col]) => {
-    if (cnt <= 0) return;
-    const len = (cnt / total) * c;
-    svg.appendChild(svgEl("circle", {
-      cx: 36, cy: 36, r, fill: "none", stroke: col, "stroke-width": "8",
-      "stroke-dasharray": `${len.toFixed(1)} ${c.toFixed(1)}`,
-      "stroke-dashoffset": (-offset).toFixed(1),
-      transform: "rotate(-90 36 36)"
-    }));
-    offset += len;
-  });
   const passPct = s + v > 0 ? Math.round((s / (s + v)) * 100) : 0;
-  svg.appendChild(svgEl("text", { x: 36, y: 40, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "13", "font-weight": "700", class: "mono" }, `${passPct}%`));
-  wrap.appendChild(svg);
+  if (badge) badge.textContent = `${passPct}% pass`;
+
+  [
+    ["low", s],
+    ["crit", v],
+    ["ne", ne]
+  ].forEach(([cls, cnt]) => {
+    if (cnt <= 0) return;
+    const seg = el("div", `comp-seg ${cls === "ne" ? "" : cls}`);
+    seg.style.width = `${(cnt / total) * 100}%`;
+    if (cls === "ne") seg.style.background = "var(--border-strong)";
+    bar.appendChild(seg);
+  });
 }
 
 function renderEnvFacts(d) {
@@ -178,7 +176,7 @@ export function renderOverview(d) {
   qs("navPathCount").textContent = String(gs.pathCount || 0);
 
   renderScoreGauge(d.score || 0);
-  renderOutcomeDonut(sum);
+  renderOutcomeBar(sum);
   renderEnvFacts(d);
   renderSurfaceChart(d);
 
@@ -192,8 +190,8 @@ export function renderOverview(d) {
   const covPct = totalChecks > 0 ? Math.round((evalCount / totalChecks) * 100) : 0;
   qs("heroEvaluated").textContent = `${evalCount} / ${totalChecks}`;
   qs("heroCoverage").textContent = `${covPct}%`;
-  qs("heroTier0").textContent = String(gs.pathCount || 0);
   qs("heroChokes").textContent = String((d.chokePoints || []).length);
+  if (qs("heroAuditMeta")) qs("heroAuditMeta").textContent = `${covPct}% check coverage`;
   const sbar = qs("severityStackedBar");
   sbar.innerHTML = "";
   [
