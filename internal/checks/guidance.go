@@ -1,11 +1,49 @@
 package checks
 
 import (
+	_ "embed"
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
+
+//go:embed rule_guidance.json
+var ruleGuidanceJSON []byte
+
+// RuleGuidance holds structured executive & technical remediation guidance for a rule.
+type RuleGuidance struct {
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	Description        string   `json:"description"`
+	HackerInsight      string   `json:"hacker_insight"`
+	VerificationCmd    string   `json:"verification_cmd"`
+	RemediationSummary string   `json:"remediation_summary"`
+	RemediationCLI     string   `json:"remediation_cli"`
+	RemediationGUI     string   `json:"remediation_gui"`
+	ValidationCmd      string   `json:"validation_cmd"`
+	References         []string `json:"references"`
+}
+
+var (
+	richByID   = map[string]RuleGuidance{}
+	richByName = map[string]RuleGuidance{}
+)
+
+func init() {
+	var list []RuleGuidance
+	if err := json.Unmarshal(ruleGuidanceJSON, &list); err == nil {
+		for _, g := range list {
+			if g.ID != "" {
+				richByID[g.ID] = g
+			}
+			if g.Name != "" {
+				richByName[g.Name] = g
+			}
+		}
+	}
+}
 
 // guidanceEntry holds clean-room analyst descriptions, pentest verification hints,
 // and defender remediations for check rendering in HTML, JSON, and the Web UI.
@@ -83,11 +121,43 @@ var checkGuidance = map[string]guidanceEntry{
 	},
 }
 
+// RichGuidanceFor returns full structured guidance (overview, verification CLI, CLI/GUI fix, validation, references).
+func RichGuidanceFor(testID, name string) (RuleGuidance, bool) {
+	rg, ok := richByID[testID]
+	if !ok {
+		rg, ok = richByName[name]
+	}
+	// Preserve hand-verified commands/prose from checkGuidance when present.
+	if g, curated := checkGuidance[name]; curated {
+		if g.Description != "" && rg.Description == "" {
+			rg.Description = g.Description
+		}
+		if g.HackerInsight != "" && rg.VerificationCmd == "" {
+			rg.VerificationCmd = g.HackerInsight
+		}
+		if g.Remediation != "" && rg.RemediationCLI == "" {
+			rg.RemediationCLI = g.Remediation
+		}
+		ok = true
+	}
+	return rg, ok
+}
+
 // GuidanceFor returns the curated description, verification hint and remediation for a rule.
-// Rules without curated text return empty strings, so callers do not show generic filler.
 func GuidanceFor(name string) (description, hackerInsight, remediation string) {
 	if g, ok := checkGuidance[name]; ok {
 		return g.Description, g.HackerInsight, g.Remediation
+	}
+	if rg, ok := richByName[name]; ok {
+		insight := rg.VerificationCmd
+		if insight == "" {
+			insight = rg.HackerInsight
+		}
+		remed := rg.RemediationCLI
+		if remed == "" {
+			remed = rg.RemediationSummary
+		}
+		return rg.Description, insight, remed
 	}
 	return "", "", ""
 }
@@ -107,6 +177,28 @@ func applyGuidance(res *model.CheckResult) {
 			res.Remediation = g.Remediation
 		}
 		return
+	}
+	if rg, ok := RichGuidanceFor(res.TestID, res.Name); ok {
+		if res.Description == "" {
+			res.Description = rg.Description
+		}
+		if res.HackerInsight == "" {
+			if rg.VerificationCmd != "" {
+				res.HackerInsight = rg.VerificationCmd
+			} else {
+				res.HackerInsight = rg.HackerInsight
+			}
+		}
+		if res.Remediation == "" {
+			if rg.RemediationCLI != "" {
+				res.Remediation = rg.RemediationCLI
+			} else {
+				res.Remediation = rg.RemediationSummary
+			}
+		}
+		if res.Description != "" && res.HackerInsight != "" && res.Remediation != "" {
+			return
+		}
 	}
 	if res.Description == "" {
 		res.Description = fmt.Sprintf("Evaluates Active Directory posture rule '%s' (%s).", res.Name, res.Category)
