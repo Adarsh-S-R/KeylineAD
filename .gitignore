@@ -22,3 +22,6 @@ Thumbs.db
 # Remotion demo video dependencies and cache
 demo-video/node_modules/
 demo-video/.remotion/
+
+# Demo video generation project (not part of the tool)
+/demo-video/
