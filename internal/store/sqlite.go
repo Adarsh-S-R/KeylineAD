@@ -381,6 +381,7 @@ func (s *Store) loadFindings(scanID string) ([]model.CheckResult, error) {
 		c.Outcome = model.Outcome(outc)
 		c.IsEasyWin = easyWin == 1
 		c.IsCustom = custom == 1
+		c.Native = model.IsNativeID(c.TestID)
 		_ = json.Unmarshal([]byte(affJSON), &c.AffectedObjects)
 		out = append(out, c)
 	}
