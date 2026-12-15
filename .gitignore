@@ -23,6 +23,10 @@ Thumbs.db
 demo-video/node_modules/
 demo-video/.remotion/
 
+# Local secrets / env files
+.env
+.env.*
+
 # Demo video generation project and media artifacts
 /demo-video/
 *.mp4
