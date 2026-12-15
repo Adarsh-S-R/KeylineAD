@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/config"
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
@@ -20,17 +21,17 @@ type Store struct {
 
 // ScanMeta is a lightweight summary row returned by ListScans.
 type ScanMeta struct {
-	ScanID     string            `json:"scanId"`
-	Domain     string            `json:"domain"`
-	ScannedAt  time.Time         `json:"scannedAt"`
-	Profile    string            `json:"profile"`
-	Source     string            `json:"source"`
-	Score      int               `json:"score"`
-	Summary    model.ScanSummary `json:"summary"`
-	NodeCount  int               `json:"nodeCount"`
-	EdgeCount  int               `json:"edgeCount"`
-	PathCount  int               `json:"pathCount"`
-	Notes      string            `json:"notes,omitempty"`
+	ScanID    string            `json:"scanId"`
+	Domain    string            `json:"domain"`
+	ScannedAt time.Time         `json:"scannedAt"`
+	Profile   string            `json:"profile"`
+	Source    string            `json:"source"`
+	Score     int               `json:"score"`
+	Summary   model.ScanSummary `json:"summary"`
+	NodeCount int               `json:"nodeCount"`
+	EdgeCount int               `json:"edgeCount"`
+	PathCount int               `json:"pathCount"`
+	Notes     string            `json:"notes,omitempty"`
 }
 
 // ScanDiff compares two stored scans for configuration drift and attack-path changes.
@@ -74,7 +75,47 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := s.migrateRuleIDs(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return s, nil
+}
+
+// migrateRuleIDs rewrites finding IDs saved by older releases to the current kad-<area>-<number> IDs.
+// It is idempotent and matches on rule name and category, so stored scans and analyst overrides survive.
+func (s *Store) migrateRuleIDs() error {
+	rows, err := s.db.Query(`SELECT DISTINCT test_id, name, category FROM findings WHERE is_custom = 0`)
+	if err != nil {
+		return fmt.Errorf("scan rule ids: %w", err)
+	}
+	type rename struct{ old, name, cat, now string }
+	var todo []rename
+	for rows.Next() {
+		var id, name, cat string
+		if err := rows.Scan(&id, &name, &cat); err != nil {
+			rows.Close()
+			return err
+		}
+		if nid := config.MigrateRuleID(id, name, cat); nid != id {
+			todo = append(todo, rename{id, name, cat, nid})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, r := range todo {
+		if _, err := s.db.Exec(`UPDATE OR IGNORE findings SET test_id = ? WHERE test_id = ? AND name = ? AND category = ?`, r.now, r.old, r.name, r.cat); err != nil {
+			return fmt.Errorf("migrate rule id %s: %w", r.old, err)
+		}
+		// a row that already exists under the new ID wins; drop the leftover old one
+		if _, err := s.db.Exec(`DELETE FROM findings WHERE test_id = ? AND name = ? AND category = ?`, r.old, r.name, r.cat); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close closes the underlying SQLite connection.
@@ -381,7 +422,6 @@ func (s *Store) loadFindings(scanID string) ([]model.CheckResult, error) {
 		c.Outcome = model.Outcome(outc)
 		c.IsEasyWin = easyWin == 1
 		c.IsCustom = custom == 1
-		c.Native = model.IsNativeID(c.TestID)
 		_ = json.Unmarshal([]byte(affJSON), &c.AffectedObjects)
 		out = append(out, c)
 	}

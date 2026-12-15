@@ -114,7 +114,6 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 		Weight      int            `json:"weight"`
 		StarRating  int            `json:"starRating"`
 		IsEasyWin   bool           `json:"isEasyWin"`
-		Native      bool           `json:"native"`
 		Implemented bool           `json:"implemented"`
 		Reason      string         `json:"reason,omitempty"`
 		Description string         `json:"description"`
@@ -143,15 +142,12 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 			Weight:      m.Weight,
 			StarRating:  m.StarRating,
 			IsEasyWin:   m.IsEasyWin,
-			Native:      model.IsNativeID(m.TestID),
 			Implemented: ok,
 			Reason:      reason,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"total":       len(items),
-		"parity":      len(config.CheckCatalog),
-		"native":      len(config.NativeCatalog),
 		"implemented": implCount,
 		"rules":       items,
 	})

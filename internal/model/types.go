@@ -378,14 +378,6 @@ type CheckResult struct {
 	Remediation        string
 	IsCustom           bool
 	AnalystNotes       string
-	Native             bool // KeylineAD-native rule (not part of the InsightRecon parity catalog)
-}
-
-// NativeIDPrefix marks KeylineAD-native check IDs.
-const NativeIDPrefix = "kad-"
-
-func IsNativeID(id string) bool {
-	return len(id) > len(NativeIDPrefix) && id[:len(NativeIDPrefix)] == NativeIDPrefix
 }
 
 type AffectedObject struct {
@@ -405,7 +397,6 @@ type ScanSummary struct {
 	Moderate     int
 	Low          int
 	EasyWins     int
-	NativeScore  int // score over KeylineAD-native rules only; excluded from the parity score
 }
 
 type ScanResult struct {

@@ -38,7 +38,6 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 				Weight:             meta.Weight,
 				StarRating:         meta.StarRating,
 				IsEasyWin:          meta.IsEasyWin,
-				Native:             model.IsNativeID(meta.TestID),
 				Outcome:            model.OutcomeNotEvaluable,
 				NotEvaluableReason: config.PendingReason(meta.TestID),
 			})
@@ -53,7 +52,6 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 		result.Weight = meta.Weight
 		result.StarRating = meta.StarRating
 		result.IsEasyWin = meta.IsEasyWin
-		result.Native = model.IsNativeID(meta.TestID)
 		applyGuidance(&result)
 		results = append(results, result)
 	}

@@ -17,7 +17,7 @@ func run(t *testing.T, id string, d *model.ScanData) model.Outcome {
 }
 
 func TestProtectedUsers(t *testing.T) {
-	const id = "9d1e9501-dee8-4154-b157-e7e9fd617d06"
+	const id = "kad-pam-023"
 	d := &model.ScanData{
 		Domain: &model.DomainInfo{DomainFunctionalLevel: 7},
 		Groups: []model.Group{{SID: "S-1-5-21-1-525", SAMAccountName: "Protected Users", Members: []string{"CN=in,DC=x"}}},
@@ -40,14 +40,14 @@ func TestDangerousControlAndOwners(t *testing.T) {
 		ObjectDN: "CN=Domain Admins,DC=x", ObjectType: "group", OwnerSID: "S-1-5-21-1-1105",
 		ACEs: []model.ACE{{PrincipalSID: "S-1-5-21-1-1105", IsAllow: true, AccessMask: 0x40000}},
 	}}}
-	for _, id := range []string{"a0000010-0000-4000-8000-000000000010", "a0000011-0000-4000-8000-000000000011"} {
+	for _, id := range []string{"kad-pam-001", "kad-pam-007"} {
 		if got := run(t, id, d); got != model.OutcomeVulnerable {
 			t.Errorf("%s: want Vulnerable, got %s", id, got)
 		}
 	}
 	d.ACLs[0].OwnerSID = "S-1-5-21-1-512"
 	d.ACLs[0].ACEs[0].PrincipalSID = "S-1-5-21-1-512"
-	for _, id := range []string{"a0000010-0000-4000-8000-000000000010", "a0000011-0000-4000-8000-000000000011"} {
+	for _, id := range []string{"kad-pam-001", "kad-pam-007"} {
 		if got := run(t, id, d); got != model.OutcomeSecure {
 			t.Errorf("%s: want Secure, got %s", id, got)
 		}
@@ -55,7 +55,7 @@ func TestDangerousControlAndOwners(t *testing.T) {
 }
 
 func TestGPORegistryChecks(t *testing.T) {
-	const llmnr = "4e91436d-6425-46c0-8406-49ea45cec1e0"
+	const llmnr = "kad-cfg-010"
 	if got := run(t, llmnr, &model.ScanData{GPOs: []model.GPO{{Name: "a"}}}); got != model.OutcomeNotEvaluable {
 		t.Fatalf("no sysvol: want NotEvaluable, got %s", got)
 	}
@@ -74,12 +74,12 @@ func TestDuplicateSPNAndStaleDC(t *testing.T) {
 		{SAMAccountName: "a", DN: "CN=a", SPNs: []string{"HTTP/web"}},
 		{SAMAccountName: "b", DN: "CN=b", SPNs: []string{"http/WEB"}},
 	}}
-	if got := run(t, "d9e0f1a2-b3c4-4567-0123-567890123497", d); got != model.OutcomeVulnerable {
+	if got := run(t, "kad-dir-018", d); got != model.OutcomeVulnerable {
 		t.Fatalf("dup SPN: got %s", got)
 	}
 	old := time.Now().Add(-200 * 24 * time.Hour)
 	d = &model.ScanData{DCs: []model.DomainController{{Hostname: "dc1", LastLogon: &old}}}
-	if got := run(t, "d3e4f5a6-b7c8-4901-abcd-f01234567831", d); got != model.OutcomeVulnerable {
+	if got := run(t, "kad-dir-012", d); got != model.OutcomeVulnerable {
 		t.Fatalf("stale DC: got %s", got)
 	}
 }

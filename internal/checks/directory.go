@@ -11,7 +11,7 @@ import (
 func registerDirectoryChecks() {
 
 	// AdminSDHolder ACL Modified
-	Registry["f7a8b9c0-d1e2-4345-8901-345678901275"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-027"] = func(data *model.ScanData) model.CheckResult {
 		for _, a := range data.ACLs {
 			if strings.Contains(strings.ToLower(a.ObjectDN), "adminsdholder") {
 				var affected []model.AffectedObject
@@ -36,7 +36,7 @@ func registerDirectoryChecks() {
 	}
 
 	// External Trust Without SID Filtering
-	Registry["a6b7c8d9-e0f1-4234-def0-234567890164"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-015"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, t := range data.Trusts {
 			if t.TrustType == 2 && t.TrustAttributes&0x8 == 0 && t.TrustAttributes&0x4 == 0 {
@@ -50,7 +50,7 @@ func registerDirectoryChecks() {
 	}
 
 	// Forest Trust Without SID Filtering (trustAttributes bit 0x4 = FILTER_SIDS)
-	Registry["b7c8d9e0-f1a2-4345-ef01-345678901275"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-016"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Trusts) == 0 {
 			return secure()
 		}
@@ -71,7 +71,7 @@ func registerDirectoryChecks() {
 	}
 
 	// Stale Computer Account Passwords (enabled, pwdLastSet > 90d)
-	Registry["3df65fdf-ef6b-4a62-9912-b92f0a7266d8"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-008"] = func(data *model.ScanData) model.CheckResult {
 		threshold := time.Now().Add(-90 * 24 * time.Hour)
 		var affected []model.AffectedObject
 		for _, c := range data.Computers {
@@ -86,7 +86,7 @@ func registerDirectoryChecks() {
 	}
 
 	// Legacy Domain Functional Level Detected (< DFL 7 = Windows Server 2016)
-	Registry["b9f2e4a6-7c8d-4e0f-a2b4-c6d8e0f2a4b6"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-003"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil {
 			return notEvaluable("domain info not collected")
 		}
@@ -97,7 +97,7 @@ func registerDirectoryChecks() {
 	}
 
 	// No Domain Controller Redundancy (< 2 DCs)
-	Registry["5d7e9f1a-3b4c-4d6e-8f0a-2b4c6d8e0f2a"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-004"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DCs) == 0 {
 			return notEvaluable("DCs not collected")
 		}
@@ -108,7 +108,7 @@ func registerDirectoryChecks() {
 	}
 
 	// AD Recycle Bin Not Enabled
-	Registry["7a2f9b1e-5c3d-4a8b-9f2e-1d4c7a3b8f2e"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-001"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil {
 			return notEvaluable("domain info not collected")
 		}
@@ -119,7 +119,7 @@ func registerDirectoryChecks() {
 	}
 
 	// Accidental Deletion Protection Not on OUs
-	Registry["3c5d7e9f-1a2b-4c6d-8e0f-2a4b6c8d0e2f"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-002"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.OUs) == 0 {
 			return secure()
 		}
@@ -136,7 +136,7 @@ func registerDirectoryChecks() {
 	}
 
 	// Azure AD Kerberos Not Configured
-	Registry["b1c2d3e4-f5a6-4789-8abc-def012345619"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-010"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil || !data.Domain.EntraIDSyncDetected {
 			return notEvaluable("no Entra ID sync detected")
 		}
@@ -149,7 +149,7 @@ func registerDirectoryChecks() {
 	}
 
 	// Unsecured DNS Zone Configuration
-	Registry["408f045c-ba17-4027-b6e2-5bc4aecd29fb"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-009"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DNSZones) == 0 {
 			return notEvaluable("DNS zone data not collected")
 		}
@@ -169,7 +169,7 @@ func registerDirectoryChecks() {
 	}
 
 	// No Fine-Grained Password Policies
-	Registry["a2b3c4d5-e6f7-4890-3456-890123456720"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-022"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.FGPPs) == 0 {
 			return vulnerable(0)
 		}
@@ -177,7 +177,7 @@ func registerDirectoryChecks() {
 	}
 
 	// Inactive Trust Detected
-	Registry["a268a0aa-5524-4c27-a8b0-a2ad58fb5aad"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-007"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, t := range data.Trusts {
 			if !t.IsActive {

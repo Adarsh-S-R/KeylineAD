@@ -14,7 +14,7 @@ func init() {
 func registerPolicyChecks() {
 
 	// LDAP Signing Not Enforced on DCs (probe or GPO)
-	Registry["28cba2f9-0000-491d-a4b7-fddc8c3c3ea9"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-auth-012"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
 		for _, dc := range data.DCs {
@@ -43,7 +43,7 @@ func registerPolicyChecks() {
 	}
 
 	// LDAPS Channel Binding Not Required
-	Registry["cf78a9d4-b512-4f1d-8a52-32ea9d6a44f2"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-auth-013"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
 		for _, dc := range data.DCs {
@@ -64,7 +64,7 @@ func registerPolicyChecks() {
 	}
 
 	// Domain Controllers with SMB Signing Not Required
-	Registry["b1c2d3e4-f5a6-4789-8abc-def012345603"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-007"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
 		for _, dc := range data.DCs {
@@ -90,7 +90,7 @@ func registerPolicyChecks() {
 	}
 
 	// Domain Controllers with SMBv1 Enabled
-	Registry["5cdf4cf4-3a9f-455b-a8bd-aacfdad8874d"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-008"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
 		for _, dc := range data.DCs {
@@ -111,7 +111,7 @@ func registerPolicyChecks() {
 	}
 
 	// Print Spooler Service Enabled on Domain Controllers
-	Registry["31ad0ddf-1040-4d5f-8023-1e2edcd3107b"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-002"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
 		for _, dc := range data.DCs {
@@ -132,7 +132,7 @@ func registerPolicyChecks() {
 	}
 
 	// WebClient Service Running on Domain Controllers
-	Registry["a0000007-0000-4000-8000-000000000007"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-016"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
 		for _, dc := range data.DCs {
@@ -153,7 +153,7 @@ func registerPolicyChecks() {
 	}
 
 	// Password in GPO (GPP cpassword or SYSVOL scripts)
-	Registry["3eabb75b-e0e6-41b5-9a9b-ca966c55f08e"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-001"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GPOs) == 0 {
 			return notEvaluable("GPOs not collected")
 		}
@@ -177,7 +177,7 @@ func registerPolicyChecks() {
 	}
 
 	// Password Policy Set for Less than 14 Characters
-	Registry["f4b89353-016b-42f4-bcc9-4eedaa946816"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-003"] = func(data *model.ScanData) model.CheckResult {
 		for _, gpo := range data.GPOs {
 			if gpo.PasswordPolicy != nil {
 				if gpo.PasswordPolicy.MinLength < 14 {
@@ -190,7 +190,7 @@ func registerPolicyChecks() {
 	}
 
 	// Password Policy Enables Reversible Encryption
-	Registry["ca1846c5-0a01-4b08-9db6-627af37a43ef"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-012"] = func(data *model.ScanData) model.CheckResult {
 		for _, gpo := range data.GPOs {
 			if gpo.PasswordPolicy != nil {
 				if gpo.PasswordPolicy.ReversibleEncryption {
@@ -203,7 +203,7 @@ func registerPolicyChecks() {
 	}
 
 	// Risky GPO Control Permissions
-	Registry["a0000013-0000-4000-8000-000000000013"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-014"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GPOs) == 0 {
 			return notEvaluable("GPOs not collected")
 		}
@@ -232,7 +232,7 @@ func registerPolicyChecks() {
 	}
 
 	// Insecure dSHeuristics Configuration (char 7 == '2' enables anonymous NSPI/LDAP)
-	Registry["a0000009-0000-4000-8000-000000000009"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-009"] = func(data *model.ScanData) model.CheckResult {
 		dsh := strings.TrimSpace(data.DSHeuristics)
 		if len(dsh) >= 7 && dsh[6] != '0' {
 			return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: "dSHeuristics=" + dsh})

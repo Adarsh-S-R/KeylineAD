@@ -81,7 +81,7 @@ func groupByDN(groups []model.Group) map[string]model.Group {
 func registerRemainingChecks() {
 
 	// Anonymous LDAP Enumeration Allowed (dSHeuristics 7th character = 2)
-	Registry["d4c9e72a-1b34-4f2e-8c56-7a8b9c0d1e2f"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-auth-014"] = func(data *model.ScanData) model.CheckResult {
 		if h := strings.TrimSpace(data.DSHeuristics); len(h) >= 7 && h[6] == '2' {
 			fqdn := ""
 			if data.Domain != nil {
@@ -93,7 +93,7 @@ func registerRemainingChecks() {
 	}
 
 	// NTLMv1 Authentication Allowed (LmCompatibilityLevel < 5 on DCs)
-	Registry["e5d0f83b-2c45-4a3f-9d67-8b9c0d1e2f3a"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-auth-015"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
 		for _, dc := range data.DCs {
@@ -130,7 +130,7 @@ func registerRemainingChecks() {
 	}
 
 	// SSO Account Stale Password (AZUREADSSOACC$ older than 30 days)
-	Registry["f2e7a50c-9d12-4b0a-6e34-5c6d7e8f9a0b"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-auth-022"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil || data.Domain.EntraIDSSOAccount == "" {
 			return notEvaluable("Entra seamless SSO account not found")
 		}
@@ -148,7 +148,7 @@ func registerRemainingChecks() {
 	}
 
 	// Tombstone Lifetime Below Recommended (< 180 days)
-	Registry["c0f3e5a7-8d9e-4f1a-b3c5-d7e9f1a3b5c7"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-005"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil || data.Domain.TombstoneLifetime == 0 {
 			return notEvaluable("tombstoneLifetime not collected")
 		}
@@ -159,7 +159,7 @@ func registerRemainingChecks() {
 	}
 
 	// GPO Inheritance Blocked on OUs
-	Registry["b3c4d5e6-f7a8-4901-4567-901234567831"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-023"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.OUs) == 0 {
 			return notEvaluable("OUs not collected")
 		}
@@ -176,7 +176,7 @@ func registerRemainingChecks() {
 	}
 
 	// Missing AD Sites and Services Config (no subnets defined)
-	Registry["c2d3e4f5-a6b7-4890-9abc-ef0123456720"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-011"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil || !data.Domain.SitesCollected {
 			return notEvaluable("AD Sites and Services not collected")
 		}
@@ -207,12 +207,12 @@ func registerRemainingChecks() {
 		}
 		return vulnerable(len(affected), affected...)
 	}
-	Registry["114794a1-582d-4c1f-9c6e-93a798404023"] = func(d *model.ScanData) model.CheckResult { return custom(d, false) }
-	Registry["114794a1-582d-4c1f-9c6e-93a798404024"] = func(d *model.ScanData) model.CheckResult { return custom(d, false) }
-	Registry["f1a2b3c4-d5e6-4789-2345-789012345619"] = func(d *model.ScanData) model.CheckResult { return custom(d, true) }
+	Registry["kad-dir-021"] = func(d *model.ScanData) model.CheckResult { return custom(d, false) }
+	Registry["kad-cfg-022"] = func(d *model.ScanData) model.CheckResult { return custom(d, false) }
+	Registry["kad-dir-020"] = func(d *model.ScanData) model.CheckResult { return custom(d, true) }
 
 	// AD DS Audit Policy Not Configured
-	Registry["e0f1a2b3-c4d5-4678-1234-678901234508"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-019"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoAuditSet(data) {
 			return notEvaluable(sysvolReason)
 		}
@@ -224,7 +224,7 @@ func registerRemainingChecks() {
 	}
 
 	// Insufficient Domain Controller Logging (logon + credential validation, success and failure)
-	Registry["9905326f-f7eb-4d15-82fe-10b078c9218a"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-024"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoAuditSet(data) {
 			return notEvaluable(sysvolReason)
 		}
@@ -256,7 +256,7 @@ func registerRemainingChecks() {
 		return out
 	}
 
-	Registry["443fedc5-3588-4c8e-9bb3-7361e99e6d78"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-024"] = func(data *model.ScanData) model.CheckResult {
 		rs := rodcs(data)
 		if len(rs) == 0 {
 			return notEvaluable("no RODCs in domain")
@@ -287,7 +287,7 @@ func registerRemainingChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	Registry["e7003843-f37f-4f27-bbfa-d55cc68d3f22"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-010"] = func(data *model.ScanData) model.CheckResult {
 		rs := rodcs(data)
 		if len(rs) == 0 {
 			return notEvaluable("no RODCs in domain")
@@ -307,7 +307,7 @@ func registerRemainingChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	Registry["50b607f3-dd94-462a-a57d-5c8741e488d4"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-022"] = func(data *model.ScanData) model.CheckResult {
 		if len(rodcs(data)) == 0 {
 			return notEvaluable("no RODCs in domain")
 		}
@@ -338,7 +338,7 @@ func registerRemainingChecks() {
 	}
 
 	// Exchange Not Hardened (Exchange groups hold WriteDacl on the domain root)
-	Registry["f95d7ffa-ec87-45e1-a47c-dd6fd3e6dd8b"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-004"] = func(data *model.ScanData) model.CheckResult {
 		exch := map[string]string{}
 		for _, g := range data.Groups {
 			n := strings.ToLower(g.SAMAccountName)
@@ -372,7 +372,7 @@ func registerRemainingChecks() {
 	}
 
 	// Risky GPO Assignment to Local Groups (Restricted Groups granting broad principals local admin-class rights)
-	Registry["a1fa1ae0-8f36-4faa-82e8-ed520ddfa80f"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-013"] = func(data *model.ScanData) model.CheckResult {
 		collected := false
 		var affected []model.AffectedObject
 		for _, g := range data.GPOs {
@@ -413,7 +413,7 @@ func registerRemainingChecks() {
 		}
 		return
 	}
-	Registry["e731a3fb-5836-4a2b-b356-cc292a85d8de"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-021"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoRegistry(data) {
 			return notEvaluable(sysvolReason)
 		}
@@ -432,7 +432,7 @@ func registerRemainingChecks() {
 		}
 		return vulnerable(len(affected), affected...)
 	}
-	Registry["478c9f03-eb02-4f2f-a644-d8c3a2c8c964"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-020"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoRegistry(data) {
 			return notEvaluable(sysvolReason)
 		}
@@ -453,7 +453,7 @@ func registerRemainingChecks() {
 	}
 
 	// Risky LAPS Read Permissions (non-admin Control-Access on OUs or the domain root)
-	Registry["55013601-a3e2-400a-87f5-1acd4480778d"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-026"] = func(data *model.ScanData) model.CheckResult {
 		lapsInUse := false
 		for _, c := range data.Computers {
 			if c.HasLAPS {

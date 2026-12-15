@@ -83,7 +83,7 @@ func gpoRegDWORD(g model.GPO, key string) (uint32, bool) {
 func registerExtraChecks() {
 
 	// Protected Users Group Not Utilized
-	Registry["9d1e9501-dee8-4154-b157-e7e9fd617d06"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-023"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain != nil && data.Domain.DomainFunctionalLevel < 6 {
 			return notEvaluable("Protected Users requires domain functional level 2012 R2 or later")
 		}
@@ -113,7 +113,7 @@ func registerExtraChecks() {
 	}
 
 	// Single DC Forest
-	Registry["e4f5a6b7-c8d9-4012-bcde-012345678942"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-013"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DCs) == 0 {
 			return notEvaluable("domain controllers not collected")
 		}
@@ -124,7 +124,7 @@ func registerExtraChecks() {
 	}
 
 	// Forest Schema Version Outdated (88 = Windows Server 2019)
-	Registry["a1b2c3d4-e5f6-4a7b-8c9d-e0f1a2b3c4d5"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-006"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil || data.Domain.SchemaVersion == 0 {
 			return notEvaluable("schema version not collected")
 		}
@@ -135,7 +135,7 @@ func registerExtraChecks() {
 	}
 
 	// Stale DC Objects (no logon for 90+ days)
-	Registry["d3e4f5a6-b7c8-4901-abcd-f01234567831"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-012"] = func(data *model.ScanData) model.CheckResult {
 		known := false
 		var affected []model.AffectedObject
 		for _, dc := range data.DCs {
@@ -157,7 +157,7 @@ func registerExtraChecks() {
 	}
 
 	// Duplicate SPN Detected
-	Registry["d9e0f1a2-b3c4-4567-0123-567890123497"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-018"] = func(data *model.ScanData) model.CheckResult {
 		owners := map[string]map[string]model.AffectedObject{}
 		add := func(spns []string, o model.AffectedObject) {
 			for _, s := range spns {
@@ -195,7 +195,7 @@ func registerExtraChecks() {
 	}
 
 	// Bidirectional Trust Misconfiguration (two-way, not intra-forest, no selective authentication)
-	Registry["f5a6b7c8-d9e0-4123-cdef-123456789053"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-dir-014"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, t := range data.Trusts {
 			if t.TrustDirection == 3 && t.TrustAttributes&0x20 == 0 && t.TrustAttributes&0x10 == 0 {
@@ -209,7 +209,7 @@ func registerExtraChecks() {
 	}
 
 	// Fine-Grained Password Policy Not Applied
-	Registry["a0000015-0000-4000-8000-000000000015"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-023"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.FGPPs) == 0 {
 			return notEvaluable("no fine-grained password policies defined")
 		}
@@ -226,7 +226,7 @@ func registerExtraChecks() {
 	}
 
 	// DES/RC4 Support Enabled on DCs
-	Registry["0c25988e-f4d6-4ce0-ae6f-d15179eea637"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-017"] = func(data *model.ScanData) model.CheckResult {
 		known := false
 		var affected []model.AffectedObject
 		for _, dc := range data.DCs {
@@ -251,7 +251,7 @@ func registerExtraChecks() {
 	}
 
 	// Dangerous User Rights Assigned by GPO
-	Registry["a0000014-0000-4000-8000-000000000014"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-006"] = func(data *model.ScanData) model.CheckResult {
 		dangerous := map[string]bool{
 			"sedebugprivilege": true, "setcbprivilege": true, "seloaddriverprivilege": true,
 			"sebackupprivilege": true, "serestoreprivilege": true, "setakeownershipprivilege": true,
@@ -288,7 +288,7 @@ func registerExtraChecks() {
 	}
 
 	// LLMNR Enabled (no GPO sets EnableMulticast=0)
-	Registry["4e91436d-6425-46c0-8406-49ea45cec1e0"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-010"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoRegistry(data) {
 			return notEvaluable(sysvolReason)
 		}
@@ -301,7 +301,7 @@ func registerExtraChecks() {
 	}
 
 	// Weak PowerShell Logging (no GPO enables script block logging)
-	Registry["13cef306-b1c7-4489-97f3-d59fa67c704a"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-030"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoRegistry(data) {
 			return notEvaluable(sysvolReason)
 		}
@@ -314,7 +314,7 @@ func registerExtraChecks() {
 	}
 
 	// Hardened UNC Paths Not Enforced
-	Registry["a0000012-0000-4000-8000-000000000012"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-018"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoRegistry(data) {
 			return notEvaluable(sysvolReason)
 		}
@@ -329,7 +329,7 @@ func registerExtraChecks() {
 	}
 
 	// LDAP Client Signing Disabled by GPO
-	Registry["ebe9086c-c2de-4f26-abed-88cc1d0e24cd"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-019"] = func(data *model.ScanData) model.CheckResult {
 		collected := false
 		var affected []model.AffectedObject
 		for _, g := range data.GPOs {
@@ -351,7 +351,7 @@ func registerExtraChecks() {
 	}
 
 	// Dangerous Control over Privileged Objects
-	Registry["a0000010-0000-4000-8000-000000000010"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-001"] = func(data *model.ScanData) model.CheckResult {
 		objs := privilegedObjectACLs(data)
 		if len(objs) == 0 {
 			return notEvaluable("privileged object ACLs not collected")
@@ -378,7 +378,7 @@ func registerExtraChecks() {
 	}
 
 	// Privileged Objects with Unprivileged Owners
-	Registry["a0000011-0000-4000-8000-000000000011"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-007"] = func(data *model.ScanData) model.CheckResult {
 		objs := privilegedObjectACLs(data)
 		if len(objs) == 0 {
 			return notEvaluable("privileged object ACLs not collected")
@@ -397,7 +397,7 @@ func registerExtraChecks() {
 	}
 
 	// Shadow Credential Write Access on Privileged Objects
-	Registry["b1c2d3e4-f5a6-4789-8abc-def012345604"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-013"] = func(data *model.ScanData) model.CheckResult {
 		objs := privilegedObjectACLs(data)
 		if len(objs) == 0 {
 			return notEvaluable("privileged object ACLs not collected")
@@ -424,12 +424,12 @@ func registerExtraChecks() {
 	}
 
 	// Risky AdminSDHolder Permissions (same evaluation as the AdminSDHolder ACL check)
-	Registry["b1c2d3e4-f5a6-4789-8abc-def012345605"] = func(data *model.ScanData) model.CheckResult {
-		return Registry["f7a8b9c0-d1e2-4345-8901-345678901275"](data)
+	Registry["kad-pam-025"] = func(data *model.ScanData) model.CheckResult {
+		return Registry["kad-dir-027"](data)
 	}
 
 	// gMSA Password Readable by Unprivileged Principals
-	Registry["b1c2d3e4-f5a6-4789-8abc-def012345606"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-015"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GMSAs) == 0 {
 			return notEvaluable("no gMSAs found")
 		}

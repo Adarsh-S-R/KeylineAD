@@ -10,8 +10,8 @@ import (
 const gpLinkGUID = "f30e3bbe-9ff0-11d1-b603-0000f80367c1" // gPLink attribute
 
 func init() {
-	registerNativeChecks()
-	for k, v := range nativeGuidance {
+	registerAdditionalChecks()
+	for k, v := range additionalGuidance {
 		checkGuidance[k] = v
 	}
 }
@@ -61,9 +61,9 @@ func protectedMembers(groups []model.Group) map[string]bool {
 	return members
 }
 
-func registerNativeChecks() {
+func registerAdditionalChecks() {
 
-	Registry["kad-0001"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-034"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Groups) == 0 {
 			return notEvaluable("group membership not collected")
 		}
@@ -80,7 +80,7 @@ func registerNativeChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	Registry["kad-0002"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-035"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Groups) == 0 {
 			return notEvaluable("group membership not collected")
 		}
@@ -100,7 +100,7 @@ func registerNativeChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	Registry["kad-0003"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-036"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DCs) == 0 {
 			return notEvaluable("domain controllers not collected")
 		}
@@ -126,7 +126,7 @@ func registerNativeChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	Registry["kad-0004"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-031"] = func(data *model.ScanData) model.CheckResult {
 		withACL := false
 		priv := privilegedSIDs(data)
 		var affected []model.AffectedObject
@@ -160,7 +160,7 @@ func registerNativeChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	Registry["kad-0005"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-auth-025"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, c := range data.Computers {
 			// WORKSTATION_TRUST_ACCOUNT + PASSWD_NOTREQD and never authenticated: matches pre-staged "pre-Windows 2000" accounts
@@ -174,7 +174,7 @@ func registerNativeChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	Registry["kad-0006"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-cfg-032"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
@@ -195,7 +195,7 @@ func registerNativeChecks() {
 	}
 }
 
-var nativeGuidance = map[string]guidanceEntry{
+var additionalGuidance = map[string]guidanceEntry{
 	"Orphaned adminCount Accounts": {
 		Description:   "Accounts keep adminCount=1 and a locked-down ACL after leaving every AdminSDHolder-protected group. They look privileged to attackers and tooling, have inheritance disabled, and are often skipped by delegation and cleanup.",
 		HackerInsight: "Get-ADUser -LDAPFilter '(adminCount=1)' | where not a member of protected groups; orphaned accounts often retain old SPNs or weak passwords.",

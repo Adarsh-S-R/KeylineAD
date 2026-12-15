@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/config"
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
@@ -81,5 +82,40 @@ func TestSQLiteSaveCraftOverrideAndDiff(t *testing.T) {
 
 	if _, err := st.DeleteFinding("SCAN-1", "CUSTOM-1"); err != nil {
 		t.Fatalf("DeleteFinding custom: %v", err)
+	}
+}
+
+func TestOpenMigratesLegacyRuleIDs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := config.CheckCatalog[0]
+	data := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.test"}}
+	sr := &model.ScanResult{ScanID: "KL-LEGACY", Domain: "corp.test", ScanData: data, Checks: []model.CheckResult{
+		{TestID: "old-uuid-id", Name: first.Name, Category: first.Category, Severity: first.Severity, Weight: first.Weight, StarRating: first.StarRating, Outcome: model.OutcomeVulnerable},
+		{TestID: "KL-CUSTOM-1", Name: "Hand found", Category: "Custom Pentest Findings", Severity: model.SeverityHigh, Weight: 5, StarRating: 2, Outcome: model.OutcomeVulnerable, IsCustom: true},
+	}}
+	if err := st.SaveScan(sr, graph.Build(data), "standard", "test"); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	st.Close()
+
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	got, _, _, err := st.GetScan("KL-LEGACY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, c := range got.Checks {
+		ids[c.TestID] = true
+	}
+	if !ids[first.TestID] || ids["old-uuid-id"] || !ids["KL-CUSTOM-1"] {
+		t.Fatalf("ids after migration: %v", ids)
 	}
 }

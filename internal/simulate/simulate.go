@@ -19,13 +19,12 @@ type Request struct {
 
 // Snapshot is the posture at one point in time.
 type Snapshot struct {
-	Score       int `json:"score"`
-	NativeScore int `json:"nativeScore"`
-	Vulnerable  int `json:"vulnerable"`
-	Critical    int `json:"critical"`
-	High        int `json:"high"`
-	Tier0Paths  int `json:"tier0Paths"`
-	ADCSPaths   int `json:"adcsPaths"`
+	Score      int `json:"score"`
+	Vulnerable int `json:"vulnerable"`
+	Critical   int `json:"critical"`
+	High       int `json:"high"`
+	Tier0Paths int `json:"tier0Paths"`
+	ADCSPaths  int `json:"adcsPaths"`
 }
 
 // RemovedEdge describes one edge the simulation deleted and why.
@@ -48,12 +47,11 @@ type Result struct {
 
 // findingEdgeKinds links a fixed check to the graph edges it generates.
 var findingEdgeKinds = map[string][]string{
-	"530034b1-0bb6-42b6-948c-d4b5b31b2bcc": {"ESC1"},
-	"530034b1-0bb6-42b6-948c-d4b5b31b2bcd": {"ESC1"},
-	"236cd07a-f827-48b5-b156-a1c1ee5ee0d7": {"ESC2"},
-	"a05fac71-9145-40f1-b5de-ab95d127677c": {"ESC3"},
-	"b1c2d3e4-f5a6-4789-8abc-def012345611": {"ESC6"},
-	"fd77a575-a08b-42a9-9333-3497858d0f78": {"ESC8"},
+	"kad-adcs-esc1": {"ESC1"},
+	"kad-adcs-esc2": {"ESC2"},
+	"kad-adcs-esc3": {"ESC3"},
+	"kad-adcs-esc6": {"ESC6"},
+	"kad-adcs-esc8": {"ESC8"},
 }
 
 // Run applies the request to copies of the scan's checks and graph.
@@ -138,7 +136,7 @@ func Run(sr *model.ScanResult, g *graph.Graph, req Request) (*Result, error) {
 
 func snapshot(checks []model.CheckResult, g *graph.Graph, remove map[string]string) Snapshot {
 	sum := scoring.Summarize(checks)
-	s := Snapshot{Score: scoring.Calculate(checks), NativeScore: sum.NativeScore, Vulnerable: sum.Vulnerable, Critical: sum.Critical, High: sum.High}
+	s := Snapshot{Score: scoring.Calculate(checks), Vulnerable: sum.Vulnerable, Critical: sum.Critical, High: sum.High}
 	if g != nil {
 		c := &graph.Graph{Nodes: g.Nodes, Stats: g.Stats}
 		for _, e := range g.Edges {

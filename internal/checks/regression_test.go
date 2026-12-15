@@ -8,13 +8,26 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
-var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var idRe = regexp.MustCompile(`^kad-(auth|dir|cfg|pam)-\d{3}$|^kad-adcs-esc\d+$`)
 
-func TestCatalogIDsAreValidUUIDs(t *testing.T) {
+func TestCatalogIDsFollowScheme(t *testing.T) {
 	for _, m := range config.CheckCatalog {
-		if !uuidRe.MatchString(m.TestID) {
-			t.Errorf("catalog testId is not a valid UUID: %s (%s)", m.TestID, m.Name)
+		if !idRe.MatchString(m.TestID) {
+			t.Errorf("rule id %q (%s) does not match kad-<area>-<nnn> or kad-adcs-esc<N>", m.TestID, m.Name)
 		}
+	}
+}
+
+func TestMigrateRuleID(t *testing.T) {
+	first := config.CheckCatalog[0]
+	if got := config.MigrateRuleID("legacy-rule-id", first.Name, first.Category); got != first.TestID {
+		t.Errorf("legacy id migrated to %q, want %q", got, first.TestID)
+	}
+	if got := config.MigrateRuleID(first.TestID, "x", "y"); got != first.TestID {
+		t.Errorf("current id changed to %q", got)
+	}
+	if got := config.MigrateRuleID("KL-CUSTOM-ABCD", "Hand found", "Custom Pentest Findings"); got != "KL-CUSTOM-ABCD" {
+		t.Errorf("custom id changed to %q", got)
 	}
 }
 
@@ -30,7 +43,7 @@ func esc9Data(enrollFlag, nameFlag int64, withACE bool) *model.ScanData {
 }
 
 func TestESC9UsesEnrollmentFlag(t *testing.T) {
-	fn := Registry["b1c2d3e4-f5a6-4789-8abc-def012345615"]
+	fn := Registry["kad-adcs-esc9"]
 	if got := fn(esc9Data(0x80000, 0, true)).Outcome; got != model.OutcomeVulnerable {
 		t.Errorf("NO_SECURITY_EXTENSION set: want Vulnerable, got %s", got)
 	}
@@ -43,13 +56,13 @@ func TestTemplateChecksNotEvaluableWithoutACLs(t *testing.T) {
 	d := esc9Data(0x80000, 0, false)
 	d.CertTemplates[0].EnrolleeSuppliesSubject = true
 	for _, id := range []string{
-		"530034b1-0bb6-42b6-948c-d4b5b31b2bcc",
-		"236cd07a-f827-48b5-b156-a1c1ee5ee0d7",
-		"a05fac71-9145-40f1-b5de-ab95d127677c",
-		"b1c2d3e4-f5a6-4789-8abc-def012345615",
-		"b1c2d3e4-f5a6-4789-8abc-def012345617",
-		"b1c2d3e4-f5a6-4789-8abc-def012345618",
-		"6b1f2c7d-4e3a-4b9c-8d1e-5a6f7b8c9d10",
+		"kad-adcs-esc1",
+		"kad-adcs-esc2",
+		"kad-adcs-esc3",
+		"kad-adcs-esc9",
+		"kad-adcs-esc13",
+		"kad-adcs-esc15",
+		"kad-adcs-esc17",
 	} {
 		if got := Registry[id](d).Outcome; got != model.OutcomeNotEvaluable {
 			t.Errorf("%s: want NotEvaluable without template ACLs, got %s", id, got)
@@ -58,7 +71,7 @@ func TestTemplateChecksNotEvaluableWithoutACLs(t *testing.T) {
 }
 
 func TestLockoutCheck(t *testing.T) {
-	fn := Registry["28cba2f9-39cc-491d-a4b7-fddc8c3c3ea8"]
+	fn := Registry["kad-auth-011"]
 	cases := []struct {
 		name string
 		data *model.ScanData

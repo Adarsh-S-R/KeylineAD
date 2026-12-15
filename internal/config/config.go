@@ -1,9 +1,13 @@
 package config
 
-import "github.com/Adarsh-S-R/KeylineAD/internal/model"
+import (
+	"sync"
 
-// Default check metadata - weight, star rating, category, severity, easywin
-// Source: InsightRecon portal catalog (134 checks, reverse-engineered)
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+)
+
+// Rule catalog: stable ID, name, category, severity, weight, difficulty (star rating), and easy-win flag.
+// IDs have the form kad-<area>-<number>, or kad-adcs-esc<N> for ADCS escalation rules, and never change once released.
 
 type CheckMeta struct {
 	TestID     string
@@ -16,145 +20,194 @@ type CheckMeta struct {
 }
 
 var CheckCatalog = []CheckMeta{
-	// Authentication and Authorization (24)
-	{"a0000002-0000-4000-8000-000000000002", "AS-REP Roastable Accounts", "Authentication and Authorization", model.SeverityCritical, 10, 3, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345608", "Accounts with Blank Passwords", "Authentication and Authorization", model.SeverityCritical, 10, 2, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345607", "Default Administrator Account in Use", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345600", "Kerberoastable Service Accounts", "Authentication and Authorization", model.SeverityCritical, 10, 3, true},
-	{"a0000003-0000-4000-8000-000000000003", "Weak Kerberos Encryption on User Accounts", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345601", "KRBTGT Password Age", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
-	{"51d4f1ff-71b8-471a-9f26-be9630b15ef6", "Accounts with Password Not Required", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
-	{"3a0be8de-78db-491d-8f38-c8f24e5dd7a9", "Inactive User Accounts", "Authentication and Authorization", model.SeverityHigh, 5, 4, false},
-	{"7dcf6a0d-2b41-4c66-8ddb-0a7a30cf06f9", "Stale User Account Passwords", "Authentication and Authorization", model.SeverityHigh, 5, 4, false},
-	{"ec88213e-b916-4e39-9bb4-f9b1e1d82b22", "Users with Password Never Expires", "Authentication and Authorization", model.SeverityModerate, 2, 2, true},
-	{"28cba2f9-39cc-491d-a4b7-fddc8c3c3ea8", "Account Lockout Policy Not Configured", "Authentication and Authorization", model.SeverityModerate, 2, 3, true},
-	{"28cba2f9-0000-491d-a4b7-fddc8c3c3ea9", "LDAP Signing Not Enforced on DCs", "Authentication and Authorization", model.SeverityModerate, 2, 2, true},
-	{"cf78a9d4-b512-4f1d-8a52-32ea9d6a44f2", "LDAPS Channel Binding Not Required", "Authentication and Authorization", model.SeverityModerate, 2, 2, true},
-	{"d4c9e72a-1b34-4f2e-8c56-7a8b9c0d1e2f", "Anonymous LDAP Enumeration Allowed", "Authentication and Authorization", model.SeverityModerate, 2, 2, true},
-	{"e5d0f83b-2c45-4a3f-9d67-8b9c0d1e2f3a", "NTLMv1 Authentication Allowed", "Authentication and Authorization", model.SeverityModerate, 2, 2, false},
-	{"f6e1a94c-3d56-4b4a-0e78-9c0d1e2f3a4b", "Accounts with SID History", "Authentication and Authorization", model.SeverityModerate, 2, 3, false},
-	{"a7f2b05d-4e67-4c5b-1f89-0d1e2f3a4b5c", "Stale User Accounts Never Logged On", "Authentication and Authorization", model.SeverityModerate, 2, 2, true},
-	{"b8a3c16e-5f78-4d6c-2a90-1e2f3a4b5c6d", "Reversible Password Encryption Enabled on Users", "Authentication and Authorization", model.SeverityModerate, 2, 2, false},
-	{"c9b4d27f-6a89-4e7d-3b01-2f3a4b5c6d7e", "Service Accounts with Weak SPNs", "Authentication and Authorization", model.SeverityLow, 1, 3, false},
-	{"d0c5e38a-7b90-4f8e-4c12-3a4b5c6d7e8f", "Accounts with DES Encryption Only", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
-	{"e1d6f49b-8c01-4a9f-5d23-4b5c6d7e8f9a", "Entra ID Sync Account Detected", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
-	{"f2e7a50c-9d12-4b0a-6e34-5c6d7e8f9a0b", "SSO Account Stale Password", "Authentication and Authorization", model.SeverityLow, 1, 3, false},
-	{"a3f8b61d-0e23-4c1b-7f45-6d7e8f9a0b1c", "No Entra ID Conditional Access Signals", "Authentication and Authorization", model.SeverityLow, 1, 1, false},
-	{"b4a9c72e-1f34-4d2c-8a56-7e8f9a0b1c2d", "Legacy Authentication Protocols Detected", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
+	// Authentication and Authorization (25)
+	{"kad-auth-001", "AS-REP Roastable Accounts", "Authentication and Authorization", model.SeverityCritical, 10, 3, true},
+	{"kad-auth-002", "Accounts with Blank Passwords", "Authentication and Authorization", model.SeverityCritical, 10, 2, true},
+	{"kad-auth-003", "Default Administrator Account in Use", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
+	{"kad-auth-004", "Kerberoastable Service Accounts", "Authentication and Authorization", model.SeverityCritical, 10, 3, true},
+	{"kad-auth-005", "Weak Kerberos Encryption on User Accounts", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
+	{"kad-auth-006", "KRBTGT Password Age", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
+	{"kad-auth-007", "Accounts with Password Not Required", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
+	{"kad-auth-008", "Inactive User Accounts", "Authentication and Authorization", model.SeverityHigh, 5, 4, false},
+	{"kad-auth-009", "Stale User Account Passwords", "Authentication and Authorization", model.SeverityHigh, 5, 4, false},
+	{"kad-auth-010", "Users with Password Never Expires", "Authentication and Authorization", model.SeverityModerate, 2, 2, true},
+	{"kad-auth-011", "Account Lockout Policy Not Configured", "Authentication and Authorization", model.SeverityModerate, 2, 3, true},
+	{"kad-auth-012", "LDAP Signing Not Enforced on DCs", "Authentication and Authorization", model.SeverityModerate, 2, 2, true},
+	{"kad-auth-013", "LDAPS Channel Binding Not Required", "Authentication and Authorization", model.SeverityModerate, 2, 2, true},
+	{"kad-auth-014", "Anonymous LDAP Enumeration Allowed", "Authentication and Authorization", model.SeverityModerate, 2, 2, true},
+	{"kad-auth-015", "NTLMv1 Authentication Allowed", "Authentication and Authorization", model.SeverityModerate, 2, 2, false},
+	{"kad-auth-016", "Accounts with SID History", "Authentication and Authorization", model.SeverityModerate, 2, 3, false},
+	{"kad-auth-017", "Stale User Accounts Never Logged On", "Authentication and Authorization", model.SeverityModerate, 2, 2, true},
+	{"kad-auth-018", "Reversible Password Encryption Enabled on Users", "Authentication and Authorization", model.SeverityModerate, 2, 2, false},
+	{"kad-auth-019", "Service Accounts with Weak SPNs", "Authentication and Authorization", model.SeverityLow, 1, 3, false},
+	{"kad-auth-020", "Accounts with DES Encryption Only", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
+	{"kad-auth-021", "Entra ID Sync Account Detected", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
+	{"kad-auth-022", "SSO Account Stale Password", "Authentication and Authorization", model.SeverityLow, 1, 3, false},
+	{"kad-auth-023", "No Entra ID Conditional Access Signals", "Authentication and Authorization", model.SeverityLow, 1, 1, false},
+	{"kad-auth-024", "Legacy Authentication Protocols Detected", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
+	{"kad-auth-025", "Pre-Created Computer Accounts with Default Password", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
+	// Directory Services Issues (30)
+	{"kad-dir-001", "AD Recycle Bin Not Enabled", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
+	{"kad-dir-002", "Accidental Deletion Protection Not on OUs", "Directory Services Issues", model.SeverityLow, 1, 2, true},
+	{"kad-dir-003", "Legacy Domain Functional Level Detected", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
+	{"kad-dir-004", "No Domain Controller Redundancy", "Directory Services Issues", model.SeverityModerate, 2, 4, false},
+	{"kad-dir-005", "Tombstone Lifetime Below Recommended", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
+	{"kad-dir-006", "Forest Schema Version Outdated", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
+	{"kad-dir-007", "Inactive Trust Detected", "Directory Services Issues", model.SeverityLow, 1, 2, false},
+	{"kad-dir-008", "Stale Computer Account Passwords", "Directory Services Issues", model.SeverityLow, 1, 3, false},
+	{"kad-dir-009", "Unsecured DNS Zone Configuration", "Directory Services Issues", model.SeverityLow, 1, 2, true},
+	{"kad-dir-010", "Azure AD Kerberos Not Configured", "Directory Services Issues", model.SeverityLow, 1, 2, false},
+	{"kad-dir-011", "Missing AD Sites and Services Config", "Directory Services Issues", model.SeverityLow, 1, 1, false},
+	{"kad-dir-012", "Stale DC Objects", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
+	{"kad-dir-013", "Single DC Forest", "Directory Services Issues", model.SeverityModerate, 2, 4, false},
+	{"kad-dir-014", "Bidirectional Trust Misconfiguration", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
+	{"kad-dir-015", "External Trust Without SID Filtering", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
+	{"kad-dir-016", "Forest Trust Without SID Filtering", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
+	{"kad-dir-017", "RODC Configuration Issues", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
+	{"kad-dir-018", "Duplicate SPN Detected", "Directory Services Issues", model.SeverityLow, 1, 2, false},
+	{"kad-dir-019", "AD DS Audit Policy Not Configured", "Directory Services Issues", model.SeverityLow, 1, 2, true},
+	{"kad-dir-020", "DisplaySpecifiers Backdoor", "Directory Services Issues", model.SeverityCritical, 10, 1, true},
+	{"kad-dir-021", "Custom AD Display Specifiers", "Directory Services Issues", model.SeverityLow, 1, 2, true},
+	{"kad-dir-022", "No Fine-Grained Password Policies", "Directory Services Issues", model.SeverityLow, 1, 2, false},
+	{"kad-dir-023", "GPO Inheritance Blocked on OUs", "Directory Services Issues", model.SeverityLow, 1, 1, false},
+	{"kad-dir-024", "Writable DC Exposed in DMZ", "Directory Services Issues", model.SeverityHigh, 5, 1, true},
+	{"kad-dir-025", "AD Integrated DNS Allows Unsecured Updates", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
+	{"kad-dir-026", "SYSVOL Replication Issues", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
+	{"kad-dir-027", "AdminSDHolder ACL Modified", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
+	{"kad-dir-028", "SDProp Interval Too Long", "Directory Services Issues", model.SeverityLow, 1, 2, false},
+	{"kad-dir-029", "LDAP Null Base Search Allowed", "Directory Services Issues", model.SeverityLow, 1, 1, false},
+	{"kad-dir-030", "Replication Failure Detected", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
+	// Policy and Configuration Management (48)
+	{"kad-adcs-esc1", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
+	{"kad-adcs-esc2", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
+	{"kad-adcs-esc3", "Misconfigured Enrollment Agent Templates in ADCS (ESC3)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
+	{"kad-adcs-esc4", "Unrestricted Certificate Template Modification Rights in ADCS (ESC4)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
+	{"kad-adcs-esc5", "Vulnerable PKI Object Access Control in ADCS (ESC5)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-adcs-esc6", "Certificate Authority Allows Arbitrary SAN in ADCS (ESC6)", "Policy and Configuration Management", model.SeverityCritical, 10, 1, true},
+	{"kad-adcs-esc7", "Risky Certificate Authority Access Control in ADCS (ESC7)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-adcs-esc8", "Web Enrollment Allows NTLM Relay in ADCS (ESC8)", "Policy and Configuration Management", model.SeverityHigh, 5, 3, true},
+	{"kad-adcs-esc9", "Certificate Template Missing Security Extension in ADCS (ESC9)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-adcs-esc10", "Weak Certificate Mapping on Domain Controllers in ADCS (ESC10)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-adcs-esc11", "Unencrypted Certificate Authority RPC Enrollment in ADCS (ESC11)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-adcs-esc13", "Certificate Template Grants Group Membership via Issuance Policy in ADCS (ESC13)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-adcs-esc14", "Weak Certificate Mapping Write Access in ADCS (ESC14)", "Policy and Configuration Management", model.SeverityHigh, 4, 2, true},
+	{"kad-adcs-esc15", "Schema V1 Certificate Template Allows Arbitrary Application Policy in ADCS (ESC15)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-adcs-esc16", "Certificate Authority Disables SID Security Extension in ADCS (ESC16)", "Policy and Configuration Management", model.SeverityCritical, 10, 1, true},
+	{"kad-adcs-esc17", "Server Authentication Template with Enrollee-Supplied Subject in ADCS (ESC17)", "Policy and Configuration Management", model.SeverityHigh, 4, 4, true},
+	{"kad-cfg-001", "Password in GPO", "Policy and Configuration Management", model.SeverityCritical, 10, 3, false},
+	{"kad-cfg-002", "Print Spooler Service Enabled on Domain Controllers", "Policy and Configuration Management", model.SeverityCritical, 10, 4, false},
+	{"kad-cfg-003", "Password Policy Set for Less than 14 Characters", "Policy and Configuration Management", model.SeverityHigh, 5, 2, false},
+	{"kad-cfg-004", "Exchange Not Hardened", "Policy and Configuration Management", model.SeverityCritical, 5, 4, false},
+	{"kad-cfg-005", "Computers with SMB Signing Not Required", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-cfg-006", "Dangerous User Rights Assigned by GPO", "Policy and Configuration Management", model.SeverityHigh, 4, 2, true},
+	{"kad-cfg-007", "Domain Controllers with SMB Signing Not Required", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-cfg-008", "Domain Controllers with SMBv1 Enabled", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
+	{"kad-cfg-009", "Insecure dSHeuristics Configuration", "Policy and Configuration Management", model.SeverityHigh, 4, 2, true},
+	{"kad-cfg-010", "LLMNR Enabled", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
+	{"kad-cfg-011", "Overly Permissive GPO-Deployed File", "Policy and Configuration Management", model.SeverityHigh, 5, 3, false},
+	{"kad-cfg-012", "Password Policy Enables Reversible Encryption", "Policy and Configuration Management", model.SeverityHigh, 5, 3, false},
+	{"kad-cfg-013", "Risky GPO Assignment to Local Groups", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
+	{"kad-cfg-014", "Risky GPO Control Permissions", "Policy and Configuration Management", model.SeverityHigh, 4, 2, true},
+	{"kad-cfg-015", "Risky GPO Login Script Permissions", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
+	{"kad-cfg-016", "WebClient Service Running on Domain Controllers", "Policy and Configuration Management", model.SeverityHigh, 4, 2, true},
+	{"kad-cfg-017", "DES/RC4 Support Enabled", "Policy and Configuration Management", model.SeverityModerate, 2, 4, false},
+	{"kad-cfg-018", "Hardened UNC Paths Not Enforced", "Policy and Configuration Management", model.SeverityModerate, 2, 2, true},
+	{"kad-cfg-019", "LDAP Client Signing Disabled by GPO", "Policy and Configuration Management", model.SeverityModerate, 2, 4, false},
+	{"kad-cfg-020", "WSUS Configured with User Proxy", "Policy and Configuration Management", model.SeverityModerate, 2, 3, false},
+	{"kad-cfg-021", "WSUS Using HTTP", "Policy and Configuration Management", model.SeverityModerate, 2, 4, false},
+	{"kad-cfg-022", "Custom AD Display Specifiers", "Policy and Configuration Management", model.SeverityLow, 1, 2, true},
+	{"kad-cfg-023", "Fine-Grained Password Policy Not Applied", "Policy and Configuration Management", model.SeverityLow, 1, 3, true},
+	{"kad-cfg-024", "Insufficient Domain Controller Logging", "Policy and Configuration Management", model.SeverityLow, 1, 1, true},
+	{"kad-cfg-025", "Net Session Enumeration Allowed", "Policy and Configuration Management", model.SeverityLow, 1, 1, true},
+	{"kad-cfg-026", "WSUS Certificate Pinning Disabled", "Policy and Configuration Management", model.SeverityLow, 2, 3, false},
+	{"kad-cfg-027", "WSUS Using Weak SSL Protocol", "Policy and Configuration Management", model.SeverityLow, 2, 4, false},
+	{"kad-cfg-028", "Weak Certificate Encryption or Signing", "Policy and Configuration Management", model.SeverityLow, 1, 5, false},
+	{"kad-cfg-029", "Weak Hashing Algorithm in Use", "Policy and Configuration Management", model.SeverityLow, 1, 3, false},
+	{"kad-cfg-030", "Weak PowerShell Logging", "Policy and Configuration Management", model.SeverityLow, 1, 1, true},
+	{"kad-cfg-031", "Unprivileged Control over OUs and GPO Links", "Policy and Configuration Management", model.SeverityModerate, 4, 3, false},
+	{"kad-cfg-032", "Enrollable Certificate Templates with Weak Key Size", "Policy and Configuration Management", model.SeverityModerate, 2, 2, false},
+	// Privileged Access Management (37)
+	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
+	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
+	{"kad-pam-003", "High Number of Privileged Users", "Privileged Access Management", model.SeverityHigh, 5, 3, false},
+	{"kad-pam-004", "LAPS Not in Use", "Privileged Access Management", model.SeverityHigh, 5, 4, false},
+	{"kad-pam-005", "Non-Administrative Users Can Add Computer Accounts", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
+	{"kad-pam-006", "Possible DCShadow Activity", "Privileged Access Management", model.SeverityHigh, 5, 5, false},
+	{"kad-pam-007", "Privileged Objects with Unprivileged Owners", "Privileged Access Management", model.SeverityHigh, 4, 2, true},
+	{"kad-pam-008", "Privileged SIDs in sIDHistory", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
+	{"kad-pam-009", "Privileged Users Allowed to Be Delegated", "Privileged Access Management", model.SeverityHigh, 5, 1, true},
+	{"kad-pam-010", "RODC Privileged Users Exposed", "Privileged Access Management", model.SeverityHigh, 2, 4, false},
+	{"kad-pam-011", "RODC with SYSVOL Write Access", "Privileged Access Management", model.SeverityHigh, 5, 4, false},
+	{"kad-pam-012", "Risky DCSync Permissions", "Privileged Access Management", model.SeverityHigh, 5, 3, true},
+	{"kad-pam-013", "Shadow Credential Write Access on Privileged Objects", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
+	{"kad-pam-014", "Unconstrained Delegations Detected", "Privileged Access Management", model.SeverityHigh, 5, 5, false},
+	{"kad-pam-015", "gMSA Password Readable by Unprivileged Principals", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
+	{"kad-pam-016", "Administrator Accounts with Email Addresses", "Privileged Access Management", model.SeverityModerate, 2, 3, false},
+	{"kad-pam-017", "Built-In Administrator Account Used Recently", "Privileged Access Management", model.SeverityModerate, 2, 2, false},
+	{"kad-pam-018", "Computer Account Detected in Privileged Group", "Privileged Access Management", model.SeverityModerate, 2, 1, true},
+	{"kad-pam-019", "Disabled Privileged Accounts", "Privileged Access Management", model.SeverityModerate, 2, 1, true},
+	{"kad-pam-020", "Inactive Privileged Users", "Privileged Access Management", model.SeverityModerate, 2, 4, false},
+	{"kad-pam-021", "Privileged Group Contains Foreign Security Principal", "Privileged Access Management", model.SeverityModerate, 2, 3, false},
+	{"kad-pam-022", "Privileged Groups Missing from RODC Denied List", "Privileged Access Management", model.SeverityModerate, 2, 3, false},
+	{"kad-pam-023", "Protected Users Group Not Utilized", "Privileged Access Management", model.SeverityModerate, 2, 4, false},
+	{"kad-pam-024", "RODC Privileged Groups Can Be Exposed", "Privileged Access Management", model.SeverityModerate, 2, 3, false},
+	{"kad-pam-025", "Risky AdminSDHolder Permissions", "Privileged Access Management", model.SeverityModerate, 5, 2, true},
+	{"kad-pam-026", "Risky LAPS Read Permissions", "Privileged Access Management", model.SeverityModerate, 2, 3, false},
+	{"kad-pam-027", "gMSA with Stale Password", "Privileged Access Management", model.SeverityModerate, 2, 2, true},
+	{"kad-pam-028", "Custom \"Pre-Windows 2000 Compatible Access\" Group Membership", "Privileged Access Management", model.SeverityLow, 1, 3, false},
+	{"kad-pam-029", "Operator Groups in Use", "Privileged Access Management", model.SeverityLow, 1, 3, false},
+	{"kad-pam-030", "Over-Permissioned \"Pre-Windows 2000 Compatible Access\" Group", "Privileged Access Management", model.SeverityLow, 1, 3, false},
+	{"kad-pam-031", "Possible Duplicated Accounts", "Privileged Access Management", model.SeverityLow, 1, 1, true},
+	{"kad-pam-032", "Schema Admins Group Not Empty", "Privileged Access Management", model.SeverityLow, 1, 1, true},
+	{"kad-pam-033", "gMSAs Not in Use", "Privileged Access Management", model.SeverityLow, 1, 3, true},
+	{"kad-pam-034", "Orphaned adminCount Accounts", "Privileged Access Management", model.SeverityModerate, 2, 2, true},
+	{"kad-pam-035", "Kerberoastable Privileged Accounts", "Privileged Access Management", model.SeverityCritical, 10, 3, true},
+	{"kad-pam-036", "RBCD Configured on Domain Controllers or Privileged Accounts", "Privileged Access Management", model.SeverityHigh, 5, 3, false},
+}
 
-	// Directory Services Issues (31)
-	{"7a2f9b1e-5c3d-4a8b-9f2e-1d4c7a3b8f2e", "AD Recycle Bin Not Enabled", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
-	{"3c5d7e9f-1a2b-4c6d-8e0f-2a4b6c8d0e2f", "Accidental Deletion Protection Not on OUs", "Directory Services Issues", model.SeverityLow, 1, 2, true},
-	{"b9f2e4a6-7c8d-4e0f-a2b4-c6d8e0f2a4b6", "Legacy Domain Functional Level Detected", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
-	{"5d7e9f1a-3b4c-4d6e-8f0a-2b4c6d8e0f2a", "No Domain Controller Redundancy", "Directory Services Issues", model.SeverityModerate, 2, 4, false},
-	{"c0f3e5a7-8d9e-4f1a-b3c5-d7e9f1a3b5c7", "Tombstone Lifetime Below Recommended", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
-	{"a1b2c3d4-e5f6-4a7b-8c9d-e0f1a2b3c4d5", "Forest Schema Version Outdated", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
-	{"a268a0aa-5524-4c27-a8b0-a2ad58fb5aad", "Inactive Trust Detected", "Directory Services Issues", model.SeverityLow, 1, 2, false},
-	{"3df65fdf-ef6b-4a62-9912-b92f0a7266d8", "Stale Computer Account Passwords", "Directory Services Issues", model.SeverityLow, 1, 3, false},
-	{"408f045c-ba17-4027-b6e2-5bc4aecd29fb", "Unsecured DNS Zone Configuration", "Directory Services Issues", model.SeverityLow, 1, 2, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345619", "Azure AD Kerberos Not Configured", "Directory Services Issues", model.SeverityLow, 1, 2, false},
-	{"c2d3e4f5-a6b7-4890-9abc-ef0123456720", "Missing AD Sites and Services Config", "Directory Services Issues", model.SeverityLow, 1, 1, false},
-	{"d3e4f5a6-b7c8-4901-abcd-f01234567831", "Stale DC Objects", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
-	{"e4f5a6b7-c8d9-4012-bcde-012345678942", "Single DC Forest", "Directory Services Issues", model.SeverityModerate, 2, 4, false},
-	{"f5a6b7c8-d9e0-4123-cdef-123456789053", "Bidirectional Trust Misconfiguration", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
-	{"a6b7c8d9-e0f1-4234-def0-234567890164", "External Trust Without SID Filtering", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
-	{"b7c8d9e0-f1a2-4345-ef01-345678901275", "Forest Trust Without SID Filtering", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
-	{"c8d9e0f1-a2b3-4456-f012-456789012386", "RODC Configuration Issues", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
-	{"d9e0f1a2-b3c4-4567-0123-567890123497", "Duplicate SPN Detected", "Directory Services Issues", model.SeverityLow, 1, 2, false},
-	{"e0f1a2b3-c4d5-4678-1234-678901234508", "AD DS Audit Policy Not Configured", "Directory Services Issues", model.SeverityLow, 1, 2, true},
-	{"f1a2b3c4-d5e6-4789-2345-789012345619", "DisplaySpecifiers Backdoor", "Directory Services Issues", model.SeverityCritical, 10, 1, true},
-	{"114794a1-582d-4c1f-9c6e-93a798404023", "Custom AD Display Specifiers", "Directory Services Issues", model.SeverityLow, 1, 2, true},
-	{"a2b3c4d5-e6f7-4890-3456-890123456720", "No Fine-Grained Password Policies", "Directory Services Issues", model.SeverityLow, 1, 2, false},
-	{"b3c4d5e6-f7a8-4901-4567-901234567831", "GPO Inheritance Blocked on OUs", "Directory Services Issues", model.SeverityLow, 1, 1, false},
-	{"c4d5e6f7-a8b9-4012-5678-012345678942", "Writable DC Exposed in DMZ", "Directory Services Issues", model.SeverityHigh, 5, 1, true},
-	{"d5e6f7a8-b9c0-4123-6789-123456789053", "AD Integrated DNS Allows Unsecured Updates", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
-	{"e6f7a8b9-c0d1-4234-7890-234567890164", "SYSVOL Replication Issues", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
-	{"f7a8b9c0-d1e2-4345-8901-345678901275", "AdminSDHolder ACL Modified", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
-	{"a8b9c0d1-e2f3-4456-9012-456789012386", "SDProp Interval Too Long", "Directory Services Issues", model.SeverityLow, 1, 2, false},
-	{"b9c0d1e2-f3a4-4567-0123-567890123497", "LDAP Null Base Search Allowed", "Directory Services Issues", model.SeverityLow, 1, 1, false},
-	{"c0d1e2f3-a4b5-4678-1234-678901234508", "Replication Failure Detected", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
+// AllChecks returns every rule in the catalog.
+func AllChecks() []CheckMeta { return CheckCatalog }
 
-	// Policy and Configuration Management (45)
-	{"530034b1-0bb6-42b6-948c-d4b5b31b2bcc", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
-	{"236cd07a-f827-48b5-b156-a1c1ee5ee0d7", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
-	{"a05fac71-9145-40f1-b5de-ab95d127677c", "Misconfigured Enrollment Agent Templates in ADCS (ESC3)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
-	{"2ee41bda-19d8-42e6-bdb2-64aaf3a11259", "Unrestricted Certificate Template Modification Rights in ADCS (ESC4)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345610", "Vulnerable PKI Object Access Control in ADCS (ESC5)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345611", "Certificate Authority Allows Arbitrary SAN in ADCS (ESC6)", "Policy and Configuration Management", model.SeverityCritical, 10, 1, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345612", "Risky Certificate Authority Access Control in ADCS (ESC7)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
-	{"fd77a575-a08b-42a9-9333-3497858d0f78", "Web Enrollment Allows NTLM Relay in ADCS (ESC8)", "Policy and Configuration Management", model.SeverityHigh, 5, 3, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345615", "Certificate Template Missing Security Extension in ADCS (ESC9)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345616", "Weak Certificate Mapping on Domain Controllers in ADCS (ESC10)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345613", "Unencrypted Certificate Authority RPC Enrollment in ADCS (ESC11)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345617", "Certificate Template Grants Group Membership via Issuance Policy in ADCS (ESC13)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
-	{"a0000016-0000-4000-8000-000000000016", "Weak Certificate Mapping Write Access in ADCS (ESC14)", "Policy and Configuration Management", model.SeverityHigh, 4, 2, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345618", "Schema V1 Certificate Template Allows Arbitrary Application Policy in ADCS (ESC15)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345614", "Certificate Authority Disables SID Security Extension in ADCS (ESC16)", "Policy and Configuration Management", model.SeverityCritical, 10, 1, true},
-	{"6b1f2c7d-4e3a-4b9c-8d1e-5a6f7b8c9d10", "Server Authentication Template with Enrollee-Supplied Subject in ADCS (ESC17)", "Policy and Configuration Management", model.SeverityHigh, 4, 4, true},
-	{"3eabb75b-e0e6-41b5-9a9b-ca966c55f08e", "Password in GPO", "Policy and Configuration Management", model.SeverityCritical, 10, 3, false},
-	{"31ad0ddf-1040-4d5f-8023-1e2edcd3107b", "Print Spooler Service Enabled on Domain Controllers", "Policy and Configuration Management", model.SeverityCritical, 10, 4, false},
-	{"f4b89353-016b-42f4-bcc9-4eedaa946816", "Password Policy Set for Less than 14 Characters", "Policy and Configuration Management", model.SeverityHigh, 5, 2, false},
-	{"f95d7ffa-ec87-45e1-a47c-dd6fd3e6dd8b", "Exchange Not Hardened", "Policy and Configuration Management", model.SeverityCritical, 5, 4, false},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345609", "Computers with SMB Signing Not Required", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
-	{"a0000014-0000-4000-8000-000000000014", "Dangerous User Rights Assigned by GPO", "Policy and Configuration Management", model.SeverityHigh, 4, 2, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345603", "Domain Controllers with SMB Signing Not Required", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
-	{"5cdf4cf4-3a9f-455b-a8bd-aacfdad8874d", "Domain Controllers with SMBv1 Enabled", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
-	{"a0000009-0000-4000-8000-000000000009", "Insecure dSHeuristics Configuration", "Policy and Configuration Management", model.SeverityHigh, 4, 2, true},
-	{"4e91436d-6425-46c0-8406-49ea45cec1e0", "LLMNR Enabled", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
-	{"5479da20-4ec5-49ba-9a4e-1afbb5fbcf56", "Overly Permissive GPO-Deployed File", "Policy and Configuration Management", model.SeverityHigh, 5, 3, false},
-	{"ca1846c5-0a01-4b08-9db6-627af37a43ef", "Password Policy Enables Reversible Encryption", "Policy and Configuration Management", model.SeverityHigh, 5, 3, false},
-	{"a1fa1ae0-8f36-4faa-82e8-ed520ddfa80f", "Risky GPO Assignment to Local Groups", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
-	{"a0000013-0000-4000-8000-000000000013", "Risky GPO Control Permissions", "Policy and Configuration Management", model.SeverityHigh, 4, 2, true},
-	{"d2918cd1-a918-4056-be77-c8fc29d8ea59", "Risky GPO Login Script Permissions", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
-	{"a0000007-0000-4000-8000-000000000007", "WebClient Service Running on Domain Controllers", "Policy and Configuration Management", model.SeverityHigh, 4, 2, true},
-	{"0c25988e-f4d6-4ce0-ae6f-d15179eea637", "DES/RC4 Support Enabled", "Policy and Configuration Management", model.SeverityModerate, 2, 4, false},
-	{"a0000012-0000-4000-8000-000000000012", "Hardened UNC Paths Not Enforced", "Policy and Configuration Management", model.SeverityModerate, 2, 2, true},
-	{"ebe9086c-c2de-4f26-abed-88cc1d0e24cd", "LDAP Client Signing Disabled by GPO", "Policy and Configuration Management", model.SeverityModerate, 2, 4, false},
-	{"478c9f03-eb02-4f2f-a644-d8c3a2c8c964", "WSUS Configured with User Proxy", "Policy and Configuration Management", model.SeverityModerate, 2, 3, false},
-	{"e731a3fb-5836-4a2b-b356-cc292a85d8de", "WSUS Using HTTP", "Policy and Configuration Management", model.SeverityModerate, 2, 4, false},
-	{"114794a1-582d-4c1f-9c6e-93a798404024", "Custom AD Display Specifiers", "Policy and Configuration Management", model.SeverityLow, 1, 2, true},
-	{"a0000015-0000-4000-8000-000000000015", "Fine-Grained Password Policy Not Applied", "Policy and Configuration Management", model.SeverityLow, 1, 3, true},
-	{"9905326f-f7eb-4d15-82fe-10b078c9218a", "Insufficient Domain Controller Logging", "Policy and Configuration Management", model.SeverityLow, 1, 1, true},
-	{"f95fc841-2096-4efa-ba39-126f7ca347dc", "Net Session Enumeration Allowed", "Policy and Configuration Management", model.SeverityLow, 1, 1, true},
-	{"f46ef5da-3f2f-4fa6-a3b2-0100eb0aee20", "WSUS Certificate Pinning Disabled", "Policy and Configuration Management", model.SeverityLow, 2, 3, false},
-	{"96e1d8a4-8925-4da8-b045-1bfe27afcf58", "WSUS Using Weak SSL Protocol", "Policy and Configuration Management", model.SeverityLow, 2, 4, false},
-	{"6cea144b-f88d-4aca-a88c-1012cc96c8d5", "Weak Certificate Encryption or Signing", "Policy and Configuration Management", model.SeverityLow, 1, 5, false},
-	{"55ff792b-6965-4122-9198-afea82bcd3ea", "Weak Hashing Algorithm in Use", "Policy and Configuration Management", model.SeverityLow, 1, 3, false},
-	{"13cef306-b1c7-4489-97f3-d59fa67c704a", "Weak PowerShell Logging", "Policy and Configuration Management", model.SeverityLow, 1, 1, true},
+var (
+	idsOnce   sync.Once
+	byID      map[string]bool
+	byNameCat map[string]string
+	byName    map[string]string // rule name -> ID, only for names that are unique in the catalog
+)
 
-	// Privileged Access Management (34)
-	{"530034b1-0bb6-42b6-948c-d4b5b31b2bcd", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Privileged Access Management", model.SeverityCritical, 10, 3, true},
-	{"a0000010-0000-4000-8000-000000000010", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345602", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
-	{"d8d379e7-f38f-4b84-83a2-fe815d531a24", "High Number of Privileged Users", "Privileged Access Management", model.SeverityHigh, 5, 3, false},
-	{"65e060ec-e127-4600-b72e-b98f044c5952", "LAPS Not in Use", "Privileged Access Management", model.SeverityHigh, 5, 4, false},
-	{"5979e4b6-a488-4e1e-b27e-a5729aefbb6b", "Non-Administrative Users Can Add Computer Accounts", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
-	{"3bea0759-0da8-4826-b0bb-a49db9cb0eec", "Possible DCShadow Activity", "Privileged Access Management", model.SeverityHigh, 5, 5, false},
-	{"a0000011-0000-4000-8000-000000000011", "Privileged Objects with Unprivileged Owners", "Privileged Access Management", model.SeverityHigh, 4, 2, true},
-	{"a0000006-0000-4000-8000-000000000006", "Privileged SIDs in sIDHistory", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
-	{"a0000001-0000-4000-8000-000000000001", "Privileged Users Allowed to Be Delegated", "Privileged Access Management", model.SeverityHigh, 5, 1, true},
-	{"e7003843-f37f-4f27-bbfa-d55cc68d3f22", "RODC Privileged Users Exposed", "Privileged Access Management", model.SeverityHigh, 2, 4, false},
-	{"1956703d-2eaf-4c76-8a0c-951134011256", "RODC with SYSVOL Write Access", "Privileged Access Management", model.SeverityHigh, 5, 4, false},
-	{"24f81c7a-30c3-4b63-af84-e27b3b219b04", "Risky DCSync Permissions", "Privileged Access Management", model.SeverityHigh, 5, 3, true},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345604", "Shadow Credential Write Access on Privileged Objects", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
-	{"c2dd7dd2-dd15-4d37-ae11-d84f3dfc9c8b", "Unconstrained Delegations Detected", "Privileged Access Management", model.SeverityHigh, 5, 5, false},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345606", "gMSA Password Readable by Unprivileged Principals", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
-	{"12768ccd-4e44-4a2c-b73f-6e7f7ef6ec8d", "Administrator Accounts with Email Addresses", "Privileged Access Management", model.SeverityModerate, 2, 3, false},
-	{"60591472-99c6-476b-a694-34cdfd42b33f", "Built-In Administrator Account Used Recently", "Privileged Access Management", model.SeverityModerate, 2, 2, false},
-	{"feff987a-906a-4b76-af51-f3bdbe47db92", "Computer Account Detected in Privileged Group", "Privileged Access Management", model.SeverityModerate, 2, 1, true},
-	{"fbebf0fd-f30c-4ad8-8624-10d28d9e7f78", "Disabled Privileged Accounts", "Privileged Access Management", model.SeverityModerate, 2, 1, true},
-	{"8f5b65ee-3a74-48f4-a6a8-4478f03a72fe", "Inactive Privileged Users", "Privileged Access Management", model.SeverityModerate, 2, 4, false},
-	{"ca05f963-252b-44a8-9f1b-519f5606c7b0", "Privileged Group Contains Foreign Security Principal", "Privileged Access Management", model.SeverityModerate, 2, 3, false},
-	{"50b607f3-dd94-462a-a57d-5c8741e488d4", "Privileged Groups Missing from RODC Denied List", "Privileged Access Management", model.SeverityModerate, 2, 3, false},
-	{"9d1e9501-dee8-4154-b157-e7e9fd617d06", "Protected Users Group Not Utilized", "Privileged Access Management", model.SeverityModerate, 2, 4, false},
-	{"443fedc5-3588-4c8e-9bb3-7361e99e6d78", "RODC Privileged Groups Can Be Exposed", "Privileged Access Management", model.SeverityModerate, 2, 3, false},
-	{"b1c2d3e4-f5a6-4789-8abc-def012345605", "Risky AdminSDHolder Permissions", "Privileged Access Management", model.SeverityModerate, 5, 2, true},
-	{"55013601-a3e2-400a-87f5-1acd4480778d", "Risky LAPS Read Permissions", "Privileged Access Management", model.SeverityModerate, 2, 3, false},
-	{"a0000005-0000-4000-8000-000000000005", "gMSA with Stale Password", "Privileged Access Management", model.SeverityModerate, 2, 2, true},
-	{"f6a8bafd-e6f7-4250-a47a-6cffe2a6b191", "Custom \"Pre-Windows 2000 Compatible Access\" Group Membership", "Privileged Access Management", model.SeverityLow, 1, 3, false},
-	{"3ff4eeaf-fdb9-4563-91a1-8e40bdb875f3", "Operator Groups in Use", "Privileged Access Management", model.SeverityLow, 1, 3, false},
-	{"5f14a6b0-c397-442f-884f-1f25a16ef921", "Over-Permissioned \"Pre-Windows 2000 Compatible Access\" Group", "Privileged Access Management", model.SeverityLow, 1, 3, false},
-	{"c2d4d80a-dacc-46f0-bfdd-d8b71ff4e819", "Possible Duplicated Accounts", "Privileged Access Management", model.SeverityLow, 1, 1, true},
-	{"d31896af-6ef1-47d4-9d99-bb8536e33138", "Schema Admins Group Not Empty", "Privileged Access Management", model.SeverityLow, 1, 1, true},
-	{"a0000004-0000-4000-8000-000000000004", "gMSAs Not in Use", "Privileged Access Management", model.SeverityLow, 1, 3, true},
+func buildIDIndex() {
+	byID = make(map[string]bool, len(CheckCatalog))
+	byNameCat = make(map[string]string, len(CheckCatalog))
+	byName = make(map[string]string, len(CheckCatalog))
+	seenName := map[string]int{}
+	for _, m := range CheckCatalog {
+		seenName[m.Name]++
+		byName[m.Name] = m.TestID
+		byID[m.TestID] = true
+		key := m.Name + "|" + m.Category
+		if _, dup := byNameCat[key]; !dup {
+			byNameCat[key] = m.TestID
+		}
+	}
+	for n, c := range seenName {
+		if c > 1 {
+			delete(byName, n)
+		}
+	}
+}
+
+// MigrateRuleID maps an ID written by an older release to the current rule ID, matching on rule name and
+// category. Current IDs, custom findings, and unknown rules are returned unchanged.
+func MigrateRuleID(id, name, category string) string {
+	idsOnce.Do(buildIDIndex)
+	if byID[id] {
+		return id
+	}
+	if nid, ok := byNameCat[name+"|"+category]; ok {
+		return nid
+	}
+	if nid, ok := byName[name]; ok {
+		return nid
+	}
+	return id
 }

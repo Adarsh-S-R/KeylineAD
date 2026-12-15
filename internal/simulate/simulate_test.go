@@ -33,7 +33,7 @@ func fixture() (*model.ScanResult, *graph.Graph) {
 
 func TestFixingESC1DropsPathsAndRaisesScore(t *testing.T) {
 	sr, g := fixture()
-	res, err := Run(sr, g, Request{FixFindings: []string{"530034b1-0bb6-42b6-948c-d4b5b31b2bcc"}})
+	res, err := Run(sr, g, Request{FixFindings: []string{"kad-adcs-esc1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestSimulationDoesNotMutateInputs(t *testing.T) {
 	for _, c := range sr.Checks {
 		outcomes[c.TestID] = c.Outcome
 	}
-	if _, err := Run(sr, g, Request{FixFindings: []string{"530034b1-0bb6-42b6-948c-d4b5b31b2bcc"}, TopChokePoints: 2}); err != nil {
+	if _, err := Run(sr, g, Request{FixFindings: []string{"kad-adcs-esc1"}, TopChokePoints: 2}); err != nil {
 		t.Fatal(err)
 	}
 	if len(g.Edges) != edges || len(g.Paths) != paths {

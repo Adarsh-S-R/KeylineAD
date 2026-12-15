@@ -23,7 +23,7 @@ func registerPAMChecks() {
 
 	// Privileged Users Allowed to Be Delegated
 	// Unconstrained delegation on accounts with adminCount=1
-	Registry["a0000001-0000-4000-8000-000000000001"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-009"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if !a.IsEnabled || !isPrivilegedAccount(a) {
@@ -43,7 +43,7 @@ func registerPAMChecks() {
 	}
 
 	// DNS Admins Group Not Empty
-	Registry["b1c2d3e4-f5a6-4789-8abc-def012345602"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-002"] = func(data *model.ScanData) model.CheckResult {
 		for _, g := range data.Groups {
 			if strings.EqualFold(g.SAMAccountName, "DnsAdmins") {
 				if len(g.Members) > 0 {
@@ -55,7 +55,7 @@ func registerPAMChecks() {
 	}
 
 	// High Number of Privileged Users (> 5 enabled users in DA/EA)
-	Registry["d8d379e7-f38f-4b84-83a2-fe815d531a24"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-003"] = func(data *model.ScanData) model.CheckResult {
 		count := 0
 		for _, a := range data.Accounts {
 			if a.IsEnabled && isPrivilegedAccount(a) &&
@@ -71,7 +71,7 @@ func registerPAMChecks() {
 	}
 
 	// LAPS Not in Use - no computer has ms-Mcs-AdmPwdExpirationTime
-	Registry["65e060ec-e127-4600-b72e-b98f044c5952"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-004"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Computers) == 0 {
 			return notEvaluable("no computers found in domain")
 		}
@@ -84,7 +84,7 @@ func registerPAMChecks() {
 	}
 
 	// Non-Administrative Users Can Add Computer Accounts (ms-DS-MachineAccountQuota > 0)
-	Registry["5979e4b6-a488-4e1e-b27e-a5729aefbb6b"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-005"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain != nil && data.Domain.MachineAccountQuota > 0 {
 			return vulnerable(1)
 		}
@@ -92,7 +92,7 @@ func registerPAMChecks() {
 	}
 
 	// Possible DCShadow Activity - look for stale/unauthorized DC objects outside DC OU
-	Registry["3bea0759-0da8-4826-b0bb-a49db9cb0eec"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-006"] = func(data *model.ScanData) model.CheckResult {
 		dcOU := strings.ToLower("OU=Domain Controllers")
 		for _, c := range data.Computers {
 			// Server trust bit (0x2000) set but not in DC OU
@@ -104,7 +104,7 @@ func registerPAMChecks() {
 	}
 
 	// Privileged SIDs in sIDHistory
-	Registry["a0000006-0000-4000-8000-000000000006"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-008"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			for _, sh := range a.SIDHistory {
@@ -126,7 +126,7 @@ func registerPAMChecks() {
 	}
 
 	// Unconstrained Delegations Detected (computers + accounts, excluding DCs)
-	Registry["c2dd7dd2-dd15-4d37-ae11-d84f3dfc9c8b"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-014"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, c := range data.Computers {
 			// Skip actual DCs
@@ -156,7 +156,7 @@ func registerPAMChecks() {
 	}
 
 	// Risky DCSync Permissions - non-admin accounts with DS-Replication-Get-Changes-All or GenericAll
-	Registry["24f81c7a-30c3-4b63-af84-e27b3b219b04"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-012"] = func(data *model.ScanData) model.CheckResult {
 		// Requires ACL collection; mark as NotEvaluable if no ACLs
 		for _, a := range data.ACLs {
 			if strings.Contains(strings.ToLower(a.ObjectDN), "dc=") && a.ObjectType == "domain" {
@@ -191,7 +191,7 @@ func registerPAMChecks() {
 	}
 
 	// Schema Admins Group Not Empty
-	Registry["d31896af-6ef1-47d4-9d99-bb8536e33138"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-032"] = func(data *model.ScanData) model.CheckResult {
 		for _, g := range data.Groups {
 			if strings.EqualFold(g.SAMAccountName, "Schema Admins") {
 				enabled := 0
@@ -213,7 +213,7 @@ func registerPAMChecks() {
 	}
 
 	// gMSAs Not in Use
-	Registry["a0000004-0000-4000-8000-000000000004"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-033"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GMSAs) == 0 {
 			return vulnerable(0)
 		}
@@ -221,7 +221,7 @@ func registerPAMChecks() {
 	}
 
 	// gMSA with Stale Password (> 30d)
-	Registry["a0000005-0000-4000-8000-000000000005"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-027"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GMSAs) == 0 {
 			return notEvaluable("no gMSAs found in domain")
 		}
@@ -242,7 +242,7 @@ func registerPAMChecks() {
 	}
 
 	// Built-In Administrator Account Used Recently (last logon < 90d)
-	Registry["60591472-99c6-476b-a694-34cdfd42b33f"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-017"] = func(data *model.ScanData) model.CheckResult {
 		for _, a := range data.Accounts {
 			// RID 500 = built-in Administrator
 			if strings.HasSuffix(a.SID, "-500") {
@@ -255,7 +255,7 @@ func registerPAMChecks() {
 	}
 
 	// Computer Account Detected in Privileged Group
-	Registry["feff987a-906a-4b76-af51-f3bdbe47db92"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-018"] = func(data *model.ScanData) model.CheckResult {
 		privGroups := map[string]bool{}
 		for _, g := range data.Groups {
 			if g.IsPrivileged {
@@ -277,7 +277,7 @@ func registerPAMChecks() {
 	}
 
 	// Disabled Privileged Accounts (cleanup hygiene - disabled accounts in priv groups)
-	Registry["fbebf0fd-f30c-4ad8-8624-10d28d9e7f78"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-019"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if !a.IsEnabled && isPrivilegedAccount(a) {
@@ -291,7 +291,7 @@ func registerPAMChecks() {
 	}
 
 	// Inactive Privileged Users (enabled priv users, last logon > 90d)
-	Registry["8f5b65ee-3a74-48f4-a6a8-4478f03a72fe"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-020"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if a.IsEnabled && isPrivilegedAccount(a) {
@@ -307,7 +307,7 @@ func registerPAMChecks() {
 	}
 
 	// Privileged Group Contains Foreign Security Principal
-	Registry["ca05f963-252b-44a8-9f1b-519f5606c7b0"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-021"] = func(data *model.ScanData) model.CheckResult {
 		for _, g := range data.Groups {
 			if !g.IsPrivileged {
 				continue
@@ -322,7 +322,7 @@ func registerPAMChecks() {
 	}
 
 	// Possible Duplicated Accounts - same SID in sIDHistory as another account's objectSid
-	Registry["c2d4d80a-dacc-46f0-bfdd-d8b71ff4e819"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-031"] = func(data *model.ScanData) model.CheckResult {
 		sidSet := map[string]bool{}
 		for _, a := range data.Accounts {
 			if a.SID != "" {
@@ -345,7 +345,7 @@ func registerPAMChecks() {
 	}
 
 	// Over-Permissioned Pre-Windows 2000 Compatible Access group
-	Registry["5f14a6b0-c397-442f-884f-1f25a16ef921"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-030"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain != nil && data.Domain.Pre2kGroupPermissive {
 			return vulnerable(1)
 		}
@@ -353,7 +353,7 @@ func registerPAMChecks() {
 	}
 
 	// Custom Pre-Windows 2000 Compatible Access group membership
-	Registry["f6a8bafd-e6f7-4250-a47a-6cffe2a6b191"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-028"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain != nil && data.Domain.PreAuth2kGroup != "" {
 			for _, g := range data.Groups {
 				if strings.Contains(strings.ToLower(g.SAMAccountName), "pre-windows 2000") {
@@ -367,7 +367,7 @@ func registerPAMChecks() {
 	}
 
 	// Administrator Accounts with Email Addresses
-	Registry["12768ccd-4e44-4a2c-b73f-6e7f7ef6ec8d"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-016"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if isPrivilegedAccount(a) && a.Email != "" {
@@ -381,7 +381,7 @@ func registerPAMChecks() {
 	}
 
 	// Operator Groups in Use (Backup Operators, Print Operators, etc. have members)
-	Registry["3ff4eeaf-fdb9-4563-91a1-8e40bdb875f3"] = func(data *model.ScanData) model.CheckResult {
+	Registry["kad-pam-029"] = func(data *model.ScanData) model.CheckResult {
 		opGroups := []string{"Backup Operators", "Print Operators", "Server Operators", "Account Operators"}
 		for _, g := range data.Groups {
 			for _, op := range opGroups {
