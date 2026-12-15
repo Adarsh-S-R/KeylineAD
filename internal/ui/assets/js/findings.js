@@ -1,4 +1,4 @@
-import { state, hooks, qs, el, api, showToast } from "./state.js";
+import { state, hooks, qs, el, api, showToast, buildEmptyNotice } from "./state.js";
 import { syncSelectUI } from "./ui-controls.js";
 
 export function populateCategories(checks) {
@@ -27,12 +27,41 @@ export function renderFindingsPage() {
   const endIdx = pageSize > 0 ? Math.min(total, startIdx + pageSize) : total;
   const pageItems = list.slice(startIdx, endIdx);
 
+  const tableCard = qs("findingsScroll")?.closest(".findings-table-card");
+  if (tableCard) tableCard.classList.toggle("is-empty", pageItems.length === 0);
+
   const tbody = qs("findingsBody");
   tbody.innerHTML = "";
   if (pageItems.length === 0) {
     const tr = el("tr");
-    const td = el("td", "choke-sub", "No findings match the current filters.");
+    const td = el("td");
     td.colSpan = 5;
+    if (!state.activeScanId) {
+      td.appendChild(buildEmptyNotice({
+        art: "findings",
+        title: "No active scan selected",
+        copy: "Load the sample lab dataset, analyze a JSON snapshot, or run a live scan to inspect 139 Active Directory rules.",
+        actionLabel: "Load sample lab",
+        onAction: () => qs("loadSampleBtn")?.click()
+      }));
+    } else {
+      td.appendChild(buildEmptyNotice({
+        art: "findings",
+        title: "No findings match the current filters",
+        copy: "Try clearing search terms or broadening your outcome and severity filters.",
+        actionLabel: "Reset filters",
+        onAction: () => {
+          qs("findSearch").value = "";
+          qs("findOutcome").value = "";
+          qs("findSeverity").value = "";
+          qs("findCategory").value = "";
+          qs("findEasy").checked = false;
+          qs("findCustom").checked = false;
+          ["findOutcome", "findSeverity", "findCategory"].forEach((id) => syncSelectUI(qs(id)));
+          hooks.loadFindings();
+        }
+      }));
+    }
     tr.appendChild(td);
     tbody.appendChild(tr);
   } else {
@@ -108,7 +137,11 @@ export function renderFindingsPage() {
 }
 
 export async function loadFindings() {
-  if (!state.activeScanId) return;
+  if (!state.activeScanId) {
+    state.findings = [];
+    renderFindingsPage();
+    return;
+  }
   const params = new URLSearchParams();
   if (qs("findSearch").value) params.set("q", qs("findSearch").value);
   if (qs("findOutcome").value) params.set("outcome", qs("findOutcome").value);

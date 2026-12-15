@@ -62,6 +62,32 @@ export function themeVar(name, fallback) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
 }
 
+export function emptyArtSrc(kind = "workbench", theme = state.theme) {
+  const dark = theme !== "light";
+  if (kind === "findings") {
+    return dark ? "/img/findings-empty-dark.webp" : "/img/findings-empty-light.webp";
+  }
+  return dark ? "/img/ui-empty-dark.webp" : "/img/ui-empty-light.webp";
+}
+
+export function buildEmptyNotice({ art = "workbench", title, copy, actionLabel, onAction }) {
+  const box = el("div", "ui-empty-notice");
+  const img = el("img", "ui-empty-art");
+  img.src = emptyArtSrc(art);
+  img.alt = "";
+  img.setAttribute("data-theme-art", art);
+  box.appendChild(img);
+  box.appendChild(el("div", "ui-empty-title", title));
+  if (copy) box.appendChild(el("p", "ui-empty-copy", copy));
+  if (actionLabel && typeof onAction === "function") {
+    const btn = el("button", "btn btn-sm", actionLabel);
+    btn.type = "button";
+    btn.addEventListener("click", onAction);
+    box.appendChild(btn);
+  }
+  return box;
+}
+
 export async function api(path, opts = {}) {
   let res;
   try {

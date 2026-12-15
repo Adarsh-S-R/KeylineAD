@@ -1,4 +1,4 @@
-import { state, qs, el, themeVar, api, showToast, renderCopyCodeBlock } from "./state.js";
+import { state, qs, el, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice } from "./state.js";
 import { getEdgeIntel } from "./edge-intel.js";
 import { syncSelectUI } from "./ui-controls.js";
 
@@ -160,7 +160,13 @@ export async function loadGraphSummary() {
 }
 
 export async function loadGraph() {
-  if (!state.activeScanId) return;
+  if (!state.activeScanId) {
+    state.graphLayout = [];
+    state.graphEdges = [];
+    updateHud();
+    syncGraphEmptyOverlay();
+    return;
+  }
   const params = new URLSearchParams({ mode: state.graphMode });
   if (qs("graphFocusInput").value) params.set("node", qs("graphFocusInput").value.trim());
   const [view] = await Promise.all([
@@ -808,9 +814,41 @@ function drawNodeGlyph(ctx, n, x, y, fg) {
   ctx.restore();
 }
 
+function syncGraphEmptyOverlay() {
+  const overlay = qs("graphEmptyOverlay");
+  if (!overlay) return;
+  const nodes = state.graphLayout || [];
+  if (nodes.length > 0) {
+    overlay.classList.add("hidden");
+    overlay.innerHTML = "";
+    return;
+  }
+  overlay.innerHTML = "";
+  if (!state.activeScanId) {
+    overlay.appendChild(buildEmptyNotice({
+      title: "No active scan selected",
+      copy: "Load the sample lab dataset or analyze a snapshot to map Tier-0 attack paths and ACL edges.",
+      actionLabel: "Load sample lab",
+      onAction: () => qs("loadSampleBtn")?.click()
+    }));
+  } else {
+    const isOwned = state.graphMode === "owned";
+    overlay.appendChild(buildEmptyNotice({
+      title: isOwned ? "No owned footholds marked" : "No nodes match this graph view",
+      copy: isOwned
+        ? "Switch to Full graph and right-click any principal to mark it as Owned."
+        : "Try switching back to Tier-0 paths or Full graph, or run a broader Cypher query.",
+      actionLabel: "Show Full Graph",
+      onAction: () => qs("bhPresetTabs")?.querySelector('[data-gmode="full"]')?.click()
+    }));
+  }
+  overlay.classList.remove("hidden");
+}
+
 export function drawGraph() {
   const canvas = qs("graphCanvas");
   if (!canvas) return;
+  syncGraphEmptyOverlay();
   const rect = canvas.getBoundingClientRect();
   if (rect.width === 0 || rect.height === 0) return;
   const dpr = window.devicePixelRatio || 1;

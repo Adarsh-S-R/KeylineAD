@@ -351,9 +351,9 @@ button:disabled {
 }
 
 .empty-logo {
-  height: 56px;
-  width: auto;
-  margin: 0 auto 16px;
+  width: 248px;
+  height: auto;
+  margin: 0 auto 14px;
   display: block;
 }
 
@@ -373,6 +373,59 @@ button:disabled {
   justify-content: center;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.ui-empty-notice {
+  text-align: center;
+  padding: 40px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.ui-empty-art {
+  max-width: 220px;
+  max-height: 128px;
+  width: auto;
+  height: auto;
+  display: block;
+  margin: 0 auto 10px;
+}
+
+.ui-empty-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ui-empty-copy {
+  font-size: 13px;
+  color: var(--text-secondary);
+  max-width: 440px;
+  margin-bottom: 10px;
+}
+
+.findings-table-card.is-empty thead,
+.findings-table-card.is-empty .table-pager {
+  display: none;
+}
+.findings-table-card.is-empty tbody td {
+  border-bottom: 0;
+}
+
+.graph-empty-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.graph-empty-overlay .ui-empty-notice {
+  pointer-events: auto;
 }
 
 /* Overview Composition */

@@ -1,5 +1,5 @@
 import {
-  state, hooks, TAB_TITLES, qs, el, api, showToast, openConfirm, bindConfirmModal, setScanActionsEnabled
+  state, hooks, TAB_TITLES, qs, el, api, showToast, openConfirm, bindConfirmModal, setScanActionsEnabled, emptyArtSrc
 } from "./state.js";
 import { buildDemoScanData } from "./sample-data.js";
 import { renderOverview, runDiff } from "./overview.js";
@@ -25,9 +25,10 @@ function applyTheme(theme) {
   qs("brandLogo").src = state.theme === "light"
     ? "/logo-compact-transparent.png"
     : "/logo-compact-dark-transparent.png";
-  qs("emptyLogo").src = state.theme === "light"
-    ? "/icon.svg"
-    : "/icon-dark.svg";
+  qs("emptyLogo").src = emptyArtSrc("workbench", state.theme);
+  document.querySelectorAll("img[data-theme-art]").forEach((img) => {
+    img.src = emptyArtSrc(img.dataset.themeArt, state.theme);
+  });
 
   document.querySelectorAll("[data-theme-set]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.themeSet === state.theme);
@@ -71,8 +72,10 @@ async function refreshScans(preferredId) {
     qs("navVulnCount").textContent = "0";
     qs("navPathCount").textContent = "0";
     qs("pageSubtitle").textContent = "No scans in database";
-    qs("findingsBody").innerHTML = "";
-    qs("invTableWrap").innerHTML = "";
+    state.findings = [];
+    state.invItems = [];
+    renderFindingsPage();
+    renderInventory();
     if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
     renderExploreSummary();
     setScanActionsEnabled(false);
@@ -192,6 +195,7 @@ function activateTab(rawTab, updateHash = true) {
     window.location.hash = `#${tab}`;
   }
   if (tab !== "graph") setGraphFullscreen(false);
+  if (tab === "findings") loadFindings();
   if (tab === "graph") loadGraph();
   if (tab === "inventory") loadInventory();
   if (tab === "docs") loadDocs();
