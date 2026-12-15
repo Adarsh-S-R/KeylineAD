@@ -1,0 +1,229 @@
+package checks
+
+import (
+	"strings"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+)
+
+const gpLinkGUID = "f30e3bbe-9ff0-11d1-b603-0000f80367c1" // gPLink attribute
+
+func init() {
+	registerNativeChecks()
+	for k, v := range nativeGuidance {
+		checkGuidance[k] = v
+	}
+}
+
+// protectedGroup reports whether sid is a group whose members AdminSDHolder protects.
+func protectedGroup(sid string) bool {
+	switch sid {
+	case "S-1-5-32-544", "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551", "S-1-5-32-552":
+		return true
+	}
+	for _, rid := range []string{"-512", "-516", "-518", "-519", "-521"} {
+		if strings.HasSuffix(sid, rid) && strings.HasPrefix(sid, "S-1-5-21-") {
+			return true
+		}
+	}
+	return false
+}
+
+// protectedMembers returns the lowercase DNs of all (transitive) members of AdminSDHolder-protected groups.
+func protectedMembers(groups []model.Group) map[string]bool {
+	byDN := map[string]model.Group{}
+	for _, g := range groups {
+		byDN[strings.ToLower(g.DN)] = g
+	}
+	members := map[string]bool{}
+	visited := map[string]bool{}
+	var walk func(g model.Group)
+	walk = func(g model.Group) {
+		dn := strings.ToLower(g.DN)
+		if visited[dn] {
+			return
+		}
+		visited[dn] = true
+		for _, m := range g.Members {
+			lm := strings.ToLower(m)
+			members[lm] = true
+			if sub, ok := byDN[lm]; ok {
+				walk(sub)
+			}
+		}
+	}
+	for _, g := range groups {
+		if protectedGroup(g.SID) {
+			walk(g)
+		}
+	}
+	return members
+}
+
+func registerNativeChecks() {
+
+	Registry["kad-0001"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.Groups) == 0 {
+			return notEvaluable("group membership not collected")
+		}
+		members := protectedMembers(data.Groups)
+		var affected []model.AffectedObject
+		for _, a := range data.Accounts {
+			if a.AdminCount == 1 && !members[strings.ToLower(a.DN)] && !strings.EqualFold(a.SAMAccountName, "krbtgt") {
+				affected = append(affected, accountObj(a))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	Registry["kad-0002"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.Groups) == 0 {
+			return notEvaluable("group membership not collected")
+		}
+		members := protectedMembers(data.Groups)
+		var affected []model.AffectedObject
+		for _, a := range data.Accounts {
+			if !a.IsEnabled || len(a.SPNs) == 0 || strings.EqualFold(a.SAMAccountName, "krbtgt") {
+				continue
+			}
+			if a.AdminCount == 1 || members[strings.ToLower(a.DN)] {
+				affected = append(affected, accountObj(a))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	Registry["kad-0003"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.DCs) == 0 {
+			return notEvaluable("domain controllers not collected")
+		}
+		dcDN := map[string]bool{}
+		for _, dc := range data.DCs {
+			dcDN[strings.ToLower(dc.DN)] = true
+		}
+		members := protectedMembers(data.Groups)
+		var affected []model.AffectedObject
+		for _, c := range data.Computers {
+			if dcDN[strings.ToLower(c.DN)] && len(c.AllowedToActPrincipals) > 0 {
+				affected = append(affected, computerObj(c))
+			}
+		}
+		for _, a := range data.Accounts {
+			if len(a.AllowedToActPrincipals) > 0 && (a.AdminCount == 1 || members[strings.ToLower(a.DN)]) {
+				affected = append(affected, accountObj(a))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	Registry["kad-0004"] = func(data *model.ScanData) model.CheckResult {
+		withACL := false
+		priv := privilegedSIDs(data)
+		var affected []model.AffectedObject
+		for _, ou := range data.OUs {
+			if len(ou.ACEs) == 0 {
+				continue
+			}
+			withACL = true
+			for _, a := range ou.ACEs {
+				if !a.IsAllow || a.IsInherited || !untrustedPrincipal(a.PrincipalSID, priv) {
+					continue
+				}
+				m := a.AccessMask
+				linkRight := m&aceWriteProp != 0 && (a.ObjectType == "" || strings.Contains(a.ObjectType, gpLinkGUID))
+				if m&(aceGenericAll|aceGenericWrit|aceWriteDacl|aceWriteOwner) != 0 || linkRight {
+					name := a.PrincipalName
+					if name == "" {
+						name = acl.WellKnownSIDName(a.PrincipalSID)
+					}
+					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: name + " -> " + ou.Name, DN: ou.DN})
+					break
+				}
+			}
+		}
+		if !withACL {
+			return notEvaluable("OU ACLs not collected")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	Registry["kad-0005"] = func(data *model.ScanData) model.CheckResult {
+		var affected []model.AffectedObject
+		for _, c := range data.Computers {
+			// WORKSTATION_TRUST_ACCOUNT + PASSWD_NOTREQD and never authenticated: matches pre-staged "pre-Windows 2000" accounts
+			if c.IsEnabled && c.UAC&0x20 != 0 && c.LastLogon == nil {
+				affected = append(affected, computerObj(c))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	Registry["kad-0006"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
+		if !templateACLsCollected(data) {
+			return notEvaluable(templateACLsReason)
+		}
+		var affected []model.AffectedObject
+		for _, t := range data.CertTemplates {
+			if t.MinKeySize > 0 && t.MinKeySize < 2048 && !t.RequiresManagerApproval &&
+				templateHasAuthEKU(t) && templateAllowsLowPrivEnrollment(t) {
+				affected = append(affected, certTemplateObj(t))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+}
+
+var nativeGuidance = map[string]guidanceEntry{
+	"Orphaned adminCount Accounts": {
+		Description:   "Accounts keep adminCount=1 and a locked-down ACL after leaving every AdminSDHolder-protected group. They look privileged to attackers and tooling, have inheritance disabled, and are often skipped by delegation and cleanup.",
+		HackerInsight: "Get-ADUser -LDAPFilter '(adminCount=1)' | where not a member of protected groups; orphaned accounts often retain old SPNs or weak passwords.",
+		Remediation:   "Confirm the account is no longer privileged, set adminCount to 0, and re-enable ACL inheritance (dsacls <dn> /resetDefaultDACL or the Security tab).",
+	},
+	"Kerberoastable Privileged Accounts": {
+		Description:   "Privileged accounts with a ServicePrincipalName let any domain user request a service ticket and crack it offline, turning a password guess into domain compromise.",
+		HackerInsight: "nxc ldap <dc> -u user -p pass --kerberoasting tgs.txt; prioritise hashes of privileged accounts.",
+		Remediation:   "Remove the SPN or move the service to a gMSA. Never run services under Tier-0 accounts; use 25+ character random passwords where unavoidable.",
+	},
+	"RBCD Configured on Domain Controllers or Privileged Accounts": {
+		Description:   "msDS-AllowedToActOnBehalfOfOtherIdentity on a DC or privileged account lets the listed principals impersonate any user to it, including Domain Admins.",
+		HackerInsight: "impacket-getST -spn cifs/<dc> -impersonate Administrator -dc-ip <dc> <domain>/<controlled$>:<pass>",
+		Remediation:   "Clear the attribute (Set-ADComputer <dc> -Clear msDS-AllowedToActOnBehalfOfOtherIdentity) and mark privileged accounts 'sensitive and cannot be delegated'.",
+	},
+	"Unprivileged Control over OUs and GPO Links": {
+		Description:   "Non-admin principals with write rights on an OU, its gPLink, or its DACL can link a malicious GPO or grant themselves control of every object beneath it.",
+		HackerInsight: "Check for WriteProperty on gPLink or GenericAll/WriteDacl on OUs, then link an attacker-controlled GPO or take over child objects.",
+		Remediation:   "Remove direct ACEs for non-admin principals on OUs; use scoped delegation groups limited to the intended object classes.",
+	},
+	"Pre-Created Computer Accounts with Default Password": {
+		Description:   "Computer accounts staged as 'pre-Windows 2000' have PASSWD_NOTREQD and a password equal to the lowercase hostname until first use, letting an attacker authenticate as the machine.",
+		HackerInsight: "pre2k auth -d <domain> -u user -p pass; or try <host$>:<lowercase hostname> via nxc/kerbrute.",
+		Remediation:   "Join or delete unused pre-staged accounts, reset their passwords, and clear PASSWD_NOTREQD (Set-ADAccountControl -PasswordNotRequired $false).",
+	},
+	"Enrollable Certificate Templates with Weak Key Size": {
+		Description:   "Templates that let low-privileged users request authentication certificates with keys under 2048 bits weaken the trust placed in issued certificates.",
+		HackerInsight: "certipy find -u user -p pass -dc-ip <dc> and review minimum key size on enrollable templates.",
+		Remediation:   "Raise the template minimum key size to 2048 bits or higher (preferably 3072/ECDSA P-256+) and re-issue affected certificates.",
+	},
+}

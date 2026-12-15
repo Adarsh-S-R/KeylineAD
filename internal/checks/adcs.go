@@ -9,13 +9,13 @@ import (
 
 // EKU OIDs
 const (
-	ekuClientAuth          = "1.3.6.1.5.5.7.3.2"
-	ekuSmartcardLogon      = "1.3.6.1.4.1.311.20.2.2"
-	ekuPKINITPKInit        = "1.3.6.1.5.2.3.4"
-	ekuAnyPurpose          = "2.5.29.37.0"
-	ekuEnrollmentAgent     = "1.3.6.1.4.1.311.20.2.1"
-	ekuServerAuth          = "1.3.6.1.5.5.7.3.1"
-	ekuSubCA               = "2.5.4.11"
+	ekuClientAuth      = "1.3.6.1.5.5.7.3.2"
+	ekuSmartcardLogon  = "1.3.6.1.4.1.311.20.2.2"
+	ekuPKINITPKInit    = "1.3.6.1.5.2.3.4"
+	ekuAnyPurpose      = "2.5.29.37.0"
+	ekuEnrollmentAgent = "1.3.6.1.4.1.311.20.2.1"
+	ekuServerAuth      = "1.3.6.1.5.5.7.3.1"
+	ekuSubCA           = "2.5.4.11"
 )
 
 func init() {
@@ -28,6 +28,9 @@ func registerADCSChecks() {
 	Registry["530034b1-0bb6-42b6-948c-d4b5b31b2bcc"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
+		}
+		if !templateACLsCollected(data) {
+			return notEvaluable(templateACLsReason)
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
@@ -50,6 +53,9 @@ func registerADCSChecks() {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
+		if !templateACLsCollected(data) {
+			return notEvaluable(templateACLsReason)
+		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
 			if !t.RequiresManagerApproval && templateAllowsLowPrivEnrollment(t) {
@@ -68,6 +74,9 @@ func registerADCSChecks() {
 	Registry["a05fac71-9145-40f1-b5de-ab95d127677c"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
+		}
+		if !templateACLsCollected(data) {
+			return notEvaluable(templateACLsReason)
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
@@ -217,14 +226,17 @@ func registerADCSChecks() {
 		return secure()
 	}
 
-	// ESC9 - CT_FLAG_NO_SECURITY_EXTENSION (0x80000) in msPKI-Certificate-Name-Flag
+	// ESC9 - CT_FLAG_NO_SECURITY_EXTENSION (0x80000) set in msPKI-Enrollment-Flag
 	Registry["b1c2d3e4-f5a6-4789-8abc-def012345615"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
+		if !templateACLsCollected(data) {
+			return notEvaluable(templateACLsReason)
+		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
-			if t.CertificateNameFlag&0x80000000 != 0 { // CT_FLAG_NO_SECURITY_EXTENSION
+			if t.EnrollmentFlag&0x80000 != 0 { // CT_FLAG_NO_SECURITY_EXTENSION
 				if templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
 					affected = append(affected, certTemplateObj(t))
 				}
@@ -281,6 +293,9 @@ func registerADCSChecks() {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
+		if !templateACLsCollected(data) {
+			return notEvaluable(templateACLsReason)
+		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
 			if len(t.IssuanceOIDs) > 0 && templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
@@ -322,6 +337,9 @@ func registerADCSChecks() {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
+		if !templateACLsCollected(data) {
+			return notEvaluable(templateACLsReason)
+		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
 			if t.SchemaVersion == 1 && len(t.ApplicationPolicies) > 0 &&
@@ -360,6 +378,9 @@ func registerADCSChecks() {
 	Registry["6b1f2c7d-4e3a-4b9c-8d1e-5a6f7b8c9d10"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
+		}
+		if !templateACLsCollected(data) {
+			return notEvaluable(templateACLsReason)
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
@@ -405,11 +426,8 @@ func templateHasAuthEKU(t model.CertTemplate) bool {
 
 // templateAllowsLowPrivEnrollment checks if Domain Users/Computers/Authenticated Users
 // has Certificate-Enrollment or GenericAll right on the template ACL.
-// Falls back to true (conservative) when ACEs not collected.
+// Callers must first gate on templateACLsCollected.
 func templateAllowsLowPrivEnrollment(t model.CertTemplate) bool {
-	if len(t.ACEs) == 0 {
-		return true // assume vulnerable when ACEs not available
-	}
 	lowPrivSIDs := map[string]bool{
 		"S-1-5-11": true, // Authenticated Users
 		"S-1-1-0":  true, // Everyone
@@ -433,6 +451,18 @@ func templateAllowsLowPrivEnrollment(t model.CertTemplate) bool {
 	}
 	return false
 }
+
+// templateACLsCollected reports whether enrollment ACLs were read for the templates.
+func templateACLsCollected(data *model.ScanData) bool {
+	for _, t := range data.CertTemplates {
+		if len(t.ACEs) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+const templateACLsReason = "certificate template ACLs not collected; enrollment rights unknown"
 
 func certTemplateObj(t model.CertTemplate) model.AffectedObject {
 	return model.AffectedObject{

@@ -15,18 +15,18 @@ func init() {
 	registerAuthChecks()
 	registerDirectoryChecks()
 	registerPAMChecks()
-	// registerPolicyChecks() - GPO/registry checks added in phase 2
+	// policy.go and adcs.go self-register via their own init()
 }
 
 // RunAll evaluates all registered checks and returns results.
 func RunAll(data *model.ScanData) []model.CheckResult {
 	metaMap := map[string]config.CheckMeta{}
-	for _, m := range config.CheckCatalog {
+	for _, m := range config.AllChecks() {
 		metaMap[m.TestID] = m
 	}
 
 	var results []model.CheckResult
-	for _, meta := range config.CheckCatalog {
+	for _, meta := range config.AllChecks() {
 		fn, ok := Registry[meta.TestID]
 		if !ok {
 			// No implementation yet - mark NotEvaluable
@@ -38,8 +38,9 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 				Weight:             meta.Weight,
 				StarRating:         meta.StarRating,
 				IsEasyWin:          meta.IsEasyWin,
+				Native:             model.IsNativeID(meta.TestID),
 				Outcome:            model.OutcomeNotEvaluable,
-				NotEvaluableReason: "check not yet implemented",
+				NotEvaluableReason: config.PendingReason(meta.TestID),
 			})
 			continue
 		}
@@ -52,6 +53,7 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 		result.Weight = meta.Weight
 		result.StarRating = meta.StarRating
 		result.IsEasyWin = meta.IsEasyWin
+		result.Native = model.IsNativeID(meta.TestID)
 		applyGuidance(&result)
 		results = append(results, result)
 	}

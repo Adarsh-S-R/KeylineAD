@@ -9,7 +9,7 @@ import (
 
 func TestCatalogAlignmentAndGuidance(t *testing.T) {
 	seen := map[string]bool{}
-	for _, m := range config.CheckCatalog {
+	for _, m := range config.AllChecks() {
 		if seen[m.TestID] {
 			t.Fatalf("duplicate catalog testId: %s (%s)", m.TestID, m.Name)
 		}
@@ -24,8 +24,8 @@ func TestCatalogAlignmentAndGuidance(t *testing.T) {
 	results := RunAll(&model.ScanData{
 		Domain: &model.DomainInfo{FQDN: "corp.local", MachineAccountQuota: 10},
 	})
-	if len(results) != len(config.CheckCatalog) {
-		t.Fatalf("expected %d results, got %d", len(config.CheckCatalog), len(results))
+	if len(results) != len(config.AllChecks()) {
+		t.Fatalf("expected %d results, got %d", len(config.AllChecks()), len(results))
 	}
 	for _, r := range results {
 		if r.Outcome == model.OutcomeVulnerable && r.Description == "" {

@@ -148,14 +148,6 @@ func registerDirectoryChecks() {
 		return vulnerable(1)
 	}
 
-	// Entra ID Sync Account Detected
-	Registry["e1d6f49b-8c01-4m9l-5j23-4b5c6d7e8f9a"] = func(data *model.ScanData) model.CheckResult {
-		if data.Domain == nil || !data.Domain.EntraIDSyncDetected {
-			return notEvaluable("no Entra ID sync detected in domain")
-		}
-		return secure()
-	}
-
 	// Unsecured DNS Zone Configuration
 	Registry["408f045c-ba17-4027-b6e2-5bc4aecd29fb"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DNSZones) == 0 {

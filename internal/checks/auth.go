@@ -180,21 +180,35 @@ func registerAuthChecks() {
 
 	// Account lockout policy not configured (threshold == 0)
 	Registry["28cba2f9-39cc-491d-a4b7-fddc8c3c3ea8"] = func(data *model.ScanData) model.CheckResult {
-		if data.Domain == nil {
-			return notEvaluable("domain info not collected")
-		}
-		for _, gpo := range data.GPOs {
-			if gpo.LockoutPolicy != nil && gpo.LockoutPolicy.Threshold > 0 {
+		for _, f := range data.FGPPs {
+			if f.LockoutPolicy.Threshold > 0 {
 				return secure()
 			}
 		}
-		// Fall back to domain default (collected separately)
-		// If no GPO data, check if any FGPP covers all users - otherwise vulnerable
-		return vulnerable(1)
+		if data.Domain != nil && data.Domain.LockoutPolicy != nil {
+			if data.Domain.LockoutPolicy.Threshold > 0 {
+				return secure()
+			}
+			return vulnerable(1)
+		}
+		gpoSeen := false
+		for _, gpo := range data.GPOs {
+			if gpo.LockoutPolicy == nil {
+				continue
+			}
+			gpoSeen = true
+			if gpo.LockoutPolicy.Threshold > 0 {
+				return secure()
+			}
+		}
+		if gpoSeen {
+			return vulnerable(1)
+		}
+		return notEvaluable("domain lockout policy not collected")
 	}
 
 	// Accounts with SID history
-	Registry["f6e1a94c-3d56-4h4g-0e78-9c0d1e2f3a4b"] = func(data *model.ScanData) model.CheckResult {
+	Registry["f6e1a94c-3d56-4b4a-0e78-9c0d1e2f3a4b"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if len(a.SIDHistory) > 0 {
@@ -208,7 +222,7 @@ func registerAuthChecks() {
 	}
 
 	// Stale accounts - never logged on + enabled
-	Registry["a7f2b05d-4e67-4i5h-1f89-0d1e2f3a4b5c"] = func(data *model.ScanData) model.CheckResult {
+	Registry["a7f2b05d-4e67-4c5b-1f89-0d1e2f3a4b5c"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if a.IsEnabled && a.NeverLoggedOn {
@@ -225,7 +239,7 @@ func registerAuthChecks() {
 	}
 
 	// Reversible password encryption on user accounts (UAC 0x80)
-	Registry["b8a3c16e-5f78-4j6i-2g90-1e2f3a4b5c6d"] = func(data *model.ScanData) model.CheckResult {
+	Registry["b8a3c16e-5f78-4d6c-2a90-1e2f3a4b5c6d"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if a.UAC&0x80 != 0 {
@@ -239,7 +253,7 @@ func registerAuthChecks() {
 	}
 
 	// Accounts with DES encryption only
-	Registry["d0c5e38a-7b90-4l8k-4i12-3a4b5c6d7e8f"] = func(data *model.ScanData) model.CheckResult {
+	Registry["d0c5e38a-7b90-4f8e-4c12-3a4b5c6d7e8f"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if a.UAC&0x200000 != 0 {
@@ -253,7 +267,7 @@ func registerAuthChecks() {
 	}
 
 	// Entra ID sync account detected (informational / stale password check)
-	Registry["e1d6f49b-8c01-4m9l-5j23-4b5c6d7e8f9a"] = func(data *model.ScanData) model.CheckResult {
+	Registry["e1d6f49b-8c01-4a9f-5d23-4b5c6d7e8f9a"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil || !data.Domain.EntraIDSyncDetected {
 			return notEvaluable("no Entra ID sync account found in domain")
 		}
