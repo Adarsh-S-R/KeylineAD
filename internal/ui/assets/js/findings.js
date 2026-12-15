@@ -56,6 +56,10 @@ export function renderFindingsPage() {
 
       tr.appendChild(el("td", "num mono", f.AffectedCount > 0 ? String(f.AffectedCount) : "-"));
       tr.addEventListener("click", () => {
+        if (state.selectedFinding && state.selectedFinding.TestID === f.TestID) {
+          closeInspector();
+          return;
+        }
         document.querySelectorAll("#findingsBody tr").forEach((r) => r.classList.remove("selected"));
         tr.classList.add("selected");
         openInspector(f);
@@ -120,9 +124,20 @@ export async function loadFindings() {
   renderFindingsPage();
 }
 
+export function closeInspector() {
+  const panel = qs("findingInspector");
+  panel.setAttribute("inert", "");
+  panel.setAttribute("aria-hidden", "true");
+  document.querySelector(".findings-layout").classList.remove("with-insp");
+  state.selectedFinding = null;
+  document.querySelectorAll("#findingsBody tr.selected").forEach((r) => r.classList.remove("selected"));
+}
+
 export function openInspector(f) {
   state.selectedFinding = f;
-  qs("findingInspector").classList.remove("hidden");
+  const panel = qs("findingInspector");
+  panel.removeAttribute("inert");
+  panel.setAttribute("aria-hidden", "false");
   document.querySelector(".findings-layout").classList.add("with-insp");
   qs("inspTitle").textContent = f.Name;
   qs("inspTestID").textContent = f.TestID;
@@ -177,8 +192,7 @@ export async function deleteCustomFinding() {
   const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings/${encodeURIComponent(state.selectedFinding.TestID)}`, {
     method: "DELETE"
   });
-  qs("findingInspector").classList.add("hidden");
-  document.querySelector(".findings-layout").classList.remove("with-insp");
+  closeInspector();
   showToast(`Custom finding removed · Score ${res.score}/100`);
   await hooks.refreshScans(state.activeScanId);
 }

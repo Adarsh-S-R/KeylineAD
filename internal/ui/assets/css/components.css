@@ -957,13 +957,20 @@ button:disabled {
 }
 
 .findings-layout {
+  --insp-ease: cubic-bezier(0.32, 0.72, 0, 1);
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 14px;
+  grid-template-columns: 1fr 0fr;
+  column-gap: 0;
+  transition: grid-template-columns 400ms var(--insp-ease), column-gap 400ms var(--insp-ease);
 }
 
 .findings-layout.with-insp {
   grid-template-columns: 1.55fr 1fr;
+  column-gap: 14px;
+}
+
+.findings-layout > .table-card {
+  min-width: 0;
 }
 
 .table-card {
@@ -1126,7 +1133,44 @@ tbody td:first-child {
   gap: 14px;
   max-height: calc(100vh - 196px);
   margin-bottom: 0;
-  overflow: auto;
+  min-width: 0;
+  overflow: hidden auto;
+  /* closed state: no width, padding or border, so the 0fr track collapses fully */
+  padding-inline: 0;
+  border-inline-width: 0;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(16px);
+  pointer-events: none;
+  transition:
+    opacity 200ms ease-out,
+    transform 400ms var(--insp-ease, cubic-bezier(0.32, 0.72, 0, 1)),
+    padding-inline 400ms var(--insp-ease, cubic-bezier(0.32, 0.72, 0, 1)),
+    border-inline-width 400ms var(--insp-ease, cubic-bezier(0.32, 0.72, 0, 1)),
+    visibility 0s linear 400ms;
+}
+
+.with-insp > .inspector {
+  padding-inline: 18px;
+  border-inline-width: 1px;
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  pointer-events: auto;
+  transition-delay: 90ms, 0s, 0s, 0s, 0s;
+}
+
+/* Content keeps its open width while the panel grows, so text never reflows mid-animation */
+.inspector > * {
+  min-width: 330px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .findings-layout,
+  .inspector {
+    transition-duration: 1ms;
+    transition-delay: 0s;
+  }
 }
 
 .inspector-head {
@@ -2232,6 +2276,11 @@ body.graph-fullscreen .path-list {
   flex: 1 1 220px;
 }
 
+@keyframes inspIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+
 @media (max-width: 1120px) {
   .docs-shell,
   .docs-grid-2,
@@ -2249,8 +2298,21 @@ body.graph-fullscreen .path-list {
   .hero-grid,
   .two-col,
   .graph-layout,
+  .findings-layout,
   .findings-layout.with-insp {
     grid-template-columns: 1fr;
+    column-gap: 0;
+    row-gap: 14px;
+    transition: none;
+  }
+  .findings-layout:not(.with-insp) > .inspector {
+    display: none;
+  }
+  .with-insp > .inspector {
+    animation: inspIn 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .inspector > * {
+    min-width: 0;
   }
   body.graph-fullscreen .graph-layout {
     grid-template-columns: minmax(0, 1fr) 330px;

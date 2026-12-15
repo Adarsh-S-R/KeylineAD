@@ -4,7 +4,7 @@ import {
 import { buildDemoScanData } from "./sample-data.js";
 import { renderOverview, runDiff } from "./overview.js";
 import {
-  populateCategories, loadFindings, renderFindingsPage, openInspector, saveFindingEdit, deleteCustomFinding, submitCraftFinding
+  populateCategories, loadFindings, renderFindingsPage, openInspector, closeInspector, saveFindingEdit, deleteCustomFinding, submitCraftFinding
 } from "./findings.js";
 import {
   syncGraphModeBtns, switchGraphSideTab, loadSavedQueries, loadGraph, runCypher, runPathfind,
@@ -64,8 +64,7 @@ async function refreshScans(preferredId) {
     state.graphSummary = null;
     state.graphLayout = [];
     state.graphEdges = [];
-    qs("findingInspector").classList.add("hidden");
-    document.querySelector(".findings-layout").classList.remove("with-insp");
+    closeInspector();
     qs("emptyState").classList.remove("hidden");
     qs("overviewContent").classList.add("hidden");
     qs("scorePill").textContent = "--";
@@ -121,8 +120,7 @@ async function loadScan(scanId) {
   state.selectedFinding = null;
   state.selectedNodeId = null;
   state.graphSummary = null;
-  qs("findingInspector").classList.add("hidden");
-  document.querySelector(".findings-layout").classList.remove("with-insp");
+  closeInspector();
   qs("diffOutput").textContent = "Select a baseline scan to compare score delta and path changes";
   if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
   if (qs("bhNodeSearch")) qs("bhNodeSearch").value = "";
@@ -228,8 +226,7 @@ function bindUI() {
   });
 
   qs("closeInspectorBtn").addEventListener("click", () => {
-    qs("findingInspector").classList.add("hidden");
-    document.querySelector(".findings-layout").classList.remove("with-insp");
+    closeInspector();
   });
   qs("saveFindingEditBtn").addEventListener("click", saveFindingEdit);
   qs("deleteFindingBtn").addEventListener("click", deleteCustomFinding);
