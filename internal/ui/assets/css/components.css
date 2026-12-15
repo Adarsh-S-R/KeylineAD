@@ -2098,7 +2098,9 @@ body.graph-fullscreen .path-list {
   gap: 14px;
   height: calc(100vh - 134px);
   overflow-y: auto;
-  padding-right: 4px;
+  /* the 8px scrollbar sits in the page margin, so cards end on the same right edge as every other page */
+  margin-right: -12px;
+  padding-right: 2px;
 }
 
 .docs-card {
@@ -2372,6 +2374,8 @@ body.graph-fullscreen .path-list {
   .docs-body {
     height: auto;
     overflow: visible;
+    margin-right: 0;
+    padding-right: 0;
   }
   .hero-grid,
   .two-col,
