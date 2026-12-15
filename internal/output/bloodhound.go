@@ -10,7 +10,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 type bhMeta struct {

@@ -1,6 +1,6 @@
 package config
 
-import "github.com/offenlix/keylinead/internal/model"
+import "github.com/Adarsh-S-R/KeylineAD/internal/model"
 
 // Default check metadata — weight, star rating, category, severity, easywin
 // Source: InsightRecon portal catalog (134 checks, reverse-engineered)

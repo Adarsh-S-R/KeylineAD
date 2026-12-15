@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/offenlix/keylinead/internal/acl"
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 const maxBHFileBytes = 100 << 20 // 100 MiB safety cap per archive entry

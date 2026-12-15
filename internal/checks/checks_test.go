@@ -3,8 +3,8 @@ package checks
 import (
 	"testing"
 
-	"github.com/offenlix/keylinead/internal/config"
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/config"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 func TestCatalogAlignmentAndGuidance(t *testing.T) {

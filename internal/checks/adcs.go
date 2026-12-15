@@ -3,8 +3,8 @@ package checks
 import (
 	"strings"
 
-	"github.com/offenlix/keylinead/internal/acl"
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 // EKU OIDs

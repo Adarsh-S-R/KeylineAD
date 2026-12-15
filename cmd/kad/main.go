@@ -8,16 +8,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/offenlix/keylinead/internal/acl"
-	"github.com/offenlix/keylinead/internal/api"
-	"github.com/offenlix/keylinead/internal/checks"
-	"github.com/offenlix/keylinead/internal/collector"
-	"github.com/offenlix/keylinead/internal/graph"
-	"github.com/offenlix/keylinead/internal/input"
-	"github.com/offenlix/keylinead/internal/model"
-	"github.com/offenlix/keylinead/internal/output"
-	"github.com/offenlix/keylinead/internal/scoring"
-	"github.com/offenlix/keylinead/internal/store"
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/api"
+	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
+	"github.com/Adarsh-S-R/KeylineAD/internal/collector"
+	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
+	"github.com/Adarsh-S-R/KeylineAD/internal/input"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/output"
+	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
+	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 	"github.com/spf13/cobra"
 )
 
@@ -29,9 +29,9 @@ func main() {
 
 func rootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "keylinead",
-		Short: "KeylineAD — Active Directory posture & attack-graph workbench",
-		Long:  "KeylineAD: open-source Active Directory security audit, BloodHound CE export, SQLite store, and local web UI.",
+		Use:   "kad",
+		Short: "KeylineAD (kad) — Active Directory posture & attack-graph workbench",
+		Long:  "KeylineAD (kad): open-source Active Directory security audit, BloodHound CE export, SQLite store, and local web UI.",
 	}
 	root.AddCommand(scanCmd())
 	root.AddCommand(analyzeCmd())

@@ -1,8 +1,8 @@
 package checks
 
 import (
-	"github.com/offenlix/keylinead/internal/config"
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/config"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 // CheckFn is a function that evaluates one check against collected scan data.

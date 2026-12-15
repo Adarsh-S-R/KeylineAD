@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/offenlix/keylinead/internal/graph"
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 func TestSQLiteSaveCraftOverrideAndDiff(t *testing.T) {

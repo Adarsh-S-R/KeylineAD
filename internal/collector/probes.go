@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/go-ldap/ldap/v3"
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 // ProbeConfig holds settings for network probes.

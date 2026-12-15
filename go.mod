@@ -1,4 +1,4 @@
-module github.com/offenlix/keylinead
+module github.com/Adarsh-S-R/KeylineAD
 
 go 1.26.4
 

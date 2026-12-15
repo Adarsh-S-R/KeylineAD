@@ -4,8 +4,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/offenlix/keylinead/internal/acl"
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 func registerDirectoryChecks() {

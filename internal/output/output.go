@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 // WriteJSON serialises the scan result to path as JSON.

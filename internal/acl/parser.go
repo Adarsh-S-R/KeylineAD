@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 // ParseSecurityDescriptor parses a raw Windows SECURITY_DESCRIPTOR (nTSecurityDescriptor)

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/offenlix/keylinead/internal/acl"
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 // Build constructs an in-memory AD + ADCS attack graph from ScanData and resolves Tier-0 paths.

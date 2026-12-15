@@ -3,7 +3,7 @@ package graph
 import (
 	"testing"
 
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 func TestBuildAndSolveTier0Paths(t *testing.T) {

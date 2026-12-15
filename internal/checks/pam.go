@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 // well-known privileged group RIDs (suffix of domain SID)

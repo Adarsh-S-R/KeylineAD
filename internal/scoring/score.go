@@ -3,7 +3,7 @@ package scoring
 import (
 	"math"
 
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 // Calculate computes the overall posture score (0–100).

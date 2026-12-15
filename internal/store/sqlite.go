@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/offenlix/keylinead/internal/graph"
-	"github.com/offenlix/keylinead/internal/model"
-	"github.com/offenlix/keylinead/internal/scoring"
+	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
 	_ "modernc.org/sqlite"
 )
 

@@ -1,4 +1,5 @@
 # Compiled binary and build outputs
+/kad
 /keylinead
 *.exe
 *.out

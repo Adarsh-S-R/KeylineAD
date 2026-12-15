@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/offenlix/keylinead/internal/graph"
-	"github.com/offenlix/keylinead/internal/model"
-	"github.com/offenlix/keylinead/internal/output"
+	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/output"
 )
 
 func TestBloodHoundZipRoundTripImport(t *testing.T) {

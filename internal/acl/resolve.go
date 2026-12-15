@@ -3,7 +3,7 @@ package acl
 import (
 	"strings"
 
-	"github.com/offenlix/keylinead/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 // ResolveScanPrincipals resolves SIDs in all collected ACEs and owners to display names & types.
