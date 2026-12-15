@@ -4,6 +4,8 @@ export const state = {
   activeScanId: null,
   scanDetail: null,
   findings: [],
+  findPage: 1,
+  findPageSize: 25,
   selectedFinding: null,
   graphMode: "tier0",
   graphLayoutMode: "tier0",

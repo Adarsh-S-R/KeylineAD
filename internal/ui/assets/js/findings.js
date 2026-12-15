@@ -16,6 +16,93 @@ export function populateCategories(checks) {
   syncSelectUI(sel);
 }
 
+export function renderFindingsPage() {
+  const list = state.findings || [];
+  const total = list.length;
+  const pageSize = Number(state.findPageSize);
+  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(total / pageSize)) : 1;
+  state.findPage = Math.max(1, Math.min(state.findPage || 1, totalPages));
+
+  const startIdx = pageSize > 0 ? (state.findPage - 1) * pageSize : 0;
+  const endIdx = pageSize > 0 ? Math.min(total, startIdx + pageSize) : total;
+  const pageItems = list.slice(startIdx, endIdx);
+
+  const tbody = qs("findingsBody");
+  tbody.innerHTML = "";
+  if (pageItems.length === 0) {
+    const tr = el("tr");
+    const td = el("td", "choke-sub", "No findings match the current filters.");
+    td.colSpan = 5;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  } else {
+    for (const f of pageItems) {
+      const tr = el("tr");
+      if (state.selectedFinding && state.selectedFinding.TestID === f.TestID) tr.classList.add("selected");
+      const tdName = el("td");
+      tdName.appendChild(document.createTextNode(f.Name));
+      if (f.IsCustom) tdName.appendChild(el("span", "tag tag-custom", "Crafted"));
+      tr.appendChild(tdName);
+      tr.appendChild(el("td", "", f.Category));
+
+      const tdSev = el("td");
+      tdSev.appendChild(el("span", `tag sev-${f.Severity}`, f.Severity));
+      tr.appendChild(tdSev);
+
+      const tdOut = el("td");
+      tdOut.appendChild(el("span", `tag out-${f.Outcome}`, f.Outcome));
+      tr.appendChild(tdOut);
+
+      tr.appendChild(el("td", "num mono", f.AffectedCount > 0 ? String(f.AffectedCount) : "-"));
+      tr.addEventListener("click", () => {
+        document.querySelectorAll("#findingsBody tr").forEach((r) => r.classList.remove("selected"));
+        tr.classList.add("selected");
+        openInspector(f);
+      });
+      tbody.appendChild(tr);
+    }
+  }
+
+  const info = qs("findPageInfo");
+  if (info) {
+    info.textContent = total === 0
+      ? "0 findings"
+      : `Showing ${startIdx + 1}-${endIdx} of ${total}`;
+  }
+  const prevBtn = qs("findPagePrev");
+  const nextBtn = qs("findPageNext");
+  if (prevBtn) prevBtn.disabled = state.findPage <= 1 || total === 0;
+  if (nextBtn) nextBtn.disabled = state.findPage >= totalPages || total === 0;
+
+  const nums = qs("findPageNums");
+  if (nums) {
+    nums.innerHTML = "";
+    if (totalPages > 1) {
+      const pages = new Set([1, totalPages]);
+      for (let p = Math.max(1, state.findPage - 1); p <= Math.min(totalPages, state.findPage + 1); p++) {
+        pages.add(p);
+      }
+      const sorted = Array.from(pages).sort((a, b) => a - b);
+      let last = 0;
+      for (const p of sorted) {
+        if (last && p - last > 1) {
+          nums.appendChild(el("span", "pager-info mono", "..."));
+        }
+        const b = el("button", `pager-num ${p === state.findPage ? "active" : ""}`, String(p));
+        b.type = "button";
+        b.addEventListener("click", () => {
+          state.findPage = p;
+          renderFindingsPage();
+          const sc = qs("findingsScroll");
+          if (sc) sc.scrollTop = 0;
+        });
+        nums.appendChild(b);
+        last = p;
+      }
+    }
+  }
+}
+
 export async function loadFindings() {
   if (!state.activeScanId) return;
   const params = new URLSearchParams();
@@ -28,34 +115,8 @@ export async function loadFindings() {
 
   const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings?${params}`);
   state.findings = res.findings || [];
-  const tbody = qs("findingsBody");
-  tbody.innerHTML = "";
-
-  for (const f of state.findings) {
-    const tr = el("tr");
-    if (state.selectedFinding && state.selectedFinding.TestID === f.TestID) tr.classList.add("selected");
-    const tdName = el("td");
-    tdName.appendChild(document.createTextNode(f.Name));
-    if (f.IsCustom) tdName.appendChild(el("span", "tag tag-custom", "Crafted"));
-    tr.appendChild(tdName);
-    tr.appendChild(el("td", "", f.Category));
-
-    const tdSev = el("td");
-    tdSev.appendChild(el("span", `tag sev-${f.Severity}`, f.Severity));
-    tr.appendChild(tdSev);
-
-    const tdOut = el("td");
-    tdOut.appendChild(el("span", `tag out-${f.Outcome}`, f.Outcome));
-    tr.appendChild(tdOut);
-
-    tr.appendChild(el("td", "num mono", f.AffectedCount > 0 ? String(f.AffectedCount) : "-"));
-    tr.addEventListener("click", () => {
-      document.querySelectorAll("#findingsBody tr").forEach((r) => r.classList.remove("selected"));
-      tr.classList.add("selected");
-      openInspector(f);
-    });
-    tbody.appendChild(tr);
-  }
+  state.findPage = 1;
+  renderFindingsPage();
 }
 
 export function openInspector(f) {

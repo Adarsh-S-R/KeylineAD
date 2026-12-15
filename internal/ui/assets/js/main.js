@@ -4,7 +4,7 @@ import {
 import { buildDemoScanData } from "./sample-data.js";
 import { renderOverview, runDiff } from "./overview.js";
 import {
-  populateCategories, loadFindings, openInspector, saveFindingEdit, deleteCustomFinding, submitCraftFinding
+  populateCategories, loadFindings, renderFindingsPage, openInspector, saveFindingEdit, deleteCustomFinding, submitCraftFinding
 } from "./findings.js";
 import {
   syncGraphModeBtns, switchGraphSideTab, loadSavedQueries, loadGraph, runCypher, runPathfind,
@@ -205,6 +205,24 @@ function bindUI() {
   ["findSearch", "findOutcome", "findSeverity", "findCategory", "findEasy", "findCustom"].forEach((id) => {
     qs(id).addEventListener("input", loadFindings);
     qs(id).addEventListener("change", loadFindings);
+  });
+  qs("findPageSize")?.addEventListener("change", (e) => {
+    state.findPageSize = Number(e.target.value);
+    state.findPage = 1;
+    renderFindingsPage();
+    if (qs("findingsScroll")) qs("findingsScroll").scrollTop = 0;
+  });
+  qs("findPagePrev")?.addEventListener("click", () => {
+    if (state.findPage > 1) {
+      state.findPage -= 1;
+      renderFindingsPage();
+      if (qs("findingsScroll")) qs("findingsScroll").scrollTop = 0;
+    }
+  });
+  qs("findPageNext")?.addEventListener("click", () => {
+    state.findPage += 1;
+    renderFindingsPage();
+    if (qs("findingsScroll")) qs("findingsScroll").scrollTop = 0;
   });
 
   qs("closeInspectorBtn").addEventListener("click", () => {
