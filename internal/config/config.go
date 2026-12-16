@@ -46,6 +46,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-auth-023", "No Entra ID Conditional Access Signals", "Authentication and Authorization", model.SeverityLow, 1, 1, false},
 	{"kad-auth-024", "Legacy Authentication Protocols Detected", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
 	{"kad-auth-025", "Pre-Created Computer Accounts with Default Password", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
+	{"kad-auth-026", "Accounts with Cleartext Passwords or Credential Hints in AD Attributes", "Authentication and Authorization", model.SeverityHigh, 5, 1, true},
 	// Directory Services Issues (31)
 	{"kad-dir-001", "AD Recycle Bin Not Enabled", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-002", "Accidental Deletion Protection Not on OUs", "Directory Services Issues", model.SeverityLow, 1, 2, true},
@@ -167,6 +168,8 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-035", "Kerberoastable Privileged Accounts", "Privileged Access Management", model.SeverityCritical, 10, 3, true},
 	{"kad-pam-036", "RBCD Configured on Domain Controllers or Privileged Accounts", "Privileged Access Management", model.SeverityHigh, 5, 3, false},
 	{"kad-pam-037", "Group-Managed Service Account in an Operator Group With a Readable Password", "Privileged Access Management", model.SeverityCritical, 10, 2, true},
+	{"kad-pam-038", "Nested Groups Inside Privileged Groups", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
+	{"kad-pam-039", "Privileged Accounts with Active Sessions on Non-DC Hosts", "Privileged Access Management", model.SeverityCritical, 8, 2, true},
 }
 
 // AllChecks returns every rule in the catalog.

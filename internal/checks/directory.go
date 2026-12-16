@@ -49,14 +49,14 @@ func registerDirectoryChecks() {
 		return secure()
 	}
 
-	// Forest Trust Without SID Filtering (trustAttributes bit 0x4 = FILTER_SIDS)
+	// Forest Trust Without SID Filtering (trustAttributes bit 0x4 = FILTER_SIDS, skipping intra-forest 0x20)
 	Registry["kad-dir-016"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Trusts) == 0 {
 			return secure()
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.Trusts {
-			if t.TrustType == 2 && t.TrustAttributes&0x4 == 0 {
+			if t.TrustType == 2 && t.TrustAttributes&0x20 == 0 && t.TrustAttributes&0x4 == 0 {
 				affected = append(affected, model.AffectedObject{
 					Type:        "trust",
 					DisplayName: t.PartnerDN,

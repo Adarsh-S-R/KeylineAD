@@ -273,4 +273,36 @@ func registerAuthChecks() {
 		}
 		return secure()
 	}
+
+	// Accounts with Cleartext Passwords or Credential Hints in AD Attributes
+	Registry["kad-auth-026"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.Accounts) == 0 {
+			return notEvaluable("accounts not collected")
+		}
+		var affected []model.AffectedObject
+		for _, a := range data.Accounts {
+			if !a.IsEnabled {
+				continue
+			}
+			var reasons []string
+			if a.HasUserPassword {
+				reasons = append(reasons, "userPassword populated")
+			}
+			if a.HasUnixUserPassword {
+				reasons = append(reasons, "unixUserPassword populated")
+			}
+			if a.DescriptionFlagged {
+				reasons = append(reasons, "credential keyword in description")
+			}
+			if len(reasons) > 0 {
+				obj := accountObj(a)
+				obj.DisplayName = a.SAMAccountName + " (" + strings.Join(reasons, ", ") + ")"
+				affected = append(affected, obj)
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
 }

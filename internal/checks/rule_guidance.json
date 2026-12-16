@@ -2040,5 +2040,49 @@
    "MITRE ATT&CK T1555",
    "Microsoft Learn: BitLocker recovery information stored in AD DS"
   ]
+ },
+ {
+  "id": "kad-auth-026",
+  "name": "Accounts with Cleartext Passwords or Credential Hints in AD Attributes",
+  "description": "Enabled user accounts have userPassword or unixUserPassword populated, or contain password-related keywords in their description attribute. Any authenticated domain user can read these LDAP attributes.",
+  "hacker_insight": "nxc ldap <dc> -u <user> -p <pass> --users; attackers routinely harvest cleartext passwords or temporary onboarding passwords left in AD description and userPassword attributes.",
+  "verification_cmd": "Get-ADUser -Filter 'Enabled -eq $true' -Properties Description,userPassword,unixUserPassword | Where-Object { $_.Description -match 'pass|pwd|cred' -or $_.userPassword -or $_.unixUserPassword }",
+  "remediation_summary": "Remove password strings and credentials from description, userPassword, and unixUserPassword attributes and force password rotation on affected accounts.",
+  "remediation_cli": "Set-ADUser -Identity <user> -Clear Description,userPassword,unixUserPassword",
+  "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Open the user's Properties and Attribute Editor. 3. Clear sensitive text from description, userPassword, and unixUserPassword, then reset the password.",
+  "validation_cmd": "Get-ADUser -Identity <user> -Properties Description,userPassword,unixUserPassword",
+  "references": [
+   "MITRE ATT&CK T1552.001"
+  ]
+ },
+ {
+  "id": "kad-pam-038",
+  "name": "Nested Groups Inside Privileged Groups",
+  "description": "Non-privileged Active Directory groups are nested directly or transitively inside Tier-0 or Operator privileged groups. This creates hidden privilege escalation chains where compromising a downstream group member grants full administrative access.",
+  "hacker_insight": "Map nested group memberships into Domain Admins, Enterprise Admins, or Administrators; compromising a seemingly low-privilege team account grants inherited Tier-0 rights.",
+  "verification_cmd": "Get-ADGroupMember -Identity 'Domain Admins' | Where-Object { $_.objectClass -eq 'group' }",
+  "remediation_summary": "Remove nested non-Tier-0 groups from privileged groups and assign administrative memberships directly using dedicated Tier-0 accounts.",
+  "remediation_cli": "Remove-ADGroupMember -Identity '<PrivilegedGroup>' -Members '<NestedGroup>' -Confirm:$false",
+  "remediation_gui": "1. Open ADUC. 2. Inspect Members of Domain Admins, Enterprise Admins, Administrators, and Operator groups. 3. Remove nested non-Tier-0 groups and replace with direct Tier-0 accounts where required.",
+  "validation_cmd": "Get-ADGroupMember -Identity 'Domain Admins' -Recursive",
+  "references": [
+   "MITRE ATT&CK T1078.002",
+   "Microsoft Learn: Securing Active Directory Administrative Groups"
+  ]
+ },
+ {
+  "id": "kad-pam-039",
+  "name": "Privileged Accounts with Active Sessions on Non-DC Hosts",
+  "description": "A Domain Admin or other privileged account holds an active logon session on a non-Domain-Controller workstation or member server, leaving credentials or Kerberos TGTs exposed in LSASS memory if that host is compromised.",
+  "hacker_insight": "Any local administrator on that workstation can extract cached credentials or Kerberos tickets from LSASS (nxc smb <host> -M lsassy) to hijack the Tier-0 session.",
+  "verification_cmd": "kad scan -d <domain> -s <dc> -u <user> -p <pass> --sweep-hosts",
+  "remediation_summary": "Enforce tiered administration so Tier-0 accounts only authenticate to Domain Controllers, deploy Authentication Policies/Silos, place admins in Protected Users, and clear cached sessions.",
+  "remediation_cli": "Add-ADGroupMember -Identity 'Protected Users' -Members <AdminUser>",
+  "remediation_gui": "1. Configure a GPO under Computer Configuration > Windows Settings > Security Settings > Local Policies > User Rights Assignment. 2. Add Tier-0 admin groups to 'Deny log on locally' and 'Deny log on through Remote Desktop Services' on workstation/member server OUs.",
+  "validation_cmd": "Get-ADGroupMember -Identity 'Protected Users'",
+  "references": [
+   "MITRE ATT&CK T1003.001",
+   "Microsoft Learn: Implementing Least-Privilege Administrative Models"
+  ]
  }
 ]

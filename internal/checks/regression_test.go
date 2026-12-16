@@ -128,6 +128,87 @@ func TestESC4IgnoresEnrollmentOnlyWriteProperty(t *testing.T) {
 	}
 }
 
+func TestESC6AndESC16RequireRegistryCollected(t *testing.T) {
+	unprobed := &model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "CA", DN: "CN=CA"}},
+	}
+	for _, id := range []string{"kad-adcs-esc6", "kad-adcs-esc16"} {
+		if got := Registry[id](unprobed); got.Outcome != model.OutcomeNotEvaluable {
+			t.Errorf("%s without RegistryCollected: want NotEvaluable, got %s", id, got.Outcome)
+		}
+	}
+
+	probedSecure := &model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "CA", DN: "CN=CA", RegistryCollected: true}},
+	}
+	for _, id := range []string{"kad-adcs-esc6", "kad-adcs-esc16"} {
+		if got := Registry[id](probedSecure); got.Outcome != model.OutcomeSecure {
+			t.Errorf("%s with RegistryCollected=true: want Secure, got %s", id, got.Outcome)
+		}
+	}
+
+	vulnESC6 := &model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "CA", ArbitrarySANAllowed: true}},
+	}
+	if got := Registry["kad-adcs-esc6"](vulnESC6); got.Outcome != model.OutcomeVulnerable {
+		t.Errorf("kad-adcs-esc6 with ArbitrarySANAllowed=true: want Vulnerable, got %s", got.Outcome)
+	}
+
+	vulnESC16 := &model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "CA", SIDSecurityExtensionDisabled: true}},
+	}
+	if got := Registry["kad-adcs-esc16"](vulnESC16); got.Outcome != model.OutcomeVulnerable {
+		t.Errorf("kad-adcs-esc16 with SIDSecurityExtensionDisabled=true: want Vulnerable, got %s", got.Outcome)
+	}
+}
+
+func TestPublishedTemplatesFilterADCSChecks(t *testing.T) {
+	domUsers := "S-1-5-21-1-2-3-513"
+	enrollACE := []model.ACE{{
+		PrincipalSID: domUsers,
+		IsAllow:      true,
+		AccessMask:   0x100,
+		ObjectType:   "0e10c968-78fb-11d2-90d4-00c04f79dc55",
+	}}
+	data := &model.ScanData{
+		CAs:                         []model.CertificateAuthority{{Name: "kitsune-DC01-CA"}},
+		OIDLinksCollected:           true,
+		PublishedTemplatesCollected: true,
+		CertTemplates: []model.CertTemplate{
+			{
+				Name:                    "Unpublished-ESC1",
+				DN:                      "CN=Unpublished-ESC1",
+				EnrolleeSuppliesSubject: true,
+				EKUs:                    []string{"1.3.6.1.5.5.7.3.2"},
+				ACEs:                    enrollACE,
+			},
+			{
+				Name:         "Unpublished-ESC13",
+				DN:           "CN=Unpublished-ESC13",
+				EKUs:         []string{"1.3.6.1.5.5.7.3.2"},
+				LinkedGroups: []string{"CN=HelpDesk,CN=Users,DC=kitsune,DC=local"},
+				ACEs:         enrollACE,
+			},
+		},
+	}
+
+	if got := Registry["kad-adcs-esc1"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("unpublished ESC1 template should be ignored, got %s", got.Outcome)
+	}
+	if got := Registry["kad-adcs-esc13"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("unpublished ESC13 template should be ignored, got %s", got.Outcome)
+	}
+
+	data.CertTemplates[0].PublishedOnCAs = []string{"kitsune-DC01-CA"}
+	data.CertTemplates[1].PublishedOnCAs = []string{"kitsune-DC01-CA"}
+	if got := Registry["kad-adcs-esc1"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("published ESC1 template should be flagged, got %s", got.Outcome)
+	}
+	if got := Registry["kad-adcs-esc13"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("published ESC13 template should be flagged, got %s", got.Outcome)
+	}
+}
+
 func TestGMSAInOperatorGroupWithReadablePassword(t *testing.T) {
 	gmsaDN := "CN=svc_gmsa,CN=Managed Service Accounts,DC=kitsune,DC=local"
 	itSID := "S-1-5-21-1-2-3-1601"
@@ -151,7 +232,6 @@ func TestGMSAInOperatorGroupWithReadablePassword(t *testing.T) {
 	}
 }
 
-
 func TestDNSZoneCreateChildByNonPrivPrincipal(t *testing.T) {
 	data := &model.ScanData{
 		DNSZones: []model.DNSZone{{
@@ -167,7 +247,6 @@ func TestDNSZoneCreateChildByNonPrivPrincipal(t *testing.T) {
 		t.Fatalf("Domain Admins CreateChild flagged as vulnerable: %v", got.Outcome)
 	}
 }
-
 
 func TestGuestReadableShareCheck(t *testing.T) {
 	data := &model.ScanData{DCs: []model.DomainController{{Hostname: "DC01"}}}
@@ -201,5 +280,129 @@ func TestBitLockerRecoveryReadableByNonTier0(t *testing.T) {
 	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-21-1-2-3-512", IsAllow: true, AccessMask: aceReadProp}}
 	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeSecure {
 		t.Fatalf("Domain Admins read access flagged as vulnerable: %v", got.Outcome)
+	}
+	// ReadProperty scoped to an unrelated attribute GUID must not flag.
+	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp, ObjectType: "12345678-1111-2222-3333-444455556666"}}
+	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("unrelated attribute ReadProperty flagged as vulnerable: %v", got.Outcome)
+	}
+	// Unmapped GENERIC_READ or msFVE-RecoveryPassword GUID should flag.
+	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceGenericRead}}
+	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("GENERIC_READ on msFVE-RecoveryInformation not flagged: %v", got.Outcome)
+	}
+	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp, ObjectType: bitlockerGUID}}
+	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("msFVE-RecoveryPassword scoped ReadProperty not flagged: %v", got.Outcome)
+	}
+}
+
+func TestTrustSIDFilteringExcludesIntraForest(t *testing.T) {
+	intra := &model.ScanData{
+		Trusts: []model.Trust{{PartnerDN: "avenford.hsm", TrustType: 2, TrustDirection: 3, TrustAttributes: 0x20, IsActive: true}},
+	}
+	if got := Registry["kad-dir-016"](intra); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("intra-forest trust (0x20) falsely flagged by kad-dir-016: %v", got.Outcome)
+	}
+	cross := &model.ScanData{
+		Trusts: []model.Trust{{PartnerDN: "finance.avenford.hsm", TrustType: 2, TrustDirection: 3, TrustAttributes: 0x40, IsActive: true}},
+	}
+	if got := Registry["kad-dir-016"](cross); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("cross-forest TREAT_AS_EXTERNAL without FILTER_SIDS not flagged: %v", got.Outcome)
+	}
+}
+
+func TestGMSAInOperatorGroupViaAccountMemberOf(t *testing.T) {
+	gmsaDN := "CN=svc_gmsa,CN=Managed Service Accounts,DC=kitsune,DC=local"
+	backupDN := "CN=Backup Operators,CN=Builtin,DC=kitsune,DC=local"
+	itSID := "S-1-5-21-1-2-3-1601"
+	data := &model.ScanData{
+		GMSAs: []model.ManagedServiceAccount{{
+			DN: gmsaDN, SAMAccountName: "svc_gmsa$",
+			PrincipalsAllowedToRetrieve: []string{itSID},
+		}},
+		Accounts: []model.Account{{
+			DN: gmsaDN, SAMAccountName: "svc_gmsa$", MemberOf: []string{backupDN},
+		}},
+		Groups: []model.Group{{
+			SAMAccountName: "Backup Operators", SID: "S-1-5-32-551", DN: backupDN, IsPrivileged: true,
+		}},
+	}
+	if got := Registry["kad-pam-037"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("gMSA MemberOf Backup Operators not flagged: %v", got.Outcome)
+	}
+}
+
+func TestSentinelOneInspiredChecks(t *testing.T) {
+	// Nested group chain: Bob -> Engineering -> CAD Tools -> Service Installers -> Domain Admins
+	daDN := "CN=Domain Admins,CN=Users,DC=corp,DC=local"
+	siDN := "CN=Service Installers,OU=Groups,DC=corp,DC=local"
+	cadDN := "CN=CAD Tools,OU=Groups,DC=corp,DC=local"
+	engDN := "CN=Engineering,OU=Groups,DC=corp,DC=local"
+	bobDN := "CN=Bob,OU=Users,DC=corp,DC=local"
+
+	nestedData := &model.ScanData{
+		Groups: []model.Group{
+			{SAMAccountName: "Domain Admins", SID: "S-1-5-21-1-2-3-512", DN: daDN, IsPrivileged: true, Members: []string{siDN}},
+			{SAMAccountName: "Service Installers", SID: "S-1-5-21-1-2-3-1101", DN: siDN, Members: []string{cadDN}},
+			{SAMAccountName: "CAD Tools", SID: "S-1-5-21-1-2-3-1102", DN: cadDN, Members: []string{engDN}},
+			{SAMAccountName: "Engineering", SID: "S-1-5-21-1-2-3-1103", DN: engDN, Members: []string{bobDN}},
+		},
+		Accounts: []model.Account{
+			{SAMAccountName: "Bob", SID: "S-1-5-21-1-2-3-2001", DN: bobDN, IsEnabled: true, MemberOf: []string{engDN}},
+			{SAMAccountName: "U1", SID: "S-1-5-21-1-2-3-2002", DN: "CN=U1,DC=corp,DC=local", IsEnabled: true, IsPrivileged: true},
+			{SAMAccountName: "U2", SID: "S-1-5-21-1-2-3-2003", DN: "CN=U2,DC=corp,DC=local", IsEnabled: true, IsPrivileged: true},
+			{SAMAccountName: "U3", SID: "S-1-5-21-1-2-3-2004", DN: "CN=U3,DC=corp,DC=local", IsEnabled: true, IsPrivileged: true},
+			{SAMAccountName: "U4", SID: "S-1-5-21-1-2-3-2005", DN: "CN=U4,DC=corp,DC=local", IsEnabled: true, IsPrivileged: true},
+			{SAMAccountName: "U5", SID: "S-1-5-21-1-2-3-2006", DN: "CN=U5,DC=corp,DC=local", IsEnabled: true, IsPrivileged: true},
+		},
+	}
+	resNested := Registry["kad-pam-038"](nestedData)
+	if resNested.Outcome != model.OutcomeVulnerable || resNested.AffectedCount != 3 {
+		t.Fatalf("expected 3 nested groups flagged by kad-pam-038, got %s (%d)", resNested.Outcome, resNested.AffectedCount)
+	}
+	resPrivCount := Registry["kad-pam-003"](nestedData)
+	if resPrivCount.Outcome != model.OutcomeVulnerable || resPrivCount.AffectedCount != 6 {
+		t.Fatalf("expected Bob + 5 admins (6) flagged by kad-pam-003, got %s (%d)", resPrivCount.Outcome, resPrivCount.AffectedCount)
+	}
+
+	// LAPS per-host check: partial deployment (1 with LAPS, 1 without) must still flag missing host.
+	lapsData := &model.ScanData{
+		DCs: []model.DomainController{{DN: "CN=DC01,OU=Domain Controllers,DC=corp,DC=local", Hostname: "DC01"}},
+		Computers: []model.Computer{
+			{Name: "DC01", DN: "CN=DC01,OU=Domain Controllers,DC=corp,DC=local", IsEnabled: true, HasLAPS: false},
+			{Name: "WKS01", DN: "CN=WKS01,DC=corp,DC=local", IsEnabled: true, HasLAPS: true},
+			{Name: "WKS02", DN: "CN=WKS02,DC=corp,DC=local", IsEnabled: true, HasLAPS: false},
+		},
+	}
+	resLaps := Registry["kad-pam-004"](lapsData)
+	if resLaps.Outcome != model.OutcomeVulnerable || resLaps.AffectedCount != 1 {
+		t.Fatalf("expected 1 missing LAPS workstation (WKS02), got %s (%d)", resLaps.Outcome, resLaps.AffectedCount)
+	}
+	lapsData.Computers[2].HasLAPS = true
+	if got := Registry["kad-pam-004"](lapsData); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("expected Secure when all non-DC hosts have LAPS, got %s", got.Outcome)
+	}
+
+	// Privileged session on non-DC host
+	if got := Registry["kad-pam-039"](lapsData); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("expected NotEvaluable without session data, got %s", got.Outcome)
+	}
+	lapsData.Accounts = []model.Account{{SAMAccountName: "da_admin", SID: "S-1-5-21-1-2-3-5120", IsEnabled: true, IsPrivileged: true}}
+	lapsData.Computers[1].ActiveSessions = []string{"da_admin"}
+	if got := Registry["kad-pam-039"](lapsData); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("expected Vulnerable when DA logged onto WKS01, got %s", got.Outcome)
+	}
+
+	// Cleartext password / credential hint attributes
+	attrData := &model.ScanData{
+		Accounts: []model.Account{
+			{SAMAccountName: "svc_help", IsEnabled: true, DescriptionFlagged: true},
+			{SAMAccountName: "legacy_u", IsEnabled: true, HasUserPassword: true},
+		},
+	}
+	resAttr := Registry["kad-auth-026"](attrData)
+	if resAttr.Outcome != model.OutcomeVulnerable || resAttr.AffectedCount != 2 {
+		t.Fatalf("expected 2 accounts flagged by kad-auth-026, got %s (%d)", resAttr.Outcome, resAttr.AffectedCount)
 	}
 }

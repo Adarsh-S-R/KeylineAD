@@ -234,7 +234,8 @@ func registerAdditionalChecks() {
 					continue
 				}
 				m := a.AccessMask
-				if m&(aceGenericAll|aceReadProp) != 0 || (m&aceExtRight != 0 && a.ObjectType == "") {
+				readRecovery := m&aceReadProp != 0 && (a.ObjectType == "" || strings.Contains(strings.ToLower(a.ObjectType), bitlockerGUID))
+				if m&(aceGenericAll|aceGenericRead) != 0 || readRecovery || (m&aceExtRight != 0 && a.ObjectType == "") {
 					affected = append(affected, model.AffectedObject{
 						ID: a.PrincipalSID, Type: "bitlocker",
 						DisplayName: acl.WellKnownSIDName(a.PrincipalSID) + " can read " + o.ObjectDN,
@@ -291,6 +292,21 @@ var additionalGuidance = map[string]guidanceEntry{
 		Description:   "Non-admin principals with write rights on an OU, its gPLink, or its DACL can link a malicious GPO or grant themselves control of every object beneath it.",
 		HackerInsight: "Check for WriteProperty on gPLink or GenericAll/WriteDacl on OUs, then link an attacker-controlled GPO or take over child objects.",
 		Remediation:   "Remove direct ACEs for non-admin principals on OUs; use scoped delegation groups limited to the intended object classes.",
+	},
+	"Accounts with Cleartext Passwords or Credential Hints in AD Attributes": {
+		Description:   "Enabled accounts have userPassword/unixUserPassword populated or contain password-related keywords in their description attribute, exposing credentials to any authenticated LDAP reader.",
+		HackerInsight: "nxc ldap <dc> -u user -p pass --users; any domain user can read description and often userPassword/unixUserPassword.",
+		Remediation:   "Clear password strings from description and userPassword/unixUserPassword attributes and rotate every affected account immediately.",
+	},
+	"Nested Groups Inside Privileged Groups": {
+		Description:   "One or more non-privileged AD groups are nested directly or transitively inside privileged Tier-0 or Operator groups, granting unintended administrative access to downstream members.",
+		HackerInsight: "Unravel nested group chains into Domain Admins / Enterprise Admins / Administrators; compromising any leaf account escalates via inherited group membership.",
+		Remediation:   "Remove nested non-Tier-0 groups from privileged groups (Remove-ADGroupMember) and manage Tier-0 memberships directly.",
+	},
+	"Privileged Accounts with Active Sessions on Non-DC Hosts": {
+		Description:   "A Domain Admin or other privileged account holds an active logon session on a workstation or member server, leaving credentials or Kerberos TGTs exposed in LSASS memory if that host is compromised.",
+		HackerInsight: "With local admin on the workstation, dump LSASS or Kerberos tickets (nxc smb <host> -M lsassy) to pivot directly to Tier-0.",
+		Remediation:   "Prohibit Tier-0 logons on workstations/member servers via Authentication Policies/Silos and GPO Deny logon rules, place admins in Protected Users, and clear cached sessions.",
 	},
 	"Pre-Created Computer Accounts with Default Password": {
 		Description:   "Computer accounts staged as 'pre-Windows 2000' have PASSWD_NOTREQD and a password equal to the lowercase hostname until first use, letting an attacker authenticate as the machine.",

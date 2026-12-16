@@ -55,33 +55,55 @@ func registerPAMChecks() {
 		return secure()
 	}
 
-	// High Number of Privileged Users (> 5 enabled users in DA/EA)
+	// High Number of Privileged Users (> 5 enabled users with direct or transitive privileged group membership)
 	Registry["kad-pam-003"] = func(data *model.ScanData) model.CheckResult {
-		count := 0
+		_, privAccDNs := effectivePrivilegedPrincipals(data)
+		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if a.IsEnabled && isPrivilegedAccount(a) &&
-				!strings.EqualFold(a.SAMAccountName, "Administrator") &&
-				!strings.EqualFold(a.SAMAccountName, "krbtgt") {
-				count++
+			if !a.IsEnabled ||
+				strings.EqualFold(a.SAMAccountName, "Administrator") ||
+				strings.EqualFold(a.SAMAccountName, "krbtgt") {
+				continue
+			}
+			if isPrivilegedAccount(a) || (a.DN != "" && privAccDNs[strings.ToLower(a.DN)]) {
+				affected = append(affected, accountObj(a))
 			}
 		}
-		if count > 5 {
-			return vulnerable(count)
+		if len(affected) > 5 {
+			return vulnerable(len(affected), affected...)
 		}
 		return secure()
 	}
 
-	// LAPS Not in Use - no computer has ms-Mcs-AdmPwdExpirationTime
+	// LAPS Not in Use - enabled non-DC computers missing LAPS (legacy ms-Mcs or Windows msLAPS)
 	Registry["kad-pam-004"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Computers) == 0 {
 			return notEvaluable("no computers found in domain")
 		}
-		for _, c := range data.Computers {
-			if c.HasLAPS {
-				return secure()
+		dcDNs := map[string]bool{}
+		for _, dc := range data.DCs {
+			if dc.DN != "" {
+				dcDNs[strings.ToLower(dc.DN)] = true
 			}
 		}
-		return vulnerable(len(data.Computers))
+		var nonDCs int
+		var missing []model.AffectedObject
+		for _, c := range data.Computers {
+			if !c.IsEnabled || (c.DN != "" && dcDNs[strings.ToLower(c.DN)]) || c.UAC&0x2000 != 0 {
+				continue
+			}
+			nonDCs++
+			if !c.HasLAPS {
+				missing = append(missing, computerObj(c))
+			}
+		}
+		if nonDCs == 0 {
+			return notEvaluable("no enabled non-DC member computers found")
+		}
+		if len(missing) > 0 {
+			return vulnerable(len(missing), missing...)
+		}
+		return secure()
 	}
 
 	// Non-Administrative Users Can Add Computer Accounts (ms-DS-MachineAccountQuota > 0)
@@ -285,13 +307,28 @@ func registerPAMChecks() {
 		if len(data.GMSAs) == 0 {
 			return notEvaluable("no gMSAs found in domain")
 		}
+		priv := privilegedSIDs(data)
+		privGroupByDN := map[string]string{}
 		privGroupMembers := map[string]string{} // lowercase member DN -> group name
 		for _, g := range data.Groups {
 			if !g.IsPrivileged {
 				continue
 			}
+			if g.DN != "" {
+				privGroupByDN[strings.ToLower(g.DN)] = g.SAMAccountName
+			}
 			for _, m := range g.Members {
 				privGroupMembers[strings.ToLower(m)] = g.SAMAccountName
+			}
+		}
+		for _, a := range data.Accounts {
+			if a.DN == "" {
+				continue
+			}
+			for _, m := range a.MemberOf {
+				if gname, ok := privGroupByDN[strings.ToLower(m)]; ok {
+					privGroupMembers[strings.ToLower(a.DN)] = gname
+				}
 			}
 		}
 		var affected []model.AffectedObject
@@ -302,7 +339,7 @@ func registerPAMChecks() {
 			}
 			readableBy := false
 			for _, sid := range gmsa.PrincipalsAllowedToRetrieve {
-				if !acl.IsPrivilegedSID(sid) {
+				if untrustedPrincipal(sid, priv) {
 					readableBy = true
 					break
 				}
@@ -321,6 +358,90 @@ func registerPAMChecks() {
 			return secure()
 		}
 		return vulnerable(len(affected), affected...)
+	}
+
+	// Nested Groups Inside Privileged Groups: groups nested in Domain Admins, Enterprise Admins,
+	// Administrators, or Operator groups bypass direct member audits and create hidden privilege inheritance.
+	Registry["kad-pam-038"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.Groups) == 0 {
+			return notEvaluable("groups not collected")
+		}
+		nested, _ := effectivePrivilegedPrincipals(data)
+		var affected []model.AffectedObject
+		for _, nl := range nested {
+			affected = append(affected, model.AffectedObject{
+				ID:          nl.child.SID,
+				Type:        "group",
+				DisplayName: nl.child.SAMAccountName + " -> " + nl.rootPrivName,
+				DN:          nl.child.DN,
+			})
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Privileged Accounts with Active Sessions on Non-DC Hosts
+	Registry["kad-pam-039"] = func(data *model.ScanData) model.CheckResult {
+		dcDNs := map[string]bool{}
+		for _, dc := range data.DCs {
+			if dc.DN != "" {
+				dcDNs[strings.ToLower(dc.DN)] = true
+			}
+		}
+		_, privAccDNs := effectivePrivilegedPrincipals(data)
+		privBySID := map[string]model.Account{}
+		privBySAM := map[string]model.Account{}
+		for _, a := range data.Accounts {
+			if isPrivilegedAccount(a) || (a.DN != "" && privAccDNs[strings.ToLower(a.DN)]) {
+				if a.SID != "" {
+					privBySID[a.SID] = a
+				}
+				if a.SAMAccountName != "" {
+					privBySAM[strings.ToLower(a.SAMAccountName)] = a
+				}
+			}
+		}
+
+		anySessions := false
+		var affected []model.AffectedObject
+		for _, c := range data.Computers {
+			if !c.IsEnabled || (c.DN != "" && dcDNs[strings.ToLower(c.DN)]) || c.UAC&0x2000 != 0 {
+				continue
+			}
+			if len(c.ActiveSessions) > 0 {
+				anySessions = true
+			}
+			for _, raw := range c.ActiveSessions {
+				s := strings.TrimSpace(raw)
+				if idx := strings.LastIndex(s, `\`); idx >= 0 {
+					s = s[idx+1:]
+				}
+				if idx := strings.Index(s, "@"); idx >= 0 {
+					s = s[:idx]
+				}
+				acc, ok := privBySID[raw]
+				if !ok {
+					acc, ok = privBySAM[strings.ToLower(s)]
+				}
+				if ok {
+					affected = append(affected, model.AffectedObject{
+						ID:          acc.SID,
+						Type:        "session",
+						DisplayName: acc.SAMAccountName + " @ " + c.Name,
+						DN:          c.DN,
+					})
+				}
+			}
+		}
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if !anySessions {
+			return notEvaluable("host session telemetry not collected (use --sweep-hosts or import SharpHound sessions)")
+		}
+		return secure()
 	}
 
 	// Disabled Privileged Accounts (cleanup hygiene - disabled accounts in priv groups; krbtgt is disabled by AD design)
@@ -458,4 +579,86 @@ func isWellKnownPrivSID(sid string) bool {
 	}
 	// Domain Admins (RID 512), Enterprise Admins (RID 519)
 	return strings.HasSuffix(sid, "-512") || strings.HasSuffix(sid, "-519")
+}
+
+type nestedGroupLink struct {
+	child        model.Group
+	rootPrivName string
+}
+
+// effectivePrivilegedPrincipals walks Group.Members (and Account.MemberOf) from privileged groups
+// to return every non-privileged nested group inside a privileged group and every effective
+// privileged user DN (both direct and transitive).
+func effectivePrivilegedPrincipals(data *model.ScanData) ([]nestedGroupLink, map[string]bool) {
+	groupByDN := map[string]model.Group{}
+	for _, g := range data.Groups {
+		if g.DN != "" {
+			groupByDN[strings.ToLower(g.DN)] = g
+		}
+	}
+
+	type qItem struct {
+		dn       string
+		rootName string
+	}
+	var queue []qItem
+	visitedGroup := map[string]bool{}
+	privAccountDNs := map[string]bool{}
+	allPrivGroupDNs := map[string]bool{}
+	nestedSeen := map[string]bool{}
+	var nested []nestedGroupLink
+
+	for _, g := range data.Groups {
+		if g.DN == "" {
+			continue
+		}
+		if g.IsPrivileged || acl.IsPrivilegedSID(g.SID) {
+			dn := strings.ToLower(g.DN)
+			visitedGroup[dn] = true
+			allPrivGroupDNs[dn] = true
+			queue = append(queue, qItem{dn: dn, rootName: g.SAMAccountName})
+		}
+	}
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		grp, ok := groupByDN[cur.dn]
+		if !ok {
+			continue
+		}
+		for _, m := range grp.Members {
+			ml := strings.ToLower(m)
+			if ml == "" {
+				continue
+			}
+			if child, isGroup := groupByDN[ml]; isGroup {
+				allPrivGroupDNs[ml] = true
+				if !child.IsPrivileged && !acl.IsPrivilegedSID(child.SID) && !nestedSeen[ml] {
+					nestedSeen[ml] = true
+					nested = append(nested, nestedGroupLink{child: child, rootPrivName: cur.rootName})
+				}
+				if !visitedGroup[ml] {
+					visitedGroup[ml] = true
+					queue = append(queue, qItem{dn: ml, rootName: cur.rootName})
+				}
+			} else {
+				privAccountDNs[ml] = true
+			}
+		}
+	}
+
+	for _, a := range data.Accounts {
+		if a.DN == "" {
+			continue
+		}
+		for _, m := range a.MemberOf {
+			if allPrivGroupDNs[strings.ToLower(m)] {
+				privAccountDNs[strings.ToLower(a.DN)] = true
+				break
+			}
+		}
+	}
+
+	return nested, privAccountDNs
 }
