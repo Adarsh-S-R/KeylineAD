@@ -57,6 +57,8 @@ func scanCmd() *cobra.Command {
 		Use:   "scan",
 		Short: "Run an AD security scan",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
+			cfg.PasswordSet = cmd.Flags().Changed("password")
 			switch profile {
 			case "passive":
 				cfg.Profile = model.ProfilePassive
@@ -150,6 +152,7 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to disable)")
 	cmd.Flags().StringVar(&cfg.SysvolPath, "sysvol", "", "Local path to a copy/mount of SYSVOL\\<domain> (enables GPP cpassword, GptTmpl.inf, registry.pol checks)")
 	cmd.Flags().BoolVar(&cfg.AllACLs, "all-acls", false, "Collect DACLs for every user, group and computer (larger scan; enables multi-hop ACL attack paths)")
+	cmd.Flags().BoolVar(&cfg.SweepHosts, "sweep-hosts", false, "Sweep reachable computers over SMB (445/tcp) for active sessions and local Admin/RDP/WinRM/DCOM groups")
 	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", false, "Verify TLS certificate on LDAPS")
 	_ = cmd.MarkFlagRequired("domain")
 	return cmd
@@ -166,6 +169,7 @@ func analyzeCmd() *cobra.Command {
 		Short: "Evaluate raw ScanData JSON locally, build attack graph, and store in SQLite",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
 			b, err := os.ReadFile(args[0])
 			if err != nil {
 				return err
@@ -234,6 +238,7 @@ func importCmd() *cobra.Command {
 		Short: "Import a SharpHound / BloodHound CE archive into SQLite for Cypher & graph analysis",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
 			f, err := os.Open(args[0])
 			if err != nil {
 				return err
@@ -301,6 +306,7 @@ func uiCmd() *cobra.Command {
 		Use:   "ui",
 		Short: "Start local KeylineAD Web UI & Analysis REST API",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
 			st, err := store.Open(dbPath)
 			if err != nil {
 				return err
@@ -338,6 +344,7 @@ func scansCmd() *cobra.Command {
 		Use:   "list",
 		Short: "List stored scans",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
 			st, err := store.Open(dbPath)
 			if err != nil {
 				return err
@@ -364,6 +371,7 @@ func scansCmd() *cobra.Command {
 		Short: "Compare two scans for score and path drift",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
 			st, err := store.Open(dbPath)
 			if err != nil {
 				return err
@@ -386,6 +394,7 @@ func scansCmd() *cobra.Command {
 		Short: "Preview score and Tier-0 path changes if findings or choke points were fixed (read-only)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
 			st, err := store.Open(dbPath)
 			if err != nil {
 				return err
@@ -413,6 +422,7 @@ func scansCmd() *cobra.Command {
 		Short: "Export a stored scan to HTML, JSON, or BloodHound CE .zip",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
 			st, err := store.Open(dbPath)
 			if err != nil {
 				return err
@@ -455,6 +465,7 @@ func reportCmd() *cobra.Command {
 		Short: "Re-render an HTML report from a saved JSON scan",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
 			return output.ReRenderHTML(args[0], outFile)
 		},
 	}
@@ -503,9 +514,9 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		return nil, fmt.Errorf("trusts: %w", err)
 	}
 
-	cas, templates, adcsErr := c.CollectADCS()
+	cas, templates, oidLinks, pubTpls, adcsErr := c.CollectADCS()
 	logWarn("ADCS (no CA?)", adcsErr)
-	data.CAs, data.CertTemplates = cas, templates
+	data.CAs, data.CertTemplates, data.OIDLinksCollected, data.PublishedTemplatesCollected = cas, templates, oidLinks, pubTpls
 
 	gpos, gpoErr := c.CollectGPOs()
 	logWarn("GPOs", gpoErr)
@@ -572,6 +583,17 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	if cfg != nil && cfg.Profile == model.ProfileFull {
 		fmt.Fprintf(os.Stderr, "[*] Running DC network probes...\n")
 		data.DCs = c.RunProbes(data.DCs, *cfg)
+		if len(data.CAs) > 0 {
+			data.CAs = collector.RunCAProbes(data.CAs, *cfg)
+		}
+	}
+
+	if cfg != nil && cfg.SweepHosts {
+		fmt.Fprintf(os.Stderr, "[*] Sweeping reachable hosts over SMB for sessions & local admin groups...\n")
+		var sw collector.SweepStats
+		data.Computers, data.DCs, sw = collector.SweepHosts(data.Computers, data.DCs, *cfg)
+		fmt.Fprintf(os.Stderr, "[+] Host sweep: %d/%d reachable (%d sessions, %d local-group memberships)\n",
+			sw.Reachable, sw.Attempted, sw.Sessions, sw.LocalGroups)
 	}
 
 	fmt.Fprintf(os.Stderr, "[+] Collected: %d users, %d computers, %d groups, %d GPOs, %d CAs\n",

@@ -35,10 +35,39 @@ type bhPrincipalRef struct {
 	ObjectType       string `json:"ObjectType"`
 }
 
+type bhSessionRef struct {
+	UserSID     string `json:"UserSID"`
+	ComputerSID string `json:"ComputerSID"`
+}
+
+// bhList parses either a BloodHound CE `{ "Collected": true, "Results": [...] }` wrapper
+// or a legacy flat `[...]` JSON array.
+type bhList[T any] struct {
+	Items []T
+}
+
+func (l *bhList[T]) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		return json.Unmarshal(data, &l.Items)
+	}
+	var wrapped struct {
+		Results []T `json:"Results"`
+	}
+	if err := json.Unmarshal(data, &wrapped); err != nil {
+		return err
+	}
+	l.Items = wrapped.Results
+	return nil
+}
+
 type bhRawNode struct {
-	ObjectIdentifier     string           `json:"ObjectIdentifier"`
-	Properties           map[string]any   `json:"Properties"`
-	Members              []bhPrincipalRef `json:"Members"`
+	ObjectIdentifier     string                 `json:"ObjectIdentifier"`
+	Properties           map[string]any         `json:"Properties"`
+	Members              []bhPrincipalRef       `json:"Members"`
 	Links                []struct {
 		GUID string `json:"GUID"`
 	} `json:"Links"`
@@ -50,11 +79,18 @@ type bhRawNode struct {
 		TrustDirection      string `json:"TrustDirection"`
 		TrustType           string `json:"TrustType"`
 	} `json:"Trusts"`
-	AllowedToDelegate    []bhPrincipalRef `json:"AllowedToDelegate"`
-	AllowedToAct         []bhPrincipalRef `json:"AllowedToAct"`
-	HasSIDHistory        []bhPrincipalRef `json:"HasSIDHistory"`
-	EnabledCertTemplates []bhPrincipalRef `json:"EnabledCertTemplates"`
-	Aces                 []bhRawACE       `json:"Aces"`
+	AllowedToDelegate    []bhPrincipalRef       `json:"AllowedToDelegate"`
+	AllowedToAct         []bhPrincipalRef       `json:"AllowedToAct"`
+	HasSIDHistory        []bhPrincipalRef       `json:"HasSIDHistory"`
+	EnabledCertTemplates []bhPrincipalRef       `json:"EnabledCertTemplates"`
+	Sessions             bhList[bhSessionRef]   `json:"Sessions"`
+	PrivilegedSessions   bhList[bhSessionRef]   `json:"PrivilegedSessions"`
+	RegistrySessions     bhList[bhSessionRef]   `json:"RegistrySessions"`
+	LocalAdmins          bhList[bhPrincipalRef] `json:"LocalAdmins"`
+	RemoteDesktopUsers   bhList[bhPrincipalRef] `json:"RemoteDesktopUsers"`
+	PSRemoteUsers        bhList[bhPrincipalRef] `json:"PSRemoteUsers"`
+	DcomUsers            bhList[bhPrincipalRef] `json:"DcomUsers"`
+	Aces                 []bhRawACE             `json:"Aces"`
 }
 
 // ImportBloodHoundZip parses a SharpHound / BloodHound CE .zip archive into ScanData.
@@ -244,7 +280,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			sidHist = append(sidHist, sh.ObjectIdentifier)
 		}
 		adminCnt := 0
-		if propBool(u.Properties, "admincount") {
+		if propBool(u.Properties, "admincount") || propInt(u.Properties, "admincount") > 0 {
 			adminCnt = 1
 		}
 		acc := model.Account{
@@ -287,6 +323,11 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		}
 		isDC := propBool(c.Properties, "isdc") || strings.Contains(strings.ToLower(dn), "ou=domain controllers,")
 		aces := fromBHACEs(c.Aces)
+		localAdmins := extractBHIDs(c.LocalAdmins.Items)
+		canRDP := extractBHIDs(c.RemoteDesktopUsers.Items)
+		canPSRemote := extractBHIDs(c.PSRemoteUsers.Items)
+		execDCOM := extractBHIDs(c.DcomUsers.Items)
+		sessions := extractBHSessions(c.Sessions.Items, c.PrivilegedSessions.Items, c.RegistrySessions.Items)
 		if isDC {
 			data.DCs = append(data.DCs, model.DomainController{
 				Hostname:        name,
@@ -294,6 +335,11 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 				SID:             c.ObjectIdentifier,
 				OperatingSystem: propStr(c.Properties, "operatingsystem"),
 				ACEs:            aces,
+				LocalAdmins:     localAdmins,
+				CanRDP:          canRDP,
+				CanPSRemote:     canPSRemote,
+				ExecuteDCOM:     execDCOM,
+				ActiveSessions:  sessions,
 			})
 		}
 		var actPrincipals []string
@@ -314,6 +360,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		}
 		comp := model.Computer{
 			Name:                   short,
+			DNSHostName:            name,
 			DN:                     dn,
 			SID:                    c.ObjectIdentifier,
 			OperatingSystem:        propStr(c.Properties, "operatingsystem"),
@@ -322,6 +369,11 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			DelegationType:         delType,
 			AllowedToDelegateTo:    delTargets,
 			AllowedToActPrincipals: actPrincipals,
+			LocalAdmins:            localAdmins,
+			CanRDP:                 canRDP,
+			CanPSRemote:            canPSRemote,
+			ExecuteDCOM:            execDCOM,
+			ActiveSessions:         sessions,
 		}
 		data.Computers = append(data.Computers, comp)
 		if c.ObjectIdentifier != "" {
@@ -436,11 +488,13 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 	// ADCS CAs & Templates
 	for _, ca := range buckets["enterprisecas"] {
 		name := strings.Split(propStr(ca.Properties, "caname", "name"), "@")[0]
+		_, hasSANProp := ca.Properties["isuserspecifiessanenabled"]
 		data.CAs = append(data.CAs, model.CertificateAuthority{
 			Name:                name,
 			DN:                  propStr(ca.Properties, "distinguishedname"),
 			DNSName:             propStr(ca.Properties, "dnshostname"),
 			ArbitrarySANAllowed: propBool(ca.Properties, "isuserspecifiessanenabled"),
+			RegistryCollected:   hasSANProp,
 			ACEs:                fromBHACEs(ca.Aces),
 		})
 	}
@@ -521,6 +575,39 @@ func fromBHACEs(raw []bhRawACE) []model.ACE {
 			ObjectType:    objType,
 			IsInherited:   r.IsInherited,
 		})
+	}
+	return out
+}
+
+func extractBHIDs(refs []bhPrincipalRef) []string {
+	if len(refs) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range refs {
+		id := strings.TrimSpace(r.ObjectIdentifier)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+func extractBHSessions(groups ...[]bhSessionRef) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, grp := range groups {
+		for _, s := range grp {
+			uid := strings.TrimSpace(s.UserSID)
+			if uid == "" || seen[uid] {
+				continue
+			}
+			seen[uid] = true
+			out = append(out, uid)
+		}
 	}
 	return out
 }

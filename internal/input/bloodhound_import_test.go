@@ -60,3 +60,51 @@ func TestBloodHoundZipRoundTripImport(t *testing.T) {
 		t.Fatalf("expected >= 1 Tier-0 path after round-trip import, got %+v", g.Stats)
 	}
 }
+
+func TestSharpHoundHostSessionsAndLocalAdminsImport(t *testing.T) {
+	raw := []byte(`{
+	  "users": {
+	    "meta": {"type": "users", "count": 2, "version": 5},
+	    "data": [
+	      {"ObjectIdentifier": "S-1-5-21-1-2-3-1101", "Properties": {"samaccountname": "m.wallace", "domain": "avenford.hsm", "domainsid": "S-1-5-21-1-2-3", "enabled": true}},
+	      {"ObjectIdentifier": "S-1-5-21-1-2-3-5120", "Properties": {"samaccountname": "da_admin", "domain": "avenford.hsm", "domainsid": "S-1-5-21-1-2-3", "enabled": true, "admincount": 1}}
+	    ]
+	  },
+	  "computers": {
+	    "meta": {"type": "computers", "count": 1, "version": 5},
+	    "data": [
+	      {
+	        "ObjectIdentifier": "S-1-5-21-1-2-3-1201",
+	        "Properties": {"name": "IT-WKST.AVENFORD.HSM", "distinguishedname": "CN=IT-WKST,OU=Workstations,DC=avenford,DC=hsm", "domain": "avenford.hsm", "domainsid": "S-1-5-21-1-2-3", "enabled": true},
+	        "LocalAdmins": {"Collected": true, "Results": [{"ObjectIdentifier": "S-1-5-21-1-2-3-1101", "ObjectType": "User"}]},
+	        "RemoteDesktopUsers": {"Collected": true, "Results": [{"ObjectIdentifier": "S-1-5-21-1-2-3-1101", "ObjectType": "User"}]},
+	        "PSRemoteUsers": {"Collected": true, "Results": [{"ObjectIdentifier": "S-1-5-21-1-2-3-1101", "ObjectType": "User"}]},
+	        "DcomUsers": {"Collected": true, "Results": [{"ObjectIdentifier": "S-1-5-21-1-2-3-1101", "ObjectType": "User"}]},
+	        "Sessions": {"Collected": true, "Results": [{"UserSID": "S-1-5-21-1-2-3-5120", "ComputerSID": "S-1-5-21-1-2-3-1201"}]}
+	      }
+	    ]
+	  }
+	}`)
+
+	imported, err := ImportBloodHoundJSON(raw)
+	if err != nil {
+		t.Fatalf("ImportBloodHoundJSON: %v", err)
+	}
+	if len(imported.Computers) != 1 || len(imported.Computers[0].LocalAdmins) != 1 || len(imported.Computers[0].ActiveSessions) != 1 {
+		t.Fatalf("expected host LocalAdmins and Sessions imported, got %+v", imported.Computers)
+	}
+
+	g := graph.Build(imported)
+	seen := map[string]bool{}
+	for _, e := range g.Edges {
+		seen[e.Kind] = true
+	}
+	for _, want := range []string{"AdminTo", "CanRDP", "CanPSRemote", "ExecuteDCOM", "HasSession"} {
+		if !seen[want] {
+			t.Fatalf("expected %s edge after SharpHound import, saw %v", want, seen)
+		}
+	}
+	if g.Stats.PathCount == 0 {
+		t.Fatalf("expected Tier-0 path via AdminTo -> IT-WKST -> HasSession -> da_admin")
+	}
+}
