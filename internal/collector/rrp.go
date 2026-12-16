@@ -73,7 +73,7 @@ func (c *rpcPipeClient) bind(ifaceUUID [16]byte, major, minor uint32) error {
 	binary.LittleEndian.PutUint32(pkt[12:16], c.nextCallID())
 	binary.LittleEndian.PutUint16(pkt[16:18], 4280) // max_xmit_frag
 	binary.LittleEndian.PutUint16(pkt[18:20], 4280) // max_recv_frag
-	pkt[24] = 1                                      // num_ctx_items
+	pkt[24] = 1                                     // num_ctx_items
 	binary.LittleEndian.PutUint16(pkt[28:30], 0)
 	pkt[30] = 1
 	copy(pkt[32:48], ifaceUUID[:])

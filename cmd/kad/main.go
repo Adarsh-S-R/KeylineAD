@@ -586,6 +586,9 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		if len(data.CAs) > 0 {
 			data.CAs = collector.RunCAProbes(data.CAs, *cfg)
 		}
+		if data.Domain != nil && len(data.GPOs) > 0 {
+			data.Domain.WSUSTLSProbed, data.Domain.WSUSWeakTLS = collector.RunWSUSProbes(data.GPOs)
+		}
 	}
 
 	if cfg != nil && cfg.SweepHosts {

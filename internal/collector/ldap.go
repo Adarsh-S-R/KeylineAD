@@ -1,6 +1,9 @@
 package collector
 
 import (
+	"crypto/ecdsa"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -619,10 +622,14 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 	for _, e := range caEntries {
 		cn := e.GetAttributeValue("cn")
 		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+		sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
 		caMap[cn] = &model.CertificateAuthority{
-			Name: cn,
-			DN:   e.GetAttributeValue("distinguishedName"),
-			ACEs: aces,
+			Name:               cn,
+			DN:                 e.GetAttributeValue("distinguishedName"),
+			ACEs:               aces,
+			SignatureAlgorithm: sigAlg,
+			PublicKeyAlgorithm: keyAlg,
+			PublicKeyBits:      keyBits,
 		}
 	}
 	for _, e := range esEntries {
@@ -956,15 +963,92 @@ func (c *Client) CollectDNSZones() ([]model.DNSZone, error) {
 				continue
 			}
 			_, zoneACEs := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+			allowUnsec := parseDNSPropertyAllowUpdate(e.GetRawAttributeValues("dNSProperty"))
 			zones = append(zones, model.DNSZone{
-				Name:           name,
-				IsADIntegrated: true,
-				DN:             e.GetAttributeValue("distinguishedName"),
-				ACEs:           zoneACEs,
+				Name:                name,
+				IsADIntegrated:      true,
+				DN:                  e.GetAttributeValue("distinguishedName"),
+				ACEs:                zoneACEs,
+				AllowUnsecureUpdate: allowUnsec,
 			})
 		}
 	}
 	return zones, nil
+}
+
+// isWeakCAPublicKey applies algorithm-specific key-size thresholds: RSA/DSA below 2048 bits is
+// weak, but ECDSA uses far smaller bit sizes for equivalent or greater strength (P-256 = 256 bits
+// is roughly RSA-3072 strength), so the same numeric threshold cannot apply to both.
+//
+// Duplicated (not shared) as internal/checks.isWeakCAKeySize: collector must not depend on
+// checks. Keep both in sync, including if a new key algorithm (e.g. Ed25519) is added.
+func isWeakCAPublicKey(alg string, bits int) bool {
+	if bits <= 0 {
+		return false
+	}
+	if alg == "ECDSA" {
+		return bits < 224 // weaker than P-224; P-256/P-384/P-521 are all strong
+	}
+	return bits < 2048
+}
+
+// parseCACertInfo inspects DER-encoded cACertificate values and returns the weakest signature
+// algorithm, and the key algorithm/bit length of whichever cert is weakest by its own
+// algorithm-specific threshold (or the first parsed cert if none are weak).
+func parseCACertInfo(blobs [][]byte) (sigAlg string, keyAlg string, keyBits int) {
+	haveKey := false
+	for _, raw := range blobs {
+		cert, err := x509.ParseCertificate(raw)
+		if err != nil {
+			continue
+		}
+		if sigAlg == "" {
+			sigAlg = cert.SignatureAlgorithm.String()
+		} else {
+			alg := strings.ToUpper(cert.SignatureAlgorithm.String())
+			if strings.Contains(alg, "MD2") || strings.Contains(alg, "MD5") || strings.Contains(alg, "SHA1") {
+				sigAlg = cert.SignatureAlgorithm.String()
+			}
+		}
+		var bits int
+		var alg string
+		switch pk := cert.PublicKey.(type) {
+		case *rsa.PublicKey:
+			alg, bits = "RSA", pk.N.BitLen()
+		case *ecdsa.PublicKey:
+			alg, bits = "ECDSA", pk.Params().BitSize
+		default:
+			continue
+		}
+		switch {
+		case !haveKey:
+			keyAlg, keyBits, haveKey = alg, bits, true
+		case isWeakCAPublicKey(alg, bits) && !isWeakCAPublicKey(keyAlg, keyBits):
+			keyAlg, keyBits = alg, bits
+		case isWeakCAPublicKey(alg, bits) == isWeakCAPublicKey(keyAlg, keyBits) && bits < keyBits:
+			keyAlg, keyBits = alg, bits
+		}
+	}
+	return sigAlg, keyAlg, keyBits
+}
+
+// parseDNSPropertyAllowUpdate parses MS-DNSP DNS_RPC_ZONE_PROPERTY blobs on dnsZone.dNSProperty.
+// Property ID 0x00000002 (DSPROPERTY_ZONE_ALLOW_UPDATE): 0=none, 1=unsecure+secure, 2=secure-only.
+func parseDNSPropertyAllowUpdate(blobs [][]byte) *bool {
+	for _, b := range blobs {
+		if len(b) < 24 {
+			continue
+		}
+		dataLen := binary.LittleEndian.Uint32(b[0:4])
+		propID := binary.LittleEndian.Uint32(b[16:20])
+		if propID != 2 || dataLen < 4 {
+			continue
+		}
+		val := binary.LittleEndian.Uint32(b[20:24])
+		unsec := val == 1
+		return &unsec
+	}
+	return nil
 }
 
 // BitLocker recovery information objects (msFVE-RecoveryInformation), children of computer

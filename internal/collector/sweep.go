@@ -52,13 +52,14 @@ type SweepStats struct {
 }
 
 type hostAccessData struct {
-	admins            []string
-	rdp               []string
-	psremote          []string
-	dcom              []string
-	sessions          []string
-	autoLogonUser     string
-	autoLogonPassword *string
+	admins             []string
+	rdp                []string
+	psremote           []string
+	dcom               []string
+	sessions           []string
+	autoLogonUser      string
+	autoLogonPassword  *string
+	smbSigningRequired *bool
 }
 
 // SweepHosts connects to enabled domain computers and DCs over SMB (445/tcp) to collect active
@@ -142,6 +143,9 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 						computers[tgt.idx].AutoLogonUser = res.autoLogonUser
 						computers[tgt.idx].AutoLogonPassword = res.autoLogonPassword
 					}
+					if res.smbSigningRequired != nil {
+						computers[tgt.idx].SMBSigningRequired = res.smbSigningRequired
+					}
 				}
 				mu.Unlock()
 			}
@@ -173,15 +177,17 @@ func resolveSweepHost(dnsName, shortName, fallbackServer, domain string) string 
 
 func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration) (hostAccessData, bool) {
 	var out hostAccessData
+	out.smbSigningRequired = probeSMBSigning(host, ProbeConfig{Timeout: timeout})
+
 	sess, err := dialAuthSMB(host, cfg, timeout)
 	if err != nil {
-		return out, false
+		return out, out.smbSigningRequired != nil
 	}
 	defer sess.Logoff()
 
 	share, err := sess.Mount("IPC$")
 	if err != nil {
-		return out, false
+		return out, out.smbSigningRequired != nil
 	}
 	defer share.Umount()
 
@@ -403,7 +409,7 @@ func querySamrBuiltinGroups(rw io.ReadWriteCloser) (admins, rdp, dcom, psremote 
 	domStub.Write(srvHandle[:])
 	_ = binary.Write(&domStub, binary.LittleEndian, uint32(samrDesiredMaxAllowed))
 	_ = binary.Write(&domStub, binary.LittleEndian, uint32(1)) // SubAuthorityCount conformant bound
-	domStub.Write([]byte{1, 1, 0, 0, 0, 0, 0, 5})             // Revision=1, Count=1, NT Authority
+	domStub.Write([]byte{1, 1, 0, 0, 0, 0, 0, 5})              // Revision=1, Count=1, NT Authority
 	_ = binary.Write(&domStub, binary.LittleEndian, uint32(32))
 	resp, err = cli.call(samrOpOpenDomain, domStub.Bytes())
 	if err != nil || len(resp) < 24 {

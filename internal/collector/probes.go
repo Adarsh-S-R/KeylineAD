@@ -39,10 +39,14 @@ func (c *Client) RunProbes(dcs []model.DomainController, cfg model.ScanConfig) [
 		}
 		dcs[i].LDAPSigningEnforced = probeLDAPSigning(host, cfg, pcfg)
 		dcs[i].LDAPSChannelBinding = probeLDAPSChannelBinding(host, cfg, pcfg)
+		dcs[i].LDAPNullBaseAllowed = probeLDAPNullBase(host, pcfg)
 		dcs[i].SMBSigningRequired = probeSMBSigning(host, pcfg)
 		dcs[i].SupportsSMB1 = probeSMBv1(host, pcfg)
 		dcs[i].GuestReadableShares, dcs[i].GuestWritableShares = probeGuestShares(host, pcfg)
 		probeDCAuthenticatedSMB(host, cfg, pcfg, &dcs[i])
+		if dcs[i].NetSessionEnumOpen == nil {
+			dcs[i].NetSessionEnumOpen = probeAnonymousNetSession(host, pcfg)
+		}
 	}
 	return dcs
 }
@@ -178,16 +182,227 @@ func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 	}
 	defer cli.closeKey(hklm)
 
-	kdcKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Services\Kdc`)
-	if err != nil {
-		return
+	if kdcKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Services\Kdc`); err == nil {
+		if val, rc, err := cli.queryDword(kdcKey, "StrongCertificateBindingEnforcement"); err == nil && rc == 0 {
+			v := int(val)
+			dc.StrongCertBinding = &v
+		}
+		cli.closeKey(kdcKey)
 	}
-	defer cli.closeKey(kdcKey)
 
-	if val, rc, err := cli.queryDword(kdcKey, "StrongCertificateBindingEnforcement"); err == nil && rc == 0 {
-		v := int(val)
-		dc.StrongCertBinding = &v
+	if schKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Control\SecurityProviders\Schannel`); err == nil {
+		if val, rc, err := cli.queryDword(schKey, "CertificateMappingMethods"); err == nil && rc == 0 {
+			v := int(val)
+			dc.CertMappingMethods = &v
+		}
+		cli.closeKey(schKey)
 	}
+
+	if netlogonKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Services\Netlogon\Parameters`); err == nil {
+		if val, rc, err := cli.queryDword(netlogonKey, "FullSecureChannelProtection"); err == nil {
+			switch rc {
+			case 0:
+				b := val != 0
+				dc.ZerologonEnforced = &b
+			case errFileFound:
+				b := false // unset means not enforced via this (pre-Feb-2021-patch) registry flag
+				dc.ZerologonEnforced = &b
+			}
+		}
+		cli.closeKey(netlogonKey)
+	}
+
+	if ntdsKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Services\NTDS\Parameters`); err == nil {
+		if val, rc, err := cli.queryDword(ntdsKey, "AdminSDProtectFrequency"); err == nil {
+			switch rc {
+			case 0:
+				v := int(val)
+				dc.SDPropInterval = &v
+			case errFileFound:
+				v := 3600 // default AD SDProp interval when unset
+				dc.SDPropInterval = &v
+			}
+		}
+		cli.closeKey(ntdsKey)
+	}
+
+	if lsaKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Control\Lsa`); err == nil {
+		if val, rc, err := cli.queryDword(lsaKey, "NoLMHash"); err == nil {
+			switch rc {
+			case 0:
+				b := val != 0
+				dc.NoLMHash = &b
+			case errFileFound:
+				b := true // Windows Server 2008+ disables LM hash by default
+				dc.NoLMHash = &b
+			}
+		}
+		if val, rc, err := cli.queryDword(lsaKey, "LmCompatibilityLevel"); err == nil && rc == 0 {
+			v := int(val)
+			dc.LMCompatibilityLevel = &v
+		}
+		if val, rc, err := cli.queryDword(lsaKey, "RestrictAnonymous"); err == nil {
+			switch rc {
+			case 0:
+				v := int(val)
+				dc.RestrictAnonymous = &v
+			case errFileFound:
+				v := 0 // documented Windows default: None, anonymous enumeration allowed
+				dc.RestrictAnonymous = &v
+			}
+		}
+		if val, rc, err := cli.queryDword(lsaKey, "RestrictAnonymousSAM"); err == nil {
+			switch rc {
+			case 0:
+				v := int(val)
+				dc.RestrictAnonymousSAM = &v
+			case errFileFound:
+				v := 1 // Windows Server 2003+ defaults RestrictAnonymousSAM to 1
+				dc.RestrictAnonymousSAM = &v
+			}
+		}
+		cli.closeKey(lsaKey)
+	}
+
+	if secKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Services\LanmanServer\DefaultSecurity`); err == nil {
+		if _, raw, rc, err := cli.queryValue(secKey, "SrvsvcSessionInfo"); err == nil && rc == 0 && len(raw) > 0 {
+			_, aces := parseSDRaw(raw)
+			if len(aces) > 0 {
+				open := srvsvcACLAllowsNonAdmin(aces)
+				dc.NetSessionEnumOpen = &open
+			}
+		}
+		cli.closeKey(secKey)
+	}
+}
+
+func srvsvcACLAllowsNonAdmin(aces []model.ACE) bool {
+	isLowPriv := func(sid string) bool {
+		return sid == "S-1-5-11" || sid == "S-1-1-0" || sid == "S-1-5-7"
+	}
+	denied := map[string]bool{}
+	for _, a := range aces {
+		if !a.IsAllow && isLowPriv(a.PrincipalSID) && a.AccessMask&(0x1|0x10000000|0x80000000) != 0 {
+			denied[a.PrincipalSID] = true
+		}
+	}
+	for _, a := range aces {
+		if a.IsAllow && isLowPriv(a.PrincipalSID) && !denied[a.PrincipalSID] &&
+			a.AccessMask&(0x1|0x10000000|0x80000000) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// probeLDAPNullBase performs an unauthenticated RootDSE base search for namingContexts.
+func probeLDAPNullBase(host string, cfg ProbeConfig) *bool {
+	var conn *ldap.Conn
+	var err error
+	conn, err = ldap.DialURL(
+		fmt.Sprintf("ldap://%s", net.JoinHostPort(host, "389")),
+		ldap.DialWithDialer(&net.Dialer{Timeout: cfg.Timeout}),
+	)
+	if err != nil {
+		conn, err = ldap.DialURL(
+			fmt.Sprintf("ldaps://%s", net.JoinHostPort(host, "636")),
+			ldap.DialWithDialer(&net.Dialer{Timeout: cfg.Timeout}),
+			ldap.DialWithTLSConfig(&tls.Config{InsecureSkipVerify: true}), //nolint:gosec // probing unauthenticated RootDSE
+		)
+		if err != nil {
+			return nil
+		}
+	}
+	defer conn.Close()
+	conn.SetTimeout(cfg.Timeout)
+
+	sr, err := conn.Search(ldap.NewSearchRequest(
+		"",
+		ldap.ScopeBaseObject,
+		ldap.NeverDerefAliases,
+		1,
+		int(cfg.Timeout.Seconds()),
+		false,
+		"(objectClass=*)",
+		[]string{"namingContexts"},
+		nil,
+	))
+	if err != nil {
+		denied := false
+		return &denied
+	}
+	allowed := len(sr.Entries) > 0 && len(sr.Entries[0].GetAttributeValues("namingContexts")) > 0
+	return &allowed
+}
+
+// probeAnonymousNetSession tests whether an unauthenticated SMB session can open the srvsvc pipe.
+func probeAnonymousNetSession(host string, cfg ProbeConfig) *bool {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), cfg.Timeout)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
+	defer cancel()
+	sess, err := dialNoCredsSMB(conn, ctx)
+	if err != nil {
+		return nil
+	}
+	defer sess.Logoff()
+	share, err := sess.Mount("IPC$")
+	if err != nil {
+		return nil
+	}
+	defer share.Umount()
+	f, err := share.OpenFile("srvsvc", os.O_RDWR, 0)
+	if err != nil {
+		return nil
+	}
+	sessions, qerr := querySrvsvcSessions(f)
+	if qerr != nil {
+		_ = f.Close()
+		return nil
+	}
+	_ = sessions
+	open := true
+	return &open
+}
+
+// RunWSUSProbes checks HTTPS WUServer URLs configured in GPOs for weak TLS (<= TLS 1.1).
+func RunWSUSProbes(gpos []model.GPO) (probed bool, weak []string) {
+	seen := map[string]bool{}
+	pcfg := defaultProbeConfig()
+	const wuKey = `software\policies\microsoft\windows\windowsupdate\`
+	for _, g := range gpos {
+		raw, ok := g.RegistrySettings[wuKey+"wuserver"].(string)
+		if !ok {
+			continue
+		}
+		u := strings.TrimSpace(raw)
+		low := strings.ToLower(u)
+		if !strings.HasPrefix(low, "https://") || seen[low] {
+			continue
+		}
+		seen[low] = true
+		hostPort := strings.TrimPrefix(low, "https://")
+		if idx := strings.IndexByte(hostPort, '/'); idx >= 0 {
+			hostPort = hostPort[:idx]
+		}
+		if _, _, err := net.SplitHostPort(hostPort); err != nil {
+			hostPort = net.JoinHostPort(hostPort, "8531")
+		}
+		probed = true
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: pcfg.Timeout}, "tcp", hostPort, &tls.Config{
+			MinVersion:         tls.VersionSSL30, //nolint:gosec // probing weak TLS support
+			MaxVersion:         tls.VersionTLS11, //nolint:gosec // probing weak TLS support
+			InsecureSkipVerify: true,             //nolint:gosec // probing self-signed WSUS
+		})
+		if err == nil {
+			_ = conn.Close()
+			weak = append(weak, u)
+		}
+	}
+	return probed, weak
 }
 
 // defaultShares are present on every DC and carry no extra risk by themselves.

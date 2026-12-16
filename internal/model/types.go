@@ -100,8 +100,9 @@ type Computer struct {
 	// AutoLogonPassword is set from --sweep-hosts remote-registry probing of HKLM\SOFTWARE\Microsoft\
 	// Windows NT\CurrentVersion\Winlogon. nil = not probed or not readable; non-nil = probed (empty
 	// string means AutoAdminLogon has no DefaultPassword set).
-	AutoLogonUser          string
-	AutoLogonPassword      *string
+	AutoLogonUser      string
+	AutoLogonPassword  *string
+	SMBSigningRequired *bool
 }
 
 type DomainController struct {
@@ -133,10 +134,17 @@ type DomainController struct {
 	LMCompatibilityLevel *int
 	NoLMHash             *bool
 	RestrictAnonymous    *int
+	RestrictAnonymousSAM *int
 	SCHANNELFlags        map[string]interface{}
 	KDCEncTypes          *int64
 	StrongCertBinding    *int
-	ACEs                 []ACE
+	CertMappingMethods   *int
+	// FullSecureChannelProtection (Netlogon\Parameters): 0 vulnerable to Zerologon (CVE-2020-1472)
+	// unless the DC enforces it via the August 2020 patch's enforcement mode regardless of this
+	// value; nil means not probed. KB4598838 (Feb 2021) always enforces secure RPC, making this
+	// registry value moot on a fully patched DC, but it stays meaningful on anything older.
+	ZerologonEnforced *bool
+	ACEs              []ACE
 	// GuestReadableShares lists non-default SMB shares that a Guest/anonymous session could list and
 	// read without credentials. nil = not probed (needs --profile full); empty slice = probed, none found.
 	GuestReadableShares *[]string
@@ -152,6 +160,9 @@ type DomainController struct {
 	ActiveSessions      []string
 	AutoLogonUser       string
 	AutoLogonPassword   *string
+	SDPropInterval      *int
+	LDAPNullBaseAllowed *bool
+	NetSessionEnumOpen  *bool
 }
 
 type Group struct {
@@ -203,6 +214,9 @@ type CertificateAuthority struct {
 	WebEnrollmentNTLMNoBinding   *bool // ESC8
 	WebEnrollmentNTLMWithBinding *bool
 	RPCInterfaceUnencrypted      *bool // ESC11
+	SignatureAlgorithm           string
+	PublicKeyAlgorithm           string // "RSA" or "ECDSA"; empty when not collected
+	PublicKeyBits                int    // RSA modulus bit length, or ECDSA curve bit size
 }
 
 type CertTemplate struct {
@@ -283,13 +297,14 @@ type FineGrainedPasswordPolicy struct {
 
 // DNS
 type DNSZone struct {
-	Name             string
-	IsADIntegrated   bool
-	AllowsTransfer   bool
-	AllowAnyTransfer bool // allows anonymous AXFR
-	AXFRSucceeded    bool
-	DN               string
-	ACEs             []ACE // DACL of the zone container object; who can CreateChild (add DNS records)
+	Name                string
+	IsADIntegrated      bool
+	AllowsTransfer      bool
+	AllowAnyTransfer    bool // allows anonymous AXFR
+	AXFRSucceeded       bool
+	DN                  string
+	ACEs                []ACE // DACL of the zone container object; who can CreateChild (add DNS records)
+	AllowUnsecureUpdate *bool // DSPROPERTY_ZONE_ALLOW_UPDATE == ZONE_UPDATE_UNSECURE (1)
 }
 
 // ACL / ACE
@@ -349,6 +364,8 @@ type DomainInfo struct {
 	SitesCollected        bool // SiteCount/SubnetCount are valid
 	SiteCount             int
 	SubnetCount           int
+	WSUSTLSProbed         bool
+	WSUSWeakTLS           []string
 }
 
 // DisplaySpecifier holds the extension entries of one displaySpecifier object.

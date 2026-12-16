@@ -34,12 +34,14 @@ var ExtendedRightNames = map[string]string{
 	"80863791-dbe9-4eb8-837e-7f0ab55d9ac7": "Validated-MS-DS-Behavior-Version",
 	"d31a8757-2447-4545-8081-3bb610cacbf2": "Validated-MS-DS-Additional-DNS-Host-Name",
 	"7b8b558a-93a5-4af7-adca-c017e67f1057": "msDS-ManagedPassword",
+	"00fbf30c-91fe-11d1-aebc-0000f80367c1": "altSecurityIdentities",
 }
 
 // Well-known schema attribute GUIDs (property set targets for WriteProperty)
 var SchemaAttrNames = map[string]string{
 	"bf9679c0-0de6-11d0-a285-00aa003049e2": "member",
 	"5b47d60f-6090-40b2-9f37-2a4de88f3063": "msDS-KeyCredentialLink",
+	"00fbf30c-91fe-11d1-aebc-0000f80367c1": "altSecurityIdentities",
 	"4c164200-20c0-11d0-a768-00aa006e0529": "userAccountControl",
 	"28630ebb-41d5-11d1-a9c1-0000f80367c1": "userPassword",
 	"bf967a7f-0de6-11d0-a285-00aa003049e2": "userPrincipalName",
