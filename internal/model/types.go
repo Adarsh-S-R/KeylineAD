@@ -18,6 +18,7 @@ type ScanConfig struct {
 	DNSTCP      string
 	TLSVerify   bool
 	AllACLs     bool   // collect DACLs for all users/groups/computers
+	SweepHosts  bool   // opt-in SMB session + local group sweep on reachable computers
 	SysvolPath  string // local copy/mount of \\dc\SYSVOL\<domain>; enables GPO file checks
 }
 
@@ -66,11 +67,13 @@ type Account struct {
 	DescriptionFlagged     bool
 	AltSecurityIdentities  []string
 	AllowedToActPrincipals []string
+	PrimaryGroupID         int
 }
 
 type Computer struct {
 	ID                     string
 	Name                   string
+	DNSHostName            string
 	DN                     string
 	SID                    string
 	OperatingSystem        string
@@ -88,6 +91,12 @@ type Computer struct {
 	AllowedToActPrincipals []string
 	LAPSExpiry             *time.Time
 	HasLAPS                bool
+	PrimaryGroupID         int
+	LocalAdmins            []string // principal SIDs in local Administrators
+	CanRDP                 []string // principal SIDs in Remote Desktop Users
+	CanPSRemote            []string // principal SIDs in Remote Management Users
+	ExecuteDCOM            []string // principal SIDs in Distributed COM Users
+	ActiveSessions         []string // logged-in user SIDs or usernames
 }
 
 type DomainController struct {
@@ -126,6 +135,11 @@ type DomainController struct {
 	// GuestReadableShares lists non-default SMB shares that a Guest/anonymous session could list and
 	// read without credentials. nil = not probed (needs --profile full); empty slice = probed, none found.
 	GuestReadableShares *[]string
+	LocalAdmins         []string
+	CanRDP              []string
+	CanPSRemote         []string
+	ExecuteDCOM         []string
+	ActiveSessions      []string
 }
 
 type Group struct {
@@ -168,6 +182,8 @@ type CertificateAuthority struct {
 	DisabledExtensions []string
 	RequestDisposition int
 	ACEs               []ACE
+	EnabledTemplates   []string
+	RegistryCollected  bool // true when CA policy EditFlags / DisableExtensionList were read
 	// From registry
 	SIDSecurityExtensionDisabled bool // ESC16
 	ArbitrarySANAllowed          bool // ESC6
@@ -198,6 +214,7 @@ type CertTemplate struct {
 	AuthorizedSignatures    int
 	IssuanceOIDs            []string
 	LinkedGroups            []string // DNs from msDS-OIDToGroupLink (ESC13)
+	PublishedOnCAs          []string // Enterprise CA names publishing this template
 	ACEs                    []ACE
 }
 
@@ -330,25 +347,26 @@ type DisplaySpecifier struct {
 
 // ScanData - top-level collection result
 type ScanData struct {
-	RunDate           time.Time
-	Version           string
-	Domain            *DomainInfo
-	DCs               []DomainController
-	Accounts          []Account
-	Computers         []Computer
-	Groups            []Group
-	OUs               []OU
-	Trusts            []Trust
-	CAs               []CertificateAuthority
-	CertTemplates     []CertTemplate
-	OIDLinksCollected bool
-	GPOs              []GPO
-	FGPPs             []FineGrainedPasswordPolicy
-	DNSZones          []DNSZone
-	ACLs              []ObjectACL
-	GMSAs             []ManagedServiceAccount
-	DSHeuristics      string
-	DisplaySpecifiers []DisplaySpecifier
+	RunDate                     time.Time
+	Version                     string
+	Domain                      *DomainInfo
+	DCs                         []DomainController
+	Accounts                    []Account
+	Computers                   []Computer
+	Groups                      []Group
+	OUs                         []OU
+	Trusts                      []Trust
+	CAs                         []CertificateAuthority
+	CertTemplates               []CertTemplate
+	OIDLinksCollected           bool
+	PublishedTemplatesCollected bool
+	GPOs                        []GPO
+	FGPPs                       []FineGrainedPasswordPolicy
+	DNSZones                    []DNSZone
+	ACLs                        []ObjectACL
+	GMSAs                       []ManagedServiceAccount
+	DSHeuristics                string
+	DisplaySpecifiers           []DisplaySpecifier
 	// BitLockerRecoveryACLs holds the DACL of each msFVE-RecoveryInformation object found
 	// under a computer account. nil = not collected; empty = collected, none found.
 	BitLockerRecoveryACLs []ObjectACL

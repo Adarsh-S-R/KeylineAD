@@ -330,7 +330,7 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			"memberOf", "servicePrincipalName", "adminCount", "description",
 			"msDS-AllowedToDelegateTo", "msDS-AllowedToActOnBehalfOfOtherIdentity",
 			"altSecurityIdentities", "unixUserPassword", "userPassword",
-			"msDS-SupportedEncryptionTypes", "msDS-GroupMSAMembership",
+			"msDS-SupportedEncryptionTypes", "msDS-GroupMSAMembership", "primaryGroupID",
 		},
 	)
 	if err != nil {
@@ -350,6 +350,7 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			Department:            e.GetAttributeValue("department"),
 			Title:                 e.GetAttributeValue("title"),
 			Manager:               e.GetAttributeValue("manager"),
+			PrimaryGroupID:        attrInt(e, "primaryGroupID"),
 			UAC:                   uac,
 			IsEnabled:             (uac & 0x2) == 0,
 			PasswordNeverExpires:  (uac & 0x10000) != 0,
@@ -419,7 +420,7 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 			"lastLogonTimestamp", "pwdLastSet", "whenCreated", "memberOf",
 			"servicePrincipalName", "msDS-AllowedToDelegateTo",
 			"msDS-AllowedToActOnBehalfOfOtherIdentity",
-			"ms-Mcs-AdmPwdExpirationTime",
+			"ms-Mcs-AdmPwdExpirationTime", "msLAPS-PasswordExpirationTime", "primaryGroupID",
 		},
 	)
 	if err != nil {
@@ -433,9 +434,11 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 		comp := model.Computer{
 			DN:                  e.GetAttributeValue("distinguishedName"),
 			Name:                strings.TrimSuffix(e.GetAttributeValue("sAMAccountName"), "$"),
+			DNSHostName:         e.GetAttributeValue("dNSHostName"),
 			OperatingSystem:     e.GetAttributeValue("operatingSystem"),
 			OperatingSystemVer:  e.GetAttributeValue("operatingSystemVersion"),
 			IsEnabled:           (uac & 0x2) == 0,
+			PrimaryGroupID:      attrInt(e, "primaryGroupID"),
 			UAC:                 uac,
 			MemberOf:            e.GetAttributeValues("memberOf"),
 			SPNs:                e.GetAttributeValues("servicePrincipalName"),
@@ -451,7 +454,10 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 		if ps := fileTimeToTime(e.GetAttributeValue("pwdLastSet")); ps != nil {
 			comp.PasswordLastSet = ps
 		}
-		if lapExp := fileTimeToTime(e.GetAttributeValue("ms-Mcs-AdmPwdExpirationTime")); lapExp != nil {
+		if lapExp := fileTimeToTime(e.GetAttributeValue("msLAPS-PasswordExpirationTime")); lapExp != nil {
+			comp.LAPSExpiry = lapExp
+			comp.HasLAPS = true
+		} else if lapExp := fileTimeToTime(e.GetAttributeValue("ms-Mcs-AdmPwdExpirationTime")); lapExp != nil {
 			comp.LAPSExpiry = lapExp
 			comp.HasLAPS = true
 		}
@@ -584,8 +590,8 @@ func (c *Client) CollectTrusts() ([]model.Trust, error) {
 	return trusts, nil
 }
 
-// ADCS - CAs, Templates, and OID issuance policy links (ESC13)
-func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTemplate, bool, error) {
+// ADCS - CAs, Templates, published status, and OID issuance policy links (ESC13)
+func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTemplate, bool, bool, error) {
 	pkiBase := "CN=Public Key Services,CN=Services," + c.configDN
 
 	// Certificate Authorities
@@ -595,11 +601,11 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		[]string{"cn", "distinguishedName", "cACertificate", "nTSecurityDescriptor"},
 	)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, false, err
 	}
 
 	// Enrollment Services (Enterprise CAs)
-	esEntries, _ := c.searchWithSDFlags(
+	esEntries, esErr := c.searchWithSDFlags(
 		"CN=Enrollment Services,"+pkiBase,
 		"(objectClass=pKIEnrollmentService)",
 		[]string{
@@ -608,6 +614,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		},
 	)
 
+	publishedByTemplate := map[string][]string{}
 	caMap := map[string]*model.CertificateAuthority{}
 	for _, e := range caEntries {
 		cn := e.GetAttributeValue("cn")
@@ -620,21 +627,31 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 	}
 	for _, e := range esEntries {
 		cn := e.GetAttributeValue("cn")
+		enabledTpls := e.GetAttributeValues("certificateTemplates")
+		for _, tName := range enabledTpls {
+			key := strings.ToLower(strings.TrimSpace(tName))
+			if key != "" {
+				publishedByTemplate[key] = append(publishedByTemplate[key], cn)
+			}
+		}
 		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
 		if ca, ok := caMap[cn]; ok {
 			ca.DNSName = e.GetAttributeValue("dNSHostName")
+			ca.EnabledTemplates = enabledTpls
 			if len(aces) > 0 {
 				ca.ACEs = aces
 			}
 		} else {
 			caMap[cn] = &model.CertificateAuthority{
-				Name:    cn,
-				DN:      e.GetAttributeValue("distinguishedName"),
-				DNSName: e.GetAttributeValue("dNSHostName"),
-				ACEs:    aces,
+				Name:             cn,
+				DN:               e.GetAttributeValue("distinguishedName"),
+				DNSName:          e.GetAttributeValue("dNSHostName"),
+				EnabledTemplates: enabledTpls,
+				ACEs:             aces,
 			}
 		}
 	}
+	publishedCollected := esErr == nil && len(esEntries) > 0
 
 	var cas []model.CertificateAuthority
 	for _, ca := range caMap {
@@ -674,7 +691,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		},
 	)
 	if err != nil {
-		return cas, nil, oidLinksCollected, err
+		return cas, nil, oidLinksCollected, publishedCollected, err
 	}
 
 	var templates []model.CertTemplate
@@ -692,19 +709,21 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 				linkedGroups = append(linkedGroups, grpDN)
 			}
 		}
+		name := e.GetAttributeValue("cn")
 		t := model.CertTemplate{
-			Name:                    e.GetAttributeValue("cn"),
+			Name:                    name,
 			DN:                      e.GetAttributeValue("distinguishedName"),
 			SchemaVersion:           attrInt(e, "msPKI-Template-Schema-Version"),
 			OwnerSID:                ownerSID,
-			EnrolleeSuppliesSubject: (nameFlag & 0x1) != 0,       // CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT
+			EnrolleeSuppliesSubject: (nameFlag & 0x1) != 0,        // CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT
 			SubjectAltRequireUPN:    (nameFlag & 0x02000000) != 0, // CT_FLAG_SUBJECT_ALT_REQUIRE_UPN
-			RequiresManagerApproval: (enrollFlag & 0x2) != 0,     // CT_FLAG_PEND_ALL_REQUESTS
+			RequiresManagerApproval: (enrollFlag & 0x2) != 0,      // CT_FLAG_PEND_ALL_REQUESTS
 			AuthorizedSignatures:    attrInt(e, "msPKI-RA-Signature"),
 			EKUs:                    e.GetAttributeValues("pKIExtendedKeyUsage"),
 			ApplicationPolicies:     e.GetAttributeValues("msPKI-Certificate-Application-Policy"),
 			IssuanceOIDs:            issuanceOIDs,
 			LinkedGroups:            linkedGroups,
+			PublishedOnCAs:          publishedByTemplate[strings.ToLower(name)],
 			EnrollmentFlag:          enrollFlag,
 			PrivateKeyFlag:          attrInt64(e, "msPKI-Private-Key-Flag"),
 			CertificateNameFlag:     nameFlag,
@@ -715,7 +734,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		}
 		templates = append(templates, t)
 	}
-	return cas, templates, oidLinksCollected, nil
+	return cas, templates, oidLinksCollected, publishedCollected, nil
 }
 
 // GPOs (LDAP portion - no SYSVOL)

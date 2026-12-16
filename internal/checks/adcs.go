@@ -34,6 +34,9 @@ func registerADCSChecks() {
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
+			if !templatePublished(data, t) {
+				continue
+			}
 			if t.EnrolleeSuppliesSubject &&
 				!t.RequiresManagerApproval &&
 				t.AuthorizedSignatures == 0 &&
@@ -58,6 +61,9 @@ func registerADCSChecks() {
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
+			if !templatePublished(data, t) {
+				continue
+			}
 			if !t.RequiresManagerApproval && templateAllowsLowPrivEnrollment(t) {
 				if len(t.EKUs) == 0 || hasEKU(t.EKUs, ekuAnyPurpose) {
 					affected = append(affected, certTemplateObj(t))
@@ -80,6 +86,9 @@ func registerADCSChecks() {
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
+			if !templatePublished(data, t) {
+				continue
+			}
 			if hasEKU(t.EKUs, ekuEnrollmentAgent) &&
 				!t.RequiresManagerApproval &&
 				t.AuthorizedSignatures == 0 &&
@@ -162,7 +171,11 @@ func registerADCSChecks() {
 			return notEvaluable("no ADCS CA found in domain")
 		}
 		var affected []model.AffectedObject
+		anyRegistry := false
 		for _, ca := range data.CAs {
+			if ca.RegistryCollected {
+				anyRegistry = true
+			}
 			if ca.ArbitrarySANAllowed {
 				affected = append(affected, model.AffectedObject{
 					Type:        "ca",
@@ -171,10 +184,13 @@ func registerADCSChecks() {
 				})
 			}
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		return vulnerable(len(affected), affected...)
+		if !anyRegistry {
+			return notEvaluable("CA registry EditFlags not collected (no MS-RRP query)")
+		}
+		return secure()
 	}
 
 	// ESC7 - CA ACL grants ManageCA or ManageCertificates to non-admins
@@ -240,6 +256,9 @@ func registerADCSChecks() {
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
+			if !templatePublished(data, t) {
+				continue
+			}
 			if t.EnrollmentFlag&0x80000 != 0 { // CT_FLAG_NO_SECURITY_EXTENSION
 				if templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
 					affected = append(affected, certTemplateObj(t))
@@ -302,6 +321,9 @@ func registerADCSChecks() {
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
+			if !templatePublished(data, t) {
+				continue
+			}
 			hasLinkedGroup := len(t.LinkedGroups) > 0 || (!data.OIDLinksCollected && len(t.IssuanceOIDs) > 0)
 			if hasLinkedGroup && templateHasAuthEKU(t) && templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
 				affected = append(affected, certTemplateObj(t))
@@ -347,6 +369,9 @@ func registerADCSChecks() {
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
+			if !templatePublished(data, t) {
+				continue
+			}
 			if t.SchemaVersion == 1 && len(t.ApplicationPolicies) > 0 &&
 				templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
 				affected = append(affected, certTemplateObj(t))
@@ -364,7 +389,11 @@ func registerADCSChecks() {
 			return notEvaluable("no ADCS CA found in domain")
 		}
 		var affected []model.AffectedObject
+		anyRegistry := false
 		for _, ca := range data.CAs {
+			if ca.RegistryCollected {
+				anyRegistry = true
+			}
 			if ca.SIDSecurityExtensionDisabled {
 				affected = append(affected, model.AffectedObject{
 					Type:        "ca",
@@ -373,10 +402,13 @@ func registerADCSChecks() {
 				})
 			}
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		return vulnerable(len(affected), affected...)
+		if !anyRegistry {
+			return notEvaluable("CA registry DisableExtensionList not collected (no MS-RRP query)")
+		}
+		return secure()
 	}
 
 	// ESC17 - Server Auth template with enrollee-supplied subject on DC
@@ -389,6 +421,9 @@ func registerADCSChecks() {
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
+			if !templatePublished(data, t) {
+				continue
+			}
 			if t.EnrolleeSuppliesSubject && !t.RequiresManagerApproval &&
 				hasEKU(t.EKUs, ekuServerAuth) && templateAllowsLowPrivEnrollment(t) {
 				affected = append(affected, certTemplateObj(t))
@@ -472,6 +507,11 @@ func certTemplateObj(t model.CertTemplate) model.AffectedObject {
 		DisplayName: t.Name,
 		DN:          t.DN,
 	}
+}
+
+// templatePublished returns true unless PublishedTemplatesCollected confirmed it is not published on any CA.
+func templatePublished(data *model.ScanData, t model.CertTemplate) bool {
+	return !data.PublishedTemplatesCollected || len(t.PublishedOnCAs) > 0
 }
 
 // isEnrollmentRight reports whether an ACE object type is the Certificate-Enrollment or

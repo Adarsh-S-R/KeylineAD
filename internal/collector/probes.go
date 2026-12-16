@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -26,18 +29,165 @@ func defaultProbeConfig() ProbeConfig {
 // RunProbes executes all network probes against each DC and updates DomainControllers in-place.
 func (c *Client) RunProbes(dcs []model.DomainController, cfg model.ScanConfig) []model.DomainController {
 	pcfg := defaultProbeConfig()
-	for i, dc := range dcs {
-		host := dc.Hostname
+	for i := range dcs {
+		host := resolveProbeHost(dcs[i].Hostname, c.server, "445", pcfg.Timeout)
 		if host == "" {
-			host = c.server
+			host = resolveProbeHost(dcs[i].Hostname, c.server, "389", pcfg.Timeout)
+		}
+		if host == "" {
+			continue
 		}
 		dcs[i].LDAPSigningEnforced = probeLDAPSigning(host, cfg, pcfg)
 		dcs[i].LDAPSChannelBinding = probeLDAPSChannelBinding(host, cfg, pcfg)
 		dcs[i].SMBSigningRequired = probeSMBSigning(host, pcfg)
 		dcs[i].SupportsSMB1 = probeSMBv1(host, pcfg)
 		dcs[i].GuestReadableShares = probeGuestReadableShares(host, pcfg)
+		probeDCAuthenticatedSMB(host, cfg, pcfg, &dcs[i])
 	}
 	return dcs
+}
+
+func resolveProbeHost(preferred, fallback, port string, timeout time.Duration) string {
+	preferred = strings.TrimSpace(preferred)
+	fallback = strings.TrimSpace(fallback)
+	if preferred != "" {
+		if conn, err := net.DialTimeout("tcp", net.JoinHostPort(preferred, port), timeout); err == nil {
+			conn.Close()
+			return preferred
+		}
+	}
+	if fallback != "" && !strings.EqualFold(fallback, preferred) {
+		if conn, err := net.DialTimeout("tcp", net.JoinHostPort(fallback, port), timeout); err == nil {
+			conn.Close()
+			return fallback
+		}
+	}
+	if preferred != "" {
+		return preferred
+	}
+	return fallback
+}
+
+func dialAuthSMB(host string, cfg model.ScanConfig, timeout time.Duration) (*smb2.Session, error) {
+	if cfg.CCachePath != "" || cfg.Username == "" || (!cfg.PasswordSet && cfg.Password == "" && cfg.NTHash == "") {
+		return nil, errors.New("authenticated SMB probe requires username with password or --nthash")
+	}
+	init := &smb2.NTLMInitiator{User: splitUser(cfg.Username), Password: cfg.Password, Domain: netbiosDomain(&cfg)}
+	if cfg.NTHash != "" {
+		h, err := normalizeNTHash(cfg.NTHash)
+		if err != nil {
+			return nil, err
+		}
+		init.Hash = hexDecode(h)
+		init.Password = ""
+	}
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), timeout)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	sess, err := (&smb2.Dialer{Initiator: init}).DialContext(ctx, conn)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return sess, nil
+}
+
+func probeDCAuthenticatedSMB(host string, cfg model.ScanConfig, pcfg ProbeConfig, dc *model.DomainController) {
+	sess, err := dialAuthSMB(host, cfg, pcfg.Timeout)
+	if err != nil {
+		return
+	}
+	defer sess.Logoff()
+
+	share, err := sess.Mount("IPC$")
+	if err != nil {
+		return
+	}
+	defer share.Umount()
+
+	dc.SpoolerRunning = probeNamedPipe(share, "spoolss")
+	dc.WebClientRunning = probeNamedPipe(share, "DAV RPC SERVICE")
+	probeDCWinReg(share, dc)
+}
+
+func probeNamedPipe(share *smb2.Share, pipe string) *bool {
+	f, err := share.OpenFile(pipe, os.O_RDWR, 0)
+	if err == nil {
+		_ = f.Close()
+		t := true
+		return &t
+	}
+	if isPipeAbsentError(err) {
+		f := false
+		return &f
+	}
+	return nil
+}
+
+func isPipeAbsentError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	var respErr *smb2.ResponseError
+	if errors.As(err, &respErr) {
+		// STATUS_OBJECT_NAME_NOT_FOUND (0xC0000034), STATUS_PIPE_NOT_AVAILABLE (0xC00000AC)
+		return respErr.Code == 0xC0000034 || respErr.Code == 0xC00000AC
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "not found") || strings.Contains(low, "pipe not available") || strings.Contains(low, "does not exist")
+}
+
+func openWinRegPipe(share *smb2.Share) (*rrpClient, error) {
+	var f *smb2.File
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		f, err = share.OpenFile("winreg", os.O_RDWR, 0)
+		if err == nil {
+			break
+		}
+		if attempt == 0 && isPipeAbsentError(err) {
+			time.Sleep(1200 * time.Millisecond)
+			continue
+		}
+		return nil, err
+	}
+	cli, err := newRRPClient(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return cli, nil
+}
+
+func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
+	cli, err := openWinRegPipe(share)
+	if err != nil {
+		return
+	}
+	defer cli.Close()
+
+	hklm, err := cli.openLocalMachine()
+	if err != nil {
+		return
+	}
+	defer cli.closeKey(hklm)
+
+	kdcKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Services\Kdc`)
+	if err != nil {
+		return
+	}
+	defer cli.closeKey(kdcKey)
+
+	if val, rc, err := cli.queryDword(kdcKey, "StrongCertificateBindingEnforcement"); err == nil && rc == 0 {
+		v := int(val)
+		dc.StrongCertBinding = &v
+	}
 }
 
 // defaultShares are present on every DC and carry no extra risk by themselves.
@@ -92,13 +242,140 @@ func probeGuestReadableShares(host string, cfg ProbeConfig) *[]string {
 	return &readable
 }
 
+// RunCAProbes probes each Enterprise CA for Web Enrollment (ESC8) and MS-RRP CA configuration (ESC6/11/16).
+func RunCAProbes(cas []model.CertificateAuthority, cfg model.ScanConfig) []model.CertificateAuthority {
+	pcfg := defaultProbeConfig()
+	for i := range cas {
+		host := resolveProbeHost(cas[i].DNSName, cfg.Server, "445", pcfg.Timeout)
+		if host == "" {
+			host = strings.TrimSpace(cas[i].DNSName)
+		}
+		if host == "" {
+			continue
+		}
+		noBind, withBind := probeCAWebEnrollment(host, cfg, pcfg)
+		cas[i].WebEnrollmentNTLMNoBinding = noBind
+		cas[i].WebEnrollmentNTLMWithBinding = withBind
+		probeCAWinReg(host, cfg, pcfg, &cas[i])
+	}
+	return cas
+}
+
+func probeCAWinReg(host string, cfg model.ScanConfig, pcfg ProbeConfig, ca *model.CertificateAuthority) {
+	if ca.Name == "" {
+		return
+	}
+	sess, err := dialAuthSMB(host, cfg, pcfg.Timeout)
+	if err != nil {
+		return
+	}
+	defer sess.Logoff()
+
+	share, err := sess.Mount("IPC$")
+	if err != nil {
+		return
+	}
+	defer share.Umount()
+
+	cli, err := openWinRegPipe(share)
+	if err != nil {
+		return
+	}
+	defer cli.Close()
+
+	hklm, err := cli.openLocalMachine()
+	if err != nil {
+		return
+	}
+	defer cli.closeKey(hklm)
+
+	caKeyPath := `SYSTEM\CurrentControlSet\Services\CertSvc\Configuration\` + ca.Name
+	if caKey, err := cli.openKey(hklm, caKeyPath); err == nil {
+		if ifFlags, rc, qerr := cli.queryDword(caKey, "InterfaceFlags"); qerr == nil && rc == 0 {
+			const ifEnforceEncryptICertRequest = 0x00000200
+			unenc := (ifFlags & ifEnforceEncryptICertRequest) == 0
+			ca.RPCInterfaceUnencrypted = &unenc
+		}
+		cli.closeKey(caKey)
+	}
+
+	policyPath := caKeyPath + `\PolicyModules\CertificateAuthority_MicrosoftDefault.Policy`
+	polKey, err := cli.openKey(hklm, policyPath)
+	if err != nil {
+		return
+	}
+	defer cli.closeKey(polKey)
+
+	if editFlags, rc, qerr := cli.queryDword(polKey, "EditFlags"); qerr == nil && rc == 0 {
+		const editfAttributeSAN2 = 0x00040000
+		ca.ArbitrarySANAllowed = (editFlags & editfAttributeSAN2) != 0
+		ca.RegistryCollected = true
+	}
+	if extList, rc, qerr := cli.queryMultiSZ(polKey, "DisableExtensionList"); qerr == nil {
+		if rc == errFileFound {
+			ca.SIDSecurityExtensionDisabled = false
+			ca.RegistryCollected = true
+		} else if rc == 0 {
+			disabled := false
+			for _, oid := range extList {
+				if oid == "1.3.6.1.4.1.311.25.2" {
+					disabled = true
+					break
+				}
+			}
+			ca.SIDSecurityExtensionDisabled = disabled
+			ca.RegistryCollected = true
+		}
+	}
+}
+
+func probeCAWebEnrollment(host string, cfg model.ScanConfig, pcfg ProbeConfig) (noBinding, withBinding *bool) {
+	client := &http.Client{
+		Timeout: pcfg.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{Timeout: pcfg.Timeout}).DialContext,
+			TLSClientConfig: &tls.Config{
+				InsecureSkipVerify: !cfg.TLSVerify,
+				ServerName:         host,
+			},
+		},
+	}
+
+	httpNTLM := probeCertSrvNTLM(client, fmt.Sprintf("http://%s/certsrv/", host))
+	httpsNTLM := probeCertSrvNTLM(client, fmt.Sprintf("https://%s/certsrv/", host))
+	return httpNTLM, httpsNTLM
+}
+
+func probeCertSrvNTLM(client *http.Client, url string) *bool {
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		f := false
+		return &f
+	}
+	for _, h := range resp.Header.Values("WWW-Authenticate") {
+		low := strings.ToLower(h)
+		if strings.Contains(low, "ntlm") || strings.Contains(low, "negotiate") {
+			t := true
+			return &t
+		}
+	}
+	f := false
+	return &f
+}
+
 // probeLDAPSigning tries an unsigned LDAP bind and checks if it's rejected.
 // If the server accepts it, signing is not enforced.
 func probeLDAPSigning(host string, cfg model.ScanConfig, pcfg ProbeConfig) *bool {
-	// An anonymous bind succeeds whether or not signing is required, so it proves nothing. A simple
-	// (cleartext) bind with real credentials is refused with strongerAuthRequired when signing is
-	// enforced, and accepted when it is not. Without a password the result is unknown.
-	if cfg.Username == "" || cfg.Password == "" {
+	// An anonymous bind succeeds whether or not signing is required, so it proves nothing.
+	// Authenticated simple or NTLM-without-sealing binds on tcp/389 return strongerAuthRequired (00002028) when signing is enforced.
+	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") {
 		return nil
 	}
 	conn, err := ldap.DialURL(fmt.Sprintf("ldap://%s:389", host),
@@ -108,11 +385,15 @@ func probeLDAPSigning(host string, cfg model.ScanConfig, pcfg ProbeConfig) *bool
 	}
 	defer conn.Close()
 
-	user := cfg.Username
-	if !strings.ContainsAny(user, "@\\") && cfg.Domain != "" {
-		user = user + "@" + cfg.Domain
+	if cfg.NTHash != "" {
+		h, err := normalizeNTHash(cfg.NTHash)
+		if err != nil {
+			return nil
+		}
+		err = conn.NTLMBindWithHash(netbiosDomain(&cfg), ntlmBindUser(&cfg), h)
+	} else {
+		err = conn.Bind(simpleBindUser(&cfg), cfg.Password)
 	}
-	err = conn.Bind(user, cfg.Password)
 	switch {
 	case err == nil:
 		notRequired := false
@@ -135,23 +416,43 @@ func isLDAPSigningError(err error) bool {
 }
 
 // probeLDAPSChannelBinding probes LDAPS channel binding requirement.
-// Connects with TLS and tries bind; if rejected without binding, it's enforced.
+// Connects with TLS and tries NTLM bind (without channel binding token); 80090346 indicates CBT is enforced.
 func probeLDAPSChannelBinding(host string, cfg model.ScanConfig, pcfg ProbeConfig) *bool {
+	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") {
+		return nil
+	}
 	tlsCfg := &tls.Config{
 		InsecureSkipVerify: !cfg.TLSVerify,
 		ServerName:         host,
 	}
-	conn, err := ldap.DialTLS("tcp", fmt.Sprintf("%s:636", host), tlsCfg)
+	conn, err := ldap.DialURL(
+		fmt.Sprintf("ldaps://%s:636", host),
+		ldap.DialWithDialer(&net.Dialer{Timeout: pcfg.Timeout}),
+		ldap.DialWithTLSConfig(tlsCfg),
+	)
 	if err != nil {
 		return nil
 	}
 	defer conn.Close()
 
-	err = conn.UnauthenticatedBind("")
-	// If we get channel binding error, it IS enforced
-	enforced := err != nil && (contains(err.Error(), "80090346") ||
-		contains(err.Error(), "channel bindings"))
-	return &enforced
+	if cfg.NTHash != "" {
+		h, err := normalizeNTHash(cfg.NTHash)
+		if err != nil {
+			return nil
+		}
+		err = conn.NTLMBindWithHash(netbiosDomain(&cfg), ntlmBindUser(&cfg), h)
+	} else {
+		err = conn.NTLMBind(netbiosDomain(&cfg), ntlmBindUser(&cfg), cfg.Password)
+	}
+	switch {
+	case err == nil:
+		notRequired := false
+		return &notRequired
+	case contains(err.Error(), "80090346") || contains(err.Error(), "channel bindings"):
+		enforced := true
+		return &enforced
+	}
+	return nil
 }
 
 // probeSMBSigning connects to port 445 and reads the Negotiate Response flags.

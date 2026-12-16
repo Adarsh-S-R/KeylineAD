@@ -37,7 +37,8 @@ func nonStandardSpecifierEntries(entries []string) (custom, dangerous []string) 
 			continue
 		}
 		parts := strings.Split(e, ",")
-		if len(parts) >= 3 && specifierBareDLL.MatchString(strings.TrimSpace(parts[len(parts)-1])) {
+		last := strings.TrimSpace(parts[len(parts)-1])
+		if len(parts) >= 3 && (specifierBareDLL.MatchString(last) || strings.EqualFold(last, "RsAdmin.msc")) {
 			continue
 		}
 		custom = append(custom, e)

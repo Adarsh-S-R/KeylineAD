@@ -55,7 +55,11 @@ func TestNTLMv1AndSSOAndInheritance(t *testing.T) {
 }
 
 func TestDisplaySpecifiers(t *testing.T) {
-	std := []string{"2,&Delegate Control...,dsadmin.dll", "1,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}"}
+	std := []string{
+		"2,&Delegate Control...,dsadmin.dll",
+		"1,{6dfe6488-a212-11d0-bcd5-00c04fd8d5b6}",
+		"0,&Verwalten...,RsAdmin.msc",
+	}
 	bad := append(append([]string{}, std...), `1,Open,\\evil\share\x.exe`)
 	cust := append(append([]string{}, std...), "5,Tool,C:\\tools\\helper.dll")
 	mk := func(e []string) *model.ScanData {
@@ -68,6 +72,23 @@ func TestDisplaySpecifiers(t *testing.T) {
 	want(t, "cust custom", custom, mk(cust), model.OutcomeVulnerable)
 	want(t, "cust backdoor", backdoor, mk(cust), model.OutcomeSecure)
 	want(t, "none collected", custom, &model.ScanData{}, model.OutcomeNotEvaluable)
+}
+
+func TestDisabledPrivilegedIgnoresKrbtgt(t *testing.T) {
+	krbtgtOnly := &model.ScanData{
+		Accounts: []model.Account{
+			{SAMAccountName: "krbtgt", SID: "S-1-5-21-1-2-3-502", IsEnabled: false, IsPrivileged: true, AdminCount: 1},
+		},
+	}
+	want(t, "krbtgt disabled is normal", "kad-pam-019", krbtgtOnly, model.OutcomeSecure)
+
+	stalePriv := &model.ScanData{
+		Accounts: []model.Account{
+			{SAMAccountName: "krbtgt", SID: "S-1-5-21-1-2-3-502", IsEnabled: false, IsPrivileged: true},
+			{SAMAccountName: "old_da", SID: "S-1-5-21-1-2-3-1200", IsEnabled: false, IsPrivileged: true},
+		},
+	}
+	want(t, "other disabled priv flagged", "kad-pam-019", stalePriv, model.OutcomeVulnerable)
 }
 
 func TestAuditChecks(t *testing.T) {

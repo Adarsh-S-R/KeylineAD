@@ -1524,7 +1524,7 @@ details.f-card[open] .f-chev { transform: rotate(90deg); }
                 <td class="mono" style="font-weight:600;color:var(--text-primary)">{{.Name}}</td>
                 <td>{{caType .CAType}}</td>
                 <td class="mono">{{.DNSName}}</td>
-                <td>{{if .ArbitrarySANAllowed}}<span class="badge critical">Enabled (Risk)</span>{{else}}<span class="badge ok">Disabled</span>{{end}}</td>
+                <td>{{if .ArbitrarySANAllowed}}<span class="badge critical">Enabled (Risk)</span>{{else if .RegistryCollected}}<span class="badge ok">Disabled</span>{{else}}<span class="badge neutral">Not probed</span>{{end}}</td>
               </tr>
               {{end}}
             </tbody>
@@ -1538,14 +1538,16 @@ details.f-card[open] .f-chev { transform: rotate(90deg); }
         <h3 class="card-title">Certificate Templates ({{len .Data.CertTemplates}})</h3>
         <div class="tbl-scroll" style="max-height:320px;overflow-y:auto">
           <table class="tbl">
-            <thead><tr><th>Template Name</th><th>Enrollee Supplies Subject</th><th>Manager Approval</th><th>Min Key Size</th></tr></thead>
+            <thead><tr><th>Template Name</th><th>Published CAs</th><th>Enrollee SAN</th><th>Manager Approval</th><th>Min Key Size</th><th>Linked Groups</th></tr></thead>
             <tbody>
               {{range .Data.CertTemplates}}
               <tr>
                 <td class="mono" style="font-weight:600;color:var(--text-primary)">{{.Name}}</td>
+                <td class="mono">{{if .PublishedOnCAs}}{{len .PublishedOnCAs}} CA{{else if $.Data.PublishedTemplatesCollected}}<span class="badge neutral">Unpublished</span>{{else}}-{{end}}</td>
                 <td>{{if .EnrolleeSuppliesSubject}}<span class="badge high">Yes</span>{{else}}No{{end}}</td>
                 <td>{{if .RequiresManagerApproval}}<span class="badge ok">Required</span>{{else}}None{{end}}</td>
                 <td class="mono">{{.MinKeySize}}</td>
+                <td class="mono">{{if .LinkedGroups}}<span class="badge high">{{len .LinkedGroups}} linked</span>{{else}}-{{end}}</td>
               </tr>
               {{end}}
             </tbody>
