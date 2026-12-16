@@ -220,6 +220,35 @@ func registerAdditionalChecks() {
 		}
 		return vulnerable(len(affected), affected...)
 	}
+
+	// BitLocker Recovery Passwords Readable by Non-Tier0 Principal
+	Registry["kad-cfg-034"] = func(data *model.ScanData) model.CheckResult {
+		if data.BitLockerRecoveryACLs == nil {
+			return notEvaluable("BitLocker recovery (msFVE-RecoveryInformation) ACLs not collected")
+		}
+		priv := privilegedSIDs(data)
+		var affected []model.AffectedObject
+		for _, o := range data.BitLockerRecoveryACLs {
+			for _, a := range o.ACEs {
+				if !a.IsAllow || !untrustedPrincipal(a.PrincipalSID, priv) {
+					continue
+				}
+				m := a.AccessMask
+				if m&(aceGenericAll|aceReadProp) != 0 || (m&aceExtRight != 0 && a.ObjectType == "") {
+					affected = append(affected, model.AffectedObject{
+						ID: a.PrincipalSID, Type: "bitlocker",
+						DisplayName: acl.WellKnownSIDName(a.PrincipalSID) + " can read " + o.ObjectDN,
+						DN:          o.ObjectDN,
+					})
+					break
+				}
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
 }
 
 var additionalGuidance = map[string]guidanceEntry{
@@ -232,6 +261,11 @@ var additionalGuidance = map[string]guidanceEntry{
 		Description:   "A custom SMB share beyond the built-in defaults can be listed and read by an anonymous or Guest session, handing out its contents to anyone on the network with no account at all.",
 		HackerInsight: "nxc smb <dc> -u Guest -p '' --shares, then smbclient.py '<domain>/Guest:@<dc>' to pull files; credential vaults, scripts and backups left on such shares are a common initial foothold.",
 		Remediation:   "Disable the Guest account and null-session access (RestrictAnonymous=1 or higher), and set the share ACL to require authentication.",
+	},
+	"BitLocker Recovery Passwords Readable by Non-Tier0 Principal": {
+		Description:   "A non-Tier-0 principal holds ReadProperty, ExtendedRight, or GenericAll on an msFVE-RecoveryInformation object, letting it read the BitLocker recovery password stored for that computer.",
+		HackerInsight: "bloodyAD ... get search --filter '(objectClass=msFVE-RecoveryInformation)' --attr msFVE-RecoveryPassword lets an attacker who compromises that principal unlock the drive without ever touching the machine's TPM or local admin credentials.",
+		Remediation:   "Restrict delegation of 'Read msFVE-RecoveryInformation' / ReadProperty on these objects to Tier-0 admin groups only; review OU-level delegation that may have granted it more broadly (e.g. Help Desk).",
 	},
 	"Group-Managed Service Account in an Operator Group With a Readable Password": {
 		Description:   "A gMSA sits in Backup/Server/Account/Print Operators (or another privileged group) while a non-Tier-0 principal is listed to retrieve its password. Reading the password is equivalent to joining that operator group directly.",

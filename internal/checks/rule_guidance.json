@@ -2025,5 +2025,20 @@
    "MITRE ATT&CK T1078.002",
    "Microsoft Learn: Group Managed Service Accounts overview"
   ]
+ },
+ {
+  "id": "kad-cfg-034",
+  "name": "BitLocker Recovery Passwords Readable by Non-Tier0 Principal",
+  "description": "A non-Tier-0 principal holds ReadProperty, an ExtendedRight, or GenericAll on an msFVE-RecoveryInformation object stored under a computer account, letting it read the BitLocker recovery password escrowed for that machine's volume.",
+  "hacker_insight": "bloodyAD --host <dc> -d <domain> -u <user> -p <pass> get search --base 'DC=...' --filter '(objectClass=msFVE-RecoveryInformation)' --attr msFVE-RecoveryPassword,msFVE-RecoveryGuid; the recovery key unlocks a BitLocker-protected disk offline with no TPM or local admin needed, including virtual disks attached from a domain-joined server.",
+  "verification_cmd": "bloodyAD --host <dc> -d <domain> -u <user> -p <pass> get search --filter '(objectClass=msFVE-RecoveryInformation)' --attr msFVE-RecoveryPassword",
+  "remediation_summary": "Restrict delegated read/control access on msFVE-RecoveryInformation objects to Tier-0 admin groups only; audit OU delegation wizards that may have granted broader groups (e.g. Help Desk) the 'Reset ms-FVE recovery information' task.",
+  "remediation_cli": "dsacls \"<msFVE-RecoveryInformation DN>\" /R \"<over-privileged group>\"",
+  "remediation_gui": "1. ADUC > View > Advanced Features. 2. Locate the computer object, open its msFVE-RecoveryInformation child object's Security tab. 3. Remove read/control access for non-Tier-0 principals.",
+  "validation_cmd": "bloodyAD --host <dc> -d <domain> -u <user> -p <pass> get search --filter '(objectClass=msFVE-RecoveryInformation)' --attr msFVE-RecoveryPassword",
+  "references": [
+   "MITRE ATT&CK T1555",
+   "Microsoft Learn: BitLocker recovery information stored in AD DS"
+  ]
  }
 ]

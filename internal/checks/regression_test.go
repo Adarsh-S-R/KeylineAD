@@ -185,3 +185,21 @@ func TestGuestReadableShareCheck(t *testing.T) {
 		t.Fatalf("probed-clean share list should be secure: %v", got.Outcome)
 	}
 }
+
+func TestBitLockerRecoveryReadableByNonTier0(t *testing.T) {
+	data := &model.ScanData{}
+	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("expected NotEvaluable with no BitLocker ACLs collected: %v", got.Outcome)
+	}
+	data.BitLockerRecoveryACLs = []model.ObjectACL{{
+		ObjectDN: "CN=2026...{guid},CN=WKS01,CN=Computers,DC=kitsune,DC=local",
+		ACEs:     []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp}},
+	}}
+	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("Authenticated Users ReadProperty on msFVE-RecoveryInformation not flagged: %v", got.Outcome)
+	}
+	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-21-1-2-3-512", IsAllow: true, AccessMask: aceReadProp}}
+	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("Domain Admins read access flagged as vulnerable: %v", got.Outcome)
+	}
+}

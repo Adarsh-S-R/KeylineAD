@@ -948,6 +948,29 @@ func (c *Client) CollectDNSZones() ([]model.DNSZone, error) {
 	return zones, nil
 }
 
+// BitLocker recovery information objects (msFVE-RecoveryInformation), children of computer
+// accounts. Their DACL controls who can read msFVE-RecoveryPassword.
+func (c *Client) CollectBitLockerRecovery() ([]model.ObjectACL, error) {
+	entries, err := c.searchWithSDFlags(c.baseDN, "(objectClass=msFVE-RecoveryInformation)",
+		[]string{"distinguishedName", "nTSecurityDescriptor"})
+	if err != nil {
+		return nil, err
+	}
+	acls := make([]model.ObjectACL, 0, len(entries))
+	for _, e := range entries {
+		dn := e.GetAttributeValue("distinguishedName")
+		owner, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+		acls = append(acls, model.ObjectACL{
+			ObjectDN:   dn,
+			ObjectType: "bitlocker",
+			OwnerSID:   owner,
+			OwnerName:  acl.WellKnownSIDName(owner),
+			ACEs:       aces,
+		})
+	}
+	return acls, nil
+}
+
 // dSHeuristics
 func (c *Client) GetDSHeuristics() (string, error) {
 	entry, err := c.searchBase(

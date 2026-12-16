@@ -547,6 +547,10 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	logWarn("DNS zones", dnsErr)
 	data.DNSZones = zones
 
+	bitlockerACLs, bitlockerErr := c.CollectBitLockerRecovery()
+	logWarn("BitLocker recovery objects", bitlockerErr)
+	data.BitLockerRecoveryACLs = bitlockerACLs
+
 	dsh, dshErr := c.GetDSHeuristics()
 	logWarn("dSHeuristics", dshErr)
 	data.DSHeuristics = dsh

@@ -15,6 +15,7 @@ const (
 	aceWriteDacl   = 0x40000
 	aceWriteOwner  = 0x80000
 	aceWriteProp   = 0x20
+	aceReadProp    = 0x10
 	aceExtRight    = 0x100
 	kclGUID        = "5b47d60f-6090-40b2-9f37-2a4de88f3063" // msDS-KeyCredentialLink
 )

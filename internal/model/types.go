@@ -349,6 +349,9 @@ type ScanData struct {
 	GMSAs             []ManagedServiceAccount
 	DSHeuristics      string
 	DisplaySpecifiers []DisplaySpecifier
+	// BitLockerRecoveryACLs holds the DACL of each msFVE-RecoveryInformation object found
+	// under a computer account. nil = not collected; empty = collected, none found.
+	BitLockerRecoveryACLs []ObjectACL
 }
 
 // Check result types
