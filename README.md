@@ -1,9 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="logo/logo-compact-dark-transparent.png" />
-    <source media="(prefers-color-scheme: light)" srcset="logo/logo-compact-transparent.png" />
-    <img src="logo/logo-compact-transparent.png" alt="KeylineAD" width="300" />
-  </picture>
+  <img src="logo/logo-compact-dark-transparent.png" alt="KeylineAD" width="300" />
 </p>
 
 # KeylineAD
