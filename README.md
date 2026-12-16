@@ -53,8 +53,8 @@
 
 | Component | Details |
 | :--- | :--- |
-| **Collection & Parsing** | LDAP/LDAPS (password, `--nthash` NTLM pass-the-hash, `--ccache` Kerberos; `--ccache` needs the DC hostname in `-s`), automatic SMB SYSVOL fetch (`--sysvol` overrides with a local copy), optional `--all-acls` DACL collection for multi-hop ACL paths, binary `nTSecurityDescriptor` ACL/ACE parser with SID resolution, SYSVOL/GPO parsers (`GptTmpl.inf`, `Registry.pol`, `Groups.xml` `cpassword`), and DC protocol probes with `--profile full` (LDAP signing, LDAPS channel binding, SMB signing, SMBv1). |
-| **Posture Rules & Scoring** | `139`-rule catalog with stable `kad-<area>-<nnn>` IDs covering Authentication, Kerberos, ADCS (`ESC1`-`ESC17`), Delegation, GPO/SYSVOL, PAM, and Directory hygiene (rules that need data we cannot collect yet report `NotEvaluable` with the reason; 120 of 139 rules are implemented), weighted scoring (`0-100`), easy-win flags, and pentest/remediation notes. |
+| **Collection & Parsing** | LDAP/LDAPS (password, `--nthash` NTLM pass-the-hash, `--ccache` Kerberos; `--ccache` needs the DC hostname in `-s`), automatic SMB SYSVOL fetch (`--sysvol` overrides with a local copy), optional `--all-acls` DACL collection for multi-hop ACL paths, binary `nTSecurityDescriptor` ACL/ACE parser with SID resolution, SYSVOL/GPO parsers (`GptTmpl.inf`, `Registry.pol`, `Groups.xml` `cpassword`), DC protocol probes with `--profile full` (LDAP signing, LDAPS channel binding, SMB signing, SMBv1, Guest/null-session SMB shares), and optional `--sweep-hosts` SMB sweep of reachable computers for active sessions, local Admin/RDP/WinRM/DCOM group membership, and cleartext AutoLogon registry credentials. |
+| **Posture Rules & Scoring** | `147`-rule catalog with stable `kad-<area>-<nnn>` IDs covering Authentication, Kerberos, ADCS (`ESC1`-`ESC17`), Delegation, GPO/SYSVOL, PAM, and Directory hygiene (rules that need data we cannot collect yet report `NotEvaluable` with the reason; 129 of 147 rules are implemented), weighted scoring (`0-100`), easy-win flags, and pentest/remediation notes. |
 | **Attack Graph & Cypher** | Tier-0 shortest-path solver, choke-point ranking, Cypher subset engine (`MATCH`, `WHERE`, `shortestPath`, `RETURN`, `LIMIT`), 14 preset queries, `isOwned` / `isTier0` tagging, entity drill-down API, target-aware Linux/Windows edge abuse command generator, full-screen interactive canvas (`Tier-0 Flow`, `Organic`, `Radial`). |
 | **Reporting & Exports** | Standalone single-file HTML report, raw ScanData JSON export, BloodHound CE `.zip` export, and REST API (`127.0.0.1:8080`). |
 
@@ -78,7 +78,7 @@ go build -o kad ./cmd/kad
 
 ```bash
 # Standard scan (LDAP + SYSVOL fetched over SMB), persisted to SQLite + HTML report;
-# add --profile full for DC protocol probes, --all-acls for multi-hop ACL paths
+# add --profile full for DC protocol probes, --all-acls for multi-hop ACL paths, --sweep-hosts for live session/AutoLogon telemetry
 kad scan -d corp.local -s 10.10.10.10 -u svc_audit -p 'Password!' \
   --db keylinead.db -o corp_report.html
 
@@ -163,9 +163,9 @@ KeylineAD/
 
 ## Known Limitations
 
-- Several ADCS checks (`ESC6`, `ESC8`, `ESC10`, `ESC11`, `ESC16`) need CA registry, RPC, or HTTP data that `kad` does not collect remotely yet. They report `NotEvaluable` unless you supply the data through `kad analyze` JSON.
-- Host edges (`AdminTo`, `HasSession`, `CanRDP`) come only from a SharpHound import.
-- Nineteen rules are still `NotEvaluable`; the in-app Docs page lists each one with its reason.
+- ADCS checks `ESC6`, `ESC8`, `ESC10`, `ESC11`, and `ESC16` need CA registry/RPC/HTTP data; `--profile full` collects this remotely via MS-RRP and an HTTP probe of `/certsrv/`, otherwise they report `NotEvaluable` unless you supply the data through `kad analyze` JSON.
+- Host edges (`AdminTo`, `HasSession`, `CanRDP`) come from a SharpHound import, or from `--sweep-hosts` (SRVSVC session enum + SAMR local-group membership) for computers reachable over SMB.
+- Eighteen rules have no implementation yet and always report `NotEvaluable`; the in-app Docs page lists each one with its reason.
 - Checks are unit-tested against fixtures. Validate results on a lab domain before relying on them.
 
 ---

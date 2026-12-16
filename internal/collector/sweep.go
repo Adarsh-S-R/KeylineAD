@@ -236,8 +236,14 @@ func queryAutoLogonCreds(share *smb2.Share) (user, password string, ok bool) {
 	if err != nil {
 		return "", "", false
 	}
-	_ = rc
-	return decodeUTF16SZ(rawUser), decodeUTF16SZ(rawPass), true
+	switch rc {
+	case 0:
+		return decodeUTF16SZ(rawUser), decodeUTF16SZ(rawPass), true
+	case errFileFound: // misleadingly-named: means the value is absent, i.e. no AutoLogon password set
+		return decodeUTF16SZ(rawUser), "", true
+	default:
+		return "", "", false // e.g. access denied - no conclusion for this host
+	}
 }
 
 func querySrvsvcSessions(rw io.ReadWriteCloser) ([]string, error) {
