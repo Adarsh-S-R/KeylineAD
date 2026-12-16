@@ -171,11 +171,18 @@ func WellKnownSIDName(sid string) string {
 // IsPrivilegedSID returns true for well-known high-privilege SIDs.
 func IsPrivilegedSID(sid string) bool {
 	switch sid {
-	case "S-1-5-32-544", "S-1-5-9", "S-1-5-18":
+	case "S-1-5-32-544", "S-1-5-9", "S-1-5-18",
+		"S-1-3-0",  // CREATOR OWNER: a placeholder inherited by objects, never a real principal
+		"S-1-5-10": // SELF
 		return true
 	}
-	// Domain Admins (512), Enterprise Admins (519), Schema Admins (518)
-	return strings.HasSuffix(sid, "-512") ||
-		strings.HasSuffix(sid, "-519") ||
-		strings.HasSuffix(sid, "-518")
+	// Administrator (500), Domain Admins (512), Enterprise Admins (519), Schema Admins (518), Domain Controllers (516),
+	// Enterprise Read-only DCs (498), Key Admins (526) and Enterprise Key Admins (527), which hold
+	// these rights by default on a healthy domain.
+	for _, rid := range []string{"-500", "-512", "-519", "-518", "-516", "-498", "-526", "-527"} {
+		if strings.HasSuffix(sid, rid) {
+			return true
+		}
+	}
+	return false
 }

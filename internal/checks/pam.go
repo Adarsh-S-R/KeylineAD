@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 )
 
 // well-known privileged group RIDs (suffix of domain SID)
@@ -162,7 +163,7 @@ func registerPAMChecks() {
 			if strings.Contains(strings.ToLower(a.ObjectDN), "dc=") && a.ObjectType == "domain" {
 				var affected []model.AffectedObject
 				for _, ace := range a.ACEs {
-					if !ace.IsAllow || isWellKnownPrivSID(ace.PrincipalSID) {
+					if !ace.IsAllow || isWellKnownPrivSID(ace.PrincipalSID) || acl.IsPrivilegedSID(ace.PrincipalSID) {
 						continue
 					}
 					isDCSync := strings.Contains(ace.ObjectType, "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2") ||

@@ -108,3 +108,22 @@ func TestEveryUnimplementedRuleHasSpecificReason(t *testing.T) {
 		}
 	}
 }
+
+func TestESC4IgnoresEnrollmentOnlyWriteProperty(t *testing.T) {
+	domUsers := "S-1-5-21-1-2-3-513"
+	tpl := func(aces ...model.ACE) *model.ScanData {
+		return &model.ScanData{
+			CAs:           []model.CertificateAuthority{{Name: "CA"}},
+			CertTemplates: []model.CertTemplate{{Name: "T", DN: "CN=T", ACEs: aces}},
+		}
+	}
+	enroll := model.ACE{PrincipalSID: domUsers, IsAllow: true, AccessMask: 0x130,
+		ObjectType: "Certificate-Enrollment (0e10c968-78fb-11d2-90d4-00c04f79dc55)"}
+	if got := Registry["kad-adcs-esc4"](tpl(enroll)); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("enroll-only ACE flagged as ESC4: %v", got.Outcome)
+	}
+	write := model.ACE{PrincipalSID: domUsers, IsAllow: true, AccessMask: 0x20}
+	if got := Registry["kad-adcs-esc4"](tpl(write)); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("generic WriteProperty not flagged: %v", got.Outcome)
+	}
+}

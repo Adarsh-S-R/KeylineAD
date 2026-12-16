@@ -41,6 +41,9 @@ func TestValidateAuth(t *testing.T) {
 	}{
 		{"anonymous", model.ScanConfig{Domain: "corp.local"}, true},
 		{"password", model.ScanConfig{Domain: "corp.local", Username: "u", Password: "p"}, true},
+		{"blank password with user", model.ScanConfig{Domain: "corp.local", Username: "Guest", PasswordSet: true}, true},
+		{"blank password no user", model.ScanConfig{Domain: "corp.local", PasswordSet: true}, false},
+		{"blank password + hash conflict", model.ScanConfig{Domain: "corp.local", Username: "u", PasswordSet: true, NTHash: nt}, false},
 		{"password no user", model.ScanConfig{Domain: "corp.local", Password: "p"}, false},
 		{"hash ok", model.ScanConfig{Domain: "corp.local", Username: "u", NTHash: nt}, true},
 		{"hash no user", model.ScanConfig{Domain: "corp.local", NTHash: nt}, false},
@@ -73,5 +76,26 @@ func TestUserAndDomainHelpers(t *testing.T) {
 		if !strings.Contains(conf, want) {
 			t.Errorf("krb5.conf missing %q", want)
 		}
+	}
+}
+
+func TestBindUserFormatting(t *testing.T) {
+	if got := simpleBindUser(&model.ScanConfig{Domain: "kitsune.local", Username: "ranch"}); got != `KITSUNE\ranch` {
+		t.Errorf("simpleBindUser bare = %q", got)
+	}
+	if got := simpleBindUser(&model.ScanConfig{Domain: "kitsune.local", Username: "ranch@custom.org"}); got != "ranch@custom.org" {
+		t.Errorf("simpleBindUser upn = %q", got)
+	}
+	if got := simpleBindUser(&model.ScanConfig{Domain: "kitsune.local", Username: `OTHER\ranch`}); got != `OTHER\ranch` {
+		t.Errorf("simpleBindUser domain\\user = %q", got)
+	}
+	if got := ntlmBindUser(&model.ScanConfig{Domain: "kitsune.local", Username: "ranch"}); got != `KITSUNE\ranch` {
+		t.Errorf("ntlmBindUser bare = %q", got)
+	}
+	if got := ntlmBindUser(&model.ScanConfig{Domain: "kitsune.local", Username: `ACME\bob`}); got != `ACME\bob` {
+		t.Errorf("ntlmBindUser domain\\user = %q", got)
+	}
+	if got := ntlmBindUser(&model.ScanConfig{Domain: "kitsune.local", Username: "bob@kitsune.local"}); got != `KITSUNE\bob` {
+		t.Errorf("ntlmBindUser upn = %q", got)
 	}
 }

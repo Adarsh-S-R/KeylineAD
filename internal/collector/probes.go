@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -28,7 +29,7 @@ func (c *Client) RunProbes(dcs []model.DomainController, cfg model.ScanConfig) [
 		if host == "" {
 			host = c.server
 		}
-		dcs[i].LDAPSigningEnforced = probeLDAPSigning(host, pcfg)
+		dcs[i].LDAPSigningEnforced = probeLDAPSigning(host, cfg, pcfg)
 		dcs[i].LDAPSChannelBinding = probeLDAPSChannelBinding(host, cfg, pcfg)
 		dcs[i].SMBSigningRequired = probeSMBSigning(host, pcfg)
 		dcs[i].SupportsSMB1 = probeSMBv1(host, pcfg)
@@ -38,18 +39,34 @@ func (c *Client) RunProbes(dcs []model.DomainController, cfg model.ScanConfig) [
 
 // probeLDAPSigning tries an unsigned LDAP bind and checks if it's rejected.
 // If the server accepts it, signing is not enforced.
-func probeLDAPSigning(host string, cfg ProbeConfig) *bool {
+func probeLDAPSigning(host string, cfg model.ScanConfig, pcfg ProbeConfig) *bool {
+	// An anonymous bind succeeds whether or not signing is required, so it proves nothing. A simple
+	// (cleartext) bind with real credentials is refused with strongerAuthRequired when signing is
+	// enforced, and accepted when it is not. Without a password the result is unknown.
+	if cfg.Username == "" || cfg.Password == "" {
+		return nil
+	}
 	conn, err := ldap.DialURL(fmt.Sprintf("ldap://%s:389", host),
-		ldap.DialWithDialer(&net.Dialer{Timeout: cfg.Timeout}))
+		ldap.DialWithDialer(&net.Dialer{Timeout: pcfg.Timeout}))
 	if err != nil {
 		return nil
 	}
 	defer conn.Close()
 
-	// Anonymous bind - if it succeeds, signing not enforced
-	err = conn.UnauthenticatedBind("")
-	required := err != nil && isLDAPSigningError(err)
-	return &required
+	user := cfg.Username
+	if !strings.ContainsAny(user, "@\\") && cfg.Domain != "" {
+		user = user + "@" + cfg.Domain
+	}
+	err = conn.Bind(user, cfg.Password)
+	switch {
+	case err == nil:
+		notRequired := false
+		return &notRequired
+	case isLDAPSigningError(err):
+		required := true
+		return &required
+	}
+	return nil // bad credentials or another failure: do not guess
 }
 
 func isLDAPSigningError(err error) bool {

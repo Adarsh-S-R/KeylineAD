@@ -75,3 +75,14 @@ func TestParseSecurityDescriptorAndResolve(t *testing.T) {
 		t.Fatalf("unexpected resolved name: %q", data.ACLs[0].ACEs[0].PrincipalName)
 	}
 }
+
+func TestIsPrivilegedSIDIncludesDefaultHolders(t *testing.T) {
+	for _, sid := range []string{"S-1-3-0", "S-1-5-10", "S-1-5-21-1-2-3-516", "S-1-5-21-1-2-3-526", "S-1-5-21-1-2-3-512"} {
+		if !IsPrivilegedSID(sid) {
+			t.Errorf("%s should be treated as a default privileged holder", sid)
+		}
+	}
+	if IsPrivilegedSID("S-1-5-21-1-2-3-513") {
+		t.Error("Domain Users must not be privileged")
+	}
+}

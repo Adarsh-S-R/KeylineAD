@@ -1033,6 +1033,81 @@ button:disabled {
   margin-bottom: 0;
 }
 
+.inv-table-card {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 196px);
+  min-height: 440px;
+  overflow: hidden;
+}
+
+#invTableWrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.inv-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.inv-table th {
+  white-space: nowrap;
+  padding: 10px 12px;
+  font-size: 12px;
+  z-index: 2;
+}
+
+.inv-table td {
+  white-space: nowrap;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.inv-table tbody tr {
+  cursor: default;
+}
+
+.inv-truncate {
+  max-width: 195px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inv-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.inv-pill.ok {
+  background: var(--sev-low-bg);
+  color: var(--sev-low);
+}
+
+.inv-pill.warn {
+  background: var(--sev-high-bg);
+  color: var(--sev-high);
+}
+
+.inv-pill.crit {
+  background: var(--sev-crit-bg);
+  color: var(--sev-crit);
+}
+
+.inv-pill.neutral {
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  border-color: var(--border);
+}
+
 .findings-table-card {
   display: flex;
   flex-direction: column;

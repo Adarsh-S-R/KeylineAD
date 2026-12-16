@@ -50,7 +50,7 @@ func FetchSYSVOL(cfg *model.ScanConfig, host string, gpos []model.GPO) (root str
 	if cfg.CCachePath != "" {
 		return "", nil, errors.New("SMB SYSVOL fetch supports password or --nthash; use --sysvol with a mounted copy for Kerberos-only access")
 	}
-	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") {
+	if cfg.Username == "" || (!cfg.PasswordSet && cfg.Password == "" && cfg.NTHash == "") {
 		return "", nil, errors.New("SMB SYSVOL fetch needs --username with --password or --nthash")
 	}
 	init := &smb2.NTLMInitiator{User: splitUser(cfg.Username), Password: cfg.Password, Domain: netbiosDomain(cfg)}

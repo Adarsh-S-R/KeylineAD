@@ -583,8 +583,8 @@ func (c *Client) CollectTrusts() ([]model.Trust, error) {
 	return trusts, nil
 }
 
-// ADCS - CAs and Templates
-func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTemplate, error) {
+// ADCS - CAs, Templates, and OID issuance policy links (ESC13)
+func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTemplate, bool, error) {
 	pkiBase := "CN=Public Key Services,CN=Services," + c.configDN
 
 	// Certificate Authorities
@@ -594,7 +594,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		[]string{"cn", "distinguishedName", "cACertificate", "nTSecurityDescriptor"},
 	)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 
 	// Enrollment Services (Enterprise CAs)
@@ -640,6 +640,22 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		cas = append(cas, *ca)
 	}
 
+	// Enterprise OID issuance policies linked to AD groups (msDS-OIDToGroupLink)
+	oidToGroup := map[string]string{}
+	oidEntries, oidErr := c.search(
+		"CN=OID,"+pkiBase,
+		"(objectClass=msPKI-Enterprise-Oid)",
+		[]string{"msPKI-Cert-Template-OID", "msDS-OIDToGroupLink"},
+	)
+	oidLinksCollected := oidErr == nil
+	for _, oe := range oidEntries {
+		oid := strings.TrimSpace(oe.GetAttributeValue("msPKI-Cert-Template-OID"))
+		grpDN := strings.TrimSpace(oe.GetAttributeValue("msDS-OIDToGroupLink"))
+		if oid != "" && grpDN != "" {
+			oidToGroup[oid] = grpDN
+		}
+	}
+
 	// Certificate Templates
 	tmplEntries, err := c.searchWithSDFlags(
 		"CN=Certificate Templates,"+pkiBase,
@@ -653,11 +669,11 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 			"msPKI-Template-Minor-Revision", "flags",
 			"nTSecurityDescriptor", "pKIOverlapPeriod", "pKIExpirationPeriod",
 			"msPKI-Supersede-Templates", "revision",
-			"msPKI-Cert-Template-OID", "msPKI-RA-Policies",
+			"msPKI-Cert-Template-OID", "msPKI-Certificate-Policy", "msPKI-RA-Policies",
 		},
 	)
 	if err != nil {
-		return cas, nil, err
+		return cas, nil, oidLinksCollected, err
 	}
 
 	var templates []model.CertTemplate
@@ -666,6 +682,15 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		enrollFlag := attrInt64(e, "msPKI-Enrollment-Flag")
 		_, tmplACEs := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
 		ownerSID, _ := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+		issuanceOIDs := e.GetAttributeValues("msPKI-Certificate-Policy")
+		var linkedGroups []string
+		seenGroup := map[string]bool{}
+		for _, oid := range issuanceOIDs {
+			if grpDN := oidToGroup[strings.TrimSpace(oid)]; grpDN != "" && !seenGroup[grpDN] {
+				seenGroup[grpDN] = true
+				linkedGroups = append(linkedGroups, grpDN)
+			}
+		}
 		t := model.CertTemplate{
 			Name:                    e.GetAttributeValue("cn"),
 			DN:                      e.GetAttributeValue("distinguishedName"),
@@ -676,7 +701,8 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 			AuthorizedSignatures:    attrInt(e, "msPKI-RA-Signature"),
 			EKUs:                    e.GetAttributeValues("pKIExtendedKeyUsage"),
 			ApplicationPolicies:     e.GetAttributeValues("msPKI-Certificate-Application-Policy"),
-			IssuanceOIDs:            e.GetAttributeValues("msPKI-RA-Policies"),
+			IssuanceOIDs:            issuanceOIDs,
+			LinkedGroups:            linkedGroups,
 			EnrollmentFlag:          enrollFlag,
 			PrivateKeyFlag:          attrInt64(e, "msPKI-Private-Key-Flag"),
 			CertificateNameFlag:     nameFlag,
@@ -685,7 +711,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		}
 		templates = append(templates, t)
 	}
-	return cas, templates, nil
+	return cas, templates, oidLinksCollected, nil
 }
 
 // GPOs (LDAP portion - no SYSVOL)

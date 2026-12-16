@@ -9,11 +9,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/go-ldap/ldap/v3"
 	"github.com/go-ldap/ldap/v3/gssapi"
 )
+
+const ldapDialTimeout = 15 * time.Second
 
 var errDial = errors.New("dial failed")
 
@@ -50,10 +53,43 @@ func netbiosDomain(cfg *model.ScanConfig) string {
 	return strings.ToUpper(strings.SplitN(cfg.Domain, ".", 2)[0])
 }
 
+func hasPasswordCred(cfg *model.ScanConfig) bool {
+	return cfg.PasswordSet || cfg.Password != ""
+}
+
+// ntlmBindUser preserves DOMAIN\user (or derives <NETBIOS>\user) so Type 3 NTLMv2 computes with DomainName.
+func ntlmBindUser(cfg *model.ScanConfig) string {
+	u := strings.TrimSpace(cfg.Username)
+	if strings.Contains(u, "\\") {
+		return u
+	}
+	dom := netbiosDomain(cfg)
+	sam := splitUser(u)
+	if dom != "" {
+		return dom + "\\" + sam
+	}
+	return sam
+}
+
+// simpleBindUser resolves bare sAMAccountName to <NETBIOS>\<user> so AD Simple Bind does not require UPN match.
+func simpleBindUser(cfg *model.ScanConfig) string {
+	u := strings.TrimSpace(cfg.Username)
+	if strings.Contains(u, "@") || strings.Contains(u, "\\") {
+		return u
+	}
+	if dom := netbiosDomain(cfg); dom != "" {
+		return dom + "\\" + u
+	}
+	if cfg.Domain != "" {
+		return fmt.Sprintf("%s@%s", u, cfg.Domain)
+	}
+	return u
+}
+
 // validateAuth rejects ambiguous or unusable credential combinations up front so a flag is never silently ignored.
 func validateAuth(cfg *model.ScanConfig) error {
 	kinds := 0
-	if cfg.Password != "" {
+	if hasPasswordCred(cfg) {
 		kinds++
 	}
 	if cfg.NTHash != "" {
@@ -88,7 +124,7 @@ func validateAuth(cfg *model.ScanConfig) error {
 			return errors.New("--ccache needs the DC hostname in --server (Kerberos service principal cannot use an IP address)")
 		}
 	}
-	if cfg.Password != "" && cfg.Username == "" {
+	if hasPasswordCred(cfg) && cfg.Username == "" {
 		return errors.New("--password requires --username")
 	}
 	return nil
@@ -101,16 +137,25 @@ func isStrongAuthRequired(err error) bool {
 }
 
 func dialAndBind(cfg *model.ScanConfig, server string, useTLS bool) (*ldap.Conn, error) {
+	dialer := &net.Dialer{Timeout: ldapDialTimeout}
 	var conn *ldap.Conn
 	var err error
 	if useTLS {
-		conn, err = ldap.DialTLS("tcp", net.JoinHostPort(server, "636"), &tls.Config{InsecureSkipVerify: !cfg.TLSVerify, ServerName: server})
+		conn, err = ldap.DialURL(
+			"ldaps://"+net.JoinHostPort(server, "636"),
+			ldap.DialWithDialer(dialer),
+			ldap.DialWithTLSConfig(&tls.Config{InsecureSkipVerify: !cfg.TLSVerify, ServerName: server}),
+		)
 	} else {
-		conn, err = ldap.Dial("tcp", net.JoinHostPort(server, "389"))
+		conn, err = ldap.DialURL(
+			"ldap://"+net.JoinHostPort(server, "389"),
+			ldap.DialWithDialer(dialer),
+		)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errDial, err)
 	}
+	conn.SetTimeout(30 * time.Second)
 	if err := bind(conn, cfg, server); err != nil {
 		conn.Close()
 		return nil, err
@@ -136,15 +181,15 @@ func bind(conn *ldap.Conn, cfg *model.ScanConfig, server string) error {
 		}
 	case cfg.NTHash != "":
 		h, _ := normalizeNTHash(cfg.NTHash)
-		if err := conn.NTLMBindWithHash(netbiosDomain(cfg), splitUser(cfg.Username), h); err != nil {
+		if err := conn.NTLMBindWithHash(netbiosDomain(cfg), ntlmBindUser(cfg), h); err != nil {
 			return fmt.Errorf("NTLM pass-the-hash bind: %w", err)
 		}
-	case cfg.Password != "":
-		user := cfg.Username
-		if !strings.Contains(user, "@") && !strings.Contains(user, "\\") {
-			user = fmt.Sprintf("%s@%s", user, cfg.Domain)
+	case hasPasswordCred(cfg) && cfg.Password == "":
+		if err := conn.NTLMUnauthenticatedBind(netbiosDomain(cfg), ntlmBindUser(cfg)); err != nil {
+			return fmt.Errorf("NTLM blank-password bind failed: %w", err)
 		}
-		if err := conn.Bind(user, cfg.Password); err != nil {
+	case cfg.Password != "":
+		if err := conn.Bind(simpleBindUser(cfg), cfg.Password); err != nil {
 			return fmt.Errorf("LDAP bind failed: %w", err)
 		}
 	}

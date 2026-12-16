@@ -107,10 +107,13 @@ func registerADCSChecks() {
 				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) {
 					continue
 				}
+				// A WriteProperty bit that is scoped to the Certificate-Enrollment / Auto-Enrollment
+				// extended right is only the right to enroll, not control of the template.
+				writeProp := ace.AccessMask&0x20 != 0 && !isEnrollmentRight(ace.ObjectType)
 				if ace.AccessMask&0x10000000 != 0 || // GenericAll
 					ace.AccessMask&0x40000 != 0 || // WriteDacl
 					ace.AccessMask&0x80000 != 0 || // WriteOwner
-					(ace.AccessMask&0x20 != 0) { // WriteProperty (any)
+					writeProp {
 					affected = append(affected, certTemplateObj(t))
 					break
 				}
@@ -185,7 +188,8 @@ func registerADCSChecks() {
 		var affected []model.AffectedObject
 		for _, ca := range data.CAs {
 			for _, ace := range ca.ACEs {
-				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) {
+				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) || ace.PrincipalType == "Computer" {
+					// the CA host's own computer account holds full control by default
 					continue
 				}
 				// ManageCA = 0x1, ManageCertificates = 0x2 (CA-specific access mask bits)
@@ -221,7 +225,7 @@ func registerADCSChecks() {
 		}
 		// If probe not run
 		if data.CAs[0].WebEnrollmentNTLMNoBinding == nil {
-			return notEvaluable("web enrollment probe not run (use --profile full)")
+			return notEvaluable("web enrollment (HTTP/HTTPS /certsrv) is not probed yet; check it manually")
 		}
 		return secure()
 	}
@@ -263,7 +267,7 @@ func registerADCSChecks() {
 			}
 		}
 		if len(data.DCs) > 0 && data.DCs[0].StrongCertBinding == nil {
-			return notEvaluable("StrongCertificateBindingEnforcement not collected (use --profile full)")
+			return notEvaluable("StrongCertificateBindingEnforcement is a DC registry value that KeylineAD does not read yet")
 		}
 		return secure()
 	}
@@ -283,7 +287,7 @@ func registerADCSChecks() {
 			}
 		}
 		if data.CAs[0].RPCInterfaceUnencrypted == nil {
-			return notEvaluable("RPC interface encryption not probed (use --profile full)")
+			return notEvaluable("CA RPC interface encryption (IF_ENFORCEENCRYPTICERTREQUEST) is not probed yet")
 		}
 		return secure()
 	}
@@ -298,7 +302,8 @@ func registerADCSChecks() {
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
-			if len(t.IssuanceOIDs) > 0 && templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
+			hasLinkedGroup := len(t.LinkedGroups) > 0 || (!data.OIDLinksCollected && len(t.IssuanceOIDs) > 0)
+			if hasLinkedGroup && templateHasAuthEKU(t) && templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
 				affected = append(affected, certTemplateObj(t))
 			}
 		}
@@ -467,4 +472,11 @@ func certTemplateObj(t model.CertTemplate) model.AffectedObject {
 		DisplayName: t.Name,
 		DN:          t.DN,
 	}
+}
+
+// isEnrollmentRight reports whether an ACE object type is the Certificate-Enrollment or
+// Certificate-AutoEnrollment extended right.
+func isEnrollmentRight(objectType string) bool {
+	t := strings.ToLower(objectType)
+	return strings.Contains(t, "0e10c968") || strings.Contains(t, "a05b8cc2")
 }

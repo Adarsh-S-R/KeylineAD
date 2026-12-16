@@ -363,19 +363,30 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
-	// gMSA retrieval edges
+	// gMSA retrieval edges (attach to existing account node when present in data.Accounts)
 	for _, gmsa := range data.GMSAs {
-		tgt := "GMSA:" + strings.ToUpper(gmsa.SAMAccountName)
-		addNode(Node{
-			ID:      tgt,
-			Kind:    "User",
-			Name:    qualifyName(gmsa.SAMAccountName, domainFQDN),
-			DN:      gmsa.DN,
-			Domain:  domainFQDN,
-			IsTier0: false,
-			Enabled: true,
-			Props:   map[string]any{"isGmsa": true},
-		})
+		tgt := ""
+		if gmsa.DN != "" {
+			tgt = dnToID[strings.ToLower(gmsa.DN)]
+		}
+		if tgt == "" {
+			tgt = "GMSA:" + strings.ToUpper(gmsa.SAMAccountName)
+			addNode(Node{
+				ID:      tgt,
+				Kind:    "User",
+				Name:    qualifyName(gmsa.SAMAccountName, domainFQDN),
+				DN:      gmsa.DN,
+				Domain:  domainFQDN,
+				IsTier0: false,
+				Enabled: true,
+				Props:   map[string]any{"isGmsa": true},
+			})
+		} else if existing, ok := nodeMap[tgt]; ok {
+			if existing.Props == nil {
+				existing.Props = map[string]any{}
+			}
+			existing.Props["isGmsa"] = true
+		}
 		for _, sid := range gmsa.PrincipalsAllowedToRetrieve {
 			srcID := ensurePrincipalNode(sid, "", "")
 			addEdge(srcID, tgt, "ReadGMSAPassword", true, false,
@@ -534,6 +545,36 @@ func Build(data *model.ScanData) *Graph {
 				}
 			}
 		}
+
+		// Detect ESC13 - issuance policy linked to AD group (msDS-OIDToGroupLink)
+		if len(tmpl.LinkedGroups) > 0 && !tmpl.RequiresManagerApproval && hasAuthEKU(tmpl.EKUs) {
+			for _, ace := range tmpl.ACEs {
+				if !ace.IsAllow || isPrivPrincipalSID(ace.PrincipalSID, domainSID) || !isEnrollACE(ace) {
+					continue
+				}
+				srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
+				addEdge(srcID, tmplID, "Enroll", true, ace.IsInherited,
+					"Certificate-Enrollment right on ESC13 template "+tmpl.Name, "", "")
+				for _, grpDN := range tmpl.LinkedGroups {
+					grpID := dnToID[strings.ToLower(grpDN)]
+					if grpID == "" {
+						grpID = "GROUP:" + strings.ToUpper(shortDNName(grpDN))
+						addNode(Node{
+							ID:      grpID,
+							Kind:    "Group",
+							Name:    qualifyName(shortDNName(grpDN), domainFQDN),
+							DN:      grpDN,
+							Domain:  domainFQDN,
+							Enabled: true,
+						})
+					}
+					addEdge(tmplID, grpID, "ESC13", false, false,
+						fmt.Sprintf("ESC13: %s issuance policy maps to group %s", tmpl.Name, shortDNName(grpDN)),
+						fmt.Sprintf("certipy req -u user@%s -p pass -ca <CA> -template '%s' && certipy auth -pfx user.pfx -domain %s", domainFQDN, tmpl.Name, domainFQDN),
+						"Remove msDS-OIDToGroupLink or restrict template enrollment permissions")
+				}
+			}
+		}
 	}
 
 	for _, n := range nodeMap {
@@ -551,7 +592,8 @@ func Build(data *model.ScanData) *Graph {
 }
 
 func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, poc, rem string) {
-	if ace.AccessMask&0x10000000 != 0 {
+	// 0xF01FF is the AD "full control" mask: how GenericAll appears once the generic bit is mapped.
+	if ace.AccessMask&0x10000000 != 0 || ace.AccessMask&0xF01FF == 0xF01FF {
 		return "GenericAll",
 			fmt.Sprintf("bloodyAD -u '%s' -p <pass> add genericAll '%s' ...", srcName, targetName),
 			"Remove non-Tier0 GenericAll ACE from " + targetName

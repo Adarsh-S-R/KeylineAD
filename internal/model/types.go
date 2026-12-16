@@ -8,6 +8,7 @@ type ScanConfig struct {
 	Server      string // DC IP or FQDN; auto-discovered if empty
 	Username    string
 	Password    string
+	PasswordSet bool   // explicit --password (including empty -p '')
 	NTHash      string // Pass-the-Hash
 	CCachePath  string // Kerberos .ccache
 	CurrentUser bool   // Windows SSPI
@@ -193,6 +194,7 @@ type CertTemplate struct {
 	MinKeySize              int // msPKI-Minimal-Key-Size; 0 when unset
 	AuthorizedSignatures    int
 	IssuanceOIDs            []string
+	LinkedGroups            []string // DNs from msDS-OIDToGroupLink (ESC13)
 	ACEs                    []ACE
 }
 
@@ -334,6 +336,7 @@ type ScanData struct {
 	Trusts            []Trust
 	CAs               []CertificateAuthority
 	CertTemplates     []CertTemplate
+	OIDLinksCollected bool
 	GPOs              []GPO
 	FGPPs             []FineGrainedPasswordPolicy
 	DNSZones          []DNSZone

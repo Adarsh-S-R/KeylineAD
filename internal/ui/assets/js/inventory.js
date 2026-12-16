@@ -11,6 +11,77 @@ const INV_COLUMNS = {
   trusts: ["PartnerDN", "TrustType", "TrustDirection", "TrustAttributes", "IsActive"]
 };
 
+const COL_LABELS = {
+  SAMAccountName: "Account",
+  DisplayName: "Display name",
+  UPN: "User principal",
+  IsEnabled: "Status",
+  AdminCount: "AdminCount",
+  DelegationType: "Delegation",
+  SPNs: "SPNs",
+  SID: "SID",
+  OperatingSystem: "Operating system",
+  IsLegacyOS: "Legacy OS",
+  HasLAPS: "LAPS",
+  Hostname: "Hostname",
+  IsRODC: "RODC",
+  SupportedEncTypes: "Enc types",
+  IsPrivileged: "Privileged",
+  DNSName: "DNS name",
+  ArbitrarySANAllowed: "Arbitrary SAN",
+  SIDSecurityExtensionDisabled: "No SID ext",
+  SchemaVersion: "Schema",
+  EnrolleeSuppliesSubject: "Enrollee SAN",
+  RequiresManagerApproval: "Mgr approval",
+  AuthorizedSignatures: "Signatures",
+  HasCpassword: "Has cpassword",
+  LDAPServerIntegrity: "LDAP signing",
+  SMBSigningRequired: "SMB signing",
+  FileSysPath: "SYSVOL path",
+  PartnerDN: "Partner domain",
+  TrustType: "Trust type",
+  TrustDirection: "Direction",
+  TrustAttributes: "Attributes",
+  IsActive: "Active"
+};
+
+const NUM_COLS = new Set(["AdminCount", "SchemaVersion", "AuthorizedSignatures"]);
+const SANS_COLS = new Set(["DisplayName", "OperatingSystem", "Name", "TrustType", "TrustDirection"]);
+const TRUNCATE_COLS = new Set(["SPNs", "DN", "FileSysPath", "PartnerDN", "EKUs", "SID", "GUID"]);
+const BOOL_COLS = new Set([
+  "IsEnabled",
+  "IsLegacyOS",
+  "HasLAPS",
+  "IsRODC",
+  "IsPrivileged",
+  "ArbitrarySANAllowed",
+  "SIDSecurityExtensionDisabled",
+  "EnrolleeSuppliesSubject",
+  "RequiresManagerApproval",
+  "HasCpassword",
+  "LDAPServerIntegrity",
+  "SMBSigningRequired",
+  "IsActive"
+]);
+
+function renderBoolCell(col, val) {
+  const pill = el("span", "inv-pill");
+  if (col === "IsEnabled" || col === "IsActive") {
+    pill.classList.add(val ? "ok" : "neutral");
+    pill.textContent = val ? "Enabled" : "Disabled";
+  } else if (col === "HasLAPS" || col === "RequiresManagerApproval" || col === "LDAPServerIntegrity" || col === "SMBSigningRequired") {
+    pill.classList.add(val ? "ok" : "warn");
+    pill.textContent = val ? "Yes" : "No";
+  } else if (col === "IsLegacyOS" || col === "ArbitrarySANAllowed" || col === "SIDSecurityExtensionDisabled" || col === "EnrolleeSuppliesSubject" || col === "HasCpassword") {
+    pill.classList.add(val ? "crit" : "ok");
+    pill.textContent = val ? "Exposed" : "No";
+  } else {
+    pill.classList.add(val ? "warn" : "neutral");
+    pill.textContent = val ? "Yes" : "No";
+  }
+  return pill;
+}
+
 export async function loadInventory() {
   if (!state.activeScanId) {
     state.invItems = [];
@@ -50,20 +121,44 @@ export function renderInventory() {
     }
     return;
   }
+
   const cols = (INV_COLUMNS[state.invType] || Object.keys(items[0]).slice(0, 6)).filter((c) => c in items[0]);
-  const table = el("table");
+  const table = el("table", "inv-table");
   const thead = el("thead");
   const hr = el("tr");
-  cols.forEach((c) => hr.appendChild(el("th", "", c)));
+  cols.forEach((c) => {
+    const th = el("th", NUM_COLS.has(c) ? "num" : "", COL_LABELS[c] || c);
+    hr.appendChild(th);
+  });
   thead.appendChild(hr);
   table.appendChild(thead);
+
   const tbody = el("tbody");
   items.slice(0, 250).forEach((row) => {
     const tr = el("tr");
     cols.forEach((c) => {
       const v = row[c];
-      const txt = Array.isArray(v) ? (v.length ? v.join(", ") : "-") : (v === "" || v === null || v === undefined ? "-" : String(v));
-      tr.appendChild(el("td", "mono", txt));
+      const td = el("td");
+      if (NUM_COLS.has(c)) {
+        td.className = "mono num";
+        td.textContent = v === "" || v === null || v === undefined ? "-" : String(v);
+      } else if (BOOL_COLS.has(c) && typeof v === "boolean") {
+        td.appendChild(renderBoolCell(c, v));
+      } else if (c === "DelegationType" && v && v !== "-" && v !== "none") {
+        const pill = el("span", "inv-pill warn", String(v));
+        td.appendChild(pill);
+      } else {
+        const txt = Array.isArray(v) ? (v.length ? v.join(", ") : "-") : (v === "" || v === null || v === undefined ? "-" : String(v));
+        const classes = [];
+        if (!SANS_COLS.has(c)) classes.push("mono");
+        if (TRUNCATE_COLS.has(c)) {
+          classes.push("inv-truncate");
+          td.title = txt;
+        }
+        td.className = classes.join(" ");
+        td.textContent = txt;
+      }
+      tr.appendChild(td);
     });
     tbody.appendChild(tr);
   });
