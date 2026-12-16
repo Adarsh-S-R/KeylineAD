@@ -176,7 +176,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
             <div class="meta-label">Import SharpHound</div>
             <p class="insp-text">Loads a SharpHound or BloodHound CE collection (<code>.zip</code> or <code>.json</code>) as a new scan, so you can use the graph, pathfinding and Cypher on data collected elsewhere.</p>
             <ul class="docs-ul">
-              <li>This is the only way to get host edges such as <code>HasSession</code>, <code>AdminTo</code> and <code>CanRDP</code>; <code>kad scan</code> does not collect them.</li>
+              <li><code>kad scan --sweep-hosts</code> collects <code>HasSession</code>, <code>AdminTo</code>, <code>CanRDP</code>, <code>CanPSRemote</code>, and <code>ExecuteDCOM</code> directly; SharpHound imports complement external or air-gapped captures.</li>
               <li>The same rules run on what the archive contains. Rules that need data a SharpHound archive does not hold (for example GPO files or ADCS settings) report <em>Not evaluable</em>.</li>
               <li>Equivalent to <code>kad import file.zip</code>.</li>
             </ul>
@@ -278,7 +278,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
             <tbody>
               <tr>
                 <td class="mono">kad scan</td>
-                <td class="mono">-d, --domain; -s, --server; -u, --username; -p, --password; --nthash; --ccache; --profile (passive|standard|full); --sysvol; --all-acls; --tls-verify; --db; -f, --format (html|json|bloodhound|sqlite); -o, --output</td>
+                <td class="mono">-d, --domain; -s, --server; -u, --username; -p, --password; --nthash; --ccache; --profile (passive|standard|full); --sysvol; --all-acls; --sweep-hosts; --tls-verify; --db; -f, --format (html|json|bloodhound|sqlite); -o, --output</td>
                 <td>Connect to a DC over LDAP/LDAPS, collect AD/ADCS/ACL data (plus SYSVOL fetched over SMB automatically (password or <code>--nthash</code>; <code>--sysvol</code> overrides it with a local copy) and DC probes with <code>--profile full</code>), score checks, build the attack graph, persist to SQLite, and write a report. <code>-f sqlite</code> stores the scan without writing a report file.</td>
               </tr>
               <tr>
@@ -381,7 +381,7 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
           </div>
         </div>
 
-        <div class="meta-label" style="margin-top: 4px;">Prebuilt Cypher Queries (<span class="mono" id="docsCypherCount">14</span> built-in)</div>
+        <div class="meta-label" style="margin-top: 4px;">Prebuilt Cypher Queries (<span class="mono" id="docsCypherCount">15</span> built-in)</div>
         <div class="docs-table-wrap">
           <table class="docs-tbl">
             <thead><tr><th>Category</th><th>Query Name</th><th>Cypher Expression</th></tr></thead>
