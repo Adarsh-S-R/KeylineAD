@@ -193,9 +193,51 @@ func registerAdditionalChecks() {
 		}
 		return vulnerable(len(affected), affected...)
 	}
+
+	// Non-Default SMB Share Readable Without Credentials: an anonymous/Guest session that can list
+	// and read a custom share exposes whatever is on it (credential vaults, backups, scripts) to
+	// anyone on the network with no account at all.
+	Registry["kad-cfg-033"] = func(data *model.ScanData) model.CheckResult {
+		var affected []model.AffectedObject
+		probed := false
+		for _, dc := range data.DCs {
+			if dc.GuestReadableShares == nil {
+				continue
+			}
+			probed = true
+			for _, share := range *dc.GuestReadableShares {
+				affected = append(affected, model.AffectedObject{
+					Type:        "share",
+					DisplayName: `\` + dc.Hostname + `\` + share,
+				})
+			}
+		}
+		if !probed {
+			return notEvaluable("Guest/anonymous SMB share probe not run (use --profile full)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
 }
 
 var additionalGuidance = map[string]guidanceEntry{
+	"Non-Privileged Principal Can Create DNS Records in an AD-Integrated Zone": {
+		Description:   "A non-Tier-0 principal (often Authenticated Users by default) holds CreateChild on an AD-integrated DNS zone, letting it add or take over DNS records, including wildcard or service-discovery names.",
+		HackerInsight: "bloodyAD -u <user> -p <pass> -d <domain> --host <dc> add dnsRecord <zone> <name> <ip>; used to stand up a rogue host for relay/coercion or to shadow a legitimate service name.",
+		Remediation:   "Restrict CreateChild on the zone object to Domain Admins/DnsAdmins, or move untrusted zones out of the AD-integrated namespace.",
+	},
+	"Non-Default SMB Share Readable Without Credentials": {
+		Description:   "A custom SMB share beyond the built-in defaults can be listed and read by an anonymous or Guest session, handing out its contents to anyone on the network with no account at all.",
+		HackerInsight: "nxc smb <dc> -u Guest -p '' --shares, then smbclient.py '<domain>/Guest:@<dc>' to pull files; credential vaults, scripts and backups left on such shares are a common initial foothold.",
+		Remediation:   "Disable the Guest account and null-session access (RestrictAnonymous=1 or higher), and set the share ACL to require authentication.",
+	},
+	"Group-Managed Service Account in an Operator Group With a Readable Password": {
+		Description:   "A gMSA sits in Backup/Server/Account/Print Operators (or another privileged group) while a non-Tier-0 principal is listed to retrieve its password. Reading the password is equivalent to joining that operator group directly.",
+		HackerInsight: "nxc ldap <dc> -u <reader> -p <pass> --gmsa, then nxc smb <dc> -u '<gmsa>$' -H <hash> -M backup_operator to dump SAM/NTDS without ever touching local admin.",
+		Remediation:   "Remove the gMSA from the operator group, or shrink PrincipalsAllowedToRetrievePassword to Tier-0-only principals.",
+	},
 	"Orphaned adminCount Accounts": {
 		Description:   "Accounts keep adminCount=1 and a locked-down ACL after leaving every AdminSDHolder-protected group. They look privileged to attackers and tooling, have inheritance disabled, and are often skipped by delegation and cleanup.",
 		HackerInsight: "Get-ADUser -LDAPFilter '(adminCount=1)' | where not a member of protected groups; orphaned accounts often retain old SPNs or weak passwords.",

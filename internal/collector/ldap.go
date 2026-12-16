@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/big"
@@ -696,8 +697,9 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 			DN:                      e.GetAttributeValue("distinguishedName"),
 			SchemaVersion:           attrInt(e, "msPKI-Template-Schema-Version"),
 			OwnerSID:                ownerSID,
-			EnrolleeSuppliesSubject: (nameFlag & 0x1) != 0,   // CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT
-			RequiresManagerApproval: (enrollFlag & 0x2) != 0, // CT_FLAG_PEND_ALL_REQUESTS
+			EnrolleeSuppliesSubject: (nameFlag & 0x1) != 0,       // CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT
+			SubjectAltRequireUPN:    (nameFlag & 0x02000000) != 0, // CT_FLAG_SUBJECT_ALT_REQUIRE_UPN
+			RequiresManagerApproval: (enrollFlag & 0x2) != 0,     // CT_FLAG_PEND_ALL_REQUESTS
 			AuthorizedSignatures:    attrInt(e, "msPKI-RA-Signature"),
 			EKUs:                    e.GetAttributeValues("pKIExtendedKeyUsage"),
 			ApplicationPolicies:     e.GetAttributeValues("msPKI-Certificate-Application-Policy"),
@@ -707,6 +709,8 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 			PrivateKeyFlag:          attrInt64(e, "msPKI-Private-Key-Flag"),
 			CertificateNameFlag:     nameFlag,
 			MinKeySize:              attrInt(e, "msPKI-Minimal-Key-Size"),
+			ValidityPeriod:          filetimeIntervalToSpan(rawLargeInt(e, "pKIExpirationPeriod")),
+			RenewalPeriod:           filetimeIntervalToSpan(rawLargeInt(e, "pKIOverlapPeriod")),
 			ACEs:                    tmplACEs,
 		}
 		templates = append(templates, t)
@@ -922,7 +926,8 @@ func (c *Client) CollectDNSZones() ([]model.DNSZone, error) {
 		"CN=MicrosoftDNS,DC=DomainDnsZones," + c.baseDN,
 		"CN=MicrosoftDNS,DC=ForestDnsZones," + c.baseDN,
 	} {
-		entries, err := c.search(base, "(objectClass=dnsZone)", []string{"dc", "dNSProperty"})
+		entries, err := c.searchWithSDFlags(base, "(objectClass=dnsZone)",
+			[]string{"dc", "dNSProperty", "distinguishedName", "nTSecurityDescriptor"})
 		if err != nil {
 			continue
 		}
@@ -931,9 +936,12 @@ func (c *Client) CollectDNSZones() ([]model.DNSZone, error) {
 			if name == ".." || name == "_msdcs" {
 				continue
 			}
+			_, zoneACEs := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
 			zones = append(zones, model.DNSZone{
 				Name:           name,
 				IsADIntegrated: true,
+				DN:             e.GetAttributeValue("distinguishedName"),
+				ACEs:           zoneACEs,
 			})
 		}
 	}
@@ -964,6 +972,58 @@ func attrInt64(e *ldap.Entry, attr string) int64 {
 }
 
 // fileTimeToTime converts a Windows FILETIME (100-ns intervals since 1601-01-01) to time.Time.
+// filetimeIntervalToSpan converts a negative AD interval attribute (100-ns units, as found in
+// pKIExpirationPeriod/pKIOverlapPeriod) into a human string such as "99 years" or "6 weeks".
+// Returns "" when the value is absent or malformed.
+func filetimeIntervalToSpan(v int64) string {
+	if v == 0 {
+		return ""
+	}
+	if v < 0 {
+		v = -v
+	}
+	seconds := v / 10_000_000
+	const (
+		minute = 60
+		hour   = 60 * minute
+		day    = 24 * hour
+		week   = 7 * day
+		year   = 365 * day
+	)
+	switch {
+	case seconds >= year && seconds%year == 0:
+		return pluralUnit(seconds/year, "year")
+	case seconds >= week && seconds%week == 0:
+		return pluralUnit(seconds/week, "week")
+	case seconds >= day && seconds%day == 0:
+		return pluralUnit(seconds/day, "day")
+	case seconds >= hour && seconds%hour == 0:
+		return pluralUnit(seconds/hour, "hour")
+	case seconds >= minute && seconds%minute == 0:
+		return pluralUnit(seconds/minute, "minute")
+	default:
+		return pluralUnit(seconds, "second")
+	}
+}
+
+func pluralUnit(n int64, unit string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", unit)
+	}
+	return fmt.Sprintf("%d %ss", n, unit)
+}
+
+// rawLargeInt decodes an 8-byte little-endian signed LargeInteger attribute delivered as a raw
+// octet string (as ADCS period attributes are), rather than the decimal-string form most
+// LargeInteger attributes use.
+func rawLargeInt(e *ldap.Entry, attr string) int64 {
+	raw := e.GetRawAttributeValue(attr)
+	if len(raw) != 8 {
+		return 0
+	}
+	return int64(binary.LittleEndian.Uint64(raw))
+}
+
 func fileTimeToTime(s string) *time.Time {
 	if s == "" || s == "0" || s == "9223372036854775807" {
 		return nil

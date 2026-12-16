@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"encoding/binary"
 	"os"
 	"path"
 	"path/filepath"
@@ -166,5 +167,32 @@ func TestFetchSYSVOLFromCopiesOnlyWantedFiles(t *testing.T) {
 	}
 	if _, err := fetchSYSVOLFrom(fs, "other.local", gpos, t.TempDir()); err == nil {
 		t.Error("unknown domain folder should error")
+	}
+}
+
+func TestFiletimeIntervalToSpan(t *testing.T) {
+	cases := []struct {
+		v    int64
+		want string
+	}{
+		{0, ""},
+		{-31220640000000000, "99 years"}, // 99 years in 100ns units (365-day years)
+		{-36288000000000, "6 weeks"},
+		{-3600 * 10_000_000, "1 hour"},
+	}
+	for _, c := range cases {
+		if got := filetimeIntervalToSpan(c.v); got != c.want {
+			t.Errorf("filetimeIntervalToSpan(%d) = %q, want %q", c.v, got, c.want)
+		}
+	}
+}
+
+func TestRawLargeIntDecodesBinaryPeriodAttribute(t *testing.T) {
+	// 99-year pKIExpirationPeriod as the DC actually sends it: a raw 8-byte little-endian int64,
+	// not the decimal-string form most LargeInteger attributes use.
+	raw := []byte{0x00, 0xc0, 0x23, 0x4b, 0xfe, 0x14, 0x91, 0xff}
+	v := int64(binary.LittleEndian.Uint64(raw))
+	if got := filetimeIntervalToSpan(v); got != "99 years" {
+		t.Errorf("got %q, want \"99 years\"", got)
 	}
 }

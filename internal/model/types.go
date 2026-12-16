@@ -123,6 +123,9 @@ type DomainController struct {
 	KDCEncTypes          *int64
 	StrongCertBinding    *int
 	ACEs                 []ACE
+	// GuestReadableShares lists non-default SMB shares that a Guest/anonymous session could list and
+	// read without credentials. nil = not probed (needs --profile full); empty slice = probed, none found.
+	GuestReadableShares *[]string
 }
 
 type Group struct {
@@ -256,6 +259,8 @@ type DNSZone struct {
 	AllowsTransfer   bool
 	AllowAnyTransfer bool // allows anonymous AXFR
 	AXFRSucceeded    bool
+	DN               string
+	ACEs             []ACE // DACL of the zone container object; who can CreateChild (add DNS records)
 }
 
 // ACL / ACE

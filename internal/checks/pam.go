@@ -277,10 +277,59 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Disabled Privileged Accounts (cleanup hygiene - disabled accounts in priv groups)
+	// Group-Managed Service Account in an Operator Group With a Readable Password: any principal
+	// listed in PrincipalsAllowedToRetrieve that is not itself Tier-0 can read the gMSA's password,
+	// and the gMSA sitting in Backup/Server/Account/Print Operators (or another privileged group)
+	// turns that read into DC-level compromise with no need for local admin anywhere.
+	Registry["kad-pam-037"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.GMSAs) == 0 {
+			return notEvaluable("no gMSAs found in domain")
+		}
+		privGroupMembers := map[string]string{} // lowercase member DN -> group name
+		for _, g := range data.Groups {
+			if !g.IsPrivileged {
+				continue
+			}
+			for _, m := range g.Members {
+				privGroupMembers[strings.ToLower(m)] = g.SAMAccountName
+			}
+		}
+		var affected []model.AffectedObject
+		for _, gmsa := range data.GMSAs {
+			groupName, inPrivGroup := privGroupMembers[strings.ToLower(gmsa.DN)]
+			if !inPrivGroup {
+				continue
+			}
+			readableBy := false
+			for _, sid := range gmsa.PrincipalsAllowedToRetrieve {
+				if !acl.IsPrivilegedSID(sid) {
+					readableBy = true
+					break
+				}
+			}
+			if !readableBy {
+				continue
+			}
+			affected = append(affected, model.AffectedObject{
+				ID:          gmsa.DN,
+				Type:        "gmsa",
+				DisplayName: gmsa.SAMAccountName + " -> " + groupName,
+				DN:          gmsa.DN,
+			})
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Disabled Privileged Accounts (cleanup hygiene - disabled accounts in priv groups; krbtgt is disabled by AD design)
 	Registry["kad-pam-019"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
+			if strings.HasSuffix(a.SID, "-502") || strings.EqualFold(a.SAMAccountName, "krbtgt") {
+				continue
+			}
 			if !a.IsEnabled && isPrivilegedAccount(a) {
 				affected = append(affected, accountObj(a))
 			}

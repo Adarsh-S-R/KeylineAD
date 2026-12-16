@@ -168,6 +168,46 @@ func registerDirectoryChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
+	// Non-Privileged Principal Can Create DNS Records in an AD-Integrated Zone
+	// (any authenticated user with CreateChild on a dnsZone object can inject or hijack DNS
+	// records, a classic primitive for relay/coercion and WPAD-style attacks)
+	Registry["kad-dir-031"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.DNSZones) == 0 {
+			return notEvaluable("DNS zone data not collected")
+		}
+		haveACLs := false
+		for _, z := range data.DNSZones {
+			if len(z.ACEs) > 0 {
+				haveACLs = true
+				break
+			}
+		}
+		if !haveACLs {
+			return notEvaluable("DNS zone container ACLs not collected")
+		}
+		var affected []model.AffectedObject
+		for _, z := range data.DNSZones {
+			for _, ace := range z.ACEs {
+				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) {
+					continue
+				}
+				// CreateChild (0x1) grants the right to add a dnsNode (DNS record) object.
+				if ace.AccessMask&0x1 != 0 {
+					affected = append(affected, model.AffectedObject{
+						DisplayName: z.Name + " <- " + acl.WellKnownSIDName(ace.PrincipalSID),
+						Type:        "dnszone",
+						DN:          z.DN,
+					})
+					break
+				}
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
 	// No Fine-Grained Password Policies
 	Registry["kad-dir-022"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.FGPPs) == 0 {

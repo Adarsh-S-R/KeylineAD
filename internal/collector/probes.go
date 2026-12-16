@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/go-ldap/ldap/v3"
+	smb2 "github.com/hirochachacha/go-smb2"
 )
 
 // ProbeConfig holds settings for network probes.
@@ -33,8 +35,61 @@ func (c *Client) RunProbes(dcs []model.DomainController, cfg model.ScanConfig) [
 		dcs[i].LDAPSChannelBinding = probeLDAPSChannelBinding(host, cfg, pcfg)
 		dcs[i].SMBSigningRequired = probeSMBSigning(host, pcfg)
 		dcs[i].SupportsSMB1 = probeSMBv1(host, pcfg)
+		dcs[i].GuestReadableShares = probeGuestReadableShares(host, pcfg)
 	}
 	return dcs
+}
+
+// defaultShares are present on every DC and carry no extra risk by themselves.
+var defaultShares = map[string]bool{
+	"admin$": true, "c$": true, "ipc$": true, "print$": true,
+	"netlogon": true, "sysvol": true,
+}
+
+// probeGuestReadableShares opens an anonymous (Guest, blank password) SMB session and, for every
+// non-default share the server lists, tries to mount it and list its root. It never reads file
+// contents. Returns nil if the anonymous session itself could not be established (nothing learned),
+// or a slice (possibly empty) of shares that were both listed and readable without credentials.
+func probeGuestReadableShares(host string, cfg ProbeConfig) *[]string {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), cfg.Timeout)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+
+	init := &smb2.NTLMInitiator{User: "Guest", Password: ""}
+	d := &smb2.Dialer{Initiator: init}
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
+	defer cancel()
+	sess, err := d.DialContext(ctx, conn)
+	if err != nil {
+		return nil // anonymous/Guest session refused: nothing learned either way
+	}
+	defer sess.Logoff()
+
+	names, err := sess.ListSharenames()
+	if err != nil {
+		return nil
+	}
+
+	var readable []string
+	for _, name := range names {
+		if defaultShares[strings.ToLower(name)] {
+			continue
+		}
+		share, err := sess.Mount(name)
+		if err != nil {
+			continue
+		}
+		if _, err := share.ReadDir("."); err == nil {
+			readable = append(readable, name)
+		}
+		share.Umount()
+	}
+	if readable == nil {
+		readable = []string{}
+	}
+	return &readable
 }
 
 // probeLDAPSigning tries an unsigned LDAP bind and checks if it's rejected.

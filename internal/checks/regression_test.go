@@ -127,3 +127,61 @@ func TestESC4IgnoresEnrollmentOnlyWriteProperty(t *testing.T) {
 		t.Fatalf("generic WriteProperty not flagged: %v", got.Outcome)
 	}
 }
+
+func TestGMSAInOperatorGroupWithReadablePassword(t *testing.T) {
+	gmsaDN := "CN=svc_gmsa,CN=Managed Service Accounts,DC=kitsune,DC=local"
+	itSID := "S-1-5-21-1-2-3-1601"
+	data := &model.ScanData{
+		GMSAs: []model.ManagedServiceAccount{{
+			DN: gmsaDN, SAMAccountName: "svc_gmsa$",
+			PrincipalsAllowedToRetrieve: []string{itSID},
+		}},
+		Groups: []model.Group{{
+			SAMAccountName: "Backup Operators", SID: "S-1-5-32-551", IsPrivileged: true,
+			Members: []string{gmsaDN},
+		}},
+	}
+	if got := Registry["kad-pam-037"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("gMSA in Backup Operators with readable password not flagged: %v", got.Outcome)
+	}
+	// Tier-0 reader only: should be secure.
+	data.GMSAs[0].PrincipalsAllowedToRetrieve = []string{"S-1-5-21-1-2-3-512"}
+	if got := Registry["kad-pam-037"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("Tier-0-only reader flagged as vulnerable: %v", got.Outcome)
+	}
+}
+
+
+func TestDNSZoneCreateChildByNonPrivPrincipal(t *testing.T) {
+	data := &model.ScanData{
+		DNSZones: []model.DNSZone{{
+			Name: "kitsune.local", DN: "DC=kitsune.local,CN=MicrosoftDNS,DC=DomainDnsZones,DC=kitsune,DC=local",
+			ACEs: []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: 0x1}},
+		}},
+	}
+	if got := Registry["kad-dir-031"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("Authenticated Users CreateChild on DNS zone not flagged: %v", got.Outcome)
+	}
+	data.DNSZones[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-21-1-2-3-512", IsAllow: true, AccessMask: 0x1}}
+	if got := Registry["kad-dir-031"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("Domain Admins CreateChild flagged as vulnerable: %v", got.Outcome)
+	}
+}
+
+
+func TestGuestReadableShareCheck(t *testing.T) {
+	data := &model.ScanData{DCs: []model.DomainController{{Hostname: "DC01"}}}
+	if got := Registry["kad-cfg-033"](data); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("expected NotEvaluable with no probe data: %v", got.Outcome)
+	}
+	shares := []string{"Files"}
+	data.DCs[0].GuestReadableShares = &shares
+	if got := Registry["kad-cfg-033"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("Guest-readable custom share not flagged: %v", got.Outcome)
+	}
+	empty := []string{}
+	data.DCs[0].GuestReadableShares = &empty
+	if got := Registry["kad-cfg-033"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("probed-clean share list should be secure: %v", got.Outcome)
+	}
+}
