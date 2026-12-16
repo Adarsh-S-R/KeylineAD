@@ -554,9 +554,15 @@ func fromBHACEs(raw []bhRawACE) []model.ACE {
 		case "AddMember":
 			mask = 0x20
 			objType = "bf9679c0-0de6-11d0-a285-00aa003049e2"
+		case "AddSelf":
+			mask = 0x8
+			objType = "bf9679c0-0de6-11d0-a285-00aa003049e2"
 		case "AddKeyCredentialLink":
 			mask = 0x20
 			objType = "5b47d60f-6090-40b2-9f37-2a4de88f3063"
+		case "WriteAltSecurityIdentities":
+			mask = 0x20
+			objType = "00fbf30c-91fe-11d1-aebc-0000f80367c1"
 		case "WriteSPN":
 			mask = 0x20
 			objType = "f3a64788-5306-11d1-a9c5-0000f80367c1"

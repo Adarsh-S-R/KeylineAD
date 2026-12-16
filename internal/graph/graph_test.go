@@ -395,3 +395,64 @@ func TestHostAccessAndHasSessionTier0Path(t *testing.T) {
 		t.Fatalf("expected Tier-0 path from m.wallace -> IT-WKST -> da_admin")
 	}
 }
+
+func TestGOADGraphEdgesAddSelfESC4ESC11AndAltSec(t *testing.T) {
+	unenc := true
+	data := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "sevenkingdoms.local", SID: "S-1-5-21-1-2-3"},
+		Accounts: []model.Account{
+			{SAMAccountName: "jaime", SID: "S-1-5-21-1-2-3-1101", DN: "CN=jaime,DC=sevenkingdoms,DC=local", IsEnabled: true},
+			{SAMAccountName: "stannis", SID: "S-1-5-21-1-2-3-1102", DN: "CN=stannis,DC=sevenkingdoms,DC=local", IsEnabled: true, AdminCount: 1},
+		},
+		Groups: []model.Group{
+			{SAMAccountName: "Domain Admins", SID: "S-1-5-21-1-2-3-512", DN: "CN=Domain Admins,DC=sevenkingdoms,DC=local", IsPrivileged: true},
+		},
+		CAs: []model.CertificateAuthority{
+			{
+				Name:                    "SEVENKINGDOMS-CA",
+				DNSName:                 "braavos.sevenkingdoms.local",
+				DN:                      "CN=SEVENKINGDOMS-CA,DC=sevenkingdoms,DC=local",
+				RPCInterfaceUnencrypted: &unenc,
+			},
+		},
+		CertTemplates: []model.CertTemplate{
+			{
+				Name: "ESC4Template",
+				DN:   "CN=ESC4Template,DC=sevenkingdoms,DC=local",
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-5-21-1-2-3-1101", PrincipalName: "jaime", PrincipalType: "User", IsAllow: true, AccessMask: 0x40000},
+				},
+			},
+		},
+		ACLs: []model.ObjectACL{
+			{
+				ObjectDN:   "CN=Domain Admins,DC=sevenkingdoms,DC=local",
+				ObjectType: "group",
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-5-21-1-2-3-1101", PrincipalName: "jaime", PrincipalType: "User", IsAllow: true, AccessMask: 0x8},
+				},
+			},
+			{
+				ObjectDN:   "CN=stannis,DC=sevenkingdoms,DC=local",
+				ObjectType: "user",
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-5-21-1-2-3-1101", PrincipalName: "jaime", PrincipalType: "User", IsAllow: true, AccessMask: 0x20, ObjectType: "00fbf30c-91fe-11d1-aebc-0000f80367c1"},
+				},
+			},
+		},
+	}
+
+	g := Build(data)
+	seen := map[string]bool{}
+	for _, e := range g.Edges {
+		seen[e.Kind] = true
+	}
+	for _, want := range []string{"AddSelf", "ESC4", "ESC11", "WriteAltSecurityIdentities"} {
+		if !seen[want] {
+			t.Fatalf("expected edge kind %q in graph, got %v", want, seen)
+		}
+	}
+	if g.Stats.PathCount == 0 {
+		t.Fatalf("expected Tier-0 shortest path via AddSelf / ESC4 / WriteAltSecurityIdentities")
+	}
+}

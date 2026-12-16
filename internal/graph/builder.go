@@ -397,10 +397,14 @@ func Build(data *model.ScanData) *Graph {
 
 	for _, a := range data.Accounts {
 		src := a.SID
+		t2a4d := "Constrained without T2A4D"
+		if a.UAC&0x1000000 != 0 {
+			t2a4d = "Protocol Transition T2A4D"
+		}
 		for _, spn := range a.AllowedToDelegateTo {
 			if tgt := resolveSPNTarget(spn); tgt != "" {
 				addEdge(src, tgt, "AllowedToDelegate", false, false,
-					"msDS-AllowedToDelegateTo="+spn,
+					fmt.Sprintf("msDS-AllowedToDelegateTo=%s [%s]", spn, t2a4d),
 					fmt.Sprintf("getST.py -spn '%s' -impersonate Administrator '%s/%s'", spn, domainFQDN, a.SAMAccountName),
 					"Remove unconstrained/protocol-transition delegation or mark targets sensitive")
 			}
@@ -415,10 +419,14 @@ func Build(data *model.ScanData) *Graph {
 	}
 	for _, c := range data.Computers {
 		src := c.SID
+		t2a4d := "Constrained without T2A4D"
+		if c.UAC&0x1000000 != 0 {
+			t2a4d = "Protocol Transition T2A4D"
+		}
 		for _, spn := range c.AllowedToDelegateTo {
 			if tgt := resolveSPNTarget(spn); tgt != "" {
 				addEdge(src, tgt, "AllowedToDelegate", false, false,
-					"msDS-AllowedToDelegateTo="+spn,
+					fmt.Sprintf("msDS-AllowedToDelegateTo=%s [%s]", spn, t2a4d),
 					fmt.Sprintf("getST.py -spn '%s' -impersonate Administrator '%s/%s$'", spn, domainFQDN, c.Name),
 					"Restrict constrained delegation targets or enable Protected Users")
 			}
@@ -760,6 +768,13 @@ func Build(data *model.ScanData) *Graph {
 				fmt.Sprintf("impacket-ntlmrelayx -t http://%s/certsrv/certfnsh.asp -smb2support --adcs", ca.DNSName),
 				"Disable Web Enrollment or enforce HTTPS + EPA")
 		}
+		if ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted && domTargetID != "" {
+			lowPriv := firstLowPrivGroup(domainSID)
+			addEdge(lowPriv, caID, "ESC11", false, false,
+				"CA ICPR RPC interface allows unencrypted requests (IF_ENFORCEENCRYPTICERTREQUEST disabled)",
+				fmt.Sprintf("certipy relay -target 'rpc://%s' -ca '%s' -template DomainController", ca.DNSName, ca.Name),
+				"Enable IF_ENFORCEENCRYPTICERTREQUEST on CA InterfaceFlags and restart certsvc")
+		}
 	}
 
 	for _, tmpl := range data.CertTemplates {
@@ -798,6 +813,30 @@ func Build(data *model.ScanData) *Graph {
 		keySizeFlag := ""
 		if tmpl.MinKeySize > 2048 {
 			keySizeFlag = fmt.Sprintf(" -key-size %d", tmpl.MinKeySize)
+		}
+
+		// Detect ESC4 - non-privileged principal can modify this published template to allow ESC1
+		hasESC4Control := false
+		for _, ace := range tmpl.ACEs {
+			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPrivPrincipalSID(ace.PrincipalSID, domainSID) {
+				continue
+			}
+			kind, _, _ := classifyACE("template", tmpl.Name, ace.PrincipalName, ace)
+			switch kind {
+			case "GenericAll", "GenericWrite", "WriteDacl", "WriteOwner", "WriteProperty":
+				hasESC4Control = true
+			}
+			if hasESC4Control {
+				break
+			}
+		}
+		if hasESC4Control {
+			for _, caID := range targetCAIDs {
+				addEdge(tmplID, caID, "ESC4", false, false,
+					fmt.Sprintf("ESC4: modifiable template %s published on CA can be reconfigured into ESC1", tmpl.Name),
+					fmt.Sprintf("certipy template -u user@%s -p pass -template '%s' -save-old && certipy req -u user@%s -p pass -ca %s -template '%s'%s -upn Administrator@%s", domainFQDN, tmpl.Name, domainFQDN, caNameArg, tmpl.Name, keySizeFlag, domainFQDN),
+					"Restrict WriteDacl/WriteOwner/WriteProperty/GenericAll on template "+tmpl.Name+" to Tier-0")
+			}
 		}
 
 		// Detect ESC1 / ESC2 / ESC3 enrollment edges from non-priv enrollees
@@ -938,6 +977,10 @@ func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, p
 			return "AddKeyCredentialLink",
 				fmt.Sprintf("certipy shadow auto -u '%s' -p <pass> -account '%s'", srcName, targetName),
 				"Remove WriteProperty(msDS-KeyCredentialLink) ACE"
+		case strings.Contains(otLower, "00fbf30c"):
+			return "WriteAltSecurityIdentities",
+				fmt.Sprintf("bloodyAD set object '%s' altSecurityIdentities -v 'X509:<I>...<SR>...' && gettgtpkinit.py -cert-pfx cert.pfx '%s'", targetName, targetName),
+				"Remove WriteProperty(altSecurityIdentities) ACE from " + targetName
 		case strings.Contains(otLower, "3f78c3e5"):
 			return "WriteAccountRestrictions",
 				fmt.Sprintf("bloodyAD set object '%s' msDS-AllowedToActOnBehalfOfOtherIdentity ... && getST.py -spn 'cifs/%s' -impersonate Administrator", targetName, targetName),
@@ -951,6 +994,11 @@ func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, p
 				fmt.Sprintf("certipy template -u '%s' -p <pass> -template '%s' -save-old", srcName, targetName),
 				"Remove WriteProperty ACE on certificate template " + targetName
 		}
+	}
+	if targetKind == "group" && ace.AccessMask&0x8 != 0 && (ace.ObjectType == "" || strings.Contains(otLower, "bf9679c0")) {
+		return "AddSelf",
+			fmt.Sprintf("bloodyAD add groupMember '%s' '%s'", targetName, srcName),
+			"Remove Self-Membership (ADS_RIGHT_DS_SELF) ACE from " + targetName
 	}
 	if targetKind == "ou" && ace.AccessMask&0x1 != 0 && (ace.ObjectType == "" || strings.Contains(otLower, "bf967a86") || strings.Contains(otLower, "bf967aba")) {
 		return "CreateChild",

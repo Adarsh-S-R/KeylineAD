@@ -38,15 +38,15 @@ type bhACE struct {
 }
 
 type bhUser struct {
-	ObjectIdentifier  string                 `json:"ObjectIdentifier"`
-	Properties        map[string]any         `json:"Properties"`
-	PrimaryGroupSID   string                 `json:"PrimaryGroupSID,omitempty"`
-	SPNTargets        []any                  `json:"SPNTargets"`
-	HasSIDHistory     []bhTypedPrincipal     `json:"HasSIDHistory"`
-	AllowedToDelegate []bhTypedPrincipal     `json:"AllowedToDelegate"`
-	Aces              []bhACE                `json:"Aces"`
-	IsACLProtected    bool                   `json:"IsACLProtected"`
-	IsDeleted         bool                   `json:"IsDeleted"`
+	ObjectIdentifier  string             `json:"ObjectIdentifier"`
+	Properties        map[string]any     `json:"Properties"`
+	PrimaryGroupSID   string             `json:"PrimaryGroupSID,omitempty"`
+	SPNTargets        []any              `json:"SPNTargets"`
+	HasSIDHistory     []bhTypedPrincipal `json:"HasSIDHistory"`
+	AllowedToDelegate []bhTypedPrincipal `json:"AllowedToDelegate"`
+	Aces              []bhACE            `json:"Aces"`
+	IsACLProtected    bool               `json:"IsACLProtected"`
+	IsDeleted         bool               `json:"IsDeleted"`
 }
 
 type bhComputer struct {
@@ -129,12 +129,12 @@ type bhCertTemplate struct {
 }
 
 type bhEnterpriseCA struct {
-	ObjectIdentifier       string             `json:"ObjectIdentifier"`
-	Properties             map[string]any     `json:"Properties"`
-	EnabledCertTemplates   []bhTypedPrincipal `json:"EnabledCertTemplates"`
-	Aces                   []bhACE            `json:"Aces"`
-	IsACLProtected         bool               `json:"IsACLProtected"`
-	IsDeleted              bool               `json:"IsDeleted"`
+	ObjectIdentifier     string             `json:"ObjectIdentifier"`
+	Properties           map[string]any     `json:"Properties"`
+	EnabledCertTemplates []bhTypedPrincipal `json:"EnabledCertTemplates"`
+	Aces                 []bhACE            `json:"Aces"`
+	IsACLProtected       bool               `json:"IsACLProtected"`
+	IsDeleted            bool               `json:"IsDeleted"`
 }
 
 // WriteBloodHound exports a full BloodHound CE v5 .zip archive (or JSON bundle if path ends with .json).
@@ -297,30 +297,30 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			primaryGrp = domSID + "-513"
 		}
 		users = append(users, bhUser{
-			ObjectIdentifier: a.SID,
-			PrimaryGroupSID:  primaryGrp,
-			SPNTargets:       []any{},
-			HasSIDHistory:    sidHist,
+			ObjectIdentifier:  a.SID,
+			PrimaryGroupSID:   primaryGrp,
+			SPNTargets:        []any{},
+			HasSIDHistory:     sidHist,
 			AllowedToDelegate: delTargets,
-			Aces:             toBHACEs(aclByDN[strings.ToLower(a.DN)]),
+			Aces:              toBHACEs(aclByDN[strings.ToLower(a.DN)]),
 			Properties: map[string]any{
-				"name":                   strings.ToUpper(a.SAMAccountName + "@" + domFQDN),
-				"samaccountname":         a.SAMAccountName,
-				"displayname":            a.DisplayName,
-				"domain":                 domFQDN,
-				"domainsid":              domSID,
-				"distinguishedname":      a.DN,
-				"enabled":                a.IsEnabled,
-				"admincount":             a.AdminCount > 0,
-				"hasspn":                 len(a.SPNs) > 0,
-				"serviceprincipalnames":  nonNilStrings(a.SPNs),
-				"dontreqpreauth":         a.UAC&0x400000 != 0,
-				"passwordnotreqd":        a.PasswordNotRequired,
-				"pwdneverexpires":        a.PasswordNeverExpires,
+				"name":                    strings.ToUpper(a.SAMAccountName + "@" + domFQDN),
+				"samaccountname":          a.SAMAccountName,
+				"displayname":             a.DisplayName,
+				"domain":                  domFQDN,
+				"domainsid":               domSID,
+				"distinguishedname":       a.DN,
+				"enabled":                 a.IsEnabled,
+				"admincount":              a.AdminCount > 0,
+				"hasspn":                  len(a.SPNs) > 0,
+				"serviceprincipalnames":   nonNilStrings(a.SPNs),
+				"dontreqpreauth":          a.UAC&0x400000 != 0,
+				"passwordnotreqd":         a.PasswordNotRequired,
+				"pwdneverexpires":         a.PasswordNeverExpires,
 				"unconstraineddelegation": a.UAC&0x80000 != 0,
-				"trustedtoauth":          a.UAC&0x1000000 != 0,
-				"lastlogontimestamp":     lastLogon,
-				"pwdlastset":             pwdLastSet,
+				"trustedtoauth":           a.UAC&0x1000000 != 0,
+				"lastlogontimestamp":      lastLogon,
+				"pwdlastset":              pwdLastSet,
 			},
 		})
 	}
@@ -593,12 +593,12 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			EnabledCertTemplates: nonNilSlice(enabledTemplateRefs),
 			Aces:                 toBHACEs(ca.ACEs),
 			Properties: map[string]any{
-				"name":                    strings.ToUpper(ca.Name + "@" + domFQDN),
-				"domain":                  domFQDN,
-				"domainsid":               domSID,
-				"distinguishedname":       ca.DN,
-				"dnshostname":             ca.DNSName,
-				"caname":                  ca.Name,
+				"name":                      strings.ToUpper(ca.Name + "@" + domFQDN),
+				"domain":                    domFQDN,
+				"domainsid":                 domSID,
+				"distinguishedname":         ca.DN,
+				"dnshostname":               ca.DNSName,
+				"caname":                    ca.Name,
 				"isuserspecifiessanenabled": ca.ArbitrarySANAllowed,
 			},
 		})
@@ -637,6 +637,7 @@ func toBHACEs(aces []model.ACE) []bhACE {
 }
 
 func bhRightNames(a model.ACE) []string {
+	ot := strings.ToLower(a.ObjectType)
 	var rights []string
 	if a.AccessMask&0x10000000 != 0 {
 		rights = append(rights, "GenericAll")
@@ -652,27 +653,35 @@ func bhRightNames(a model.ACE) []string {
 	}
 	if a.AccessMask&0x100 != 0 {
 		switch {
-		case strings.Contains(a.ObjectType, "1131f6aa"):
+		case strings.Contains(ot, "1131f6aa"):
 			rights = append(rights, "GetChanges")
-		case strings.Contains(a.ObjectType, "1131f6ad"):
+		case strings.Contains(ot, "1131f6ad"):
 			rights = append(rights, "GetChangesAll")
-		case strings.Contains(a.ObjectType, "00299570"):
+		case strings.Contains(ot, "00299570"):
 			rights = append(rights, "ForceChangePassword")
-		case strings.Contains(a.ObjectType, "0e10c968"):
+		case strings.Contains(ot, "0e10c968"):
 			rights = append(rights, "Enroll")
-		case strings.Contains(a.ObjectType, "a05b8cc2"):
+		case strings.Contains(ot, "a05b8cc2"):
 			rights = append(rights, "AutoEnroll")
 		}
 	}
 	if a.AccessMask&0x20 != 0 {
 		switch {
-		case strings.Contains(a.ObjectType, "bf9679c0"):
+		case strings.Contains(ot, "bf9679c0"):
 			rights = append(rights, "AddMember")
-		case strings.Contains(a.ObjectType, "5b47d60f"):
+		case strings.Contains(ot, "5b47d60f"):
 			rights = append(rights, "AddKeyCredentialLink")
-		case strings.Contains(a.ObjectType, "f3a64788"):
+		case strings.Contains(ot, "f3a64788"):
 			rights = append(rights, "WriteSPN")
+		case strings.Contains(ot, "00fbf30c"):
+			rights = append(rights, "WriteAltSecurityIdentities")
 		}
+	}
+	// 0x8 (ADS_RIGHT_DS_SELF) is a generic validated-write bit; only the "member" attribute
+	// GUID (or no ObjectType) means self-membership. Other validated writes (e.g. computer's
+	// Validated-MS-DS-Additional-DNS-Host-Name) also use this bit but are not AddSelf.
+	if a.AccessMask&0x8 != 0 && (ot == "" || strings.Contains(ot, "bf9679c0")) {
+		rights = append(rights, "AddSelf")
 	}
 	return rights
 }

@@ -64,3 +64,15 @@ func TestWriteBloodHoundZip(t *testing.T) {
 		}
 	}
 }
+
+func TestBHRightNamesAddSelfScoping(t *testing.T) {
+	if got := bhRightNames(model.ACE{AccessMask: 0x8, ObjectType: "BF9679C0-0DE6-11D0-A285-00AA003049E2"}); len(got) != 1 || got[0] != "AddSelf" {
+		t.Fatalf("expected AddSelf for member GUID, got %v", got)
+	}
+	if got := bhRightNames(model.ACE{AccessMask: 0x8, ObjectType: "9b026da6-0d3c-465c-8bee-5199d7165cba"}); len(got) != 0 {
+		t.Fatalf("expected no AddSelf for Validated-Write-Computer GUID, got %v", got)
+	}
+	if got := bhRightNames(model.ACE{AccessMask: 0x20, ObjectType: "00FBF30C-91FE-11D1-AEBC-0000F80367C1"}); len(got) != 1 || got[0] != "WriteAltSecurityIdentities" {
+		t.Fatalf("expected WriteAltSecurityIdentities, got %v", got)
+	}
+}
