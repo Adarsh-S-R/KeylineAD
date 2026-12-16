@@ -221,6 +221,34 @@ func registerAdditionalChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
+	// Non-Default SMB Share Writable Without Credentials: an anonymous/Guest session that can
+	// create files on a custom share lets an attacker plant a malicious file (a .lnk/.scf/.url
+	// for NetNTLM capture, a backdoored script someone else will run) with no account at all -
+	// strictly worse than the read-only exposure kad-cfg-033 checks for.
+	Registry["kad-cfg-035"] = func(data *model.ScanData) model.CheckResult {
+		var affected []model.AffectedObject
+		probed := false
+		for _, dc := range data.DCs {
+			if dc.GuestWritableShares == nil {
+				continue
+			}
+			probed = true
+			for _, share := range *dc.GuestWritableShares {
+				affected = append(affected, model.AffectedObject{
+					Type:        "share",
+					DisplayName: `\` + dc.Hostname + `\` + share,
+				})
+			}
+		}
+		if !probed {
+			return notEvaluable("Guest/anonymous SMB share write probe not run (use --profile full)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
 	// BitLocker Recovery Passwords Readable by Non-Tier0 Principal
 	Registry["kad-cfg-034"] = func(data *model.ScanData) model.CheckResult {
 		if data.BitLockerRecoveryACLs == nil {
@@ -262,6 +290,11 @@ var additionalGuidance = map[string]guidanceEntry{
 		Description:   "A custom SMB share beyond the built-in defaults can be listed and read by an anonymous or Guest session, handing out its contents to anyone on the network with no account at all.",
 		HackerInsight: "nxc smb <dc> -u Guest -p '' --shares, then smbclient.py '<domain>/Guest:@<dc>' to pull files; credential vaults, scripts and backups left on such shares are a common initial foothold.",
 		Remediation:   "Disable the Guest account and null-session access (RestrictAnonymous=1 or higher), and set the share ACL to require authentication.",
+	},
+	"Non-Default SMB Share Writable Without Credentials": {
+		Description:   "A custom SMB share beyond the built-in defaults can be written to by an anonymous or Guest session with no account at all - worse than read-only exposure, since an attacker can plant files rather than just read them.",
+		HackerInsight: "nxc smb <dc> -u Guest -p '' --shares, then smbclient.py '<domain>/Guest:@<dc>' to upload a malicious .lnk/.scf/.url (NetNTLM hash capture when someone browses the folder) or a backdoored script that another user or scheduled task will later execute.",
+		Remediation:   "Disable the Guest account and null-session access (RestrictAnonymous=1 or higher), and set the share ACL to require authentication and deny Everyone/Guest write access.",
 	},
 	"BitLocker Recovery Passwords Readable by Non-Tier0 Principal": {
 		Description:   "A non-Tier-0 principal holds ReadProperty, ExtendedRight, or GenericAll on an msFVE-RecoveryInformation object, letting it read the BitLocker recovery password stored for that computer.",

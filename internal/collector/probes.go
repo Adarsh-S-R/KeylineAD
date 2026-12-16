@@ -41,7 +41,7 @@ func (c *Client) RunProbes(dcs []model.DomainController, cfg model.ScanConfig) [
 		dcs[i].LDAPSChannelBinding = probeLDAPSChannelBinding(host, cfg, pcfg)
 		dcs[i].SMBSigningRequired = probeSMBSigning(host, pcfg)
 		dcs[i].SupportsSMB1 = probeSMBv1(host, pcfg)
-		dcs[i].GuestReadableShares = probeGuestReadableShares(host, pcfg)
+		dcs[i].GuestReadableShares, dcs[i].GuestWritableShares = probeGuestShares(host, pcfg)
 		probeDCAuthenticatedSMB(host, cfg, pcfg, &dcs[i])
 	}
 	return dcs
@@ -196,14 +196,16 @@ var defaultShares = map[string]bool{
 	"netlogon": true, "sysvol": true,
 }
 
-// probeGuestReadableShares opens an anonymous (Guest, blank password) SMB session and, for every
-// non-default share the server lists, tries to mount it and list its root. It never reads file
-// contents. Returns nil if the anonymous session itself could not be established (nothing learned),
-// or a slice (possibly empty) of shares that were both listed and readable without credentials.
-func probeGuestReadableShares(host string, cfg ProbeConfig) *[]string {
+// probeGuestShares opens an anonymous (Guest, blank password) SMB session and, for every
+// non-default share the server lists, tries to mount it, list its root, and - separately -
+// create and immediately delete a uniquely-named marker file to test for write access. It
+// never reads or leaves behind file contents. Returns (nil, nil) if the anonymous session
+// itself could not be established (nothing learned), otherwise two slices (possibly empty):
+// shares readable, and shares writable, without credentials.
+func probeGuestShares(host string, cfg ProbeConfig) (*[]string, *[]string) {
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), cfg.Timeout)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer conn.Close()
 
@@ -213,16 +215,16 @@ func probeGuestReadableShares(host string, cfg ProbeConfig) *[]string {
 	defer cancel()
 	sess, err := d.DialContext(ctx, conn)
 	if err != nil {
-		return nil // anonymous/Guest session refused: nothing learned either way
+		return nil, nil // anonymous/Guest session refused: nothing learned either way
 	}
 	defer sess.Logoff()
 
 	names, err := sess.ListSharenames()
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 
-	var readable []string
+	var readable, writable []string
 	for _, name := range names {
 		if defaultShares[strings.ToLower(name)] {
 			continue
@@ -234,12 +236,30 @@ func probeGuestReadableShares(host string, cfg ProbeConfig) *[]string {
 		if _, err := share.ReadDir("."); err == nil {
 			readable = append(readable, name)
 		}
+		if probeShareWritable(share) {
+			writable = append(writable, name)
+		}
 		share.Umount()
 	}
 	if readable == nil {
 		readable = []string{}
 	}
-	return &readable
+	if writable == nil {
+		writable = []string{}
+	}
+	return &readable, &writable
+}
+
+// probeShareWritable creates a uniquely-named, harmless marker file at the share root and
+// deletes it immediately, returning true only if both the create and the cleanup succeeded.
+func probeShareWritable(share *smb2.Share) bool {
+	marker := fmt.Sprintf(".kad-write-probe-%d", time.Now().UnixNano())
+	f, err := share.Create(marker)
+	if err != nil {
+		return false
+	}
+	f.Close()
+	return share.Remove(marker) == nil
 }
 
 // RunCAProbes probes each Enterprise CA for Web Enrollment (ESC8) and MS-RRP CA configuration (ESC6/11/16).

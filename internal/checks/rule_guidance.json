@@ -2042,6 +2042,21 @@
   ]
  },
  {
+  "id": "kad-cfg-035",
+  "name": "Non-Default SMB Share Writable Without Credentials",
+  "description": "A custom SMB share beyond the built-in defaults (ADMIN$, C$, IPC$, NETLOGON, SYSVOL) can be written to by an anonymous or Guest session with no account at all. This is strictly worse than read-only exposure: an attacker can plant files rather than just read them.",
+  "hacker_insight": "nxc smb <dc> -u Guest -p '' --shares, then smbclient.py '<domain>/Guest:@<dc>' to upload a malicious .lnk/.scf/.url for NetNTLM hash capture when someone browses the folder, or a backdoored script a scheduled task or another user will later execute.",
+  "verification_cmd": "nxc smb <dc> -u Guest -p '' --shares",
+  "remediation_summary": "Disable the Guest account and null-session access (RestrictAnonymous=1 or higher); set the share ACL and NTFS permissions to deny Everyone/Guest write access and require authentication.",
+  "remediation_cli": "Grant-SmbShareAccess -Name '<share>' -AccountName 'Everyone' -AccessRight NoAccess -Force",
+  "remediation_gui": "1. Computer Management > Shared Folders > Shares. 2. Right-click the share > Properties > Share Permissions. 3. Remove Everyone/Guest, grant only authenticated groups.",
+  "validation_cmd": "nxc smb <dc> -u Guest -p '' --shares",
+  "references": [
+   "MITRE ATT&CK T1021.002",
+   "MITRE ATT&CK T1187 (Forced Authentication via planted .scf/.lnk)"
+  ]
+ },
+ {
   "id": "kad-auth-026",
   "name": "Accounts with Cleartext Passwords or Credential Hints in AD Attributes",
   "description": "Enabled user accounts have userPassword or unixUserPassword populated, or contain password-related keywords in their description attribute. Any authenticated domain user can read these LDAP attributes.",

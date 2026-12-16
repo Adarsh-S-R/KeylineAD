@@ -135,6 +135,11 @@ type DomainController struct {
 	// GuestReadableShares lists non-default SMB shares that a Guest/anonymous session could list and
 	// read without credentials. nil = not probed (needs --profile full); empty slice = probed, none found.
 	GuestReadableShares *[]string
+	// GuestWritableShares lists non-default SMB shares where a Guest/anonymous session could create
+	// a file without credentials - worse than read-only exposure since it lets an attacker plant
+	// malicious files (e.g. a .lnk/.scf for NetNTLM capture, or a tampered script). nil = not probed;
+	// empty slice = probed, none found.
+	GuestWritableShares *[]string
 	LocalAdmins         []string
 	CanRDP              []string
 	CanPSRemote         []string

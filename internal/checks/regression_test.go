@@ -265,6 +265,23 @@ func TestGuestReadableShareCheck(t *testing.T) {
 	}
 }
 
+func TestGuestWritableShareCheck(t *testing.T) {
+	data := &model.ScanData{DCs: []model.DomainController{{Hostname: "DC01"}}}
+	if got := Registry["kad-cfg-035"](data); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("expected NotEvaluable with no probe data: %v", got.Outcome)
+	}
+	shares := []string{"notes"}
+	data.DCs[0].GuestWritableShares = &shares
+	if got := Registry["kad-cfg-035"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("Guest-writable custom share not flagged: %v", got.Outcome)
+	}
+	empty := []string{}
+	data.DCs[0].GuestWritableShares = &empty
+	if got := Registry["kad-cfg-035"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("probed-clean write list should be secure: %v", got.Outcome)
+	}
+}
+
 func TestBitLockerRecoveryReadableByNonTier0(t *testing.T) {
 	data := &model.ScanData{}
 	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeNotEvaluable {
