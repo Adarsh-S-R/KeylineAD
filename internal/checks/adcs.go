@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
@@ -113,13 +114,14 @@ func registerADCSChecks() {
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
 			for _, ace := range t.ACEs {
-				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) {
+				if !ace.IsAllow || isNonAttackerADCSSID(ace.PrincipalSID) {
 					continue
 				}
 				// A WriteProperty bit that is scoped to the Certificate-Enrollment / Auto-Enrollment
 				// extended right is only the right to enroll, not control of the template.
 				writeProp := ace.AccessMask&0x20 != 0 && !isEnrollmentRight(ace.ObjectType)
 				if ace.AccessMask&0x10000000 != 0 || // GenericAll
+					ace.AccessMask&0xF01FF == 0xF01FF || // mapped GenericAll
 					ace.AccessMask&0x40000 != 0 || // WriteDacl
 					ace.AccessMask&0x80000 != 0 || // WriteOwner
 					writeProp {
@@ -147,10 +149,11 @@ func registerADCSChecks() {
 				continue
 			}
 			for _, ace := range objectACL.ACEs {
-				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) {
+				if !ace.IsAllow || isNonAttackerADCSSID(ace.PrincipalSID) {
 					continue
 				}
 				if ace.AccessMask&0x10000000 != 0 ||
+					ace.AccessMask&0xF01FF == 0xF01FF ||
 					ace.AccessMask&0x40000 != 0 ||
 					ace.AccessMask&0x80000 != 0 {
 					return vulnerable(1, model.AffectedObject{
@@ -204,7 +207,7 @@ func registerADCSChecks() {
 		var affected []model.AffectedObject
 		for _, ca := range data.CAs {
 			for _, ace := range ca.ACEs {
-				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) || ace.PrincipalType == "Computer" {
+				if !ace.IsAllow || isNonAttackerADCSSID(ace.PrincipalSID) || ace.PrincipalType == "Computer" {
 					// the CA host's own computer account holds full control by default
 					continue
 				}
@@ -230,18 +233,26 @@ func registerADCSChecks() {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
+		probed := false
+		var affected []model.AffectedObject
 		for _, ca := range data.CAs {
-			if ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding {
-				return vulnerable(1, model.AffectedObject{
+			if ca.WebEnrollmentNTLMNoBinding == nil {
+				continue
+			}
+			probed = true
+			if *ca.WebEnrollmentNTLMNoBinding {
+				affected = append(affected, model.AffectedObject{
 					Type:        "ca",
 					DisplayName: ca.Name,
 					DN:          ca.DN,
 				})
 			}
 		}
-		// If probe not run
-		if data.CAs[0].WebEnrollmentNTLMNoBinding == nil {
-			return notEvaluable("web enrollment (HTTP/HTTPS /certsrv) is not probed yet; check it manually")
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if !probed {
+			return notEvaluable("web enrollment (HTTP/HTTPS /certsrv) not probed (use --profile full)")
 		}
 		return secure()
 	}
@@ -271,22 +282,41 @@ func registerADCSChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// ESC10 - Weak certificate mapping on DCs (registry: CertificateMappingMethods, StrongCertificateBindingEnforcement)
+	// ESC10 - Weak certificate mapping on DCs (StrongCertificateBindingEnforcement < 2 or Schannel CertificateMappingMethods UPN 0x04)
 	Registry["kad-adcs-esc10"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
+		probed := false
+		var affected []model.AffectedObject
 		for _, dc := range data.DCs {
-			if dc.StrongCertBinding != nil && *dc.StrongCertBinding < 2 {
-				return vulnerable(1, model.AffectedObject{
+			var reasons []string
+			if dc.StrongCertBinding != nil {
+				probed = true
+				if *dc.StrongCertBinding < 2 {
+					reasons = append(reasons, fmt.Sprintf("StrongCertificateBindingEnforcement=%d", *dc.StrongCertBinding))
+				}
+			}
+			if dc.CertMappingMethods != nil {
+				probed = true
+				if *dc.CertMappingMethods&0x04 != 0 {
+					reasons = append(reasons, fmt.Sprintf("CertificateMappingMethods=0x%x", *dc.CertMappingMethods))
+				}
+			}
+			if len(reasons) > 0 {
+				affected = append(affected, model.AffectedObject{
+					ID:          dc.SID,
 					Type:        "dc",
-					DisplayName: dc.Hostname,
+					DisplayName: fmt.Sprintf("%s (%s)", dc.Hostname, strings.Join(reasons, "; ")),
 					DN:          dc.DN,
 				})
 			}
 		}
-		if len(data.DCs) > 0 && data.DCs[0].StrongCertBinding == nil {
-			return notEvaluable("StrongCertificateBindingEnforcement is a DC registry value that KeylineAD does not read yet")
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if !probed {
+			return notEvaluable("StrongCertificateBindingEnforcement and CertificateMappingMethods require DC registry probe (--profile full)")
 		}
 		return secure()
 	}
@@ -296,17 +326,26 @@ func registerADCSChecks() {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
+		probed := false
+		var affected []model.AffectedObject
 		for _, ca := range data.CAs {
-			if ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted {
-				return vulnerable(1, model.AffectedObject{
+			if ca.RPCInterfaceUnencrypted == nil {
+				continue
+			}
+			probed = true
+			if *ca.RPCInterfaceUnencrypted {
+				affected = append(affected, model.AffectedObject{
 					Type:        "ca",
 					DisplayName: ca.Name,
 					DN:          ca.DN,
 				})
 			}
 		}
-		if data.CAs[0].RPCInterfaceUnencrypted == nil {
-			return notEvaluable("CA RPC interface encryption (IF_ENFORCEENCRYPTICERTREQUEST) is not probed yet")
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if !probed {
+			return notEvaluable("CA RPC interface encryption (IF_ENFORCEENCRYPTICERTREQUEST) not probed (use --profile full)")
 		}
 		return secure()
 	}
@@ -335,28 +374,54 @@ func registerADCSChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// ESC14 - Writable msDS-KeyCredentialLink on target objects
+	// ESC14 - Writable altSecurityIdentities (explicit certificate mapping) or key credential write rights on target objects
 	Registry["kad-adcs-esc14"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.ACLs) == 0 {
 			return notEvaluable("ACLs not collected")
 		}
-		kclGUID := "5b47d60f-6090-40b2-9f37-2a4de88f3063"
+		const (
+			altSecGUID = "00fbf30c-91fe-11d1-aebc-0000f80367c1" // altSecurityIdentities
+			kclGUID    = "5b47d60f-6090-40b2-9f37-2a4de88f3063" // msDS-KeyCredentialLink
+		)
+		seen := map[string]bool{}
+		var affected []model.AffectedObject
 		for _, objectACL := range data.ACLs {
+			switch objectACL.ObjectType {
+			case "", "user", "account", "computer", "adminsdholder":
+			default:
+				continue
+			}
 			for _, ace := range objectACL.ACEs {
-				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) {
+				if !ace.IsAllow || isNonAttackerADCSSID(ace.PrincipalSID) {
 					continue
 				}
-				if ace.AccessMask&0x10000000 != 0 ||
-					(ace.AccessMask&0x20 != 0 && strings.Contains(ace.ObjectType, kclGUID)) {
-					return vulnerable(1, model.AffectedObject{
+				otLower := strings.ToLower(ace.ObjectType)
+				writeProp := ace.AccessMask&0x20 != 0 && (otLower == "" ||
+					strings.Contains(otLower, altSecGUID) ||
+					strings.Contains(otLower, kclGUID))
+				if ace.AccessMask&0x10000000 != 0 || ace.AccessMask&0xF01FF == 0xF01FF || ace.AccessMask&0x40000000 != 0 || writeProp {
+					key := ace.PrincipalSID + "|" + objectACL.ObjectDN
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+					name := ace.PrincipalName
+					if name == "" {
+						name = acl.WellKnownSIDName(ace.PrincipalSID)
+					}
+					affected = append(affected, model.AffectedObject{
 						ID:          ace.PrincipalSID,
-						DisplayName: acl.WellKnownSIDName(ace.PrincipalSID),
+						Type:        objectACL.ObjectType,
+						DisplayName: name + " -> " + objectACL.ObjectDN,
 						DN:          objectACL.ObjectDN,
 					})
 				}
 			}
 		}
-		return secure()
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
 	}
 
 	// ESC15 - SchemaV1 template, application policy allows arbitrary usage
@@ -519,4 +584,9 @@ func templatePublished(data *model.ScanData, t model.CertTemplate) bool {
 func isEnrollmentRight(objectType string) bool {
 	t := strings.ToLower(objectType)
 	return strings.Contains(t, "0e10c968") || strings.Contains(t, "a05b8cc2")
+}
+
+// isNonAttackerADCSSID excludes Tier-0 SIDs plus SELF and CREATOR OWNER placeholders.
+func isNonAttackerADCSSID(sid string) bool {
+	return acl.IsPrivilegedSID(sid) || sid == "S-1-5-10" || sid == "S-1-3-0"
 }

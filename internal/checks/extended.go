@@ -1,0 +1,458 @@
+package checks
+
+import (
+	"fmt"
+	"net"
+	"strings"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+)
+
+func init() {
+	registerExtendedChecks()
+}
+
+func isWeakSPNString(spn string) bool {
+	s := strings.TrimSpace(spn)
+	if s == "" || strings.Contains(s, "*") || strings.ContainsAny(s, " \t") {
+		return true
+	}
+	slash := strings.IndexByte(s, '/')
+	if slash <= 0 || slash == len(s)-1 {
+		return true
+	}
+	host := s[slash+1:]
+	if colon := strings.LastIndexByte(host, ':'); colon > 0 {
+		host = host[:colon]
+	}
+	if strings.EqualFold(host, "localhost") || net.ParseIP(host) != nil {
+		return true
+	}
+	return false
+}
+
+// isWeakCAKeySize applies algorithm-specific thresholds: RSA/DSA below 2048 bits is weak, but
+// ECDSA uses much smaller bit sizes for equivalent or greater strength (P-256 = 256 bits is
+// roughly RSA-3072 strength), so the same numeric threshold cannot apply to both.
+//
+// Duplicated (not shared) as internal/collector.isWeakCAPublicKey: checks must not depend on
+// collector internals this way. Keep both in sync, including if a new key algorithm (e.g.
+// Ed25519) is added.
+func isWeakCAKeySize(alg string, bits int) bool {
+	if bits <= 0 {
+		return false
+	}
+	if alg == "ECDSA" {
+		return bits < 224 // weaker than P-224; P-256/P-384/P-521 are all strong
+	}
+	return bits < 2048
+}
+
+func isBroadRODCPrincipal(dnOrSID string) bool {
+	low := strings.ToLower(strings.TrimSpace(dnOrSID))
+	if broadSID(dnOrSID) {
+		return true
+	}
+	return strings.Contains(low, "cn=domain users,") ||
+		strings.Contains(low, "cn=users,") ||
+		strings.Contains(low, "authenticated users") ||
+		strings.Contains(low, "everyone")
+}
+
+func registerExtendedChecks() {
+	// Service Accounts with Weak SPNs: enabled non-krbtgt user accounts whose SPNs are
+	// malformed/wildcard/IP-targeted or paired with weak/unrotated credential settings.
+	Registry["kad-auth-019"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.Accounts) == 0 {
+			return notEvaluable("accounts not collected")
+		}
+		var affected []model.AffectedObject
+		for _, a := range data.Accounts {
+			if !a.IsEnabled || strings.EqualFold(a.SAMAccountName, "krbtgt") || len(a.SPNs) == 0 {
+				continue
+			}
+			weakSPN := false
+			for _, spn := range a.SPNs {
+				if isWeakSPNString(spn) {
+					weakSPN = true
+					break
+				}
+			}
+			weakPosture := a.PasswordNotRequired || a.HasUserPassword || a.UAC&0x200000 != 0 || (a.PasswordNeverExpires && a.IsPasswordStale)
+			if weakSPN || weakPosture {
+				affected = append(affected, accountObj(a))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// RODC Configuration Issues: missing Denied PRP list, overly broad RevealOnDemand, or missing ManagedBy.
+	Registry["kad-dir-017"] = func(data *model.ScanData) model.CheckResult {
+		var rodcs []model.DomainController
+		for _, dc := range data.DCs {
+			if dc.IsRODC {
+				rodcs = append(rodcs, dc)
+			}
+		}
+		if len(rodcs) == 0 {
+			return notEvaluable("no RODCs in domain")
+		}
+		var affected []model.AffectedObject
+		for _, dc := range rodcs {
+			var reasons []string
+			if len(dc.NeverReveal) == 0 {
+				reasons = append(reasons, "no NeverReveal deny list")
+			}
+			for _, allowed := range dc.RevealOnDemand {
+				if isBroadRODCPrincipal(allowed) {
+					reasons = append(reasons, "broad RevealOnDemand: "+allowed)
+					break
+				}
+			}
+			if strings.TrimSpace(dc.ManagedBy) == "" {
+				reasons = append(reasons, "no ManagedBy delegation")
+			}
+			if len(reasons) > 0 {
+				affected = append(affected, model.AffectedObject{
+					ID:          dc.SID,
+					Type:        "dc",
+					DisplayName: fmt.Sprintf("%s (%s)", dc.Hostname, strings.Join(reasons, "; ")),
+					DN:          dc.DN,
+				})
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// AD Integrated DNS Allows Unsecured Updates (MS-DNSP DSPROPERTY_ZONE_ALLOW_UPDATE == 1).
+	Registry["kad-dir-025"] = func(data *model.ScanData) model.CheckResult {
+		probed := false
+		var affected []model.AffectedObject
+		for _, z := range data.DNSZones {
+			if z.AllowUnsecureUpdate == nil {
+				continue
+			}
+			probed = true
+			if *z.AllowUnsecureUpdate {
+				affected = append(affected, model.AffectedObject{Type: "dnszone", DisplayName: z.Name, DN: z.DN})
+			}
+		}
+		if !probed {
+			return notEvaluable("AD DNS zone dNSProperty update policy not collected")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// SDProp Interval Too Long (AdminSDProtectFrequency > 3600 seconds on a DC).
+	Registry["kad-dir-028"] = func(data *model.ScanData) model.CheckResult {
+		probed := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			if dc.SDPropInterval == nil {
+				continue
+			}
+			probed = true
+			if *dc.SDPropInterval > 3600 {
+				affected = append(affected, model.AffectedObject{
+					ID:          dc.SID,
+					Type:        "dc",
+					DisplayName: fmt.Sprintf("%s (AdminSDProtectFrequency=%ds)", dc.Hostname, *dc.SDPropInterval),
+					DN:          dc.DN,
+				})
+			}
+		}
+		if !probed {
+			return notEvaluable("SDProp interval requires DC registry probe (--profile full)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// LDAP Null Base Search Allowed (unauthenticated RootDSE namingContexts search).
+	Registry["kad-dir-029"] = func(data *model.ScanData) model.CheckResult {
+		probed := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			if dc.LDAPNullBaseAllowed == nil {
+				continue
+			}
+			probed = true
+			if *dc.LDAPNullBaseAllowed {
+				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+			}
+		}
+		if !probed {
+			return notEvaluable("LDAP null-base probe requires --profile full")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Computers with SMB Signing Not Required (populated by --sweep-hosts).
+	Registry["kad-cfg-005"] = func(data *model.ScanData) model.CheckResult {
+		probed := false
+		var affected []model.AffectedObject
+		for _, c := range data.Computers {
+			if c.SMBSigningRequired == nil {
+				continue
+			}
+			probed = true
+			if !*c.SMBSigningRequired {
+				affected = append(affected, computerObj(c))
+			}
+		}
+		if !probed {
+			return notEvaluable("computer SMB signing requires --sweep-hosts with reachable hosts")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Net Session Enumeration Allowed (SrvsvcSessionInfo grants non-admin read or anonymous srvsvc open).
+	Registry["kad-cfg-025"] = func(data *model.ScanData) model.CheckResult {
+		probed := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			if dc.NetSessionEnumOpen == nil {
+				continue
+			}
+			probed = true
+			if *dc.NetSessionEnumOpen {
+				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+			}
+		}
+		if !probed {
+			return notEvaluable("Net Session descriptor requires DC registry probe (--profile full)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// WSUS Using Weak SSL Protocol (TLS <= 1.1 accepted on HTTPS WUServer, or SCHANNEL SSL3/TLS1.0 enabled in GPO).
+	Registry["kad-cfg-027"] = func(data *model.ScanData) model.CheckResult {
+		var affected []model.AffectedObject
+		evaluated := false
+		if data.Domain != nil && data.Domain.WSUSTLSProbed {
+			evaluated = true
+			for _, u := range data.Domain.WSUSWeakTLS {
+				affected = append(affected, model.AffectedObject{Type: "wsus", DisplayName: u})
+			}
+		}
+		const schannelBase = `system\currentcontrolset\control\securityproviders\schannel\protocols\`
+		for _, g := range data.GPOs {
+			for _, proto := range []string{"ssl 2.0", "ssl 3.0", "tls 1.0", "tls 1.1"} {
+				if v, ok := gpoRegDWORD(g, schannelBase+proto+`\server\enabled`); ok {
+					evaluated = true
+					if v == 1 {
+						affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + strings.ToUpper(proto) + " enabled", DN: g.DN})
+					}
+				}
+			}
+		}
+		if !evaluated {
+			return notEvaluable("requires HTTPS WSUS endpoint (--profile full) or SCHANNEL GPO data")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Weak Certificate Encryption or Signing (CA certificate uses MD2/MD5/SHA1 or <2048-bit key).
+	Registry["kad-cfg-028"] = func(data *model.ScanData) model.CheckResult {
+		collected := false
+		var affected []model.AffectedObject
+		for _, ca := range data.CAs {
+			if ca.SignatureAlgorithm == "" && ca.PublicKeyBits == 0 {
+				continue
+			}
+			collected = true
+			alg := strings.ToUpper(ca.SignatureAlgorithm)
+			weakAlg := strings.Contains(alg, "MD2") || strings.Contains(alg, "MD5") || strings.Contains(alg, "SHA1")
+			weakKey := isWeakCAKeySize(ca.PublicKeyAlgorithm, ca.PublicKeyBits)
+			if weakAlg || weakKey {
+				var detail []string
+				if ca.SignatureAlgorithm != "" {
+					detail = append(detail, ca.SignatureAlgorithm)
+				}
+				if ca.PublicKeyBits > 0 {
+					keyDesc := strings.TrimSpace(ca.PublicKeyAlgorithm + " " + fmt.Sprintf("%dbit", ca.PublicKeyBits))
+					detail = append(detail, keyDesc)
+				}
+				name := ca.Name
+				if len(detail) > 0 {
+					name = fmt.Sprintf("%s (%s)", ca.Name, strings.Join(detail, ", "))
+				}
+				affected = append(affected, model.AffectedObject{Type: "ca", DisplayName: name, DN: ca.DN})
+			}
+		}
+		if !collected {
+			return notEvaluable("CA certificates not collected")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Weak Hashing Algorithm in Use (NoLMHash disabled or LMCompatibilityLevel < 3 via DC registry or GPO).
+	Registry["kad-cfg-029"] = func(data *model.ScanData) model.CheckResult {
+		evaluated := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			if dc.NoLMHash != nil {
+				evaluated = true
+				if !*dc.NoLMHash {
+					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (NoLMHash=0)", DN: dc.DN})
+					continue
+				}
+			}
+			if dc.LMCompatibilityLevel != nil {
+				evaluated = true
+				if *dc.LMCompatibilityLevel < 3 {
+					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: fmt.Sprintf("%s (LmCompatibilityLevel=%d)", dc.Hostname, *dc.LMCompatibilityLevel), DN: dc.DN})
+				}
+			}
+		}
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if evaluated {
+			return secure()
+		}
+		for _, g := range data.GPOs {
+			if g.SecurityOptions == nil {
+				continue
+			}
+			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\NoLmHash`]; ok {
+				evaluated = true
+				if strings.HasSuffix(strings.TrimSpace(v), ",0") {
+					affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + " (NoLmHash=0)", DN: g.DN})
+				}
+			}
+			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`]; ok {
+				evaluated = true
+				t := strings.TrimSpace(v)
+				if strings.HasSuffix(t, ",0") || strings.HasSuffix(t, ",1") || strings.HasSuffix(t, ",2") {
+					affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + " (LM auth allowed)", DN: g.DN})
+				}
+			}
+		}
+		if !evaluated {
+			return notEvaluable("requires DC registry probe (--profile full) or SYSVOL GPO data")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Netlogon Secure Channel Not Fully Enforced (Zerologon, CVE-2020-1472). The Feb 2021 patch
+	// (KB4598838) makes secure RPC mandatory regardless of this registry value on any DC patched
+	// since, so this is a legacy/completeness signal rather than a live RCE indicator on a
+	// supported, patched DC; it stays useful for catching DCs that were never fully hardened.
+	Registry["kad-cfg-036"] = func(data *model.ScanData) model.CheckResult {
+		probed := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			if dc.ZerologonEnforced == nil {
+				continue
+			}
+			probed = true
+			if !*dc.ZerologonEnforced {
+				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+			}
+		}
+		if !probed {
+			return notEvaluable("FullSecureChannelProtection requires DC registry probe (--profile full)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Anonymous SAMR / Null-Session Enumeration Allowed (RestrictAnonymous == 0 or RestrictAnonymousSAM == 0 via DC registry or GPO).
+	Registry["kad-cfg-037"] = func(data *model.ScanData) model.CheckResult {
+		evaluated := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			var reasons []string
+			if dc.RestrictAnonymous != nil {
+				evaluated = true
+				if *dc.RestrictAnonymous == 0 {
+					reasons = append(reasons, "RestrictAnonymous=0")
+				}
+			}
+			if dc.RestrictAnonymousSAM != nil {
+				evaluated = true
+				if *dc.RestrictAnonymousSAM == 0 {
+					reasons = append(reasons, "RestrictAnonymousSAM=0")
+				}
+			}
+			if len(reasons) > 0 {
+				affected = append(affected, model.AffectedObject{
+					ID:          dc.SID,
+					Type:        "dc",
+					DisplayName: fmt.Sprintf("%s (%s)", dc.Hostname, strings.Join(reasons, ", ")),
+					DN:          dc.DN,
+				})
+			}
+		}
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if evaluated {
+			return secure()
+		}
+		for _, g := range data.GPOs {
+			if g.SecurityOptions == nil {
+				continue
+			}
+			var reasons []string
+			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymous`]; ok {
+				evaluated = true
+				if strings.HasSuffix(strings.TrimSpace(v), ",0") {
+					reasons = append(reasons, "RestrictAnonymous=0")
+				}
+			}
+			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymousSAM`]; ok {
+				evaluated = true
+				if strings.HasSuffix(strings.TrimSpace(v), ",0") {
+					reasons = append(reasons, "RestrictAnonymousSAM=0")
+				}
+			}
+			if len(reasons) > 0 {
+				affected = append(affected, model.AffectedObject{
+					Type:        "gpo",
+					DisplayName: fmt.Sprintf("%s (%s)", g.Name, strings.Join(reasons, ", ")),
+					DN:          g.DN,
+				})
+			}
+		}
+		if !evaluated {
+			return notEvaluable("RestrictAnonymous requires DC registry probe (--profile full) or SYSVOL GPO data")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+}

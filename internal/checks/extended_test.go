@@ -1,0 +1,240 @@
+package checks
+
+import (
+	"testing"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+)
+
+func boolPtr(v bool) *bool { return &v }
+func intPtr(v int) *int    { return &v }
+
+func TestExtendedChecksCoverage(t *testing.T) {
+	// kad-auth-019
+	if got := Registry["kad-auth-019"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-auth-019 empty: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-auth-019"](&model.ScanData{
+		Accounts: []model.Account{
+			{SAMAccountName: "svc_ok", IsEnabled: true, SPNs: []string{"HTTP/app.corp.local"}},
+		},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-auth-019 valid SPN: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-auth-019"](&model.ScanData{
+		Accounts: []model.Account{
+			{SAMAccountName: "svc_bad", IsEnabled: true, SPNs: []string{"MSSQLSvc/10.10.10.5:1433"}},
+			{SAMAccountName: "svc_stale", IsEnabled: true, SPNs: []string{"HTTP/web.corp.local"}, PasswordNeverExpires: true, IsPasswordStale: true},
+		},
+	}); got.Outcome != model.OutcomeVulnerable || got.AffectedCount != 2 {
+		t.Fatalf("kad-auth-019 bad SPNs: want Vulnerable(2), got %s (%d)", got.Outcome, got.AffectedCount)
+	}
+
+	// kad-dir-017
+	if got := Registry["kad-dir-017"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "RODC1", IsRODC: true, NeverReveal: []string{"CN=Denied"}, ManagedBy: "CN=Admin"}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-dir-017 hardened RODC: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-dir-017"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "RODC1", IsRODC: true, RevealOnDemand: []string{"CN=Domain Users,CN=Users,DC=corp"}}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-dir-017 weak RODC: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-dir-025
+	if got := Registry["kad-dir-025"](&model.ScanData{
+		DNSZones: []model.DNSZone{{Name: "corp.local", AllowUnsecureUpdate: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-dir-025 secure DNS: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-dir-025"](&model.ScanData{
+		DNSZones: []model.DNSZone{{Name: "corp.local", AllowUnsecureUpdate: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-dir-025 unsecure DNS: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-dir-028
+	if got := Registry["kad-dir-028"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", SDPropInterval: intPtr(3600)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-dir-028 3600s: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-dir-028"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", SDPropInterval: intPtr(7200)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-dir-028 7200s: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-dir-029
+	if got := Registry["kad-dir-029"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", LDAPNullBaseAllowed: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-dir-029 denied: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-dir-029"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", LDAPNullBaseAllowed: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-dir-029 allowed: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-005
+	if got := Registry["kad-cfg-005"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", SMBSigningRequired: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-005 required: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-005"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", SMBSigningRequired: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-005 not required: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-025
+	if got := Registry["kad-cfg-025"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", NetSessionEnumOpen: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-025 locked: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-025"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", NetSessionEnumOpen: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-025 open: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-027
+	if got := Registry["kad-cfg-027"](&model.ScanData{
+		Domain: &model.DomainInfo{WSUSTLSProbed: true},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-027 strong WSUS TLS: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-027"](&model.ScanData{
+		Domain: &model.DomainInfo{WSUSTLSProbed: true, WSUSWeakTLS: []string{"https://wsus.corp.local:8531"}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-027 weak WSUS TLS: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-028
+	if got := Registry["kad-cfg-028"](&model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "CORP-CA", SignatureAlgorithm: "SHA256-RSA", PublicKeyBits: 4096}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-028 strong CA: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-028"](&model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "OLD-CA", SignatureAlgorithm: "SHA1-RSA", PublicKeyBits: 2048}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-028 weak CA: want Vulnerable, got %s", got.Outcome)
+	}
+	// A 256-bit ECDSA (P-256) key must not be flagged by the RSA 2048-bit threshold.
+	if got := Registry["kad-cfg-028"](&model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "EC-CA", SignatureAlgorithm: "SHA256-ECDSA", PublicKeyAlgorithm: "ECDSA", PublicKeyBits: 256}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-028 P-256 ECDSA CA: want Secure, got %s", got.Outcome)
+	}
+
+	// kad-cfg-029
+	if got := Registry["kad-cfg-029"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", NoLMHash: boolPtr(true), LMCompatibilityLevel: intPtr(5)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-029 strong hash: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-029"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", NoLMHash: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-029 NoLMHash=0: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-036
+	if got := Registry["kad-cfg-036"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-cfg-036 no probe data: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-036"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", ZerologonEnforced: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-036 enforced: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-036"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", ZerologonEnforced: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-036 not enforced: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-037
+	if got := Registry["kad-cfg-037"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-cfg-037 no probe data: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-037"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", RestrictAnonymous: intPtr(1), RestrictAnonymousSAM: intPtr(1)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-037 restricted: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-037"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", RestrictAnonymous: intPtr(1), RestrictAnonymousSAM: intPtr(0)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-037 RestrictAnonymousSAM=0: want Vulnerable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-037"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", RestrictAnonymous: intPtr(0)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-037 RestrictAnonymous=0: want Vulnerable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-037"](&model.ScanData{
+		GPOs: []model.GPO{{
+			Name:            "Default Domain Controllers Policy",
+			SecurityOptions: map[string]string{`MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymous`: "4,0"},
+		}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-037 GPO RestrictAnonymous=0: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-adcs-esc10 (Case 1 StrongCertificateBindingEnforcement + Case 2 CertificateMappingMethods)
+	if got := Registry["kad-adcs-esc10"](&model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "ESSOS-CA"}},
+		DCs: []model.DomainController{{Hostname: "DC01"}},
+	}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-adcs-esc10 unprobed: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-adcs-esc10"](&model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "SEVENKINGDOMS-CA"}},
+		DCs: []model.DomainController{{Hostname: "KINGSLANDING", StrongCertBinding: intPtr(2), CertMappingMethods: intPtr(0x18)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-adcs-esc10 hardened: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-adcs-esc10"](&model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "SEVENKINGDOMS-CA"}},
+		DCs: []model.DomainController{{Hostname: "KINGSLANDING", CertMappingMethods: intPtr(0x04)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-adcs-esc10 Case 2 Schannel UPN: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-adcs-esc14 (altSecurityIdentities schemaIDGUID 00fbf30c-91fe-11d1-aebc-0000f80367c1)
+	if got := Registry["kad-adcs-esc14"](&model.ScanData{
+		ACLs: []model.ObjectACL{{
+			ObjectDN:   "CN=khal.drogo,CN=Users,DC=essos,DC=local",
+			ObjectType: "user",
+			ACEs: []model.ACE{{
+				PrincipalSID:  "S-1-5-21-1-2-3-1101",
+				PrincipalName: "missandei",
+				IsAllow:       true,
+				AccessMask:    0x20,
+				ObjectType:    "00fbf30c-91fe-11d1-aebc-0000f80367c1",
+			}},
+		}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-adcs-esc14 altSecurityIdentities: want Vulnerable, got %s", got.Outcome)
+	}
+	// NT AUTHORITY\SELF (S-1-5-10) must not trigger false-positive ESC14
+	if got := Registry["kad-adcs-esc14"](&model.ScanData{
+		ACLs: []model.ObjectACL{{
+			ObjectDN:   "CN=alice,CN=Users,DC=corp,DC=local",
+			ObjectType: "user",
+			ACEs: []model.ACE{{
+				PrincipalSID: "S-1-5-10",
+				IsAllow:      true,
+				AccessMask:   0x20,
+			}},
+		}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-adcs-esc14 SELF SID excluded: want Secure, got %s", got.Outcome)
+	}
+}

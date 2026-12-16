@@ -2057,6 +2057,22 @@
   ]
  },
  {
+  "id": "kad-cfg-036",
+  "name": "Netlogon Secure Channel Not Fully Enforced (Zerologon)",
+  "description": "A domain controller has HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters\\FullSecureChannelProtection set to 0 (or unset), the legacy opt-in flag for CVE-2020-1472 (Zerologon) secure RPC enforcement. Since the February 2021 patch (KB4598838), Windows enforces secure RPC unconditionally regardless of this value, so this is a completeness/legacy-hardening signal rather than a live RCE indicator on a fully patched, supported DC - it mainly catches DCs that were never brought current.",
+  "hacker_insight": "On an unpatched DC (pre-August 2020) this registry value being 0 is directly exploitable via CVE-2020-1472 (e.g. Impacket's zerologon_tester.py / cve-2020-1472-exploit.py) to reset the DC's machine account password to an empty hash and DCSync. On any DC patched since Feb 2021, Windows enforces secure RPC regardless of this flag, so treat a finding here as 'never fully hardened/patched' housekeeping, not an active RCE path, unless you've independently confirmed the DC's patch level predates August 2020.",
+  "verification_cmd": "kad scan -d <domain> -s <dc> -u <user> -p <pass> --profile full",
+  "remediation_summary": "Set FullSecureChannelProtection=1 and confirm the DC has the August 2020 and February 2021 cumulative updates installed; on a fully patched DC this registry value is no longer load-bearing but should still be set for defense-in-depth and consistency.",
+  "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters' -Name FullSecureChannelProtection -Value 1 -Type DWord",
+  "remediation_gui": "1. Registry Editor > HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters. 2. Set FullSecureChannelProtection (DWORD) to 1. 3. Verify the DC's Windows Update history includes KB4598838 or later.",
+  "validation_cmd": "reg.py <domain>/<user>:<pass>@<dc> query -keyName 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters' -s",
+  "references": [
+   "CVE-2020-1472",
+   "MITRE ATT&CK T1649",
+   "Microsoft KB4598838"
+  ]
+ },
+ {
   "id": "kad-auth-026",
   "name": "Accounts with Cleartext Passwords or Credential Hints in AD Attributes",
   "description": "Enabled user accounts have userPassword or unixUserPassword populated, or contain password-related keywords in their description attribute. Any authenticated domain user can read these LDAP attributes.",
@@ -2113,6 +2129,21 @@
   "references": [
    "MITRE ATT&CK T1552.002",
    "Microsoft Learn: Turn on automatic logon"
+  ]
+ },
+ {
+  "id": "kad-cfg-037",
+  "name": "Anonymous SAMR / Null-Session Enumeration Allowed",
+  "description": "A Domain Controller or linked GPO has RestrictAnonymous or RestrictAnonymousSAM set to 0 under HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa, permitting anonymous null-session enumeration of domain users, groups, password policy, and SAM/RPC metadata.",
+  "hacker_insight": "rpcclient -U \"\" -N <dc> -c 'enumdomusers;enumdomgroups' or nxc smb <dc> -u '' -p '' --users lets an unauthenticated attacker dump usernames, group memberships, and description fields (including cleartext credential hints) prior to spraying.",
+  "verification_cmd": "reg.py <domain>/<user>:<pass>@<dc> query -keyName 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa'",
+  "remediation_summary": "Set RestrictAnonymousSAM to 1 and RestrictAnonymous to 1 (or 2 where legacy compatibility is not required) via Domain Controllers Policy Security Options.",
+  "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name 'RestrictAnonymous','RestrictAnonymousSAM' -Value 1 -Type DWord",
+  "remediation_gui": "1. Open Group Policy Management and edit Default Domain Controllers Policy. 2. Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options. 3. Enable 'Network access: Do not allow anonymous enumeration of SAM accounts' and 'Network access: Do not allow anonymous enumeration of SAM accounts and shares'.",
+  "validation_cmd": "nxc smb <dc> -u '' -p '' --users",
+  "references": [
+   "MITRE ATT&CK T1087.002",
+   "CIS Microsoft Windows Server Benchmark: RestrictAnonymous"
   ]
  }
 ]
