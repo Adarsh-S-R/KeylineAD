@@ -69,12 +69,12 @@ func FetchSYSVOL(cfg *model.ScanConfig, host string, gpos []model.GPO) (root str
 	sess, err := (&smb2.Dialer{Initiator: init}).Dial(conn)
 	if err != nil {
 		conn.Close()
-		return "", nil, fmt.Errorf("SMB session: %w", err)
+		return "", nil, fmt.Errorf("SMB session: %w (if NTLM is disabled on this host, SMB session setup always fails here - mount SYSVOL with Kerberos instead, e.g. 'sudo mount -t cifs //%s/SYSVOL /mnt/sysvol -o sec=krb5,cruid=$(id -u)' or impacket's smbclient.py -k, then rerun with --sysvol <path>)", err, host)
 	}
 	share, err := sess.Mount(`\\` + host + `\SYSVOL`)
 	if err != nil {
 		sess.Logoff()
-		return "", nil, fmt.Errorf("mount SYSVOL: %w", err)
+		return "", nil, fmt.Errorf("mount SYSVOL: %w (a low-level SMB I/O error here - e.g. \"Still Busy\"/\"request is not supported\" - usually means this NTLM session cannot actually perform IO on a hardened DC even though it connected; mount SYSVOL with Kerberos instead, e.g. 'sudo mount -t cifs //%s/SYSVOL /mnt/sysvol -o sec=krb5,cruid=$(id -u)' or impacket's smbclient.py -k, then rerun with --sysvol <path>)", err, host)
 	}
 	closeAll := func() { share.Umount(); sess.Logoff() }
 

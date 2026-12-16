@@ -86,6 +86,23 @@ func simpleBindUser(cfg *model.ScanConfig) string {
 	return u
 }
 
+// upnBindUser returns the UPN form (user@domain.fqdn) of a bare username, or "" if the
+// caller already supplied an explicit DOMAIN\user or user@domain form (no fallback needed)
+// or there is no domain to qualify it with. Some hardened DCs reject the down-level
+// NETBIOS\user Simple Bind name but accept UPN - this gives bind() a second form to try.
+func upnBindUser(cfg *model.ScanConfig) string {
+	u := strings.TrimSpace(cfg.Username)
+	if strings.Contains(u, "@") || strings.Contains(u, "\\") || cfg.Domain == "" {
+		return ""
+	}
+	return u + "@" + cfg.Domain
+}
+
+func isInvalidCredentials(err error) bool {
+	var le *ldap.Error
+	return errors.As(err, &le) && le.ResultCode == ldap.LDAPResultInvalidCredentials
+}
+
 // validateAuth rejects ambiguous or unusable credential combinations up front so a flag is never silently ignored.
 func validateAuth(cfg *model.ScanConfig) error {
 	kinds := 0
@@ -177,20 +194,29 @@ func bind(conn *ldap.Conn, cfg *model.ScanConfig, server string) error {
 		}
 		defer client.Close()
 		if err := conn.GSSAPIBind(client, "ldap/"+server, ""); err != nil {
-			return fmt.Errorf("kerberos bind: %w", err)
+			return fmt.Errorf("kerberos bind: %w (if this is \"data 57\"/AcceptSecurityContext, the DC may enforce an LDAP SASL security layer that this client's GSSAPI negotiation does not request; verify with 'ldapsearch -Y GSSAPI' - a nonzero SASL SSF confirms it, and there is no workaround via this client's Kerberos path)", err)
 		}
 	case cfg.NTHash != "":
 		h, _ := normalizeNTHash(cfg.NTHash)
 		if err := conn.NTLMBindWithHash(netbiosDomain(cfg), ntlmBindUser(cfg), h); err != nil {
-			return fmt.Errorf("NTLM pass-the-hash bind: %w", err)
+			return fmt.Errorf("NTLM pass-the-hash bind: %w (if NTLM is disabled on this DC, this will always fail over LDAP too - use --ccache with a Kerberos ticket instead)", err)
 		}
 	case hasPasswordCred(cfg) && cfg.Password == "":
 		if err := conn.NTLMUnauthenticatedBind(netbiosDomain(cfg), ntlmBindUser(cfg)); err != nil {
-			return fmt.Errorf("NTLM blank-password bind failed: %w", err)
+			return fmt.Errorf("NTLM blank-password bind failed: %w (if NTLM is disabled on this DC, use --password or --ccache instead)", err)
 		}
 	case cfg.Password != "":
-		if err := conn.Bind(simpleBindUser(cfg), cfg.Password); err != nil {
-			return fmt.Errorf("LDAP bind failed: %w", err)
+		user := simpleBindUser(cfg)
+		err := conn.Bind(user, cfg.Password)
+		if err != nil && isInvalidCredentials(err) {
+			if upn := upnBindUser(cfg); upn != "" && upn != user {
+				if err2 := conn.Bind(upn, cfg.Password); err2 == nil {
+					return nil
+				}
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("LDAP bind failed: %w (tried %q; some hardened DCs reject the down-level DOMAIN\\user form - pass --username in UPN form, e.g. user@domain.fqdn, to rule that out)", err, user)
 		}
 	}
 	return nil
