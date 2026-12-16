@@ -272,7 +272,16 @@ func probeShareWritable(share *smb2.Share) bool {
 		return false
 	}
 	f.Close()
-	return share.Remove(marker) == nil
+	// The create is the finding; writability does not depend on cleanup succeeding. Retry the
+	// delete a few times (AV/EDR on the target can transiently hold the handle) so a probe marker
+	// is not left behind, but still report the share as writable even if cleanup never succeeds.
+	for i := 0; i < 3; i++ {
+		if share.Remove(marker) == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return true
 }
 
 // RunCAProbes probes each Enterprise CA for Web Enrollment (ESC8) and MS-RRP CA configuration (ESC6/11/16).
