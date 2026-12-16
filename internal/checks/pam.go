@@ -444,6 +444,45 @@ func registerPAMChecks() {
 		return secure()
 	}
 
+	// Cleartext AutoLogon Credentials in Host Registry
+	Registry["kad-pam-040"] = func(data *model.ScanData) model.CheckResult {
+		probed := false
+		var affected []model.AffectedObject
+		for _, c := range data.Computers {
+			if c.AutoLogonPassword == nil {
+				continue
+			}
+			probed = true
+			if *c.AutoLogonPassword != "" {
+				affected = append(affected, model.AffectedObject{
+					Type:        "computer",
+					DisplayName: c.Name,
+					DN:          c.DN,
+				})
+			}
+		}
+		for _, dc := range data.DCs {
+			if dc.AutoLogonPassword == nil {
+				continue
+			}
+			probed = true
+			if *dc.AutoLogonPassword != "" {
+				affected = append(affected, model.AffectedObject{
+					Type:        "computer",
+					DisplayName: dc.Hostname,
+					DN:          dc.DN,
+				})
+			}
+		}
+		if !probed {
+			return notEvaluable("host registry AutoLogon probe not run (use --sweep-hosts)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
 	// Disabled Privileged Accounts (cleanup hygiene - disabled accounts in priv groups; krbtgt is disabled by AD design)
 	Registry["kad-pam-019"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject

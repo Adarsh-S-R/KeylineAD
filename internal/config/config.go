@@ -131,7 +131,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-033", "Non-Default SMB Share Readable Without Credentials", "Policy and Configuration Management", model.SeverityCritical, 10, 1, true},
 	{"kad-cfg-034", "BitLocker Recovery Passwords Readable by Non-Tier0 Principal", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
 	{"kad-cfg-035", "Non-Default SMB Share Writable Without Credentials", "Policy and Configuration Management", model.SeverityCritical, 10, 1, true},
-	// Privileged Access Management (38)
+	// Privileged Access Management (39)
 	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
 	{"kad-pam-003", "High Number of Privileged Users", "Privileged Access Management", model.SeverityHigh, 5, 3, false},
@@ -171,6 +171,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-037", "Group-Managed Service Account in an Operator Group With a Readable Password", "Privileged Access Management", model.SeverityCritical, 10, 2, true},
 	{"kad-pam-038", "Nested Groups Inside Privileged Groups", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
 	{"kad-pam-039", "Privileged Accounts with Active Sessions on Non-DC Hosts", "Privileged Access Management", model.SeverityCritical, 8, 2, true},
+	{"kad-pam-040", "Cleartext AutoLogon Credentials in Host Registry", "Privileged Access Management", model.SeverityCritical, 9, 1, true},
 }
 
 // AllChecks returns every rule in the catalog.

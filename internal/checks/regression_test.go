@@ -282,6 +282,23 @@ func TestGuestWritableShareCheck(t *testing.T) {
 	}
 }
 
+func TestAutoLogonCleartextCredsCheck(t *testing.T) {
+	data := &model.ScanData{Computers: []model.Computer{}}
+	if got := Registry["kad-pam-040"](data); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("expected NotEvaluable with no probe data: %v", got.Outcome)
+	}
+	empty := ""
+	data.Computers = []model.Computer{{Name: "WS01", AutoLogonPassword: &empty}}
+	if got := Registry["kad-pam-040"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("probed-empty AutoLogon password should be secure: %v", got.Outcome)
+	}
+	leaked := "P@ssw0rd123!"
+	data.Computers = []model.Computer{{Name: "WS01", AutoLogonUser: "WS01\\kiosk", AutoLogonPassword: &leaked}}
+	if got := Registry["kad-pam-040"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("cleartext AutoLogon password not flagged: %v", got.Outcome)
+	}
+}
+
 func TestBitLockerRecoveryReadableByNonTier0(t *testing.T) {
 	data := &model.ScanData{}
 	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeNotEvaluable {

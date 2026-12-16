@@ -13,6 +13,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	smb2 "github.com/hirochachacha/go-smb2"
 )
 
 const (
@@ -51,11 +52,13 @@ type SweepStats struct {
 }
 
 type hostAccessData struct {
-	admins   []string
-	rdp      []string
-	psremote []string
-	dcom     []string
-	sessions []string
+	admins            []string
+	rdp               []string
+	psremote          []string
+	dcom              []string
+	sessions          []string
+	autoLogonUser     string
+	autoLogonPassword *string
 }
 
 // SweepHosts connects to enabled domain computers and DCs over SMB (445/tcp) to collect active
@@ -125,12 +128,20 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 					dcs[tgt.idx].CanPSRemote = mergeUniqueStrings(dcs[tgt.idx].CanPSRemote, res.psremote)
 					dcs[tgt.idx].ExecuteDCOM = mergeUniqueStrings(dcs[tgt.idx].ExecuteDCOM, res.dcom)
 					dcs[tgt.idx].ActiveSessions = mergeUniqueStrings(dcs[tgt.idx].ActiveSessions, res.sessions)
+					if res.autoLogonPassword != nil {
+						dcs[tgt.idx].AutoLogonUser = res.autoLogonUser
+						dcs[tgt.idx].AutoLogonPassword = res.autoLogonPassword
+					}
 				} else {
 					computers[tgt.idx].LocalAdmins = mergeUniqueStrings(computers[tgt.idx].LocalAdmins, res.admins)
 					computers[tgt.idx].CanRDP = mergeUniqueStrings(computers[tgt.idx].CanRDP, res.rdp)
 					computers[tgt.idx].CanPSRemote = mergeUniqueStrings(computers[tgt.idx].CanPSRemote, res.psremote)
 					computers[tgt.idx].ExecuteDCOM = mergeUniqueStrings(computers[tgt.idx].ExecuteDCOM, res.dcom)
 					computers[tgt.idx].ActiveSessions = mergeUniqueStrings(computers[tgt.idx].ActiveSessions, res.sessions)
+					if res.autoLogonPassword != nil {
+						computers[tgt.idx].AutoLogonUser = res.autoLogonUser
+						computers[tgt.idx].AutoLogonPassword = res.autoLogonPassword
+					}
 				}
 				mu.Unlock()
 			}
@@ -191,7 +202,42 @@ func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration) (
 			_ = f.Close()
 		}
 	}
+	if user, pass, ok := queryAutoLogonCreds(share); ok {
+		out.autoLogonUser = user
+		out.autoLogonPassword = &pass
+	}
 	return out, true
+}
+
+// queryAutoLogonCreds reads HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon via remote
+// registry. ok=false means the key could not be opened/read at all (no conclusion); ok=true with an
+// empty password means the key was read but DefaultPassword is not set (secure).
+func queryAutoLogonCreds(share *smb2.Share) (user, password string, ok bool) {
+	cli, err := openWinRegPipe(share)
+	if err != nil {
+		return "", "", false
+	}
+	defer cli.Close()
+
+	hklm, err := cli.openLocalMachine()
+	if err != nil {
+		return "", "", false
+	}
+	defer cli.closeKey(hklm)
+
+	winlogon, err := cli.openKey(hklm, `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon`)
+	if err != nil {
+		return "", "", false
+	}
+	defer cli.closeKey(winlogon)
+
+	_, rawUser, _, _ := cli.queryValue(winlogon, "DefaultUserName")
+	_, rawPass, rc, err := cli.queryValue(winlogon, "DefaultPassword")
+	if err != nil {
+		return "", "", false
+	}
+	_ = rc
+	return decodeUTF16SZ(rawUser), decodeUTF16SZ(rawPass), true
 }
 
 func querySrvsvcSessions(rw io.ReadWriteCloser) ([]string, error) {

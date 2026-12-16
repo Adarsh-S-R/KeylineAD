@@ -97,6 +97,11 @@ type Computer struct {
 	CanPSRemote            []string // principal SIDs in Remote Management Users
 	ExecuteDCOM            []string // principal SIDs in Distributed COM Users
 	ActiveSessions         []string // logged-in user SIDs or usernames
+	// AutoLogonPassword is set from --sweep-hosts remote-registry probing of HKLM\SOFTWARE\Microsoft\
+	// Windows NT\CurrentVersion\Winlogon. nil = not probed or not readable; non-nil = probed (empty
+	// string means AutoAdminLogon has no DefaultPassword set).
+	AutoLogonUser          string
+	AutoLogonPassword      *string
 }
 
 type DomainController struct {
@@ -145,6 +150,8 @@ type DomainController struct {
 	CanPSRemote         []string
 	ExecuteDCOM         []string
 	ActiveSessions      []string
+	AutoLogonUser       string
+	AutoLogonPassword   *string
 }
 
 type Group struct {

@@ -2099,5 +2099,20 @@
    "MITRE ATT&CK T1003.001",
    "Microsoft Learn: Implementing Least-Privilege Administrative Models"
   ]
+ },
+ {
+  "id": "kad-pam-040",
+  "name": "Cleartext AutoLogon Credentials in Host Registry",
+  "description": "A computer or domain controller has AutoAdminLogon configured with a DefaultPassword value stored in cleartext under HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon, readable by any account with remote-registry access to the host.",
+  "hacker_insight": "reg.py <domain>/<user>:<pass>@<host> query -keyName 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -s, or crackmapexec/nxc's auto-logon module; the DefaultUserName/DefaultPassword pair is the plaintext local or domain credential Windows uses to log the console on automatically at boot, often left behind by imaging/kiosk setups.",
+  "verification_cmd": "kad scan -d <domain> -s <dc> -u <user> -p <pass> --sweep-hosts",
+  "remediation_summary": "Remove AutoAdminLogon/DefaultPassword from the registry; use LAPS-managed local accounts or Credential Guard-backed logon instead of storing cleartext credentials in a world-readable registry key.",
+  "remediation_cli": "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -Name DefaultPassword,AutoAdminLogon",
+  "remediation_gui": "1. Registry Editor > HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon. 2. Set AutoAdminLogon to 0 and delete the DefaultPassword value.",
+  "validation_cmd": "reg.py <domain>/<user>:<pass>@<host> query -keyName 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon' -s",
+  "references": [
+   "MITRE ATT&CK T1552.002",
+   "Microsoft Learn: Turn on automatic logon"
+  ]
  }
 ]

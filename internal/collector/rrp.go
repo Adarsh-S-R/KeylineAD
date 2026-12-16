@@ -381,3 +381,21 @@ func decodeUTF16MultiSZ(raw []byte) []string {
 	}
 	return out
 }
+
+// decodeUTF16SZ decodes a single REG_SZ/REG_EXPAND_SZ value (UTF-16LE, NUL-terminated).
+func decodeUTF16SZ(raw []byte) string {
+	if len(raw) < 2 {
+		return ""
+	}
+	u16 := make([]uint16, len(raw)/2)
+	for i := range u16 {
+		u16[i] = binary.LittleEndian.Uint16(raw[i*2 : i*2+2])
+	}
+	for i, c := range u16 {
+		if c == 0 {
+			u16 = u16[:i]
+			break
+		}
+	}
+	return string(utf16.Decode(u16))
+}
