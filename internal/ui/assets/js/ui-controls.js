@@ -7,9 +7,54 @@ function closeAll(exceptWrap = null) {
     if (entry.wrap !== exceptWrap) {
       entry.wrap.classList.remove("open", "up");
       entry.menu.classList.add("hidden");
+      entry.menu.style.left = "";
+      entry.menu.style.right = "";
+      entry.menu.style.maxWidth = "";
+      entry.menu.style.maxHeight = "";
       entry.trigger.setAttribute("aria-expanded", "false");
     }
   }
+}
+
+function positionMenu(entry) {
+  const { wrap, trigger, menu } = entry;
+  const pad = 12;
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = document.documentElement.clientHeight || window.innerHeight;
+  const rect = trigger.getBoundingClientRect();
+
+  menu.style.left = "";
+  menu.style.right = "";
+  menu.style.maxWidth = "";
+
+  const spaceBelow = Math.max(0, vh - rect.bottom - pad);
+  const spaceAbove = Math.max(0, rect.top - pad);
+  const openUp = spaceBelow < 220 && spaceAbove > spaceBelow;
+  wrap.classList.toggle("up", openUp);
+
+  const availH = Math.max(110, Math.min(280, openUp ? spaceAbove : spaceBelow));
+  menu.style.maxHeight = `${Math.floor(availH)}px`;
+
+  if (wrap.closest(".sidebar-scan")) return;
+
+  const maxAllowedW = Math.max(160, vw - pad * 2);
+  if (menu.offsetWidth > maxAllowedW) {
+    menu.style.maxWidth = `${maxAllowedW}px`;
+  }
+
+  const wrapRect = wrap.getBoundingClientRect();
+  const menuW = Math.min(menu.offsetWidth || wrapRect.width, maxAllowedW);
+  let targetLeft = wrap.classList.contains("align-right")
+    ? wrapRect.right - menuW
+    : wrapRect.left;
+
+  if (targetLeft + menuW > vw - pad) {
+    targetLeft = wrapRect.right - menuW;
+  }
+  targetLeft = Math.max(pad, Math.min(targetLeft, vw - pad - menuW));
+
+  menu.style.left = `${Math.round(targetLeft - wrapRect.left)}px`;
+  menu.style.right = "auto";
 }
 
 function makeChevron() {
@@ -156,11 +201,9 @@ export function enhanceSelects() {
       closeAll(wasOpen ? null : wrap);
       if (!wasOpen) {
         renderEntry(entry);
-        const rect = trigger.getBoundingClientRect();
-        const spaceBelow = window.innerHeight - rect.bottom;
-        wrap.classList.toggle("up", spaceBelow < 220 && rect.top > 240);
         wrap.classList.add("open");
         menu.classList.remove("hidden");
+        positionMenu(entry);
         trigger.setAttribute("aria-expanded", "true");
       }
     });
@@ -196,5 +239,12 @@ export function enhanceSelects() {
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") closeAll();
+  });
+  window.addEventListener("resize", () => {
+    for (const entry of registry.values()) {
+      if (entry.wrap.classList.contains("open")) {
+        positionMenu(entry);
+      }
+    }
   });
 }

@@ -120,8 +120,11 @@ input[type="search"]::-webkit-search-cancel-button:hover {
   top: calc(100% + 5px);
   left: 0;
   min-width: 100%;
+  width: max-content;
+  max-width: min(380px, calc(100vw - 24px));
   max-height: 260px;
   overflow-y: auto;
+  overflow-x: hidden;
   z-index: 65;
   padding: 4px;
   background: var(--bg-card);
@@ -146,6 +149,7 @@ input[type="search"]::-webkit-search-cancel-button:hover {
 
 .kl-select-opt {
   width: 100%;
+  min-width: 0;
   padding: 7px 9px;
   border: 1px solid transparent;
   border-radius: 6px;
@@ -190,6 +194,8 @@ input[type="search"]::-webkit-search-cancel-button:hover {
 }
 
 .kl-select-opt-main {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1152,11 +1158,11 @@ button:disabled {
   color: var(--text-muted);
 }
 
-.table-pager .ink-select-wrap {
+.table-pager .kl-select {
   min-width: 78px;
 }
 
-.table-pager .ink-select-btn {
+.table-pager .kl-select-trigger {
   height: 28px;
   font-size: 12px;
 }
@@ -1453,12 +1459,28 @@ tbody td:first-child {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 
-.bh-cypher-row .ink-select-wrap {
-  min-width: 190px;
+.bh-cypher-row .kl-select {
+  flex: 0 1 220px;
+  min-width: 170px;
   max-width: 240px;
+}
+
+.bh-cypher-row .kl-select-trigger {
+  height: 30px;
+  font-size: 12px;
+}
+
+.bh-cypher-row .kl-select-menu {
+  max-width: min(420px, calc(100vw - 24px));
+}
+
+.bh-cypher-row .kl-select-opt-main {
+  white-space: normal;
+  line-height: 1.35;
+  overflow: visible;
 }
 
 .bh-search-row,
@@ -1474,13 +1496,14 @@ tbody td:first-child {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
-.bh-filter-selects .ink-select-wrap {
+.bh-filter-selects .kl-select {
   min-width: 146px;
 }
 
-.bh-filter-selects .ink-select-btn {
+.bh-filter-selects .kl-select-trigger {
   height: 28px;
   font-size: 12px;
 }
@@ -1571,8 +1594,8 @@ tbody td:first-child {
 }
 
 .cypher-input {
-  flex: 1;
-  min-width: 240px;
+  flex: 1 1 200px;
+  min-width: 180px;
   height: 30px;
   font-size: 12px;
 }
