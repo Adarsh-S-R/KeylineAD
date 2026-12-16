@@ -131,7 +131,7 @@ func parseSDRaw(raw []byte) (string, []model.ACE) {
 			aces[i].PrincipalName = acl.WellKnownSIDName(aces[i].PrincipalSID)
 		}
 	}
-	return owner, aces
+	return owner, acl.FilterEffectiveACEs(aces)
 }
 
 func parseAllowedPrincipalsSD(raw []byte) []string {

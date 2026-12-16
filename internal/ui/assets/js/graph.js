@@ -109,6 +109,16 @@ export function switchGraphSideTab(tabName) {
   });
 }
 
+export function resetCypherQueryUI() {
+  const input = qs("cypherInput");
+  if (input) input.value = "";
+  const sel = qs("cypherPresetSelect");
+  if (sel && sel.value !== "") {
+    sel.value = "";
+    syncSelectUI("cypherPresetSelect");
+  }
+}
+
 export async function loadSavedQueries() {
   try {
     const res = await api("/api/v1/queries");
@@ -139,7 +149,11 @@ export async function loadSavedQueries() {
       if (!sel.dataset.bound) {
         sel.dataset.bound = "1";
         sel.addEventListener("change", () => {
-          if (!sel.value) return;
+          if (!sel.value) {
+            resetCypherQueryUI();
+            loadGraph();
+            return;
+          }
           qs("cypherInput").value = sel.value;
           runCypher(sel.value);
         });

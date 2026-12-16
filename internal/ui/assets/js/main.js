@@ -9,7 +9,7 @@ import {
 import {
   syncGraphModeBtns, switchGraphSideTab, loadSavedQueries, loadGraph, runCypher, runPathfind,
   fitGraphToView, zoomAroundCenter, drawGraph, scheduleDraw, relayoutAndFit, renderExploreSummary, setupCanvasEvents,
-  toggleGraphFullscreen, setGraphFullscreen, toggleGraphDrawer
+  toggleGraphFullscreen, setGraphFullscreen, toggleGraphDrawer, resetCypherQueryUI
 } from "./graph.js";
 import { loadInventory, renderInventory } from "./inventory.js";
 import { loadDocs } from "./docs.js";
@@ -348,6 +348,7 @@ function bindUI() {
     btn.addEventListener("click", () => {
       state.graphMode = btn.dataset.gmode;
       syncGraphModeBtns();
+      resetCypherQueryUI();
       loadGraph();
     });
   });

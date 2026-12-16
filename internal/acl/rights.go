@@ -1,5 +1,7 @@
 package acl
 
+import "github.com/Adarsh-S-R/KeylineAD/internal/model"
+
 // Well-known extended-right and schema GUIDs
 var ExtendedRightNames = map[string]string{
 	"1131f6aa-9c07-11d1-f79f-00c04fc2dcd2": "DS-Replication-Get-Changes",
@@ -117,4 +119,43 @@ func IsHighPrivilege(mask uint32, objectTypeGUID string) bool {
 		}
 	}
 	return false
+}
+
+// FilterEffectiveACEs cancels out the bits of an Allow ACE that are covered by an explicit
+// Deny ACE for the same principal on the same object. AD evaluates explicit Deny before any
+// Allow, including an Allow inherited from a parent OU/container; without this, a principal
+// denied CreateChild/WriteProperty via a delegation wizard's "Deny" checkbox still looks
+// vulnerable to every check and graph edge that only reads the Allow side of the DACL.
+// A Deny with ObjectType=="" is generic (covers every property/right); a Deny scoped to a
+// specific ObjectType GUID only cancels an Allow ACE naming that same GUID (or also generic).
+// Order in the returned slice matches the input, minus ACEs fully canceled out.
+func FilterEffectiveACEs(aces []model.ACE) []model.ACE {
+	type denyKey struct {
+		sid string
+		ot  string
+	}
+	denyMask := map[denyKey]uint32{}
+	for _, a := range aces {
+		if !a.IsAllow && a.PrincipalSID != "" {
+			denyMask[denyKey{a.PrincipalSID, a.ObjectType}] |= a.AccessMask
+		}
+	}
+	if len(denyMask) == 0 {
+		return aces
+	}
+	out := make([]model.ACE, 0, len(aces))
+	for _, a := range aces {
+		if !a.IsAllow {
+			out = append(out, a)
+			continue
+		}
+		denied := denyMask[denyKey{a.PrincipalSID, ""}] | denyMask[denyKey{a.PrincipalSID, a.ObjectType}]
+		effective := a.AccessMask &^ denied
+		if effective == 0 {
+			continue
+		}
+		a.AccessMask = effective
+		out = append(out, a)
+	}
+	return out
 }

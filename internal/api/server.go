@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -378,6 +379,15 @@ func (s *Server) handleGetFindings(w http.ResponseWriter, r *http.Request) {
 	if filtered == nil {
 		filtered = []model.CheckResult{}
 	}
+	sevRank := map[model.Severity]int{
+		model.SeverityCritical: 0,
+		model.SeverityHigh:     1,
+		model.SeverityModerate: 2,
+		model.SeverityLow:      3,
+	}
+	sort.SliceStable(filtered, func(i, j int) bool {
+		return sevRank[filtered[i].Severity] < sevRank[filtered[j].Severity]
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"findings": filtered,
 		"score":    sr.Score,
