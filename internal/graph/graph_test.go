@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -129,9 +130,268 @@ func TestGMSAAndESC13GraphChain(t *testing.T) {
 	}
 }
 
+func TestGraphFiltersFalsePositiveACEs(t *testing.T) {
+	data := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "kitsune.local", SID: "S-1-5-21-1-2-3"},
+		DCs: []model.DomainController{
+			{Hostname: "DC01.kitsune.local", SID: "S-1-5-21-1-2-3-1000"},
+		},
+		OUs: []model.OU{
+			{Name: "Domain Controllers", DN: "OU=Domain Controllers,DC=kitsune,DC=local", LinkedGPOs: []string{"{6AC1786C-016F-11D2-945F-00C04FB984F9}"}},
+		},
+		GPOs: []model.GPO{
+			{
+				GUID: "{6AC1786C-016F-11D2-945F-00C04FB984F9}",
+				Name: "Default Domain Controllers Policy",
+				DN:   "CN={6AC1786C-016F-11D2-945F-00C04FB984F9},CN=Policies,CN=System,DC=kitsune,DC=local",
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-3-0", PrincipalName: "S-1-3-0", IsAllow: true, AccessMask: 0xF01FF},
+				},
+			},
+		},
+		CAs: []model.CertificateAuthority{
+			{
+				Name: "kitsune-DC01-CA",
+				DN:   "CN=kitsune-DC01-CA,DC=kitsune,DC=local",
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-5-11", PrincipalName: "Authenticated Users", IsAllow: true, AccessMask: 0x100, ObjectType: "Certificate-Enrollment (0e10c968-78fb-11d2-90d4-00c04f79dc55)"},
+					{PrincipalSID: "S-1-5-21-1-2-3-1000", PrincipalType: "Computer", IsAllow: true, AccessMask: 0xF01FF},
+				},
+			},
+		},
+	}
+
+	g := Build(data)
+	for _, e := range g.Edges {
+		if e.Source == "S-1-3-0" || e.Source == "S-1-5-21-1-2-3-1000" {
+			t.Fatalf("unexpected false-positive edge from %s: %+v", e.Source, e)
+		}
+		if e.Kind == "Enroll" && e.Target == "CA:KITSUNE-DC01-CA" {
+			t.Fatalf("unexpected direct CA Enroll edge: %+v", e)
+		}
+	}
+	if g.Stats.PathCount != 0 {
+		t.Fatalf("expected 0 Tier-0 paths for benign defaults, got %d (%+v)", g.Stats.PathCount, g.Paths)
+	}
+}
+
 func TestClassifyACEFullControlMaskIsGenericAll(t *testing.T) {
 	kind, _, _ := classifyACE("user", "schlop", "HelpDesk", model.ACE{AccessMask: 0xF01FF})
 	if kind != "GenericAll" {
 		t.Fatalf("full-control mask classified as %q", kind)
+	}
+}
+
+func TestPrimaryGroupAndEnrichedMemberOfEdges(t *testing.T) {
+	data := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "kitsune.local", SID: "S-1-5-21-1-2-3"},
+		Accounts: []model.Account{
+			{
+				SAMAccountName: "ranch",
+				SID:            "S-1-5-21-1-2-3-1101",
+				DN:             "CN=ranch,DC=kitsune,DC=local",
+				IsEnabled:      true,
+				PrimaryGroupID: 513,
+				MemberOf:       []string{"CN=Remote Management Users,CN=Builtin,DC=kitsune,DC=local"},
+			},
+			{
+				SAMAccountName: "svc_gmsa$",
+				SID:            "S-1-5-21-1-2-3-1105",
+				DN:             "CN=svc_gmsa$,CN=Managed Service Accounts,DC=kitsune,DC=local",
+				IsEnabled:      true,
+				MemberOf:       []string{"CN=Backup Operators,CN=Builtin,DC=kitsune,DC=local"},
+			},
+		},
+		Groups: []model.Group{
+			{SAMAccountName: "Domain Users", SID: "S-1-5-21-1-2-3-513", DN: "CN=Domain Users,CN=Users,DC=kitsune,DC=local"},
+			{SAMAccountName: "HelpDesk", SID: "S-1-5-21-1-2-3-1102", DN: "CN=HelpDesk,CN=Users,DC=kitsune,DC=local"},
+			{SAMAccountName: "Backup Operators", SID: "S-1-5-32-551", DN: "CN=Backup Operators,CN=Builtin,DC=kitsune,DC=local", IsPrivileged: true},
+			{SAMAccountName: "Remote Management Users", SID: "S-1-5-32-580", DN: "CN=Remote Management Users,CN=Builtin,DC=kitsune,DC=local"},
+		},
+		CAs: []model.CertificateAuthority{
+			{Name: "kitsune-DC01-CA", DN: "CN=kitsune-DC01-CA,DC=kitsune,DC=local"},
+		},
+		PublishedTemplatesCollected: true,
+		CertTemplates: []model.CertTemplate{
+			{
+				Name:           "Kitsune-User",
+				DN:             "CN=Kitsune-User,DC=kitsune,DC=local",
+				EKUs:           []string{"1.3.6.1.5.5.7.3.2"},
+				MinKeySize:     4096,
+				PublishedOnCAs: []string{"kitsune-DC01-CA"},
+				LinkedGroups:   []string{"CN=HelpDesk,CN=Users,DC=kitsune,DC=local"},
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-5-21-1-2-3-513", PrincipalType: "Group", IsAllow: true, AccessMask: 0x100, ObjectType: "0e10c968-78fb-11d2-90d4-00c04f79dc55"},
+				},
+			},
+		},
+	}
+
+	g := Build(data)
+	var hasPrimary, hasBackupMeta, hasWinRMMeta, hasESC13Flags bool
+	for _, e := range g.Edges {
+		if e.Kind == "MemberOf" && e.Source == "S-1-5-21-1-2-3-1101" && e.Target == "S-1-5-21-1-2-3-513" {
+			hasPrimary = true
+		}
+		if e.Kind == "MemberOf" && e.Source == "S-1-5-21-1-2-3-1105" && e.Target == "S-1-5-32-551" {
+			if e.PoC != "" && e.Remediation != "" {
+				hasBackupMeta = true
+			}
+		}
+		if e.Kind == "MemberOf" && e.Source == "S-1-5-21-1-2-3-1101" && e.Target == "S-1-5-32-580" {
+			if e.PoC != "" && e.Remediation != "" {
+				hasWinRMMeta = true
+			}
+		}
+		if e.Kind == "ESC13" && e.Target == "S-1-5-21-1-2-3-1102" {
+			if strings.Contains(e.PoC, "-ca 'kitsune-DC01-CA'") && strings.Contains(e.PoC, "-key-size 4096") {
+				hasESC13Flags = true
+			}
+		}
+	}
+	if !hasPrimary {
+		t.Fatalf("expected PrimaryGroupID MemberOf edge from ranch to Domain Users")
+	}
+	if !hasBackupMeta {
+		t.Fatalf("expected Backup Operators MemberOf edge with PoC and remediation")
+	}
+	if !hasWinRMMeta {
+		t.Fatalf("expected Remote Management Users MemberOf edge with PoC and remediation")
+	}
+	if !hasESC13Flags {
+		t.Fatalf("expected ESC13 PoC to include -ca 'kitsune-DC01-CA' and -key-size 4096")
+	}
+	var winrmPropOK bool
+	for _, n := range g.Nodes {
+		if n.ID == "S-1-5-32-580" && n.Props != nil {
+			if v, ok := n.Props["winrm"].(bool); ok && v {
+				winrmPropOK = true
+			}
+		}
+	}
+	if !winrmPropOK {
+		t.Fatalf("expected Remote Management Users node to have Props[\"winrm\"]=true")
+	}
+}
+
+func TestWriteupsGraphEdgesCoverage(t *testing.T) {
+	data := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "avenford.hsm", SID: "S-1-5-21-1-2-3"},
+		DCs: []model.DomainController{
+			{
+				Hostname: "DC01.avenford.hsm",
+				SID:      "S-1-5-21-1-2-3-1000",
+				DN:       "CN=DC01,OU=Domain Controllers,DC=avenford,DC=hsm",
+				ACEs: []model.ACE{
+					// Mapped GenericWrite (WriteProperty 0x20 with empty ObjectType) as in Millennium
+					{PrincipalSID: "S-1-5-21-1-2-3-1101", PrincipalType: "User", IsAllow: true, AccessMask: 0x20},
+				},
+			},
+		},
+		Accounts: []model.Account{
+			{SAMAccountName: "sully", SID: "S-1-5-21-1-2-3-1101", DN: "CN=sully,OU=IT,DC=avenford,DC=hsm", IsEnabled: true},
+			{SAMAccountName: "p.sheen", SID: "S-1-5-21-1-2-3-1102", DN: "CN=p.sheen,OU=IT,DC=avenford,DC=hsm", IsEnabled: true},
+		},
+		Computers: []model.Computer{
+			{
+				Name: "FIN-FS01", SID: "S-1-5-21-1-2-3-1201", DN: "CN=FIN-FS01,OU=Servers,DC=avenford,DC=hsm", IsEnabled: true,
+			},
+		},
+		ACLs: []model.ObjectACL{
+			{
+				ObjectDN:   "CN=FIN-FS01,OU=Servers,DC=avenford,DC=hsm",
+				ObjectType: "computer",
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-5-21-1-2-3-1101", PrincipalType: "User", IsAllow: true, AccessMask: 0x20, ObjectType: "3f78c3e5-f79a-46bd-a0b8-9d18116ddc79"},
+				},
+			},
+		},
+		OUs: []model.OU{
+			{
+				Name: "IT", DN: "OU=IT,DC=avenford,DC=hsm",
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-5-21-1-2-3-1102", PrincipalType: "User", IsAllow: true, AccessMask: 0x1},
+				},
+			},
+		},
+		CAs: []model.CertificateAuthority{
+			{
+				Name: "avenford-CA", DN: "CN=avenford-CA,DC=avenford,DC=hsm",
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-5-21-1-2-3-1102", PrincipalType: "User", IsAllow: true, AccessMask: 0x1},
+				},
+			},
+		},
+		BitLockerRecoveryACLs: []model.ObjectACL{
+			{
+				ObjectDN:   "CN=2026{guid},CN=FIN-FS01,OU=Servers,DC=avenford,DC=hsm",
+				ObjectType: "bitlocker",
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-5-21-1-2-3-1102", PrincipalType: "User", IsAllow: true, AccessMask: 0x10},
+				},
+			},
+		},
+		Trusts: []model.Trust{
+			{PartnerDN: "ext.avenford.hsm", TrustType: 2, TrustDirection: 3, TrustAttributes: 0x20, IsActive: true},
+			{PartnerDN: "finance.avenford.hsm", TrustType: 2, TrustDirection: 3, TrustAttributes: 0x40, IsActive: true},
+		},
+	}
+
+	g := Build(data)
+	seen := map[string]bool{}
+	for _, e := range g.Edges {
+		seen[e.Kind] = true
+	}
+	for _, want := range []string{
+		"GenericWrite",
+		"WriteAccountRestrictions",
+		"ESC7",
+		"Contains",
+		"CreateChild",
+		"ReadBitLockerRecovery",
+		"SameForestTrust",
+		"CrossForestTrust",
+	} {
+		if !seen[want] {
+			t.Fatalf("expected edge kind %q in graph, saw keys=%v", want, seen)
+		}
+	}
+}
+
+func TestHostAccessAndHasSessionTier0Path(t *testing.T) {
+	data := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "avenford.hsm", SID: "S-1-5-21-1-2-3"},
+		Accounts: []model.Account{
+			{SAMAccountName: "m.wallace", SID: "S-1-5-21-1-2-3-1101", DN: "CN=m.wallace,DC=avenford,DC=hsm", IsEnabled: true},
+			{SAMAccountName: "da_admin", SID: "S-1-5-21-1-2-3-1102", DN: "CN=da_admin,DC=avenford,DC=hsm", IsEnabled: true, AdminCount: 1},
+		},
+		Computers: []model.Computer{
+			{
+				Name:           "IT-WKST",
+				DNSHostName:    "IT-WKST.avenford.hsm",
+				SID:            "S-1-5-21-1-2-3-1201",
+				DN:             "CN=IT-WKST,DC=avenford,DC=hsm",
+				IsEnabled:      true,
+				LocalAdmins:    []string{"S-1-5-21-1-2-3-1101"},
+				CanRDP:         []string{"S-1-5-21-1-2-3-1101"},
+				CanPSRemote:    []string{"S-1-5-21-1-2-3-1101"},
+				ExecuteDCOM:    []string{"S-1-5-21-1-2-3-1101"},
+				ActiveSessions: []string{"da_admin"}, // username returned by SRVSVC level 10
+			},
+		},
+	}
+
+	g := Build(data)
+	seen := map[string]bool{}
+	for _, e := range g.Edges {
+		seen[e.Kind] = true
+	}
+	for _, want := range []string{"AdminTo", "CanRDP", "CanPSRemote", "ExecuteDCOM", "HasSession"} {
+		if !seen[want] {
+			t.Fatalf("expected edge kind %q, saw %v", want, seen)
+		}
+	}
+	if g.Stats.PathCount == 0 {
+		t.Fatalf("expected Tier-0 path from m.wallace -> IT-WKST -> da_admin")
 	}
 }

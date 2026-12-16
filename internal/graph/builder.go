@@ -29,6 +29,12 @@ func Build(data *model.ScanData) *Graph {
 	nodeMap := map[string]*Node{}
 	dnToID := map[string]string{}
 	hostToID := map[string]string{}
+	dcSIDs := map[string]bool{}
+	for _, dc := range data.DCs {
+		if dc.SID != "" {
+			dcSIDs[dc.SID] = true
+		}
+	}
 	edgeSeen := map[string]bool{}
 
 	addNode := func(n Node) {
@@ -156,10 +162,14 @@ func Build(data *model.ScanData) *Graph {
 	}
 
 	// Users
+	samToAccountID := map[string]string{}
 	for _, a := range data.Accounts {
 		id := a.SID
 		if id == "" {
 			id = "USER:" + strings.ToUpper(a.SAMAccountName)
+		}
+		if a.SAMAccountName != "" {
+			samToAccountID[strings.ToLower(a.SAMAccountName)] = id
 		}
 		tier0 := isPrivPrincipalSID(id, domainSID) || a.AdminCount > 0
 		addNode(Node{
@@ -277,15 +287,67 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
-	// MemberOf edges (Account.MemberOf + Computer.MemberOf + Group.Members)
+	// OU Contains edges (OU -> child OU / User / Computer / Group)
+	for _, n := range nodeMap {
+		if n.DN == "" {
+			continue
+		}
+		if n.Kind != "OU" && n.Kind != "User" && n.Kind != "Computer" && n.Kind != "Group" {
+			continue
+		}
+		parentDN := parentDNOf(n.DN)
+		if parentDN == "" {
+			continue
+		}
+		if ouID, ok := dnToID[strings.ToLower(parentDN)]; ok && ouID != n.ID {
+			if parentNode := nodeMap[ouID]; parentNode != nil && parentNode.Kind == "OU" {
+				addEdge(ouID, n.ID, "Contains", false, false,
+					"OU container governs "+n.Name,
+					"",
+					"Keep Tier-0 accounts and servers isolated in protected Tier-0 OUs")
+			}
+		}
+	}
+
+	// MemberOf edges (Account.MemberOf + primaryGroupID + Computer.MemberOf + Group.Members)
+	memberEdgeMeta := func(tgtID, defaultProof string) (proof, poc, rem string) {
+		switch tgtID {
+		case "S-1-5-32-551":
+			return "Backup Operators grants SeBackupPrivilege (SAM/SYSTEM/ntds.dit extraction on DCs)",
+				"nxc smb <dc> -u '<user>' -p '<pass>' -M backup_operator",
+				"Remove non-essential accounts from Builtin Backup Operators"
+		case "S-1-5-32-580":
+			return "Grants WinRM / PowerShell Remoting access (TCP 5985)",
+				"evil-winrm -i <dc> -u '<user>' -p '<pass>'",
+				"Restrict Remote Management Users membership to authorized administrators"
+		default:
+			return defaultProof, "", ""
+		}
+	}
+	if rmID := "S-1-5-32-580"; nodeMap[rmID] != nil {
+		if nodeMap[rmID].Props == nil {
+			nodeMap[rmID].Props = map[string]any{}
+		}
+		nodeMap[rmID].Props["winrm"] = true
+	}
+	addMemberEdge := func(src, tgt, defaultProof string) {
+		proof, poc, rem := memberEdgeMeta(tgt, defaultProof)
+		addEdge(src, tgt, "MemberOf", false, false, proof, poc, rem)
+	}
+
 	for _, a := range data.Accounts {
 		src := a.SID
 		if src == "" {
 			src = "USER:" + strings.ToUpper(a.SAMAccountName)
 		}
+		if a.PrimaryGroupID > 0 && domainSID != "" {
+			pgSID := fmt.Sprintf("%s-%d", domainSID, a.PrimaryGroupID)
+			ensurePrincipalNode(pgSID, "", "Group")
+			addMemberEdge(src, pgSID, "Primary group membership")
+		}
 		for _, grpDN := range a.MemberOf {
 			if tgt, ok := dnToID[strings.ToLower(grpDN)]; ok {
-				addEdge(src, tgt, "MemberOf", false, false, "Direct group membership", "", "")
+				addMemberEdge(src, tgt, "Direct group membership")
 			}
 		}
 	}
@@ -294,9 +356,14 @@ func Build(data *model.ScanData) *Graph {
 		if src == "" {
 			src = "COMP:" + strings.ToUpper(c.Name)
 		}
+		if c.PrimaryGroupID > 0 && domainSID != "" {
+			pgSID := fmt.Sprintf("%s-%d", domainSID, c.PrimaryGroupID)
+			ensurePrincipalNode(pgSID, "", "Group")
+			addMemberEdge(src, pgSID, "Computer primary group membership")
+		}
 		for _, grpDN := range c.MemberOf {
 			if tgt, ok := dnToID[strings.ToLower(grpDN)]; ok {
-				addEdge(src, tgt, "MemberOf", false, false, "Computer group membership", "", "")
+				addMemberEdge(src, tgt, "Computer group membership")
 			}
 		}
 	}
@@ -307,7 +374,7 @@ func Build(data *model.ScanData) *Graph {
 		}
 		for _, memDN := range grp.Members {
 			if src, ok := dnToID[strings.ToLower(memDN)]; ok {
-				addEdge(src, tgt, "MemberOf", false, false, "Group member attribute", "", "")
+				addMemberEdge(src, tgt, "Group member attribute")
 			}
 		}
 	}
@@ -399,7 +466,11 @@ func Build(data *model.ScanData) *Graph {
 	// Helper to emit ACL attack edges from parsed ACEs
 	emitACLAttackEdges := func(targetID, targetName, targetKind string, aces []model.ACE) {
 		for _, ace := range aces {
-			if !ace.IsAllow || ace.PrincipalSID == "" || isPrivPrincipalSID(ace.PrincipalSID, domainSID) {
+			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPrivPrincipalSID(ace.PrincipalSID, domainSID) {
+				continue
+			}
+			// CA host computer account owns/manages its CA service by default.
+			if targetKind == "ca" && ace.PrincipalType == "Computer" {
 				continue
 			}
 			srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
@@ -447,6 +518,84 @@ func Build(data *model.ScanData) *Graph {
 		}
 		emitACLAttackEdges(id, dc.Hostname, "computer", dc.ACEs)
 	}
+
+	// Host-level access & active session edges (AdminTo, CanRDP, CanPSRemote, ExecuteDCOM, HasSession)
+	resolveSessionUser := func(raw string) string {
+		s := strings.TrimSpace(raw)
+		if s == "" || strings.EqualFold(s, "ANONYMOUS LOGON") {
+			return ""
+		}
+		if strings.HasPrefix(strings.ToUpper(s), "S-1-") {
+			return ensurePrincipalNode(s, "", "User")
+		}
+		if idx := strings.LastIndex(s, `\`); idx >= 0 {
+			s = s[idx+1:]
+		}
+		if idx := strings.Index(s, "@"); idx >= 0 {
+			s = s[:idx]
+		}
+		if strings.HasSuffix(s, "$") {
+			return ""
+		}
+		return samToAccountID[strings.ToLower(s)]
+	}
+	emitHostAccess := func(hostID, hostName string, admins, rdp, psr, dcom, sessions []string) {
+		addHostPriv := func(sids []string, kind, proof, poc, rem string) {
+			for _, sid := range sids {
+				if sid == "" || sid == hostID || isPrivPrincipalSID(sid, domainSID) {
+					continue
+				}
+				srcID := ensurePrincipalNode(sid, "", "")
+				addEdge(srcID, hostID, kind, false, false, proof, poc, rem)
+			}
+		}
+		addHostPriv(admins, "AdminTo",
+			"Member of local Administrators on "+hostName,
+			fmt.Sprintf("nxc smb %s -u '<user>' -p '<pass>' --sam --lsa", hostName),
+			"Remove non-Tier0 groups/users from local Administrators on "+hostName)
+		addHostPriv(rdp, "CanRDP",
+			"Member of Remote Desktop Users on "+hostName,
+			fmt.Sprintf("xfreerdp3 /v:%s /u:'<user>' /p:'<pass>' /cert:ignore", hostName),
+			"Restrict Remote Desktop Users membership on "+hostName)
+		addHostPriv(psr, "CanPSRemote",
+			"Member of Remote Management Users (WinRM) on "+hostName,
+			fmt.Sprintf("evil-winrm -i %s -u '<user>' -p '<pass>'", hostName),
+			"Restrict Remote Management Users membership on "+hostName)
+		addHostPriv(dcom, "ExecuteDCOM",
+			"Member of Distributed COM Users on "+hostName,
+			fmt.Sprintf("impacket-dcomexec '<domain>/<user>:<pass>@%s'", hostName),
+			"Restrict Distributed COM Users membership on "+hostName)
+		for _, rawUser := range sessions {
+			if tgtUser := resolveSessionUser(rawUser); tgtUser != "" && tgtUser != hostID {
+				userName := nodeMap[tgtUser].Name
+				addEdge(hostID, tgtUser, "HasSession", false, false,
+					"Active logon session for "+userName+" on "+hostName,
+					fmt.Sprintf("nxc smb %s -u '<admin>' -p '<pass>' -M lsassy", hostName),
+					"Avoid logging Tier-0 admins onto workstations; use Protected Users and Credential Guard")
+			}
+		}
+	}
+	for _, dc := range data.DCs {
+		id := dc.SID
+		if id == "" {
+			id = "DC:" + strings.ToUpper(dc.Hostname)
+		}
+		emitHostAccess(id, dc.Hostname, dc.LocalAdmins, dc.CanRDP, dc.CanPSRemote, dc.ExecuteDCOM, dc.ActiveSessions)
+	}
+	for _, c := range data.Computers {
+		if dcDNs[strings.ToLower(c.DN)] {
+			continue
+		}
+		id := c.SID
+		if id == "" {
+			id = "COMP:" + strings.ToUpper(c.Name)
+		}
+		hostLabel := c.DNSHostName
+		if hostLabel == "" {
+			hostLabel = c.Name
+		}
+		emitHostAccess(id, hostLabel, c.LocalAdmins, c.CanRDP, c.CanPSRemote, c.ExecuteDCOM, c.ActiveSessions)
+	}
 	for _, ou := range data.OUs {
 		id := "OU:" + strings.ToUpper(ou.DN)
 		emitACLAttackEdges(id, ou.Name, "ou", ou.ACEs)
@@ -454,6 +603,100 @@ func Build(data *model.ScanData) *Graph {
 	for _, gpo := range data.GPOs {
 		id := "GPO:" + strings.Trim(strings.ToUpper(gpo.GUID), "{}")
 		emitACLAttackEdges(id, gpo.Name, "gpo", gpo.ACEs)
+	}
+
+	// BitLocker recovery password exposure edges (msFVE-RecoveryInformation -> owning Computer)
+	for _, bl := range data.BitLockerRecoveryACLs {
+		compDN := parentDNOf(bl.ObjectDN)
+		if compDN == "" {
+			continue
+		}
+		tgtID := dnToID[strings.ToLower(compDN)]
+		tgtName := shortDNName(compDN)
+		if tgtID == "" {
+			tgtID = "COMP:" + strings.ToUpper(strings.TrimSuffix(tgtName, "$"))
+			addNode(Node{
+				ID:      tgtID,
+				Kind:    "Computer",
+				Name:    strings.ToUpper(tgtName + "." + domainFQDN),
+				DN:      compDN,
+				Domain:  domainFQDN,
+				Enabled: true,
+			})
+		} else if n := nodeMap[tgtID]; n != nil {
+			tgtName = n.Name
+		}
+		for _, ace := range bl.ACEs {
+			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPrivPrincipalSID(ace.PrincipalSID, domainSID) {
+				continue
+			}
+			m := ace.AccessMask
+			ot := strings.ToLower(ace.ObjectType)
+			readRecovery := m&0x10 != 0 && (ot == "" || strings.Contains(ot, "ea715d30-8f53-40d0-bd1e-6109186d782c"))
+			if m&(0x10000000|0x80000000) == 0 && !readRecovery && !(m&0x100 != 0 && ot == "") {
+				continue
+			}
+			srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
+			addEdge(srcID, tgtID, "ReadBitLockerRecovery", true, ace.IsInherited,
+				"Readable msFVE-RecoveryInformation password for "+tgtName,
+				fmt.Sprintf("bloodyAD -u '%s' -p <pass> get search --base '%s' --filter '(objectClass=msFVE-RecoveryInformation)' --attr msFVE-RecoveryPassword", nodeMap[srcID].Name, compDN),
+				"Restrict ReadProperty on msFVE-RecoveryInformation objects to Tier-0 administrators only")
+		}
+	}
+
+	// Trust relationships (SameForestTrust & CrossForestTrust / SID filtering exposure)
+	if domTargetID := domainSID; domTargetID != "" || data.Domain != nil {
+		if domTargetID == "" {
+			domTargetID = "DOMAIN:" + domainFQDN
+		}
+		for _, tr := range data.Trusts {
+			if tr.PartnerDN == "" || !tr.IsActive {
+				continue
+			}
+			partnerID := "DOMAIN:" + strings.ToUpper(tr.PartnerDN)
+			addNode(Node{
+				ID:      partnerID,
+				Kind:    "Domain",
+				Name:    strings.ToLower(tr.PartnerDN),
+				DN:      dnFromFQDN(tr.PartnerDN),
+				Domain:  strings.ToLower(tr.PartnerDN),
+				IsTier0: false,
+				Enabled: true,
+				Props: map[string]any{
+					"trustDirection":  tr.TrustDirection,
+					"trustAttributes": tr.TrustAttributes,
+				},
+			})
+			withinForest := tr.TrustAttributes&0x20 != 0
+			noSIDFilter := tr.TrustType == 2 && !withinForest && tr.TrustAttributes&0x4 == 0
+			if withinForest {
+				if tr.TrustDirection&2 != 0 || tr.TrustDirection == 0 {
+					addEdge(domTargetID, partnerID, "SameForestTrust", false, false,
+						"Intra-forest bidirectional/outbound trust (ExtraSids / raiseChild escalation)",
+						fmt.Sprintf("raiseChild.py '%s/Administrator:<pass>'", domainFQDN),
+						"Treat child and parent domains within the same AD forest as a single security boundary")
+				}
+				if tr.TrustDirection&1 != 0 {
+					addEdge(partnerID, domTargetID, "SameForestTrust", false, false,
+						"Intra-forest inbound trust (child DC compromise compromises forest root via Enterprise Admins SID 519)",
+						fmt.Sprintf("raiseChild.py '%s/Administrator:<pass>'", tr.PartnerDN),
+						"Enforce Tier-0 isolation across all child DCs in the forest")
+				}
+			} else if noSIDFilter {
+				if tr.TrustDirection&1 != 0 {
+					addEdge(partnerID, domTargetID, "CrossForestTrust", false, false,
+						"Trust lacks SID filtering (QUARANTINED_DOMAIN disabled or TREAT_AS_EXTERNAL); RID >= 1000 SIDHistory injection possible",
+						fmt.Sprintf("ticketer.py -domain %s -aesKey <krbtgt_aes> -extra-sid <target_domain_sid>-<rid_ge_1000> <user>", tr.PartnerDN),
+						"Enable SID filtering (netdom trust /quarantine:yes) and remove TREAT_AS_EXTERNAL")
+				}
+				if tr.TrustDirection&2 != 0 {
+					addEdge(domTargetID, partnerID, "CrossForestTrust", false, false,
+						"Outbound trust without SID filtering (trustAttributes="+fmt.Sprintf("0x%x", tr.TrustAttributes)+")",
+						fmt.Sprintf("ticketer.py -domain %s -aesKey <krbtgt_aes> -extra-sid <partner_sid>-<rid_ge_1000> <user>", domainFQDN),
+						"Enable SID filtering (Set-ADTrust -SIDFilteringQuarantined Enabled)")
+				}
+			}
+		}
 	}
 
 	// ADCS Nodes & ESC Escalation Edges
@@ -506,14 +749,34 @@ func Build(data *model.ScanData) *Graph {
 			DN:      tmpl.DN,
 			Domain:  domainFQDN,
 			IsTier0: false,
-			Enabled: true,
+			Enabled: !data.PublishedTemplatesCollected || len(tmpl.PublishedOnCAs) > 0,
 			Props: map[string]any{
 				"enrolleeSuppliesSubject": tmpl.EnrolleeSuppliesSubject,
 				"requiresManagerApproval": tmpl.RequiresManagerApproval,
 				"ekus":                    tmpl.EKUs,
+				"minKeySize":              tmpl.MinKeySize,
+				"publishedOnCAs":          tmpl.PublishedOnCAs,
 			},
 		})
 		emitACLAttackEdges(tmplID, tmpl.Name, "template", tmpl.ACEs)
+
+		if data.PublishedTemplatesCollected && len(tmpl.PublishedOnCAs) == 0 {
+			continue
+		}
+
+		targetCAIDs := caIDs
+		caNameArg := "<CA>"
+		if len(tmpl.PublishedOnCAs) > 0 {
+			targetCAIDs = make([]string, 0, len(tmpl.PublishedOnCAs))
+			for _, cn := range tmpl.PublishedOnCAs {
+				targetCAIDs = append(targetCAIDs, "CA:"+strings.ToUpper(cn))
+			}
+			caNameArg = "'" + tmpl.PublishedOnCAs[0] + "'"
+		}
+		keySizeFlag := ""
+		if tmpl.MinKeySize > 2048 {
+			keySizeFlag = fmt.Sprintf(" -key-size %d", tmpl.MinKeySize)
+		}
 
 		// Detect ESC1 / ESC2 / ESC3 enrollment edges from non-priv enrollees
 		if !tmpl.RequiresManagerApproval && tmpl.AuthorizedSignatures == 0 {
@@ -535,10 +798,10 @@ func Build(data *model.ScanData) *Graph {
 						srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
 						addEdge(srcID, tmplID, "Enroll", true, ace.IsInherited,
 							"Certificate-Enrollment right on template "+tmpl.Name, "", "")
-						for _, caID := range caIDs {
+						for _, caID := range targetCAIDs {
 							addEdge(tmplID, caID, escKind, false, false,
 								fmt.Sprintf("%s: template %s can mint privileged auth cert", escKind, tmpl.Name),
-								fmt.Sprintf("certipy req -u user@%s -p pass -ca <CA> -template '%s' -upn Administrator@%s", domainFQDN, tmpl.Name, domainFQDN),
+								fmt.Sprintf("certipy req -u user@%s -p pass -ca %s -template '%s'%s -upn Administrator@%s", domainFQDN, caNameArg, tmpl.Name, keySizeFlag, domainFQDN),
 								"Disable EnrolleeSuppliesSubject, enable Manager Approval, or restrict Enroll ACL")
 						}
 					}
@@ -570,7 +833,7 @@ func Build(data *model.ScanData) *Graph {
 					}
 					addEdge(tmplID, grpID, "ESC13", false, false,
 						fmt.Sprintf("ESC13: %s issuance policy maps to group %s", tmpl.Name, shortDNName(grpDN)),
-						fmt.Sprintf("certipy req -u user@%s -p pass -ca <CA> -template '%s' && certipy auth -pfx user.pfx -domain %s", domainFQDN, tmpl.Name, domainFQDN),
+						fmt.Sprintf("certipy req -u user@%s -p pass -ca %s -template '%s'%s && certipy auth -pfx user.pfx -domain %s", domainFQDN, caNameArg, tmpl.Name, keySizeFlag, domainFQDN),
 						"Remove msDS-OIDToGroupLink or restrict template enrollment permissions")
 				}
 			}
@@ -592,11 +855,17 @@ func Build(data *model.ScanData) *Graph {
 }
 
 func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, poc, rem string) {
+	otLower := strings.ToLower(ace.ObjectType)
 	// 0xF01FF is the AD "full control" mask: how GenericAll appears once the generic bit is mapped.
 	if ace.AccessMask&0x10000000 != 0 || ace.AccessMask&0xF01FF == 0xF01FF {
 		return "GenericAll",
 			fmt.Sprintf("bloodyAD -u '%s' -p <pass> add genericAll '%s' ...", srcName, targetName),
 			"Remove non-Tier0 GenericAll ACE from " + targetName
+	}
+	if targetKind == "ca" && (ace.AccessMask&0x1 != 0 || ace.AccessMask&0x2 != 0) {
+		return "ESC7",
+			fmt.Sprintf("certipy ca -u '%s' -p <pass> -ca '%s' -add-officer '%s'", srcName, targetName, srcName),
+			"Remove ManageCA/ManageCertificates rights for non-Tier0 principals on CA " + targetName
 	}
 	if ace.AccessMask&0x40000 != 0 {
 		return "WriteDacl",
@@ -608,45 +877,63 @@ func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, p
 			fmt.Sprintf("bloodyAD set owner '%s' '%s'", targetName, srcName),
 			"Restore Tier-0 owner and remove WriteOwner ACE on " + targetName
 	}
-	if ace.AccessMask&0x40000000 != 0 {
+	if ace.AccessMask&0x40000000 != 0 || (ace.AccessMask&0x20 != 0 && ace.ObjectType == "" && targetKind != "template" && targetKind != "ca") {
+		pocStr := fmt.Sprintf("Targeted Kerberoast / Shadow Credentials / RBCD on '%s'", targetName)
+		if targetKind == "computer" {
+			pocStr = fmt.Sprintf("certipy shadow auto -u '%s' -p <pass> -account '%s' (or RBCD via msDS-AllowedToActOnBehalfOfOtherIdentity)", srcName, targetName)
+		}
 		return "GenericWrite",
-			fmt.Sprintf("Targeted Kerberoast / Shadow Credentials / RBCD on '%s'", targetName),
+			pocStr,
 			"Remove GenericWrite ACE from " + targetName
 	}
 	if ace.AccessMask&0x100 != 0 {
-		if strings.Contains(ace.ObjectType, "1131f6ad") || strings.Contains(ace.ObjectType, "1131f6aa") {
+		if strings.Contains(otLower, "1131f6ad") || strings.Contains(otLower, "1131f6aa") {
 			return "DCSync",
 				"secretsdump.py '<domain>/<user>:<pass>@<dc>' -just-dc-ntlm",
 				"Remove DS-Replication-Get-Changes(-All) ACE on domain root"
 		}
-		if strings.Contains(ace.ObjectType, "00299570") {
+		if strings.Contains(otLower, "00299570") {
 			return "ForceChangePassword",
 				fmt.Sprintf("bloodyAD set password '%s' 'NewPass123!'", targetName),
 				"Remove User-Force-Change-Password ACE"
 		}
-		if strings.Contains(ace.ObjectType, "0e10c968") || strings.Contains(ace.ObjectType, "a05b8cc2") {
+		if (strings.Contains(otLower, "0e10c968") || strings.Contains(otLower, "a05b8cc2")) && targetKind != "ca" {
 			return "Enroll", "", ""
+		}
+		if ace.ObjectType == "" && targetKind != "ca" && targetKind != "template" {
+			return "AllExtendedRights",
+				fmt.Sprintf("AllExtendedRights on '%s' (ForceChangePassword / ReadLAPSPassword / DCSync on domain)", targetName),
+				"Remove unfiltered AllExtendedRights ACE from " + targetName
 		}
 	}
 	if ace.AccessMask&0x20 != 0 {
 		switch {
-		case strings.Contains(ace.ObjectType, "bf9679c0"):
+		case strings.Contains(otLower, "bf9679c0"):
 			return "AddMember",
 				fmt.Sprintf("bloodyAD add groupMember '%s' '%s'", targetName, srcName),
 				"Remove WriteProperty(member) ACE from " + targetName
-		case strings.Contains(ace.ObjectType, "5b47d60f"):
+		case strings.Contains(otLower, "5b47d60f"):
 			return "AddKeyCredentialLink",
 				fmt.Sprintf("certipy shadow auto -u '%s' -p <pass> -account '%s'", srcName, targetName),
 				"Remove WriteProperty(msDS-KeyCredentialLink) ACE"
-		case strings.Contains(ace.ObjectType, "f3a64788"):
+		case strings.Contains(otLower, "3f78c3e5"):
+			return "WriteAccountRestrictions",
+				fmt.Sprintf("bloodyAD set object '%s' msDS-AllowedToActOnBehalfOfOtherIdentity ... && getST.py -spn 'cifs/%s' -impersonate Administrator", targetName, targetName),
+				"Remove WriteProperty(msDS-AllowedToActOnBehalfOfOtherIdentity) ACE from " + targetName
+		case strings.Contains(otLower, "f3a64788"):
 			return "WriteSPN",
 				fmt.Sprintf("bloodyAD set object '%s' servicePrincipalName -v 'http/fake'", targetName),
 				"Remove WriteProperty(servicePrincipalName) ACE"
-		case targetKind == "template":
+		case targetKind == "template" && !strings.Contains(otLower, "0e10c968") && !strings.Contains(otLower, "a05b8cc2"):
 			return "WriteProperty",
 				fmt.Sprintf("certipy template -u '%s' -p <pass> -template '%s' -save-old", srcName, targetName),
 				"Remove WriteProperty ACE on certificate template " + targetName
 		}
+	}
+	if targetKind == "ou" && ace.AccessMask&0x1 != 0 && (ace.ObjectType == "" || strings.Contains(otLower, "bf967a86") || strings.Contains(otLower, "bf967aba")) {
+		return "CreateChild",
+			fmt.Sprintf("bloodyAD add computer 'PWNPC' '<pass>' --ou '%s'", targetName),
+			"Remove non-Tier0 CreateChild ACE from OU " + targetName
 	}
 	return "", "", ""
 }
@@ -684,14 +971,12 @@ func isPrivPrincipalSID(sid, domainSID string) bool {
 	if sid == "" {
 		return false
 	}
-	switch sid {
-	case "S-1-5-18", "S-1-5-9", "S-1-5-32-544", "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551":
+	if acl.IsPrivilegedSID(sid) {
 		return true
 	}
-	for _, suffix := range []string{"-500", "-512", "-516", "-518", "-519"} {
-		if strings.HasSuffix(sid, suffix) {
-			return true
-		}
+	switch sid {
+	case "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551":
+		return true
 	}
 	if domainSID != "" && (sid == domainSID+"-498" || sid == domainSID+"-526" || sid == domainSID+"-527") {
 		return true
@@ -733,4 +1018,12 @@ func shortDNName(dn string) string {
 		return first[idx+1:]
 	}
 	return dn
+}
+
+func parentDNOf(dn string) string {
+	idx := strings.Index(dn, ",")
+	if idx < 0 || idx+1 >= len(dn) {
+		return ""
+	}
+	return strings.TrimSpace(dn[idx+1:])
 }

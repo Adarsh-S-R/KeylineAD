@@ -49,9 +49,9 @@ func BuiltinQueries() []SavedQuery {
 		{
 			ID:          "adcs-esc",
 			Category:    "ADCS",
-			Name:        "ADCS Escalation Paths (ESC1-ESC8)",
+			Name:        "ADCS Escalation Paths (ESC1-ESC13)",
 			Description: "Certificate template enrollment, CA misconfigurations, and privilege escalation chains",
-			Cypher:      "MATCH p = (s)-[r:Enroll|ESC1|ESC2|ESC3|ESC4|ESC6|ESC8|WriteProperty*1..3]->(t) RETURN p LIMIT 100",
+			Cypher:      "MATCH p = (s)-[r:Enroll|ESC1|ESC2|ESC3|ESC4|ESC6|ESC7|ESC8|ESC13|WriteProperty*1..3]->(t) RETURN p LIMIT 100",
 		},
 		{
 			ID:          "delegation-paths",
@@ -72,7 +72,7 @@ func BuiltinQueries() []SavedQuery {
 			Category:    "Access Control",
 			Name:        "Direct ACL Control Over Tier-0 Objects",
 			Description: "Non-Tier-0 principals with direct ACL abuse edges onto Tier-0 objects",
-			Cypher:      "MATCH (s)-[r:GenericAll|WriteDacl|WriteOwner|GenericWrite|AddMember|ForceChangePassword|AddKeyCredentialLink]->(t {isTier0:true}) WHERE s.isTier0 = false RETURN s, r, t",
+			Cypher:      "MATCH (s)-[r:GenericAll|WriteDacl|WriteOwner|GenericWrite|AllExtendedRights|AddMember|ForceChangePassword|AddKeyCredentialLink|WriteAccountRestrictions|ReadBitLockerRecovery]->(t {isTier0:true}) WHERE s.isTier0 = false RETURN s, r, t",
 		},
 		{
 			ID:          "unconstrained-hosts",
@@ -108,6 +108,13 @@ func BuiltinQueries() []SavedQuery {
 			Name:        "All High-Value Tier-0 Assets",
 			Description: "Domain Admins, Domain Controllers, Enterprise CAs, and crown-jewel Tier-0 objects",
 			Cypher:      "MATCH (n {isTier0:true}) RETURN n",
+		},
+		{
+			ID:          "host-sessions",
+			Category:    "Lateral Movement",
+			Name:        "Host Access & Active Admin Sessions",
+			Description: "Non-Tier-0 local admin/WinRM/RDP edges chained into active logon sessions",
+			Cypher:      "MATCH p = (s)-[r:AdminTo|CanRDP|CanPSRemote|ExecuteDCOM|HasSession*1..3]->(t) RETURN p LIMIT 100",
 		},
 	}
 }
