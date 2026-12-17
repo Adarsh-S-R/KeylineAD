@@ -84,7 +84,28 @@ func (s *Server) Handler() http.Handler {
 		fileServer := http.FileServer(http.FS(sub))
 		mux.Handle("GET /", fileServer)
 	}
-	return mux
+	return rejectCrossOriginMutations(mux)
+}
+
+// rejectCrossOriginMutations blocks a classic browser CSRF: json.Decode reads the request body
+// regardless of Content-Type, so a cross-site <form> posting a JSON-shaped text/plain body (which
+// never triggers a CORS preflight) could otherwise reach a mutating endpoint - like deleting scans
+// or pushing scan data to an attacker-chosen BloodHound CE URL - just by getting the victim's
+// browser to load the form while kad ui happens to be running. A browser always sends Origin on a
+// cross-origin state-changing request; reject one that disagrees with the request's own Host.
+// There is no Origin on same-origin requests from the embedded UI's own fetch calls, so those pass.
+func rejectCrossOriginMutations(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if origin := r.Header.Get("Origin"); origin != "" {
+				if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
+					writeErr(w, http.StatusForbidden, "cross-origin request rejected")
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {

@@ -211,3 +211,50 @@ func TestAnalyzeCraftFindingsGraphAndExports(t *testing.T) {
 		t.Fatalf("expected 200 on DELETE /scans, got %d", clrResp.StatusCode)
 	}
 }
+
+// TestRejectCrossOriginMutations guards the classic browser CSRF vector: json.Decode reads the
+// request body regardless of Content-Type, so a cross-site form posting a JSON-shaped body could
+// otherwise reach a mutating endpoint without a CORS preflight ever happening.
+func TestRejectCrossOriginMutations(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "csrf.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	h := NewServer(st).Handler()
+
+	// Cross-origin DELETE must be rejected before it ever reaches the handler.
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/scans", nil)
+	req.Header.Set("Origin", "http://attacker.example")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin DELETE: want 403, got %d", rec.Code)
+	}
+
+	// Same-origin (Origin host matches the request's own Host) must still work.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/scans", nil)
+	req.Header.Set("Origin", "http://"+req.Host)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code == http.StatusForbidden {
+		t.Fatalf("same-origin DELETE must not be rejected, got %d", rec.Code)
+	}
+
+	// No Origin header at all (non-browser client, e.g. curl) must still work.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/scans", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code == http.StatusForbidden {
+		t.Fatalf("request with no Origin header must not be rejected, got %d", rec.Code)
+	}
+
+	// A plain GET must never be blocked regardless of Origin.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	req.Header.Set("Origin", "http://attacker.example")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cross-origin GET /health: want 200, got %d", rec.Code)
+	}
+}
