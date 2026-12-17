@@ -1,4 +1,4 @@
-import { state, hooks, qs, el, api, showToast, buildEmptyNotice } from "./state.js";
+import { state, hooks, qs, el, api, showToast, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
 import { syncSelectUI } from "./ui-controls.js";
 
 export function populateCategories(checks) {
@@ -142,18 +142,24 @@ export async function loadFindings() {
     renderFindingsPage();
     return;
   }
-  const params = new URLSearchParams();
-  if (qs("findSearch").value) params.set("q", qs("findSearch").value);
-  if (qs("findOutcome").value) params.set("outcome", qs("findOutcome").value);
-  if (qs("findSeverity").value) params.set("severity", qs("findSeverity").value);
-  if (qs("findCategory").value) params.set("category", qs("findCategory").value);
-  if (qs("findEasy").checked) params.set("easyWin", "true");
-  if (qs("findCustom").checked) params.set("custom", "true");
+  const card = document.querySelector(".findings-table-card");
+  setContainerLoader(card, true, "Loading findings...", "Filtering rule evaluations");
+  try {
+    const params = new URLSearchParams();
+    if (qs("findSearch").value) params.set("q", qs("findSearch").value);
+    if (qs("findOutcome").value) params.set("outcome", qs("findOutcome").value);
+    if (qs("findSeverity").value) params.set("severity", qs("findSeverity").value);
+    if (qs("findCategory").value) params.set("category", qs("findCategory").value);
+    if (qs("findEasy").checked) params.set("easyWin", "true");
+    if (qs("findCustom").checked) params.set("custom", "true");
 
-  const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings?${params}`);
-  state.findings = res.findings || [];
-  state.findPage = 1;
-  renderFindingsPage();
+    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings?${params}`);
+    state.findings = res.findings || [];
+    state.findPage = 1;
+    renderFindingsPage();
+  } finally {
+    setContainerLoader(card, false);
+  }
 }
 
 export function closeInspector() {
@@ -222,58 +228,65 @@ export function openInspector(f) {
 export async function saveFindingEdit() {
   if (!state.selectedFinding || !state.activeScanId) return;
   const f = state.selectedFinding;
-  const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings/${encodeURIComponent(f.TestID)}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      outcome: qs("editOutcome").value,
-      severity: qs("editSeverity").value,
-      analystNotes: qs("editNotes").value
-    })
+  await withBusy(qs("saveFindingEditBtn"), "Saving...", async () => {
+    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings/${encodeURIComponent(f.TestID)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        outcome: qs("editOutcome").value,
+        severity: qs("editSeverity").value,
+        analystNotes: qs("editNotes").value
+      })
+    });
+    showToast(`Saved override · Score ${res.score}/100`);
+    const keepId = f.TestID;
+    await hooks.refreshScans(state.activeScanId);
+    const refreshed = (state.scanDetail?.checks || []).find((c) => c.TestID === keepId);
+    if (refreshed) openInspector(refreshed);
   });
-  showToast(`Saved override · Score ${res.score}/100`);
-  const keepId = f.TestID;
-  await hooks.refreshScans(state.activeScanId);
-  const refreshed = (state.scanDetail?.checks || []).find((c) => c.TestID === keepId);
-  if (refreshed) openInspector(refreshed);
 }
 
 export async function deleteCustomFinding() {
   if (!state.selectedFinding || !state.activeScanId) return;
-  const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings/${encodeURIComponent(state.selectedFinding.TestID)}`, {
-    method: "DELETE"
+  await withBusy(qs("deleteFindingBtn"), "Deleting...", async () => {
+    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings/${encodeURIComponent(state.selectedFinding.TestID)}`, {
+      method: "DELETE"
+    });
+    closeInspector();
+    showToast(`Custom finding removed · Score ${res.score}/100`);
+    await hooks.refreshScans(state.activeScanId);
   });
-  closeInspector();
-  showToast(`Custom finding removed · Score ${res.score}/100`);
-  await hooks.refreshScans(state.activeScanId);
 }
 
 export async function submitCraftFinding(e) {
   e.preventDefault();
   if (!state.activeScanId) return;
-  const targets = qs("cAffected").value.split(",").map((s) => s.trim()).filter(Boolean).map((name) => ({
-    ID: name, Type: "custom", DisplayName: name
-  }));
-  const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      Name: qs("cName").value,
-      Category: qs("cCategory").value,
-      Severity: qs("cSeverity").value,
-      Outcome: qs("cOutcome").value,
-      AffectedCount: targets.length,
-      AffectedObjects: targets,
-      Description: qs("cDesc").value,
-      HackerInsight: qs("cPoC").value,
-      Remediation: qs("cRem").value,
-      IsEasyWin: true
-    })
+  const submitBtn = e.target.querySelector('button[type="submit"]');
+  await withBusy(submitBtn, "Saving...", async () => {
+    const targets = qs("cAffected").value.split(",").map((s) => s.trim()).filter(Boolean).map((name) => ({
+      ID: name, Type: "custom", DisplayName: name
+    }));
+    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        Name: qs("cName").value,
+        Category: qs("cCategory").value,
+        Severity: qs("cSeverity").value,
+        Outcome: qs("cOutcome").value,
+        AffectedCount: targets.length,
+        AffectedObjects: targets,
+        Description: qs("cDesc").value,
+        HackerInsight: qs("cPoC").value,
+        Remediation: qs("cRem").value,
+        IsEasyWin: true
+      })
+    });
+    qs("craftForm").reset();
+    syncSelectUI("cSeverity");
+    syncSelectUI("cOutcome");
+    qs("craftModal").classList.add("hidden");
+    showToast(`Crafted finding saved · Score ${res.score}/100`);
+    await hooks.refreshScans(state.activeScanId);
   });
-  qs("craftForm").reset();
-  syncSelectUI("cSeverity");
-  syncSelectUI("cOutcome");
-  qs("craftModal").classList.add("hidden");
-  showToast(`Crafted finding saved · Score ${res.score}/100`);
-  await hooks.refreshScans(state.activeScanId);
 }

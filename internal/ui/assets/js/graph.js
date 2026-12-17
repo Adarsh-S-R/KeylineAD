@@ -1,4 +1,4 @@
-import { state, qs, el, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice } from "./state.js";
+import { state, qs, el, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
 import { getEdgeIntel } from "./edge-intel.js";
 import { syncSelectUI } from "./ui-controls.js";
 
@@ -183,35 +183,47 @@ export async function loadGraph() {
     syncGraphEmptyOverlay();
     return;
   }
-  const params = new URLSearchParams({ mode: state.graphMode });
-  if (qs("graphFocusInput").value) params.set("node", qs("graphFocusInput").value.trim());
-  const [view] = await Promise.all([
-    api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/graph?${params}`),
-    loadGraphSummary()
-  ]);
-  applyGraphView(view, `${(view.nodes || []).length} nodes · ${(view.edges || []).length} edges`);
+  const wrap = qs("graphCanvasWrap");
+  setContainerLoader(wrap, true, "Mapping attack graph...", `View: ${state.graphMode}`);
+  try {
+    const params = new URLSearchParams({ mode: state.graphMode });
+    if (qs("graphFocusInput").value) params.set("node", qs("graphFocusInput").value.trim());
+    const [view] = await Promise.all([
+      api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/graph?${params}`),
+      loadGraphSummary()
+    ]);
+    applyGraphView(view, `${(view.nodes || []).length} nodes · ${(view.edges || []).length} edges`);
+  } finally {
+    setContainerLoader(wrap, false);
+  }
 }
 
 export async function runCypher(query) {
   if (!state.activeScanId || !query || !query.trim()) return;
-  try {
-    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/cypher`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query })
-    });
-    const rows = res.rows || [];
-    const nodes = res.view?.nodes || [];
-    applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `${res.elapsedMs}ms · ${rows.length} rows`);
-    renderCypherTable(res.columns || [], rows);
-    if (rows.length > 0 && nodes.length === 0) {
-      switchGraphSideTab("rows");
-    } else if (rows.length === 0) {
-      showToast("Cypher query matched 0 rows");
+  const wrap = qs("graphCanvasWrap");
+  setContainerLoader(wrap, true, "Running Cypher query...", "Traversing AD graph");
+  await withBusy(qs("runCypherBtn"), "Running...", async () => {
+    try {
+      const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/cypher`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query })
+      });
+      const rows = res.rows || [];
+      const nodes = res.view?.nodes || [];
+      applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `${res.elapsedMs}ms · ${rows.length} rows`);
+      renderCypherTable(res.columns || [], rows);
+      if (rows.length > 0 && nodes.length === 0) {
+        switchGraphSideTab("rows");
+      } else if (rows.length === 0) {
+        showToast("Cypher query matched 0 rows");
+      }
+    } catch (err) {
+      showToast("Cypher error: " + err.message, true);
+    } finally {
+      setContainerLoader(wrap, false);
     }
-  } catch (err) {
-    showToast("Cypher error: " + err.message, true);
-  }
+  });
 }
 
 export async function runPathfind(mode) {
@@ -219,10 +231,19 @@ export async function runPathfind(mode) {
   const from = qs("pfFrom").value.trim();
   const to = qs("pfTo").value.trim();
   if (!from || !to) return showToast("Enter both Start and Target nodes", true);
-  const params = new URLSearchParams({ from, to, mode, depth: "6" });
-  const view = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/pathfind?${params}`);
-  applyGraphView(view, `${(view.paths || []).length} path(s)`);
-  if ((view.paths || []).length > 0) switchGraphSideTab("paths");
+  const wrap = qs("graphCanvasWrap");
+  const btn = qs(mode === "all" ? "pfAllBtn" : "pfShortestBtn");
+  setContainerLoader(wrap, true, "Finding attack paths...", `${from} → ${to}`);
+  await withBusy(btn, "Searching...", async () => {
+    try {
+      const params = new URLSearchParams({ from, to, mode, depth: "6" });
+      const view = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/pathfind?${params}`);
+      applyGraphView(view, `${(view.paths || []).length} path(s)`);
+      if ((view.paths || []).length > 0) switchGraphSideTab("paths");
+    } finally {
+      setContainerLoader(wrap, false);
+    }
+  });
 }
 
 function classifyEdgeLayer(kind) {
@@ -1792,14 +1813,20 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
 
 async function toggleNodeTag(nodeId, body) {
   if (!state.activeScanId) return;
-  const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes/${encodeURIComponent(nodeId)}/tag`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)
-  });
-  await loadGraph();
-  if (res.node) {
-    state.selectedNodeId = res.node.id;
-    loadNodeDetails(res.node.id, res.node);
+  const wrap = qs("graphCanvasWrap");
+  setContainerLoader(wrap, true, "Updating Tier-0 / Owned tags...", "Recalculating shortest paths");
+  try {
+    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes/${encodeURIComponent(nodeId)}/tag`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    await loadGraph();
+    if (res.node) {
+      state.selectedNodeId = res.node.id;
+      loadNodeDetails(res.node.id, res.node);
+    }
+  } finally {
+    setContainerLoader(wrap, false);
   }
 }

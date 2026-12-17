@@ -1493,6 +1493,145 @@ tbody td:first-child {
   }
 }
 
+/* KeylineAD Brand Loader & Busy States */
+.kl-loader-host {
+  position: relative;
+}
+
+.kl-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(11, 13, 20, 0.72);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  border-radius: inherit;
+  animation: klFadeIn 140ms ease-out;
+}
+
+[data-theme="light"] .kl-loading-overlay {
+  background: rgba(245, 247, 250, 0.78);
+}
+
+.kl-loader-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 18px 24px;
+  border-radius: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  max-width: 320px;
+}
+
+.kl-loader-mark {
+  --kl-ink: #f1f5f9;
+  --kl-net: #3b82f6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+[data-theme="light"] .kl-loader-mark {
+  --kl-ink: #11192c;
+  --kl-net: #1c4bd9;
+}
+
+.kl-loader-svg {
+  width: 68px;
+  height: auto;
+  display: block;
+}
+
+.kl-loader-svg .kl-hex-trace {
+  stroke-dasharray: 280 960;
+  stroke-dashoffset: 0;
+  animation: klHexTrace 1.9s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.kl-loader-svg .kl-keyline-flow {
+  stroke-dasharray: 64 160;
+  animation: klKeylineFlow 1.4s ease-in-out infinite;
+}
+
+.kl-loader-svg .kl-core-node {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: klCorePulse 1.4s ease-in-out infinite;
+}
+
+.kl-loader-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.kl-loader-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.btn.is-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  opacity: 0.85;
+}
+
+.btn.is-busy::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: klSpin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes klFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes klHexTrace {
+  0% { stroke-dashoffset: 0; opacity: 0.85; }
+  50% { opacity: 1; }
+  100% { stroke-dashoffset: -1240; opacity: 0.85; }
+}
+
+@keyframes klKeylineFlow {
+  0% { stroke-dashoffset: 224; opacity: 0.55; }
+  50% { opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 0.55; }
+}
+
+@keyframes klCorePulse {
+  0%, 100% { transform: scale(0.92); opacity: 0.9; }
+  50% { transform: scale(1.1); opacity: 1; }
+}
+
+@keyframes klSpin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kl-loader-svg .kl-hex-trace,
+  .kl-loader-svg .kl-keyline-flow,
+  .kl-loader-svg .kl-core-node,
+  .btn.is-busy::before,
+  .kl-loading-overlay {
+    animation: none;
+  }
+}
+
 .edit-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
