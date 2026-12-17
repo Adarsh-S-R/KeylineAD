@@ -3,6 +3,8 @@ import { getEdgeIntel } from "./edge-intel.js";
 import { syncSelectUI } from "./ui-controls.js";
 
 let drawQueued = false;
+let hoverFrame = null;
+let hoverPendingEv = null;
 let camAnimFrame = null;
 let layoutAnimFrame = null;
 let wheelAnimFrame = null;
@@ -513,7 +515,10 @@ function layoutGraph(view, animateMorph = false) {
       n.x = w / 2 + r * Math.cos(a);
       n.y = h / 2 + r * Math.sin(a);
     });
-    for (let iter = 0; iter < 90; iter++) {
+    // Same all-pairs cost as the separation pass below; cap it the same way so switching to
+    // Organic on a large imported graph doesn't freeze the tab.
+    const forceIterations = nodes.length > 700 ? 0 : nodes.length > 300 ? 30 : 90;
+    for (let iter = 0; iter < forceIterations; iter++) {
       for (let i = 0; i < nodes.length; i++) {
         for (let j = i + 1; j < nodes.length; j++) {
           const dx = nodes[j].x - nodes[i].x;
@@ -583,7 +588,12 @@ function layoutGraph(view, animateMorph = false) {
     const originX = w / 2 - (maxTier * colSpacing) / 2;
     cols.forEach((list, colIdx) => {
       list.sort((a, b) => Number(b.isTier0) - Number(a.isTier0) || (a.name || "").localeCompare(b.name || ""));
-      const perCol = 5;
+      // A fixed perCol=5 means one dense hop-distance layer (common on a large BloodHound import,
+      // where thousands of principals sit one hop from Tier-0) explodes into hundreds of
+      // near-zero-width sub-columns, which is what collapses the whole layout into the
+      // overlapping horizontal bands seen on a large graph. Scale perCol with sqrt(N) so a large
+      // layer stays roughly square instead of a single impossibly wide strip.
+      const perCol = Math.max(5, Math.round(Math.sqrt(list.length)));
       const subCols = Math.ceil(list.length / perCol);
       list.forEach((n, idx) => {
         const subC = Math.floor(idx / perCol);
@@ -597,10 +607,18 @@ function layoutGraph(view, animateMorph = false) {
     });
   }
 
-  // Non-overlapping node separation pass (extra horizontal spacing for node pill labels)
+  // Non-overlapping node separation pass (extra horizontal spacing for node pill labels). This
+  // is all-pairs (O(n^2) per iteration): on a large BloodHound import (thousands of nodes) it was
+  // run unconditionally for every layout mode, including the default, which is what made loading
+  // a large graph take a long time and freeze the tab - ~4000 nodes is roughly 8M pair checks
+  // per iteration, times 65 iterations. Skip it past a size cap; the grid/column placement above
+  // already spaces nodes reasonably, and at this scale the view needs to be filtered or zoomed
+  // into to be readable regardless of micro-spacing.
   const minSepX = 178;
   const minSepY = 128;
-  for (let iter = 0; iter < 65; iter++) {
+  const sepCap = 700;
+  const sepIterations = nodes.length > sepCap ? 0 : nodes.length > 300 ? 25 : 65;
+  for (let iter = 0; iter < sepIterations; iter++) {
     for (let i = 0; i < nodes.length; i++) {
       for (let j = i + 1; j < nodes.length; j++) {
         const dx = nodes[j].x - nodes[i].x;
@@ -1135,19 +1153,37 @@ export function setupCanvasEvents() {
   window.addEventListener("mousemove", (ev) => {
     if (!state.drag.active) {
       if (ev.target === c) {
-        const pt = canvasToWorld(ev.clientX, ev.clientY);
-        const hitN = state.graphLayout.find((n) => Math.hypot(n.x - pt.x, n.y - pt.y) < 20);
-        const hitE = hitN ? null : visibleEdges().find((e) => e._mx !== undefined && Math.hypot(e._mx - pt.x, e._my - pt.y) < 22);
-        const newN = hitN ? hitN.id : null;
-        const newE = hitE ? hitE.id : null;
-        if (newN !== state.hoveredNodeId || newE !== state.hoveredEdgeId) {
-          state.hoveredNodeId = newN;
-          state.hoveredEdgeId = newE;
-          c.style.cursor = (newN || newE) ? "pointer" : "grab";
-          scheduleDraw();
+        // A raw mousemove fires far more often than the display can paint (can exceed 500/s on a
+        // high-poll-rate mouse/trackpad); hit-testing every node on every one of those events -
+        // not just once per rendered frame - is what made hover feel laggy on a large imported
+        // graph. Coalesce to at most one hit-test per animation frame, keeping only the latest event.
+        hoverPendingEv = { clientX: ev.clientX, clientY: ev.clientY };
+        if (hoverFrame === null) {
+          hoverFrame = requestAnimationFrame(() => {
+            hoverFrame = null;
+            const pending = hoverPendingEv;
+            hoverPendingEv = null;
+            if (!pending || state.drag.active) return;
+            const pt = canvasToWorld(pending.clientX, pending.clientY);
+            const hitN = state.graphLayout.find((n) => Math.hypot(n.x - pt.x, n.y - pt.y) < 20);
+            const hitE = hitN ? null : visibleEdges().find((e) => e._mx !== undefined && Math.hypot(e._mx - pt.x, e._my - pt.y) < 22);
+            const newN = hitN ? hitN.id : null;
+            const newE = hitE ? hitE.id : null;
+            if (newN !== state.hoveredNodeId || newE !== state.hoveredEdgeId) {
+              state.hoveredNodeId = newN;
+              state.hoveredEdgeId = newE;
+              c.style.cursor = (newN || newE) ? "pointer" : "grab";
+              scheduleDraw();
+            }
+          });
         }
       }
       return;
+    }
+    if (hoverFrame !== null) {
+      cancelAnimationFrame(hoverFrame);
+      hoverFrame = null;
+      hoverPendingEv = null;
     }
     const dx = ev.clientX - state.drag.lx;
     const dy = ev.clientY - state.drag.ly;

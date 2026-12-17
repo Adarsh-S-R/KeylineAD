@@ -278,7 +278,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
             <tbody>
               <tr>
                 <td class="mono">kad scan</td>
-                <td class="mono">-d, --domain; -s, --server; -u, --username; -p, --password; --nthash; --ccache; --profile (passive|standard|full); --sysvol; --all-acls; --sweep-hosts; --tls-verify; --db; -f, --format (html|json|bloodhound|sqlite); -o, --output</td>
+                <td class="mono">-d, --domain; -s, --server; -u, --username; -p, --password; --nthash; --ccache; --profile (passive|standard|full); --sysvol; --all-acls; --sweep-hosts; --reveal-secrets; --tls-verify (default true); --insecure-ldap; --db; -f, --format (html|pdf|json|bloodhound|sqlite); -o, --output</td>
                 <td>Connect to a DC over LDAP/LDAPS, collect AD/ADCS/ACL data (plus SYSVOL fetched over SMB automatically (password or <code>--nthash</code>; <code>--sysvol</code> overrides it with a local copy) and DC probes with <code>--profile full</code>), score checks, build the attack graph, persist to SQLite, and write a report. <code>-f sqlite</code> stores the scan without writing a report file.</td>
               </tr>
               <tr>
@@ -379,6 +379,15 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
               <li><strong>Edge Abuse Tools:</strong> Auto-populates target-aware commands for <code>nxc</code>, <code>bloodyAD</code>, <code>certipy</code>, <code>impacket-*</code>, <code>targetedKerberoast.py</code>, <code>pygpoabuse.py</code>, <code>PowerView</code>, <code>Rubeus</code>, <code>Certify.exe</code>, <code>Whisker</code>, and <code>SharpGPOAbuse</code>.</li>
             </ul>
           </div>
+        </div>
+
+        <div class="docs-callout" style="margin-top: 4px;">
+          <div class="meta-label">Tier-0 Solver Scope (Triage, Not Exhaustive Enumeration)</div>
+          <ul class="docs-ul">
+            <li>Stops at the <strong>first</strong> shortest path found per starting (non-Tier-0) principal, not every path from it</li>
+            <li>Searches at most <strong>6 hops</strong> deep per path, and caps the overall result at <strong>250 paths</strong></li>
+            <li>The on-demand <code>shortestPath</code> Cypher query and right-click &quot;Path to Tier-0&quot; allow up to <strong>8 hops</strong></li>
+          </ul>
         </div>
 
         <div class="meta-label" style="margin-top: 4px;">Prebuilt Cypher Queries (<span class="mono" id="docsCypherCount">15</span> built-in)</div>

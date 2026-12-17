@@ -82,6 +82,32 @@ function renderBoolCell(col, val) {
   return pill;
 }
 
+let invSort = { col: null, dir: 1 };
+
+function sortValue(col, row) {
+  const v = row[col];
+  if (Array.isArray(v)) return v.length;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  if (v === null || v === undefined || v === "") return null;
+  if (NUM_COLS.has(col)) {
+    const n = Number(v);
+    return Number.isNaN(n) ? null : n;
+  }
+  return String(v).toLowerCase();
+}
+
+function compareRows(col, dir, a, b) {
+  const va = sortValue(col, a);
+  const vb = sortValue(col, b);
+  // Missing/blank values always sort to the end, regardless of direction.
+  if (va === null && vb === null) return 0;
+  if (va === null) return 1;
+  if (vb === null) return -1;
+  if (va < vb) return -dir;
+  if (va > vb) return dir;
+  return 0;
+}
+
 export async function loadInventory() {
   if (!state.activeScanId) {
     state.invItems = [];
@@ -90,6 +116,7 @@ export async function loadInventory() {
   }
   const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/inventory?type=${encodeURIComponent(state.invType)}`);
   state.invItems = res.items || [];
+  invSort = { col: null, dir: 1 };
   renderInventory();
 }
 
@@ -97,7 +124,7 @@ export function renderInventory() {
   const wrap = qs("invTableWrap");
   wrap.innerHTML = "";
   const q = qs("invSearch").value.toLowerCase();
-  const items = state.invItems.filter((item) => !q || JSON.stringify(item).toLowerCase().includes(q));
+  let items = state.invItems.filter((item) => !q || JSON.stringify(item).toLowerCase().includes(q));
   if (items.length === 0) {
     if (!state.activeScanId) {
       wrap.appendChild(buildEmptyNotice({
@@ -123,15 +150,25 @@ export function renderInventory() {
   }
 
   const cols = (INV_COLUMNS[state.invType] || Object.keys(items[0]).slice(0, 6)).filter((c) => c in items[0]);
+  if (invSort.col && !cols.includes(invSort.col)) invSort = { col: null, dir: 1 };
   const table = el("table", "inv-table");
   const thead = el("thead");
   const hr = el("tr");
   cols.forEach((c) => {
-    const th = el("th", NUM_COLS.has(c) ? "num" : "", COL_LABELS[c] || c);
+    const th = el("th", (NUM_COLS.has(c) ? "num " : "") + "inv-sortable", COL_LABELS[c] || c);
+    if (invSort.col === c) th.classList.add(invSort.dir > 0 ? "inv-sort-asc" : "inv-sort-desc");
+    th.addEventListener("click", () => {
+      invSort = invSort.col === c ? { col: c, dir: -invSort.dir } : { col: c, dir: 1 };
+      renderInventory();
+    });
     hr.appendChild(th);
   });
   thead.appendChild(hr);
   table.appendChild(thead);
+
+  if (invSort.col) {
+    items = items.slice().sort((a, b) => compareRows(invSort.col, invSort.dir, a, b));
+  }
 
   const tbody = el("tbody");
   items.slice(0, 250).forEach((row) => {

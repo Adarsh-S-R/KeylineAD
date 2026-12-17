@@ -1930,8 +1930,8 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
         <div class="kpi-box"><div class="kpi-lbl">Domain Controllers</div><div class="kl-metric-val">{{.Env.TotalDCs}}</div><div class="kl-metric-foot">{{.Env.RODCs}} RODC</div></div>
         <div class="kpi-box"><div class="kpi-lbl">User Accounts</div><div class="kl-metric-val">{{.Env.TotalUsers}}</div><div class="kl-metric-foot">{{.Env.PrivilegedUsers}} privileged</div></div>
         <div class="kpi-box"><div class="kpi-lbl">Computers</div><div class="kl-metric-val">{{.Env.TotalComputers}}</div><div class="kl-metric-foot">{{.Env.LAPSComputers}} with LAPS</div></div>
-        <div class="kpi-box"><div class="kpi-lbl">AD Recycle Bin</div><div class="kl-metric-val">{{if .Data.Domain}}{{if .Data.Domain.IsRecycleBinEnabled}}Yes{{else}}No{{end}}{{else}}—{{end}}</div><div class="kl-metric-foot">Deleted object recovery</div></div>
-        <div class="kpi-box"><div class="kpi-lbl">KRBTGT Age</div><div class="kl-metric-val">{{if .Data.Domain}}{{.Data.Domain.KRBTGTPasswordAge}}d{{else}}—{{end}}</div><div class="kl-metric-foot">Password rotation age</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">AD Recycle Bin</div><div class="kl-metric-val">{{if and .Data.Domain .Data.Domain.RecycleBinCollected}}{{if .Data.Domain.IsRecycleBinEnabled}}Yes{{else}}No{{end}}{{else}}Unknown{{end}}</div><div class="kl-metric-foot">Deleted object recovery</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">KRBTGT Age</div><div class="kl-metric-val">{{if and .Data.Domain .Data.Domain.KRBTGTPasswordLastSet}}{{.Data.Domain.KRBTGTPasswordAge}}d{{else}}Unknown{{end}}</div><div class="kl-metric-foot">Password rotation age</div></div>
       </div>
 
       <div class="grid-4 kl-entity-grid" style="margin-bottom:14px">
