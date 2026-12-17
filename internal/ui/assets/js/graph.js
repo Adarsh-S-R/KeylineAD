@@ -358,7 +358,7 @@ export function fitGraphToView(animate = false, subsetNodes = null) {
   const worldH = Math.max(140, (maxY - minY) + 120);
   const availW = Math.max(120, rect.width - padX);
   const availH = Math.max(120, rect.height - padTop - padBottom);
-  const zoom = Math.min(1.42, Math.max(0.15, Math.min(availW / worldW, availH / worldH)));
+  const zoom = Math.min(1.42, Math.max(0.05, Math.min(availW / worldW, availH / worldH)));
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
   const targetCenterY = padTop + availH / 2;
@@ -493,21 +493,37 @@ function layoutGraph(view, animateMorph = false) {
   const mode = state.graphLayoutMode || "tier0";
 
   if (mode === "radial") {
-    const r = Math.min(w, h) * 0.36;
+    const placeConcentric = (list, startR, maxPerRing, ringGap, nodeStep) => {
+      if (list.length === 0) return startR;
+      if (list.length === 1 && startR === 0) {
+        list[0].x = w / 2;
+        list[0].y = h / 2;
+        return ringGap;
+      }
+      let offset = 0;
+      let rad = Math.max(startR, 85);
+      while (offset < list.length) {
+        const cap = Math.max(6, Math.min(maxPerRing, Math.floor((2 * Math.PI * rad) / nodeStep)));
+        const count = Math.min(cap, list.length - offset);
+        rad = Math.max(rad, (count * nodeStep) / (2 * Math.PI));
+        for (let i = 0; i < count; i++) {
+          const a = (2 * Math.PI * i) / count - Math.PI / 2;
+          const n = list[offset + i];
+          n.x = w / 2 + rad * Math.cos(a);
+          n.y = h / 2 + rad * Math.sin(a);
+        }
+        offset += count;
+        rad += ringGap;
+      }
+      return rad;
+    };
     const tier0 = nodes.filter((n) => n.isTier0);
-    const others = nodes.filter((n) => !n.isTier0);
-    tier0.forEach((n, i) => {
-      const a = (2 * Math.PI * i) / Math.max(1, tier0.length);
-      const rad = tier0.length === 1 ? 0 : 75;
-      n.x = w / 2 + rad * Math.cos(a);
-      n.y = h / 2 + rad * Math.sin(a);
-    });
-    others.forEach((n, i) => {
-      const a = (2 * Math.PI * i) / Math.max(1, others.length);
-      const rad = n.isOwned ? r * 1.35 : r * 0.92;
-      n.x = w / 2 + rad * Math.cos(a);
-      n.y = h / 2 + rad * Math.sin(a);
-    });
+    const owned = nodes.filter((n) => !n.isTier0 && n.isOwned);
+    const others = nodes.filter((n) => !n.isTier0 && !n.isOwned);
+    const baseR = Math.max(140, Math.min(w, h) * 0.24);
+    const rAfterTier0 = placeConcentric(tier0, tier0.length <= 1 ? 0 : 95, 24, 115, 130);
+    const rAfterOthers = placeConcentric(others, Math.max(baseR, rAfterTier0 + 40), 42, 120, 125);
+    placeConcentric(owned, rAfterOthers + 30, 32, 115, 125);
   } else if (mode === "force") {
     const r = Math.min(w, h) * 0.34;
     nodes.forEach((n, i) => {
@@ -584,24 +600,30 @@ function layoutGraph(view, animateMorph = false) {
       if (!cols.has(colIdx)) cols.set(colIdx, []);
       cols.get(colIdx).push(n);
     });
-    const colSpacing = Math.max(200, Math.min(255, (w - 160) / Math.max(1, maxTier)));
-    const originX = w / 2 - (maxTier * colSpacing) / 2;
-    cols.forEach((list, colIdx) => {
+    const sortedCols = Array.from(cols.entries()).sort((a, b) => a[0] - b[0]);
+    const subColGap = 188;
+    const layerGap = 100;
+    const colPlans = sortedCols.map(([colIdx, list]) => {
       list.sort((a, b) => Number(b.isTier0) - Number(a.isTier0) || (a.name || "").localeCompare(b.name || ""));
-      // A fixed perCol=5 means one dense hop-distance layer (common on a large BloodHound import,
-      // where thousands of principals sit one hop from Tier-0) explodes into hundreds of
-      // near-zero-width sub-columns, which is what collapses the whole layout into the
-      // overlapping horizontal bands seen on a large graph. Scale perCol with sqrt(N) so a large
-      // layer stays roughly square instead of a single impossibly wide strip.
+      // Scale vertical stack height with sqrt(N) and reserve full sub-column width so wide layers
+      // never collide into adjacent hop columns.
       const perCol = Math.max(5, Math.round(Math.sqrt(list.length)));
       const subCols = Math.ceil(list.length / perCol);
+      const width = Math.max(180, subCols * subColGap);
+      return { colIdx, list, perCol, subCols, width };
+    });
+    const totalW = colPlans.reduce((sum, c) => sum + c.width, 0) + Math.max(0, colPlans.length - 1) * layerGap;
+    let cursorX = w / 2 - totalW / 2;
+    colPlans.forEach(({ colIdx, list, perCol, subCols, width }) => {
+      const colCenterX = cursorX + width / 2;
+      cursorX += width + layerGap;
       list.forEach((n, idx) => {
         const subC = Math.floor(idx / perCol);
         const rowIdx = idx % perCol;
         const rowsInSub = Math.min(perCol, list.length - subC * perCol);
         const rowSpacing = Math.max(96, Math.min(132, (h - 160) / Math.max(1, rowsInSub)));
         const startY = h / 2 - ((rowsInSub - 1) * rowSpacing) / 2;
-        n.x = originX + colIdx * colSpacing + (subC - (subCols - 1) / 2) * 145;
+        n.x = colCenterX + (subC - (subCols - 1) / 2) * subColGap;
         n.y = startY + rowIdx * rowSpacing + ((colIdx % 2) * 16 - 8);
       });
     });
@@ -708,17 +730,17 @@ function drawPillLabel(ctx, text, x, y, bg, fg, font, borderCol = null) {
   ctx.fillText(text, x, y + 0.5);
 }
 
-function nodeColor(n) {
-  if (n.isTier0) return themeVar("--tier0", "#f59e0b");
+function nodeColor(n, pal) {
+  if (n.isTier0) return pal ? pal.tier0 : themeVar("--tier0", "#f59e0b");
   switch (n.kind) {
-    case "User": return themeVar("--sev-low", "#4cc38a");
-    case "Computer": return themeVar("--accent", "#189ce0");
-    case "Group": return themeVar("--sev-mod", "#d4a72c");
+    case "User": return pal ? pal.user : themeVar("--sev-low", "#4cc38a");
+    case "Computer": return pal ? pal.computer : themeVar("--accent", "#189ce0");
+    case "Group": return pal ? pal.group : themeVar("--sev-mod", "#d4a72c");
     case "EnterpriseCA":
     case "CertTemplate": return "#8b5cf6";
     case "GPO":
-    case "OU": return themeVar("--sev-high", "#e07b39");
-    default: return themeVar("--text-muted", "#7a8296");
+    case "OU": return pal ? pal.ou : themeVar("--sev-high", "#e07b39");
+    default: return pal ? pal.muted : themeVar("--text-muted", "#7a8296");
   }
 }
 
@@ -902,6 +924,14 @@ export function drawGraph() {
   const cAccent = themeVar("--accent", "#189ce0");
   const cHigh = themeVar("--sev-high", "#e07b39");
   const cCrit = themeVar("--sev-crit", "#e5484d");
+  const pal = {
+    tier0: themeVar("--tier0", "#f59e0b"),
+    user: themeVar("--sev-low", "#4cc38a"),
+    computer: cAccent,
+    group: themeVar("--sev-mod", "#d4a72c"),
+    ou: cHigh,
+    muted: cMuted
+  };
   const cEdge = state.theme === "light" ? "rgba(17,24,39,0.22)" : "rgba(238,240,245,0.22)";
   const pillBg = state.theme === "light" ? "rgba(245,247,250,0.92)" : "rgba(11,13,20,0.88)";
   const edges = visibleEdges();
@@ -912,6 +942,13 @@ export function drawGraph() {
   ctx.translate(-rect.width / 2, -rect.height / 2);
 
   const byId = new Map(state.graphLayout.map((n) => [n.id, n]));
+  const wx0 = (0 - (rect.width / 2 + state.cam.x)) / state.cam.zoom + rect.width / 2 - 200;
+  const wx1 = (rect.width - (rect.width / 2 + state.cam.x)) / state.cam.zoom + rect.width / 2 + 200;
+  const wy0 = (0 - (rect.height / 2 + state.cam.y)) / state.cam.zoom + rect.height / 2 - 140;
+  const wy1 = (rect.height - (rect.height / 2 + state.cam.y)) / state.cam.zoom + rect.height / 2 + 140;
+  const showAllEdgeLabels = (edges.length <= 320 && state.cam.zoom >= 0.45) || state.cam.zoom >= 0.65;
+  const showArrowheads = state.cam.zoom >= 0.30 || edges.length <= 450;
+  const showAllNodeLabels = state.cam.zoom >= 0.32 || state.graphLayout.length <= 280;
   const hasActivePath = state.selectedPathEdgeIds.size > 0;
   const activeNodeIds = new Set();
   if (hasActivePath) {
@@ -934,13 +971,16 @@ export function drawGraph() {
     const a = byId.get(e.source);
     const b = byId.get(e.target);
     if (!a || !b) continue;
+    const highlight = state.selectedPathEdgeIds.has(e.id) || state.hoveredEdgeId === e.id;
+    if (!highlight && ((a.x < wx0 && b.x < wx0) || (a.x > wx1 && b.x > wx1) || (a.y < wy0 && b.y < wy0) || (a.y > wy1 && b.y > wy1))) {
+      continue;
+    }
     const k = e.source < e.target ? `${e.source}|${e.target}` : `${e.target}|${e.source}`;
     const idx = pairIndex.get(k) || 0;
     pairIndex.set(k, idx + 1);
     const total = pairCount.get(k) || 1;
     const curveOffset = total > 1 ? (idx - (total - 1) / 2) * 32 : 0;
 
-    const highlight = state.selectedPathEdgeIds.has(e.id) || state.hoveredEdgeId === e.id;
     const dangerEdge = e.kind.startsWith("ESC") || e.kind === "DCSync" || e.kind === "GenericAll" || e.kind === "WriteDacl";
     ctx.globalAlpha = hasActivePath && !highlight ? 0.2 : 1;
     ctx.strokeStyle = highlight ? cAccent : (dangerEdge ? cHigh : cEdge);
@@ -967,24 +1007,31 @@ export function drawGraph() {
     }
     ctx.stroke();
 
-    const targetRad = (b.isTier0 ? 18 : 15) + 4;
-    const ang = Math.atan2(b.y - cpy, b.x - cpx);
-    const ax = b.x - Math.cos(ang) * targetRad;
-    const ay = b.y - Math.sin(ang) * targetRad;
-    ctx.fillStyle = ctx.strokeStyle;
-    ctx.beginPath();
-    ctx.moveTo(ax, ay);
-    ctx.lineTo(ax - 7.5 * Math.cos(ang - 0.45), ay - 7.5 * Math.sin(ang - 0.45));
-    ctx.lineTo(ax - 7.5 * Math.cos(ang + 0.45), ay - 7.5 * Math.sin(ang + 0.45));
-    ctx.closePath();
-    ctx.fill();
+    if (highlight || showArrowheads) {
+      const targetRad = (b.isTier0 ? 18 : 15) + 4;
+      const ang = Math.atan2(b.y - cpy, b.x - cpx);
+      const ax = b.x - Math.cos(ang) * targetRad;
+      const ay = b.y - Math.sin(ang) * targetRad;
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(ax - 7.5 * Math.cos(ang - 0.45), ay - 7.5 * Math.sin(ang - 0.45));
+      ctx.lineTo(ax - 7.5 * Math.cos(ang + 0.45), ay - 7.5 * Math.sin(ang + 0.45));
+      ctx.closePath();
+      ctx.fill();
+    }
 
-    drawPillLabel(ctx, e.kind, e._mx, e._my, pillBg, highlight ? cAccent : (dangerEdge ? cHigh : cMuted), "600 10.5px monospace", highlight ? cAccent : null);
+    if (highlight || showAllEdgeLabels) {
+      drawPillLabel(ctx, e.kind, e._mx, e._my, pillBg, highlight ? cAccent : (dangerEdge ? cHigh : cMuted), "600 10.5px monospace", highlight ? cAccent : null);
+    }
   }
 
   for (const n of state.graphLayout) {
     const hovered = state.hoveredNodeId === n.id;
     const selected = state.selectedNodeId === n.id;
+    if (!hovered && !selected && (n.x < wx0 || n.x > wx1 || n.y < wy0 || n.y > wy1)) {
+      continue;
+    }
     ctx.globalAlpha = hasActivePath && !activeNodeIds.has(n.id) && !hovered && !selected ? 0.28 : (n.enabled === false ? 0.58 : 1);
     const rad = n.isTier0 ? 19 : 16;
 
@@ -1002,7 +1049,7 @@ export function drawGraph() {
 
     ctx.beginPath();
     ctx.arc(n.x, n.y, rad, 0, Math.PI * 2);
-    ctx.fillStyle = nodeColor(n);
+    ctx.fillStyle = nodeColor(n, pal);
     ctx.fill();
     ctx.strokeStyle = (hovered || selected) ? cAccent : (n.isOwned ? cCrit : cPage);
     ctx.lineWidth = (hovered || selected) ? 3 : 2.2;
@@ -1014,22 +1061,24 @@ export function drawGraph() {
     if (n.isTier0) {
       ctx.beginPath();
       ctx.arc(n.x, n.y, rad + 3.2, 0, Math.PI * 2);
-      ctx.strokeStyle = themeVar("--tier0", "#f59e0b");
+      ctx.strokeStyle = pal.tier0;
       ctx.lineWidth = 1.6;
       ctx.stroke();
-      drawCrownBadge(ctx, n.x + rad * 0.82, n.y - rad * 0.82, themeVar("--tier0", "#f59e0b"), "#0b0d14", cPage);
+      drawCrownBadge(ctx, n.x + rad * 0.82, n.y - rad * 0.82, pal.tier0, "#0b0d14", cPage);
     }
 
     if (n.isOwned) {
       drawOwnedBadge(ctx, n.x - rad * 0.82, n.y - rad * 0.82, cCrit, "#ffffff", cPage);
     }
 
-    const label = (n.name || n.id).length > 26 ? (n.name || n.id).slice(0, 24) + ".." : (n.name || n.id);
-    const nodeFont = (n.isTier0 || n.isOwned || hovered || selected)
-      ? '600 11.5px "Plus Jakarta Sans", sans-serif'
-      : '500 11.5px "Plus Jakarta Sans", sans-serif';
-    const labelBorder = selected ? cAccent : (n.isOwned ? cCrit : null);
-    drawPillLabel(ctx, label, n.x, n.y + rad + 14, pillBg, (hovered || selected) ? cAccent : cText, nodeFont, labelBorder);
+    if (showAllNodeLabels || n.isTier0 || n.isOwned || hovered || selected) {
+      const label = (n.name || n.id).length > 26 ? (n.name || n.id).slice(0, 24) + ".." : (n.name || n.id);
+      const nodeFont = (n.isTier0 || n.isOwned || hovered || selected)
+        ? '600 11.5px "Plus Jakarta Sans", sans-serif'
+        : '500 11.5px "Plus Jakarta Sans", sans-serif';
+      const labelBorder = selected ? cAccent : (n.isOwned ? cCrit : null);
+      drawPillLabel(ctx, label, n.x, n.y + rad + 14, pillBg, (hovered || selected) ? cAccent : cText, nodeFont, labelBorder);
+    }
   }
   ctx.globalAlpha = 1;
   ctx.restore();
