@@ -79,7 +79,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-029", "LDAP Null Base Search Allowed", "Directory Services Issues", model.SeverityLow, 1, 1, false},
 	{"kad-dir-030", "Replication Failure Detected", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
 	{"kad-dir-031", "Non-Privileged Principal Can Create DNS Records in an AD-Integrated Zone", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
-	// Policy and Configuration Management (53)
+	// Policy and Configuration Management (56)
 	{"kad-adcs-esc1", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc2", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc3", "Misconfigured Enrollment Agent Templates in ADCS (ESC3)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
@@ -133,6 +133,9 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-035", "Non-Default SMB Share Writable Without Credentials", "Policy and Configuration Management", model.SeverityCritical, 10, 1, true},
 	{"kad-cfg-036", "Netlogon Secure Channel Not Fully Enforced (Zerologon)", "Policy and Configuration Management", model.SeverityModerate, 3, 3, false},
 	{"kad-cfg-037", "Anonymous SAMR / Null-Session Enumeration Allowed", "Policy and Configuration Management", model.SeverityModerate, 3, 2, true},
+	{"kad-cfg-038", "Domain Controller LDAPS Certificate Expired or Expiring Soon", "Policy and Configuration Management", model.SeverityLow, 1, 1, true},
+	{"kad-cfg-039", "VNC Reachable on Domain-Joined Host", "Policy and Configuration Management", model.SeverityLow, 1, 1, false},
+	{"kad-cfg-040", "SNMP Default Community String Accepted on Domain-Joined Host", "Policy and Configuration Management", model.SeverityLow, 2, 1, false},
 	// Privileged Access Management (39)
 	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},

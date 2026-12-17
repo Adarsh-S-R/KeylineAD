@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
@@ -449,6 +450,102 @@ func registerExtendedChecks() {
 		}
 		if !evaluated {
 			return notEvaluable("RestrictAnonymous requires DC registry probe (--profile full) or SYSVOL GPO data")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Domain Controller LDAPS Certificate Expired or Expiring Soon (requires --profile full probe of
+	// port 636).
+	Registry["kad-cfg-038"] = func(data *model.ScanData) model.CheckResult {
+		evaluated := false
+		var affected []model.AffectedObject
+		now := time.Now()
+		for _, dc := range data.DCs {
+			if dc.LDAPSCertNotAfter == nil {
+				continue
+			}
+			evaluated = true
+			if dc.LDAPSCertNotAfter.Before(now) {
+				affected = append(affected, model.AffectedObject{
+					ID: dc.SID, Type: "dc",
+					DisplayName: fmt.Sprintf("%s (LDAPS cert expired %s)", dc.Hostname, dc.LDAPSCertNotAfter.Format("2006-01-02")),
+					DN:          dc.DN,
+				})
+			} else if dc.LDAPSCertNotAfter.Before(now.AddDate(0, 0, 30)) {
+				affected = append(affected, model.AffectedObject{
+					ID: dc.SID, Type: "dc",
+					DisplayName: fmt.Sprintf("%s (LDAPS cert expires %s)", dc.Hostname, dc.LDAPSCertNotAfter.Format("2006-01-02")),
+					DN:          dc.DN,
+				})
+			}
+		}
+		if !evaluated {
+			return notEvaluable("LDAPS certificate requires DC network probe (--profile full)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// VNC Reachable on Domain-Joined Host (requires --sweep-hosts).
+	Registry["kad-cfg-039"] = func(data *model.ScanData) model.CheckResult {
+		evaluated := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			if dc.VNCOpen == nil {
+				continue
+			}
+			evaluated = true
+			if *dc.VNCOpen {
+				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (5900/tcp open)", DN: dc.DN})
+			}
+		}
+		for _, c := range data.Computers {
+			if c.VNCOpen == nil {
+				continue
+			}
+			evaluated = true
+			if *c.VNCOpen {
+				affected = append(affected, model.AffectedObject{ID: c.SID, Type: "computer", DisplayName: c.Name + " (5900/tcp open)", DN: c.DN})
+			}
+		}
+		if !evaluated {
+			return notEvaluable("VNC reachability requires a host sweep (--sweep-hosts)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// SNMP Default Community String Accepted on Domain-Joined Host (requires --sweep-hosts).
+	Registry["kad-cfg-040"] = func(data *model.ScanData) model.CheckResult {
+		evaluated := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			if dc.SNMPPublicCommunity == nil {
+				continue
+			}
+			evaluated = true
+			if *dc.SNMPPublicCommunity {
+				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (SNMP community \"public\" accepted)", DN: dc.DN})
+			}
+		}
+		for _, c := range data.Computers {
+			if c.SNMPPublicCommunity == nil {
+				continue
+			}
+			evaluated = true
+			if *c.SNMPPublicCommunity {
+				affected = append(affected, model.AffectedObject{ID: c.SID, Type: "computer", DisplayName: c.Name + " (SNMP community \"public\" accepted)", DN: c.DN})
+			}
+		}
+		if !evaluated {
+			return notEvaluable("SNMP reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
 			return secure()

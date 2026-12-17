@@ -40,7 +40,7 @@ export function renderFindingsPage() {
       td.appendChild(buildEmptyNotice({
         art: "findings",
         title: "No active scan selected",
-        copy: "Load the sample lab dataset, analyze a JSON snapshot, or run a live scan to inspect 150 Active Directory rules.",
+        copy: "Load the sample lab dataset, analyze a JSON snapshot, or run a live scan to inspect 153 Active Directory rules.",
         actionLabel: "Load sample lab",
         onAction: () => qs("loadSampleBtn")?.click()
       }));

@@ -103,6 +103,10 @@ type Computer struct {
 	AutoLogonUser      string
 	AutoLogonPassword  *string
 	SMBSigningRequired *bool
+	// VNCOpen and SNMPPublicCommunity come from --sweep-hosts TCP/UDP probes against this host.
+	// nil = not probed; non-nil = probed (false means checked and not found).
+	VNCOpen             *bool
+	SNMPPublicCommunity *bool
 }
 
 type DomainController struct {
@@ -163,6 +167,12 @@ type DomainController struct {
 	SDPropInterval      *int
 	LDAPNullBaseAllowed *bool
 	NetSessionEnumOpen  *bool
+	// LDAPSCertNotAfter is the expiry of the certificate presented on port 636 during --profile
+	// full probing. nil = not probed or TLS dial failed.
+	LDAPSCertNotAfter *time.Time
+	// VNCOpen and SNMPPublicCommunity come from --sweep-hosts TCP/UDP probes against this DC.
+	VNCOpen             *bool
+	SNMPPublicCommunity *bool
 }
 
 type Group struct {

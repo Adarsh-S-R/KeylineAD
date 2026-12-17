@@ -155,7 +155,7 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to disable)")
 	cmd.Flags().StringVar(&cfg.SysvolPath, "sysvol", "", "Local path to a copy/mount of SYSVOL\\<domain> (enables GPP cpassword, GptTmpl.inf, registry.pol checks)")
 	cmd.Flags().BoolVar(&cfg.AllACLs, "all-acls", false, "Collect DACLs for every user, group and computer (larger scan; enables multi-hop ACL attack paths)")
-	cmd.Flags().BoolVar(&cfg.SweepHosts, "sweep-hosts", false, "Sweep reachable computers over SMB (445/tcp) for active sessions, local Admin/RDP/WinRM/DCOM groups, and cleartext AutoLogon registry credentials")
+	cmd.Flags().BoolVar(&cfg.SweepHosts, "sweep-hosts", false, "Sweep reachable computers over SMB (445/tcp) for active sessions, local Admin/RDP/WinRM/DCOM groups, and cleartext AutoLogon registry credentials; also probes VNC (5900/tcp) and SNMP default community (161/udp) reachability")
 	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", false, "Verify TLS certificate on LDAPS")
 	_ = cmd.MarkFlagRequired("domain")
 	return cmd

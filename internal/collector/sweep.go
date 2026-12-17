@@ -52,14 +52,16 @@ type SweepStats struct {
 }
 
 type hostAccessData struct {
-	admins             []string
-	rdp                []string
-	psremote           []string
-	dcom               []string
-	sessions           []string
-	autoLogonUser      string
-	autoLogonPassword  *string
-	smbSigningRequired *bool
+	admins              []string
+	rdp                 []string
+	psremote            []string
+	dcom                []string
+	sessions            []string
+	autoLogonUser       string
+	autoLogonPassword   *string
+	smbSigningRequired  *bool
+	vncOpen             *bool
+	snmpPublicCommunity *bool
 }
 
 // SweepHosts connects to enabled domain computers and DCs over SMB (445/tcp) to collect active
@@ -133,6 +135,12 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 						dcs[tgt.idx].AutoLogonUser = res.autoLogonUser
 						dcs[tgt.idx].AutoLogonPassword = res.autoLogonPassword
 					}
+					if res.vncOpen != nil {
+						dcs[tgt.idx].VNCOpen = res.vncOpen
+					}
+					if res.snmpPublicCommunity != nil {
+						dcs[tgt.idx].SNMPPublicCommunity = res.snmpPublicCommunity
+					}
 				} else {
 					computers[tgt.idx].LocalAdmins = mergeUniqueStrings(computers[tgt.idx].LocalAdmins, res.admins)
 					computers[tgt.idx].CanRDP = mergeUniqueStrings(computers[tgt.idx].CanRDP, res.rdp)
@@ -145,6 +153,12 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 					}
 					if res.smbSigningRequired != nil {
 						computers[tgt.idx].SMBSigningRequired = res.smbSigningRequired
+					}
+					if res.vncOpen != nil {
+						computers[tgt.idx].VNCOpen = res.vncOpen
+					}
+					if res.snmpPublicCommunity != nil {
+						computers[tgt.idx].SNMPPublicCommunity = res.snmpPublicCommunity
 					}
 				}
 				mu.Unlock()
@@ -178,16 +192,20 @@ func resolveSweepHost(dnsName, shortName, fallbackServer, domain string) string 
 func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration) (hostAccessData, bool) {
 	var out hostAccessData
 	out.smbSigningRequired = probeSMBSigning(host, ProbeConfig{Timeout: timeout})
+	out.vncOpen = probeVNCOpen(host, timeout)
+	out.snmpPublicCommunity = probeSNMPPublicCommunity(host, timeout)
+
+	reachable := out.smbSigningRequired != nil || out.vncOpen != nil || out.snmpPublicCommunity != nil
 
 	sess, err := dialAuthSMB(host, cfg, timeout)
 	if err != nil {
-		return out, out.smbSigningRequired != nil
+		return out, reachable
 	}
 	defer sess.Logoff()
 
 	share, err := sess.Mount("IPC$")
 	if err != nil {
-		return out, out.smbSigningRequired != nil
+		return out, reachable
 	}
 	defer share.Umount()
 
