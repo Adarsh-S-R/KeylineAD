@@ -490,3 +490,51 @@ func TestWorkstationGenericAllDoesNotCreateFakeSelfGrantDelegationToDC(t *testin
 		t.Fatalf("expected 0 Tier-0 paths from workstation GenericAll alone, got %d", g.Stats.PathCount)
 	}
 }
+
+func TestTier0ViewExcludesUnrelatedContainsAndNonPathEdges(t *testing.T) {
+	data := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3"},
+		Accounts: []model.Account{
+			{SAMAccountName: "attacker", SID: "S-1-5-21-1-2-3-1101", DN: "CN=attacker,OU=Staff,DC=corp,DC=local", IsEnabled: true},
+			{SAMAccountName: "alice", SID: "S-1-5-21-1-2-3-1102", DN: "CN=alice,OU=Staff,DC=corp,DC=local", IsEnabled: true},
+			{SAMAccountName: "bob", SID: "S-1-5-21-1-2-3-1103", DN: "CN=bob,OU=Staff,DC=corp,DC=local", IsEnabled: true},
+		},
+		Groups: []model.Group{
+			{SAMAccountName: "Domain Admins", SID: "S-1-5-21-1-2-3-512", DN: "CN=Domain Admins,DC=corp,DC=local", IsPrivileged: true, AdminCount: 1},
+		},
+		OUs: []model.OU{
+			{Name: "Staff", DN: "OU=Staff,DC=corp,DC=local"},
+		},
+		ACLs: []model.ObjectACL{
+			{
+				ObjectDN:   "CN=Domain Admins,DC=corp,DC=local",
+				ObjectType: "group",
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-5-21-1-2-3-1101", PrincipalType: "User", IsAllow: true, AccessMask: 0x10000000},
+				},
+			},
+			{
+				ObjectDN:   "CN=bob,OU=Staff,DC=corp,DC=local",
+				ObjectType: "user",
+				ACEs: []model.ACE{
+					// Unrelated user-to-user ACL that does not reach Tier-0
+					{PrincipalSID: "S-1-5-21-1-2-3-1102", PrincipalType: "User", IsAllow: true, AccessMask: 0x40000},
+				},
+			},
+		},
+	}
+
+	g := Build(data)
+	view := QueryView(g, "tier0", "")
+	if len(view.Paths) != 1 {
+		t.Fatalf("expected 1 Tier-0 path, got %d", len(view.Paths))
+	}
+	for _, e := range view.Edges {
+		if e.Kind == "Contains" {
+			t.Fatalf("tier0 view must not include unrelated Contains edges: %+v", e)
+		}
+		if e.Source == "S-1-5-21-1-2-3-1102" {
+			t.Fatalf("tier0 view must not include non-path edge from alice: %+v", e)
+		}
+	}
+}
