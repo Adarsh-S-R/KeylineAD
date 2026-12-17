@@ -355,7 +355,11 @@ func computeEnvStats(data *model.ScanData) reportEnvStats {
 	}
 	if data.Domain != nil {
 		env.DFLName = functionalLevelName(data.Domain.DomainFunctionalLevel)
-		env.FFLName = functionalLevelName(data.Domain.ForestFunctionalLevel)
+		if data.Domain.ForestFunctionalLevelCollected {
+			env.FFLName = functionalLevelName(data.Domain.ForestFunctionalLevel)
+		} else {
+			env.FFLName = "Unknown"
+		}
 		if env.TotalOUs == 0 && data.Domain.OUCount > 0 {
 			env.TotalOUs = data.Domain.OUCount
 		}

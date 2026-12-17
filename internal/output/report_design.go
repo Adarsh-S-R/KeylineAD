@@ -297,13 +297,22 @@ func buildTelemetryScope(sr *model.ScanResult, data *model.ScanData, env reportE
 		aclDet = "AdminSDHolder/Domain/DNS ACLs checked; add --all-acls for user/host DACLs"
 	}
 
-	// Host Sweep & SharpHound
-	sweptHosts := 0
+	// Host Sweep & SharpHound: a probed host (--sweep-hosts, live SMB/VNC/SNMP connections) and
+	// a BloodHound-imported one (session/local-admin edges read from a collector's JSON, no
+	// network probing done by this tool at all) must say what actually happened - claiming SMB
+	// signing/VNC/SNMP were "checked" for a BloodHound-only import would be false.
+	probedHosts, importedOnlyHosts := 0, 0
 	for _, c := range data.Computers {
-		if c.SMBSigningRequired != nil || c.VNCOpen != nil || c.SNMPPublicCommunity != nil || len(c.LocalAdmins) > 0 || len(c.ActiveSessions) > 0 {
-			sweptHosts++
+		probed := c.SMBSigningRequired != nil || c.VNCOpen != nil || c.SNMPPublicCommunity != nil
+		imported := len(c.LocalAdmins) > 0 || len(c.ActiveSessions) > 0
+		switch {
+		case probed:
+			probedHosts++
+		case imported:
+			importedOnlyHosts++
 		}
 	}
+	sweptHosts := probedHosts + importedOnlyHosts
 	hostEdgeCount := 0
 	if g != nil {
 		for _, e := range g.Edges {
@@ -318,7 +327,14 @@ func buildTelemetryScope(sr *model.ScanResult, data *model.ScanData, env reportE
 	if sweptHosts > 0 || hostEdgeCount > 0 {
 		hostVal = fmt.Sprintf("%d host(s) / %d edges", sweptHosts, hostEdgeCount)
 		hostSt = "ok"
-		hostDet = "Host SMB signing, local groups, sessions, VNC/SNMP checked"
+		switch {
+		case probedHosts > 0 && importedOnlyHosts > 0:
+			hostDet = "Some hosts probed (SMB signing, VNC, SNMP); others are BloodHound-imported sessions/local admins only, not probed"
+		case probedHosts > 0:
+			hostDet = "Host SMB signing, local groups, sessions, VNC/SNMP checked"
+		default:
+			hostDet = "Host sessions/local admins imported (SMB signing, VNC, SNMP not probed)"
+		}
 	}
 
 	_ = sr
@@ -502,6 +518,14 @@ func buildHotObjects(vuln []reportFindingItem) []reportHotObject {
 			entry, ok := byKey[key]
 			if !ok {
 				name := ao.DisplayName
+				// Many ACE-based checks build DisplayName as "<principal> -> <target>"; grouping
+				// is already by the target's DN (correct - one entry per real AD object, not
+				// per ACE), but showing the first finding's principal half as the object's own
+				// name would list ACE pairs here instead of the actual AD objects the section
+				// name promises.
+				if idx := strings.Index(name, " -> "); idx != -1 {
+					name = name[idx+4:]
+				}
 				if name == "" {
 					name = ao.ID
 				}

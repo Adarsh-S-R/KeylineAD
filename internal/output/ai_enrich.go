@@ -33,8 +33,9 @@ type aiReportEnrichment struct {
 }
 
 var (
-	aiCache   sync.Map // cacheKey -> aiReportEnrichment
-	aiBaseURL = defaultGeminiBaseURL
+	aiCache    sync.Map // cacheKey -> aiReportEnrichment
+	aiBaseURL  = defaultGeminiBaseURL
+	aiNotified sync.Once
 )
 
 func resolveGeminiAPIKey() string {
@@ -89,6 +90,11 @@ func applyOptionalAIEnrichment(v *reportViewData) string {
 	if apiKey == "" {
 		return ""
 	}
+	aiNotified.Do(func() {
+		fmt.Fprintln(os.Stderr, "[*] GEMINI_API_KEY found: sending domain name, score, finding counts/names/severities, "+
+			"and custom-finding descriptions to Google's Gemini API for the executive brief (not the full directory "+
+			"dataset). Set KEYLINEAD_DISABLE_AI_REPORT=1 to disable.")
+	})
 
 	cacheKey := buildEnrichmentCacheKey(v)
 	if cached, ok := aiCache.Load(cacheKey); ok {
