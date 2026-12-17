@@ -215,16 +215,18 @@ func registerPAMChecks() {
 
 	// Schema Admins Group Not Empty
 	Registry["kad-pam-032"] = func(data *model.ScanData) model.CheckResult {
+		enabledByDN := make(map[string]bool, len(data.Accounts))
+		for _, a := range data.Accounts {
+			if a.IsEnabled && a.DN != "" {
+				enabledByDN[strings.ToLower(a.DN)] = true
+			}
+		}
 		for _, g := range data.Groups {
 			if strings.EqualFold(g.SAMAccountName, "Schema Admins") {
 				enabled := 0
-				for _, a := range data.Accounts {
-					if a.IsEnabled {
-						for _, m := range g.Members {
-							if strings.EqualFold(m, a.DN) {
-								enabled++
-							}
-						}
+				for _, m := range g.Members {
+					if enabledByDN[strings.ToLower(m)] {
+						enabled++
 					}
 				}
 				if enabled > 0 {
@@ -662,9 +664,8 @@ func effectivePrivilegedPrincipals(data *model.ScanData) ([]nestedGroupLink, map
 		}
 	}
 
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
+	for head := 0; head < len(queue); head++ {
+		cur := queue[head]
 		grp, ok := groupByDN[cur.dn]
 		if !ok {
 			continue
