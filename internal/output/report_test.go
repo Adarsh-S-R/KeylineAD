@@ -77,7 +77,19 @@ func TestWriteHTMLToWriterLightReport(t *testing.T) {
 			{Hostname: "dc01.corp.local", OperatingSystem: "Windows Server 2022", SID: "S-1-5-21-1-2-3-1000"},
 		},
 		Accounts: []model.Account{
-			{SAMAccountName: "j.doe", SID: "S-1-5-21-1-2-3-1101", IsEnabled: true},
+			{SAMAccountName: "j.doe", SID: "S-1-5-21-1-2-3-1101", IsEnabled: true, MemberOf: []string{"CN=Domain Users,DC=corp,DC=local"}},
+		},
+		Groups: []model.Group{
+			{SID: "S-1-5-21-1-2-3-512", SAMAccountName: "Domain Admins", IsPrivileged: true, DN: "CN=Domain Admins,DC=corp,DC=local"},
+		},
+		ACLs: []model.ObjectACL{
+			{
+				ObjectType: "group",
+				ObjectDN:   "CN=Domain Admins,DC=corp,DC=local",
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-5-21-1-2-3-1101", IsAllow: true, AccessMask: 0x10000000},
+				},
+			},
 		},
 	}
 
@@ -92,23 +104,44 @@ func TestWriteHTMLToWriterLightReport(t *testing.T) {
 		`color-scheme: light`,
 		`font-family:"Plus Jakarta Sans"`,
 		`data:font/woff2;base64,`,
+		`class="pdf-cover"`,
+		`class="pdf-toc"`,
+		`Table of Contents`,
+		`cover-hero-band`,
+		`cover-meta-grid`,
+		`kad-ascii-svg`,
+		`@page :first`,
+		`What-If Recovery Forecast`,
+		`Namespace Scorecard`,
+		`Priority Remediation Plan`,
+		`Top Hot Objects Cross-Reference`,
+		`keyline-chain`,
 		`AS-REP Roastable Accounts`,
-		`Attack Path Context &amp; Verification`,
-		`kad-attack-img`,
-		`empty-spot`,
-		`data:image/webp;base64,`,
-		`GUI Remediation Steps`,
+		`CRIT-1`,
+		`kl-find-code`,
+		`Exposure &amp; verification`,
+		`GUI steps`,
 		`At a Glance`,
 		`Checks Not Assessed`,
 		`Passed Controls`,
 		`Windows Server 2016 (7)`,
+		`John Doe`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("expected %q in rendered HTML report", want)
 		}
 	}
 
-	for _, unwanted := range []string{`data-theme="dark"`, `themeToggle`, `Switch to Dark`, `ir-finding-hero`, `ZgotmplZ`, `#i-kad-attack-art`} {
+	// Empty scan renders embedded shield art in empty-state boxes.
+	var emptyBuf bytes.Buffer
+	if err := WriteHTMLToWriter(&model.ScanResult{Domain: "empty.local"}, &model.ScanData{}, &emptyBuf); err != nil {
+		t.Fatalf("empty WriteHTMLToWriter failed: %v", err)
+	}
+	if !strings.Contains(emptyBuf.String(), `empty-spot`) || !strings.Contains(emptyBuf.String(), `data:image/webp;base64,`) {
+		t.Fatalf("expected embedded shield empty-state art on empty scan")
+	}
+
+	for _, unwanted := range []string{`data-theme="dark"`, `themeToggle`, `Switch to Dark`, `ir-finding-hero`, `ZgotmplZ`, `#i-kad-attack-art`, `kad-attack-img`} {
 		if strings.Contains(html, unwanted) {
 			t.Fatalf("light-only KeylineAD report must not contain %q", unwanted)
 		}

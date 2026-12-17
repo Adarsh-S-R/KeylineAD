@@ -234,9 +234,11 @@ func mergeCustomAdvice(v *reportViewData, list []aiCustomAdvice) {
 	for i := range v.TopFindings {
 		patch(&v.TopFindings[i])
 	}
-	for gi := range v.FindingGroups {
-		for fi := range v.FindingGroups[gi].Findings {
-			patch(&v.FindingGroups[gi].Findings[fi])
+	for _, groupList := range [][]reportCategoryGroup{v.FindingGroups, v.SeverityGroups} {
+		for gi := range groupList {
+			for fi := range groupList[gi].Findings {
+				patch(&groupList[gi].Findings[fi])
+			}
 		}
 	}
 }

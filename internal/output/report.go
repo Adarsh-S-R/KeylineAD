@@ -13,22 +13,38 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
-	"github.com/Adarsh-S-R/KeylineAD/internal/ui"
 )
+
+//go:embed fonts/PlusJakartaSans-Regular.woff2
+var fontRegularWOFF2 []byte
+
+//go:embed fonts/PlusJakartaSans-Medium.woff2
+var fontMediumWOFF2 []byte
+
+//go:embed fonts/PlusJakartaSans-SemiBold.woff2
+var fontSemiBoldWOFF2 []byte
+
+//go:embed fonts/PlusJakartaSans-Bold.woff2
+var fontBoldWOFF2 []byte
+
+//go:embed fonts/PlusJakartaSans-ExtraBold.woff2
+var fontExtraBoldWOFF2 []byte
 
 //go:embed report_template.html
 var richHTMLTemplate string
 
-//go:embed attack_art.webp
-var attackArtWebP []byte
-
 //go:embed shield_empty.webp
 var shieldEmptyWebP []byte
+
+//go:embed ascii_wash.webp
+var asciiWashWebP []byte
 
 var (
 	fontOnce       sync.Once
 	fontFaceCSS    template.CSS
-	attackArtURI   template.URL
+	asciiWashURI   template.URL
+	graphMotifOnce sync.Once
+	graphMotifSVG  template.HTML
 	shieldEmptyURI template.URL
 )
 
@@ -41,15 +57,28 @@ func embedWebPDataURI(cache *template.URL, raw []byte) template.URL {
 
 func loadEmbeddedFontFaceCSS() template.CSS {
 	fontOnce.Do(func() {
-		raw, err := ui.Assets.ReadFile("assets/fonts/PlusJakartaSans-Variable.woff2")
-		if err != nil {
-			return
+		specs := []struct {
+			weight int
+			raw    []byte
+		}{
+			{400, fontRegularWOFF2},
+			{500, fontMediumWOFF2},
+			{600, fontSemiBoldWOFF2},
+			{700, fontBoldWOFF2},
+			{800, fontExtraBoldWOFF2},
 		}
-		b64 := base64.StdEncoding.EncodeToString(raw)
-		fontFaceCSS = template.CSS(fmt.Sprintf(
-			`@font-face{font-family:"Plus Jakarta Sans";src:url("data:font/woff2;base64,%s") format("woff2-variations"),url("data:font/woff2;base64,%s") format("woff2");font-weight:200 800;font-style:normal;font-display:swap;}`,
-			b64, b64,
-		))
+		var b strings.Builder
+		for _, s := range specs {
+			if len(s.raw) == 0 {
+				continue
+			}
+			b64 := base64.StdEncoding.EncodeToString(s.raw)
+			fmt.Fprintf(&b,
+				`@font-face{font-family:"Plus Jakarta Sans";src:url("data:font/woff2;base64,%s") format("woff2");font-weight:%d;font-style:normal;font-display:swap;}`,
+				b64, s.weight,
+			)
+		}
+		fontFaceCSS = template.CSS(b.String())
 	})
 	return fontFaceCSS
 }
@@ -59,6 +88,7 @@ const gaugeArcLength = 175.929
 
 type reportFindingItem struct {
 	model.CheckResult
+	FindingCode        string
 	Description        string
 	HackerProse        string
 	VerificationCLI    string
@@ -69,6 +99,10 @@ type reportFindingItem struct {
 	References         []string
 	EffortLabel        string
 	EffortClass        string
+	DefaultOpen        bool
+	SearchText         string
+	DisplayObjects     []model.AffectedObject
+	ExtraObjects       int
 }
 
 type reportCategoryStat struct {
@@ -148,6 +182,7 @@ type reportViewData struct {
 	Vulnerable      []reportFindingItem
 	EasyWins        []reportFindingItem
 	TopFindings     []reportFindingItem
+	SeverityGroups  []reportCategoryGroup
 	FindingGroups   []reportCategoryGroup
 	Secure          []model.CheckResult
 	NotEvaluable    []model.CheckResult
@@ -162,8 +197,16 @@ type reportViewData struct {
 	LowBarW         int
 	Env             reportEnvStats
 	ExecutiveBrief  string
+	PostureSummary  string
+	Recovery        reportRecoveryForecast
+	Strengths       []string
+	Telemetry       []reportTelemetryItem
+	AttackPaths     []reportAttackPath
+	Roadmap         []reportRoadmapPhase
+	HotObjects      []reportHotObject
+	ASCIIWashURI    template.URL
+	GraphMotifSVG   template.HTML
 	FontFaceCSS     template.CSS
-	AttackArtURI    template.URL
 	ShieldEmptyURI  template.URL
 }
 
@@ -222,6 +265,13 @@ func enrichFinding(c model.CheckResult) reportFindingItem {
 		}
 	}
 
+	dispObjs := c.AffectedObjects
+	extraObjs := 0
+	if len(dispObjs) > 15 {
+		extraObjs = len(dispObjs) - 15
+		dispObjs = dispObjs[:15]
+	}
+
 	return reportFindingItem{
 		CheckResult:        c,
 		Description:        desc,
@@ -234,6 +284,10 @@ func enrichFinding(c model.CheckResult) reportFindingItem {
 		References:         refs,
 		EffortLabel:        effLabel,
 		EffortClass:        effCls,
+		DefaultOpen:        true,
+		SearchText:         buildFindingSearchText(c, desc),
+		DisplayObjects:     dispObjs,
+		ExtraObjects:       extraObjs,
 	}
 }
 
@@ -453,6 +507,52 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData) reportViewData 
 		})
 	}
 	sortFindings(vuln)
+
+	sevPrefix := map[model.Severity]string{
+		model.SeverityCritical: "CRIT",
+		model.SeverityHigh:     "HIGH",
+		model.SeverityModerate: "MED",
+		model.SeverityLow:      "LOW",
+	}
+	sevCounts := map[model.Severity]int{}
+	codeByID := make(map[string]string, len(vuln))
+	for i := range vuln {
+		sevCounts[vuln[i].Severity]++
+		prefix := sevPrefix[vuln[i].Severity]
+		if prefix == "" {
+			prefix = "INFO"
+		}
+		code := fmt.Sprintf("%s-%d", prefix, sevCounts[vuln[i].Severity])
+		vuln[i].FindingCode = code
+		vuln[i].SearchText = code + " " + vuln[i].SearchText
+		codeByID[vuln[i].TestID] = code
+	}
+
+	sevOrder := []struct {
+		sev   model.Severity
+		label string
+	}{
+		{model.SeverityCritical, "Critical Severity"},
+		{model.SeverityHigh, "High Severity"},
+		{model.SeverityModerate, "Moderate Severity"},
+		{model.SeverityLow, "Low Severity"},
+	}
+	var sevGroups []reportCategoryGroup
+	for _, tier := range sevOrder {
+		var items []reportFindingItem
+		for _, v := range vuln {
+			if v.Severity == tier.sev {
+				items = append(items, v)
+			}
+		}
+		if len(items) > 0 {
+			sevGroups = append(sevGroups, reportCategoryGroup{
+				Name:     tier.label,
+				Findings: items,
+			})
+		}
+	}
+
 	sort.SliceStable(easy, func(i, j int) bool {
 		if easy[i].StarRating != easy[j].StarRating {
 			return easy[i].StarRating < easy[j].StarRating
@@ -490,6 +590,12 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData) reportViewData 
 	var groups []reportCategoryGroup
 	for _, grp := range groupMap {
 		sortFindings(grp.Findings)
+		for i := range grp.Findings {
+			if code, ok := codeByID[grp.Findings[i].TestID]; ok {
+				grp.Findings[i].FindingCode = code
+				grp.Findings[i].SearchText = code + " " + grp.Findings[i].SearchText
+			}
+		}
 		groups = append(groups, *grp)
 	}
 	sort.Slice(groups, func(i, j int) bool {
@@ -545,6 +651,13 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData) reportViewData 
 		scanFull = sr.ScannedAt.UTC().Format("2006-01-02 15:04:05 UTC")
 	}
 
+	graphMotifOnce.Do(func() {
+		graphMotifSVG = buildAttackGraphMotifSVG()
+	})
+
+	env := computeEnvStats(data)
+	recovery := computeRecoveryForecast(sr, g, vuln)
+
 	view := reportViewData{
 		SR:              sr,
 		Data:            data,
@@ -567,6 +680,7 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData) reportViewData 
 		Vulnerable:      vuln,
 		EasyWins:        easy,
 		TopFindings:     topN,
+		SeverityGroups:  sevGroups,
 		FindingGroups:   groups,
 		Secure:          sec,
 		NotEvaluable:    ne,
@@ -579,9 +693,17 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData) reportViewData 
 		HighBarW:        barW(sr.Summary.High),
 		ModBarW:         barW(sr.Summary.Moderate),
 		LowBarW:         barW(sr.Summary.Low),
-		Env:             computeEnvStats(data),
+		Env:             env,
+		PostureSummary:  buildDeterministicTakeaway(sr, g, vuln, easy, recovery),
+		Recovery:        recovery,
+		Strengths:       buildVerifiedStrengths(data, env, g, sec),
+		Telemetry:       buildTelemetryScope(sr, data, env, g),
+		AttackPaths:     resolveAttackPaths(g),
+		Roadmap:         buildRoadmap(vuln, g),
+		HotObjects:      buildHotObjects(vuln),
+		ASCIIWashURI:    embedWebPDataURI(&asciiWashURI, asciiWashWebP),
+		GraphMotifSVG:   graphMotifSVG,
 		FontFaceCSS:     loadEmbeddedFontFaceCSS(),
-		AttackArtURI:    embedWebPDataURI(&attackArtURI, attackArtWebP),
 		ShieldEmptyURI:  embedWebPDataURI(&shieldEmptyURI, shieldEmptyWebP),
 	}
 	view.ExecutiveBrief = applyOptionalAIEnrichment(&view)
@@ -676,6 +798,7 @@ func WriteHTMLToWriter(sr *model.ScanResult, data *model.ScanData, w io.Writer) 
 		"trustDir":    trustDirectionName,
 		"isCLI":       isLikelyCLI,
 		"join":        strings.Join,
+		"isLast":      func(i, length int) bool { return i == length-1 },
 		"shortDN": func(dn string) string {
 			if len(dn) <= 68 {
 				return dn
