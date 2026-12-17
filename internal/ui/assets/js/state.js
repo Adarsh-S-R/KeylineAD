@@ -164,7 +164,7 @@ export function bindConfirmModal() {
 }
 
 export function setScanActionsEnabled(enabled) {
-  ["deleteScanBtn", "resetDbBtn", "openCraftBtn", "hdrCraftBtn", "exportBHBtn", "openPushBHBtn", "exportHTMLBtn", "exportJSONBtn"].forEach((id) => {
+  ["deleteScanBtn", "resetDbBtn", "openCraftBtn", "hdrCraftBtn", "exportBHBtn", "openPushBHBtn", "exportHTMLBtn", "exportPDFBtn", "exportJSONBtn"].forEach((id) => {
     const b = qs(id);
     if (b) b.disabled = !enabled;
   });

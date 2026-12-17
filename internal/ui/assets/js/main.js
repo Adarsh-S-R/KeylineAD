@@ -328,6 +328,9 @@ function bindUI() {
   qs("exportHTMLBtn").addEventListener("click", () => {
     if (state.activeScanId) window.location = `/api/v1/scans/${encodeURIComponent(state.activeScanId)}/export/html`;
   });
+  qs("exportPDFBtn").addEventListener("click", () => {
+    if (state.activeScanId) window.open(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/export/pdf`, "_blank");
+  });
   qs("exportJSONBtn").addEventListener("click", () => {
     if (state.activeScanId) window.location = `/api/v1/scans/${encodeURIComponent(state.activeScanId)}/export/json`;
   });

@@ -130,6 +130,11 @@ func scanCmd() *cobra.Command {
 					outFile = "scan.json"
 				}
 				return output.WriteJSON(sr, outFile)
+			case "pdf":
+				if outFile == "report.html" {
+					outFile = "report.pdf"
+				}
+				return output.WritePDF(sr, data, outFile)
 			case "bloodhound", "bh":
 				if outFile == "report.html" {
 					outFile = "bloodhound.zip"
@@ -150,7 +155,7 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cfg.NTHash, "nthash", "", "NT hash for pass-the-hash")
 	cmd.Flags().StringVar(&cfg.CCachePath, "ccache", "", "Kerberos .ccache path")
 	cmd.Flags().StringVarP(&outFile, "output", "o", "report.html", "Output file")
-	cmd.Flags().StringVarP(&format, "format", "f", "html", "Output format: html|json|bloodhound|sqlite")
+	cmd.Flags().StringVarP(&format, "format", "f", "html", "Output format: html|pdf|json|bloodhound|sqlite")
 	cmd.Flags().StringVar(&profile, "profile", "standard", "Scan profile: passive|standard|full")
 	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to disable)")
 	cmd.Flags().StringVar(&cfg.SysvolPath, "sysvol", "", "Local path to a copy/mount of SYSVOL\\<domain> (enables GPP cpassword, GptTmpl.inf, registry.pol checks)")
@@ -221,6 +226,8 @@ func analyzeCmd() *cobra.Command {
 			switch strings.ToLower(format) {
 			case "bloodhound", "bh":
 				return output.WriteBloodHound(&data, outFile)
+			case "pdf":
+				return output.WritePDF(sr, &data, outFile)
 			case "json":
 				return output.WriteJSON(sr, outFile)
 			default:
@@ -230,7 +237,7 @@ func analyzeCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path")
 	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
-	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|json|bloodhound")
+	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
 	return cmd
 }
 
@@ -422,7 +429,7 @@ func scansCmd() *cobra.Command {
 	var expFmt, expOut string
 	exportCmd := &cobra.Command{
 		Use:   "export [scanID]",
-		Short: "Export a stored scan to HTML, JSON, or BloodHound CE .zip",
+		Short: "Export a stored scan to HTML, PDF, JSON, or BloodHound CE .zip",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
@@ -446,6 +453,11 @@ func scansCmd() *cobra.Command {
 					expOut = args[0] + ".json"
 				}
 				return output.WriteJSON(sr, expOut)
+			case "pdf":
+				if expOut == "" {
+					expOut = args[0] + ".pdf"
+				}
+				return output.WritePDF(sr, sr.ScanData, expOut)
 			default:
 				if expOut == "" {
 					expOut = args[0] + ".html"
@@ -454,7 +466,7 @@ func scansCmd() *cobra.Command {
 			}
 		},
 	}
-	exportCmd.Flags().StringVarP(&expFmt, "format", "f", "bloodhound", "Export format: bloodhound|html|json")
+	exportCmd.Flags().StringVarP(&expFmt, "format", "f", "bloodhound", "Export format: bloodhound|html|pdf|json")
 	exportCmd.Flags().StringVarP(&expOut, "output", "o", "", "Output file path")
 
 	cmd.AddCommand(listCmd, diffCmd, simCmd, exportCmd)

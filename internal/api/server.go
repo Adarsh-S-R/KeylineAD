@@ -71,6 +71,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/scans/{id}/nodes/{nodeId}/tag", s.handleNodeTag)
 	mux.HandleFunc("GET /api/v1/scans/{id}/inventory", s.handleGetInventory)
 	mux.HandleFunc("GET /api/v1/scans/{id}/export/html", s.handleExportHTML)
+	mux.HandleFunc("GET /api/v1/scans/{id}/export/pdf", s.handleExportPDF)
 	mux.HandleFunc("GET /api/v1/scans/{id}/export/bloodhound", s.handleExportBloodHound)
 	mux.HandleFunc("POST /api/v1/scans/{id}/push/bloodhound", s.handlePushBloodHound)
 	mux.HandleFunc("GET /api/v1/scans/{id}/export/json", s.handleExportJSON)
@@ -937,6 +938,23 @@ func (s *Server) handleExportHTML(w http.ResponseWriter, r *http.Request) {
 	if err := output.WriteHTMLToWriter(sr, sr.ScanData, w); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 	}
+}
+
+func (s *Server) handleExportPDF(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sr, _, _, err := s.store.GetScan(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	var buf bytes.Buffer
+	if err := output.WritePDFToWriter(sr, sr.ScanData, &buf); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="keylinead-%s.pdf"`, safeFileToken(id)))
+	_, _ = w.Write(buf.Bytes())
 }
 
 func (s *Server) handleExportBloodHound(w http.ResponseWriter, r *http.Request) {

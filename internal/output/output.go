@@ -34,6 +34,24 @@ func WriteHTML(sr *model.ScanResult, data *model.ScanData, path string) error {
 	return nil
 }
 
+// WritePDF renders the HTML report to PDF via headless Chrome and saves it to path.
+func WritePDF(sr *model.ScanResult, data *model.ScanData, path string) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if err := WritePDFToWriter(sr, data, f); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "[+] PDF report written to %s\n", path)
+	return nil
+}
+
 // ReRenderHTML reads a JSON scan and renders HTML.
 func ReRenderHTML(jsonPath, htmlPath string) error {
 	b, err := os.ReadFile(jsonPath)
