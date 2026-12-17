@@ -4,22 +4,24 @@ import "time"
 
 // Scan config
 type ScanConfig struct {
-	Domain      string
-	Server      string // DC IP or FQDN; auto-discovered if empty
-	Username    string
-	Password    string
-	PasswordSet bool   // explicit --password (including empty -p '')
-	NTHash      string // Pass-the-Hash
-	CCachePath  string // Kerberos .ccache
-	CurrentUser bool   // Windows SSPI
-	Profile     Profile
-	RateLimit   int // ms between LDAP requests; 0 = no limit
-	Socks5      string
-	DNSTCP      string
-	TLSVerify   bool
-	AllACLs     bool   // collect DACLs for all users/groups/computers
-	SweepHosts  bool   // opt-in SMB session + local group sweep on reachable computers
-	SysvolPath  string // local copy/mount of \\dc\SYSVOL\<domain>; enables GPO file checks
+	Domain        string
+	Server        string // DC IP or FQDN; auto-discovered if empty
+	Username      string
+	Password      string
+	PasswordSet   bool   // explicit --password (including empty -p '')
+	NTHash        string // Pass-the-Hash
+	CCachePath    string // Kerberos .ccache
+	CurrentUser   bool   // Windows SSPI
+	Profile       Profile
+	RateLimit     int // ms between LDAP requests; 0 = no limit
+	Socks5        string
+	DNSTCP        string
+	TLSVerify     bool
+	InsecureLDAP  bool   // opt-in: allow a bind credential to cross the network over plaintext LDAP:389 (connect fallback and the --profile full signing probe) when LDAPS is unreachable
+	AllACLs       bool   // collect DACLs for all users/groups/computers
+	SweepHosts    bool   // opt-in SMB session + local group sweep on reachable computers
+	RevealSecrets bool   // store the real plaintext AutoLogon password found by --sweep-hosts instead of a redacted placeholder
+	SysvolPath    string // local copy/mount of \\dc\SYSVOL\<domain>; enables GPO file checks
 }
 
 type Profile int
@@ -352,30 +354,32 @@ type ManagedServiceAccount struct {
 
 // Domain environment
 type DomainInfo struct {
-	FQDN                  string
-	NetBIOS               string
-	SID                   string
-	DomainFunctionalLevel int
-	ForestFunctionalLevel int
-	SchemaVersion         int
-	IsRecycleBinEnabled   bool
-	EntraIDSyncDetected   bool
-	EntraIDSSOAccount     string // AZUREADSSOACC$
-	MSOnlineAccount       string // MSOL_* account
-	KRBTGTPasswordLastSet *time.Time
-	KRBTGTPasswordAge     int // days
-	MachineAccountQuota   int
-	PreAuth2kGroup        string // "Pre-Windows 2000 Compatible Access" members
-	Pre2kGroupPermissive  bool
-	OUCount               int
-	PasswordPolicy        *PasswordPolicy // effective domain policy from domain root attrs
-	LockoutPolicy         *LockoutPolicy
-	TombstoneLifetime     int  // days; 60 when the attribute is unset (AD default)
-	SitesCollected        bool // SiteCount/SubnetCount are valid
-	SiteCount             int
-	SubnetCount           int
-	WSUSTLSProbed         bool
-	WSUSWeakTLS           []string
+	FQDN                           string
+	NetBIOS                        string
+	SID                            string
+	DomainFunctionalLevel          int
+	ForestFunctionalLevel          int
+	ForestFunctionalLevelCollected bool // false = the forest-level query failed/wasn't reached (e.g. BloodHound import), not "Windows 2000"
+	SchemaVersion                  int
+	IsRecycleBinEnabled            bool
+	RecycleBinCollected            bool // false = the Partitions msDS-EnabledFeature query failed, not "confirmed disabled"
+	EntraIDSyncDetected            bool
+	EntraIDSSOAccount              string // AZUREADSSOACC$
+	MSOnlineAccount                string // MSOL_* account
+	KRBTGTPasswordLastSet          *time.Time
+	KRBTGTPasswordAge              int // days
+	MachineAccountQuota            int
+	PreAuth2kGroup                 string // "Pre-Windows 2000 Compatible Access" members
+	Pre2kGroupPermissive           bool
+	OUCount                        int
+	PasswordPolicy                 *PasswordPolicy // effective domain policy from domain root attrs
+	LockoutPolicy                  *LockoutPolicy
+	TombstoneLifetime              int  // days; 60 when the attribute is unset (AD default)
+	SitesCollected                 bool // SiteCount/SubnetCount are valid
+	SiteCount                      int
+	SubnetCount                    int
+	WSUSTLSProbed                  bool
+	WSUSWeakTLS                    []string
 }
 
 // DisplaySpecifier holds the extension entries of one displaySpecifier object.
@@ -401,9 +405,11 @@ type ScanData struct {
 	PublishedTemplatesCollected bool
 	GPOs                        []GPO
 	FGPPs                       []FineGrainedPasswordPolicy
+	FGPPsCollected              bool // false = the LDAP query failed/was skipped, not "no PSOs exist"
 	DNSZones                    []DNSZone
 	ACLs                        []ObjectACL
 	GMSAs                       []ManagedServiceAccount
+	GMSAsCollected              bool // false = the LDAP query failed/was skipped, not "no gMSAs exist"
 	DSHeuristics                string
 	DisplaySpecifiers           []DisplaySpecifier
 	// BitLockerRecoveryACLs holds the DACL of each msFVE-RecoveryInformation object found
