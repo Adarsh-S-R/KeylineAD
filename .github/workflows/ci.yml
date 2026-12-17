@@ -39,12 +39,25 @@ jobs:
       - name: Verify go.mod tidy state
         run: |
           go mod verify
+          cp go.mod /tmp/go.mod.orig
+          cp go.sum /tmp/go.sum.orig
+          go mod tidy
+          if ! diff -q /tmp/go.mod.orig go.mod >/dev/null || ! diff -q /tmp/go.sum.orig go.sum >/dev/null; then
+            echo "go.mod/go.sum are not tidy; run 'go mod tidy' and commit the result."
+            diff -u /tmp/go.mod.orig go.mod || true
+            diff -u /tmp/go.sum.orig go.sum || true
+            exit 1
+          fi
 
       - name: Run go vet
         run: go vet ./...
 
       - name: Run tests with race detector
         run: go test -race -count=1 ./...
+
+      - name: Scan dependencies for known vulnerabilities
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
       - name: Verify CGO_ENABLED=0 builds across targets
         run: |

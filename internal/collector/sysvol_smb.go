@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -12,7 +13,7 @@ import (
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
-	smb2 "github.com/hirochachacha/go-smb2"
+	smb2 "github.com/cloudsoda/go-smb2"
 )
 
 const (
@@ -66,7 +67,9 @@ func FetchSYSVOL(cfg *model.ScanConfig, host string, gpos []model.GPO) (root str
 	if err != nil {
 		return "", nil, fmt.Errorf("SMB connect: %w", err)
 	}
-	sess, err := (&smb2.Dialer{Initiator: init}).Dial(conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sess, err := (&smb2.Dialer{Initiator: init}).DialConn(ctx, conn, net.JoinHostPort(host, "445"))
 	if err != nil {
 		conn.Close()
 		return "", nil, fmt.Errorf("SMB session: %w (if NTLM is disabled on this host, SMB session setup always fails here - mount SYSVOL with Kerberos instead, e.g. 'sudo mount -t cifs //%s/SYSVOL /mnt/sysvol -o sec=krb5,cruid=$(id -u)' or impacket's smbclient.py -k, then rerun with --sysvol <path>)", err, host)

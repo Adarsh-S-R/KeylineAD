@@ -13,7 +13,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
-	smb2 "github.com/hirochachacha/go-smb2"
+	smb2 "github.com/cloudsoda/go-smb2"
 )
 
 const (

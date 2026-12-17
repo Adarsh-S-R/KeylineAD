@@ -22,10 +22,34 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Verify formatting
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "Files not formatted with gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Verify go.mod tidy state
+        run: |
+          go mod verify
+          cp go.mod /tmp/go.mod.orig
+          cp go.sum /tmp/go.sum.orig
+          go mod tidy
+          if ! diff -q /tmp/go.mod.orig go.mod >/dev/null || ! diff -q /tmp/go.sum.orig go.sum >/dev/null; then
+            echo "go.mod/go.sum are not tidy; run 'go mod tidy' and commit the result."
+            exit 1
+          fi
+
       - name: Run go vet & tests
         run: |
           go vet ./...
           go test -race -count=1 ./...
+
+      - name: Scan dependencies for known vulnerabilities
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
       - name: Build release archives
         env:

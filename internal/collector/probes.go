@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	smb2 "github.com/cloudsoda/go-smb2"
 	"github.com/go-ldap/ldap/v3"
-	smb2 "github.com/hirochachacha/go-smb2"
 )
 
 // ProbeConfig holds settings for network probes.
@@ -91,7 +91,7 @@ func dialAuthSMB(host string, cfg model.ScanConfig, timeout time.Duration) (*smb
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	sess, err := (&smb2.Dialer{Initiator: init}).DialContext(ctx, conn)
+	sess, err := (&smb2.Dialer{Initiator: init}).DialConn(ctx, conn, net.JoinHostPort(host, "445"))
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -344,7 +344,7 @@ func probeAnonymousNetSession(host string, cfg ProbeConfig) *bool {
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 	defer cancel()
-	sess, err := dialNoCredsSMB(conn, ctx)
+	sess, err := dialNoCredsSMB(conn, ctx, host)
 	if err != nil {
 		return nil
 	}
@@ -415,10 +415,10 @@ var defaultShares = map[string]bool{
 // bypass used by `nxc smb -u ” -p ”`) first, then falls back to the Guest account (blank
 // password) if the server rejects it. These are two independently-configurable exposures -
 // a DC can block one while still allowing the other - so both must be tried, not just Guest.
-func dialNoCredsSMB(conn net.Conn, ctx context.Context) (*smb2.Session, error) {
+func dialNoCredsSMB(conn net.Conn, ctx context.Context, host string) (*smb2.Session, error) {
 	for _, user := range []string{"", "Guest"} {
 		init := &smb2.NTLMInitiator{User: user, Password: ""}
-		sess, err := (&smb2.Dialer{Initiator: init}).DialContext(ctx, conn)
+		sess, err := (&smb2.Dialer{Initiator: init}).DialConn(ctx, conn, net.JoinHostPort(host, "445"))
 		if err == nil {
 			return sess, nil
 		}
@@ -441,7 +441,7 @@ func probeGuestShares(host string, cfg ProbeConfig) (*[]string, *[]string) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 	defer cancel()
-	sess, err := dialNoCredsSMB(conn, ctx)
+	sess, err := dialNoCredsSMB(conn, ctx, host)
 	if err != nil {
 		return nil, nil // no no-creds session available: nothing learned either way
 	}
