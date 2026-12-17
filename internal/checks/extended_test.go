@@ -249,6 +249,35 @@ func TestExtendedChecksCoverage(t *testing.T) {
 		t.Fatalf("kad-cfg-040 accepted on DC: want Vulnerable, got %s", got.Outcome)
 	}
 
+	// kad-dir-022 (No Fine-Grained Password Policies): a failed/skipped collection must not
+	// look like a confirmed "no FGPPs configured" finding.
+	if got := Registry["kad-dir-022"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-dir-022 FGPPs not collected: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-dir-022"](&model.ScanData{FGPPsCollected: true}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-dir-022 collected and empty: want Vulnerable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-dir-022"](&model.ScanData{
+		FGPPsCollected: true,
+		FGPPs:          []model.FineGrainedPasswordPolicy{{Name: "tier0-pso"}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-dir-022 collected and present: want Secure, got %s", got.Outcome)
+	}
+
+	// kad-pam-033 (gMSAs Not in Use): same failed/skipped-collection distinction.
+	if got := Registry["kad-pam-033"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-pam-033 gMSAs not collected: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-pam-033"](&model.ScanData{GMSAsCollected: true}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-pam-033 collected and empty: want Vulnerable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-pam-033"](&model.ScanData{
+		GMSAsCollected: true,
+		GMSAs:          []model.ManagedServiceAccount{{SAMAccountName: "svc-gmsa$"}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-pam-033 collected and present: want Secure, got %s", got.Outcome)
+	}
+
 	// kad-adcs-esc10 (Case 1 StrongCertificateBindingEnforcement + Case 2 CertificateMappingMethods)
 	if got := Registry["kad-adcs-esc10"](&model.ScanData{
 		CAs: []model.CertificateAuthority{{Name: "ESSOS-CA"}},
@@ -271,6 +300,7 @@ func TestExtendedChecksCoverage(t *testing.T) {
 
 	// kad-adcs-esc14 (altSecurityIdentities schemaIDGUID 00fbf30c-91fe-11d1-aebc-0000f80367c1)
 	if got := Registry["kad-adcs-esc14"](&model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "ESSOS-CA"}},
 		ACLs: []model.ObjectACL{{
 			ObjectDN:   "CN=khal.drogo,CN=Users,DC=essos,DC=local",
 			ObjectType: "user",
@@ -287,6 +317,7 @@ func TestExtendedChecksCoverage(t *testing.T) {
 	}
 	// NT AUTHORITY\SELF (S-1-5-10) must not trigger false-positive ESC14
 	if got := Registry["kad-adcs-esc14"](&model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "CORP-CA"}},
 		ACLs: []model.ObjectACL{{
 			ObjectDN:   "CN=alice,CN=Users,DC=corp,DC=local",
 			ObjectType: "user",
@@ -298,5 +329,42 @@ func TestExtendedChecksCoverage(t *testing.T) {
 		}},
 	}); got.Outcome != model.OutcomeSecure {
 		t.Fatalf("kad-adcs-esc14 SELF SID excluded: want Secure, got %s", got.Outcome)
+	}
+	// No ADCS CA in the domain at all: ESC14 (explicit cert-mapping abuse) needs a CA to issue a
+	// cert from, consistent with every other ESC check - must not fire just from a permissive ACE.
+	if got := Registry["kad-adcs-esc14"](&model.ScanData{
+		ACLs: []model.ObjectACL{{
+			ObjectDN:   "CN=khal.drogo,CN=Users,DC=essos,DC=local",
+			ObjectType: "user",
+			ACEs: []model.ACE{{
+				PrincipalSID: "S-1-5-21-1-2-3-1101",
+				IsAllow:      true,
+				AccessMask:   0x20,
+				ObjectType:   "00fbf30c-91fe-11d1-aebc-0000f80367c1",
+			}},
+		}},
+	}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-adcs-esc14 no CAs: want NotEvaluable, got %s", got.Outcome)
+	}
+
+	// kad-pam-027 (gMSA stale password): missing pwdLastSet must report NotEvaluable rather than
+	// falsely flagging uncollected timestamps as >30d stale; kad-auth-004 excludes gMSAs.
+	if got := Registry["kad-pam-027"](&model.ScanData{
+		GMSAs: []model.ManagedServiceAccount{{
+			SAMAccountName: "adfs_gmsa$",
+			DN:             "CN=ADFS_GMSA,CN=Managed Service Accounts,DC=corp,DC=local",
+		}},
+	}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-pam-027 missing pwdLastSet: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-auth-004"](&model.ScanData{
+		Accounts: []model.Account{{
+			SAMAccountName: "adfs_gmsa$",
+			DN:             "CN=ADFS_GMSA,CN=Managed Service Accounts,DC=corp,DC=local",
+			IsEnabled:      true,
+			SPNs:           []string{"HTTP/adfs.corp.local"},
+		}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-auth-004 gMSA in Managed Service Accounts: want Secure, got %s", got.Outcome)
 	}
 }

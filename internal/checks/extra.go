@@ -50,12 +50,41 @@ func untrustedPrincipal(sid string, priv map[string]bool) bool {
 	return !(strings.HasSuffix(sid, "-526") || strings.HasSuffix(sid, "-527")) // Key Admins
 }
 
+// privilegedTargetDNs returns the DNs of groups/accounts that are actually privileged (default
+// admin-tier group, AdminCount>0, or a well-known privileged SID), plus every DC.
+func privilegedTargetDNs(data *model.ScanData) map[string]bool {
+	set := map[string]bool{}
+	for _, g := range data.Groups {
+		if g.IsPrivileged || g.AdminCount > 0 || acl.IsPrivilegedSID(g.SID) {
+			set[strings.ToLower(g.DN)] = true
+		}
+	}
+	for _, a := range data.Accounts {
+		if a.IsPrivileged || a.AdminCount > 0 || acl.IsPrivilegedSID(a.SID) {
+			set[strings.ToLower(a.DN)] = true
+		}
+	}
+	for _, dc := range data.DCs {
+		set[strings.ToLower(dc.DN)] = true
+	}
+	return set
+}
+
+// privilegedObjectACLs returns ACLs on genuinely privileged targets only - AdminSDHolder, the
+// domain root, DCs, and groups/accounts that are themselves privileged. Returning every
+// "group"/"user" ACL regardless of privilege (the previous behavior) flagged every ordinary,
+// unprivileged account as a "Privileged Object", producing one false finding per object.
 func privilegedObjectACLs(data *model.ScanData) []model.ObjectACL {
+	targets := privilegedTargetDNs(data)
 	var out []model.ObjectACL
 	for _, o := range data.ACLs {
 		switch o.ObjectType {
-		case "group", "user", "adminsdholder":
+		case "adminsdholder", "domain":
 			out = append(out, o)
+		case "group", "user":
+			if targets[strings.ToLower(o.ObjectDN)] {
+				out = append(out, o)
+			}
 		}
 	}
 	return out
@@ -426,9 +455,12 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Risky AdminSDHolder Permissions (same evaluation as the AdminSDHolder ACL check)
+	// Risky AdminSDHolder Permissions: kad-dir-027 already evaluates the exact same
+	// AdminSDHolder ACEs. Returning its result here too (the previous behavior) double-counted
+	// one real issue as two findings and scored its weight twice; this is tracked under
+	// kad-dir-027 alone.
 	Registry["kad-pam-025"] = func(data *model.ScanData) model.CheckResult {
-		return Registry["kad-dir-027"](data)
+		return notEvaluable("tracked under kad-dir-027 (AdminSDHolder ACL Modified) to avoid double-counting")
 	}
 
 	// gMSA Password Readable by Unprivileged Principals

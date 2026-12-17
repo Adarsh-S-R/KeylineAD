@@ -15,9 +15,12 @@ func registerDirectoryChecks() {
 		for _, a := range data.ACLs {
 			if strings.Contains(strings.ToLower(a.ObjectDN), "adminsdholder") {
 				var affected []model.AffectedObject
+				seen := map[string]bool{}
 				for _, ace := range a.ACEs {
 					if ace.IsAllow && !isWellKnownPrivSID(ace.PrincipalSID) &&
-						acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) {
+						acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) &&
+						!seen[ace.PrincipalSID] {
+						seen[ace.PrincipalSID] = true
 						affected = append(affected, model.AffectedObject{
 							ID:          ace.PrincipalSID,
 							Type:        ace.PrincipalType,
@@ -111,6 +114,9 @@ func registerDirectoryChecks() {
 	Registry["kad-dir-001"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil {
 			return notEvaluable("domain info not collected")
+		}
+		if !data.Domain.RecycleBinCollected {
+			return notEvaluable("the Recycle Bin status query failed or was not reached")
 		}
 		if !data.Domain.IsRecycleBinEnabled {
 			return vulnerable(1)
@@ -211,6 +217,9 @@ func registerDirectoryChecks() {
 	// No Fine-Grained Password Policies
 	Registry["kad-dir-022"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.FGPPs) == 0 {
+			if !data.FGPPsCollected {
+				return notEvaluable("the Password Settings Container query failed or was not reached")
+			}
 			return vulnerable(0)
 		}
 		return secure()

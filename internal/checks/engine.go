@@ -43,7 +43,16 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 			})
 			continue
 		}
-		result := fn(data)
+		var result model.CheckResult
+		if data.Domain == nil {
+			// DomainInfo is always collected first and a real scan aborts immediately if it fails
+			// (cmd/kad/main.go), so nil here only happens for empty/malformed ScanData (e.g. `kad
+			// analyze` on `{}`). Without it, every check below would read zero-value empty slices
+			// and many would report a false "Secure" instead of "nothing was actually collected".
+			result = model.CheckResult{Outcome: model.OutcomeNotEvaluable, NotEvaluableReason: "no scan data collected (domain info missing)"}
+		} else {
+			result = fn(data)
+		}
 		// Fill metadata from catalog
 		result.TestID = meta.TestID
 		result.Name = meta.Name

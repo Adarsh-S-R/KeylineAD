@@ -58,7 +58,7 @@ func BuiltinQueries() []SavedQuery {
 			Category:    "Delegation",
 			Name:        "Delegation and RBCD Attack Edges",
 			Description: "Constrained delegation, RBCD AllowedToAct, and unconstrained delegation principals",
-			Cypher:      "MATCH p = (s)-[r:AllowedToDelegate|AllowedToAct|SelfGrantDelegation]->(t) RETURN p",
+			Cypher:      "MATCH p = (s)-[r:AllowedToDelegate|AllowedToAct]->(t) RETURN p",
 		},
 		{
 			ID:          "gpo-control",

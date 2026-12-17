@@ -30,7 +30,6 @@ func Build(data *model.ScanData) *Graph {
 	dnToID := map[string]string{}
 	hostToID := map[string]string{}
 	dcSIDs := map[string]bool{}
-	var dcNodeIDs []string
 	for _, dc := range data.DCs {
 		if dc.SID != "" {
 			dcSIDs[dc.SID] = true
@@ -160,7 +159,6 @@ func Build(data *model.ScanData) *Graph {
 			short := strings.Split(strings.ToLower(dc.Hostname), ".")[0]
 			hostToID[short] = id
 		}
-		dcNodeIDs = append(dcNodeIDs, id)
 	}
 
 	// Users
@@ -491,26 +489,6 @@ func Build(data *model.ScanData) *Graph {
 			}
 			proof := fmt.Sprintf("%s ACE (%s) on %s", strings.Join(ace.Rights, "|"), ace.ObjectType, targetName)
 			addEdge(srcID, targetID, kind, true, ace.IsInherited, proof, poc, rem)
-
-			// A computer object always carries SPNs (host/, etc.), so full control over it lets
-			// an attacker set msDS-AllowedToDelegateTo plus TRUSTED_TO_AUTH_FOR_DELEGATION and run
-			// S4U2Self/S4U2Proxy to impersonate any user - including Administrator - against any
-			// service in the domain, the DC's own LDAP/CIFS SPNs included. Model that as a direct
-			// edge from the now-compromised computer onward to Tier-0, not just a dead-end "control".
-			if targetKind == "computer" && !dcSIDs[targetID] {
-				switch kind {
-				case "GenericAll", "GenericWrite", "WriteOwner", "WriteDacl":
-					for _, dcID := range dcNodeIDs {
-						if dcID == targetID {
-							continue
-						}
-						addEdge(targetID, dcID, "SelfGrantDelegation", true, false,
-							fmt.Sprintf("full control of computer object %s (always has SPNs)", targetName),
-							fmt.Sprintf("bloodyAD set object '%s' msDS-AllowedToDelegateTo -v 'ldap/<dc>' && bloodyAD add uac '%s' -f TRUSTED_TO_AUTH_FOR_DELEGATION && getST.py -spn 'ldap/<dc>' -impersonate Administrator '<domain>/%s$'", targetName, targetName, targetName),
-							"Remove full control over "+targetName+" from non-Tier0 principals; restrict delegation targets")
-					}
-				}
-			}
 		}
 	}
 
@@ -1044,12 +1022,18 @@ func isPrivPrincipalSID(sid, domainSID string) bool {
 	if acl.IsPrivilegedSID(sid) {
 		return true
 	}
-	switch sid {
-	case "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551":
-		return true
+	// Account/Server/Backup/Print Operators: BUILTIN groups, so matched by suffix like
+	// acl.IsPrivilegedSID's own universal SIDs - BloodHound CE namespaces a BUILTIN SID by domain
+	// (e.g. "CORP.CANSEL.CA-S-1-5-32-548"), which an exact match would miss entirely.
+	for _, rid := range []string{"S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551"} {
+		if sid == rid || strings.HasSuffix(sid, "-"+rid) {
+			return true
+		}
 	}
-	if domainSID != "" && (sid == domainSID+"-498" || sid == domainSID+"-526" || sid == domainSID+"-527") {
-		return true
+	for _, rid := range []string{"-498", "-526", "-527"} {
+		if strings.HasSuffix(sid, rid) {
+			return true
+		}
 	}
 	return false
 }

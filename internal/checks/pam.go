@@ -238,6 +238,9 @@ func registerPAMChecks() {
 	// gMSAs Not in Use
 	Registry["kad-pam-033"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GMSAs) == 0 {
+			if !data.GMSAsCollected {
+				return notEvaluable("the gMSA LDAP query failed or was not reached")
+			}
 			return vulnerable(0)
 		}
 		return secure()
@@ -249,8 +252,13 @@ func registerPAMChecks() {
 			return notEvaluable("no gMSAs found in domain")
 		}
 		var affected []model.AffectedObject
+		hasTimestamp := false
 		for _, g := range data.GMSAs {
-			if g.PasswordLastSet == nil || time.Since(*g.PasswordLastSet) > 30*24*time.Hour {
+			if g.PasswordLastSet == nil || g.PasswordLastSet.IsZero() {
+				continue
+			}
+			hasTimestamp = true
+			if time.Since(*g.PasswordLastSet) > 30*24*time.Hour {
 				affected = append(affected, model.AffectedObject{
 					Type:        "account",
 					DisplayName: g.SAMAccountName,
@@ -258,10 +266,13 @@ func registerPAMChecks() {
 				})
 			}
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		return vulnerable(len(affected), affected...)
+		if !hasTimestamp {
+			return notEvaluable("gMSA passwordLastSet not collected")
+		}
+		return secure()
 	}
 
 	// Built-In Administrator Account Used Recently (last logon < 90d)
@@ -605,19 +616,11 @@ func registerPAMChecks() {
 }
 
 // isWellKnownPrivSID checks whether a SID belongs to a legitimately privileged principal.
+// acl.IsPrivilegedSID already covers BUILTIN\Administrators/SYSTEM/Enterprise DCs (matched by
+// suffix, so a BloodHound CE domain-prefixed SID like "CORP.CANSEL.CA-S-1-5-32-544" still
+// matches) plus Domain/Enterprise Admins and more; this just delegates to it.
 func isWellKnownPrivSID(sid string) bool {
-	wellKnown := []string{
-		"S-1-5-32-544", // BUILTIN\Administrators
-		"S-1-5-9",      // Enterprise Domain Controllers
-		"S-1-5-18",     // SYSTEM
-	}
-	for _, wk := range wellKnown {
-		if sid == wk {
-			return true
-		}
-	}
-	// Domain Admins (RID 512), Enterprise Admins (RID 519)
-	return strings.HasSuffix(sid, "-512") || strings.HasSuffix(sid, "-519")
+	return acl.IsPrivilegedSID(sid)
 }
 
 type nestedGroupLink struct {
