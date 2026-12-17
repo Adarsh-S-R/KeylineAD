@@ -147,10 +147,18 @@ func validateAuth(cfg *model.ScanConfig) error {
 	return nil
 }
 
-func isStrongAuthRequired(err error) bool {
-	var le *ldap.Error
-	return errors.As(err, &le) && (le.ResultCode == ldap.LDAPResultStrongAuthRequired ||
-		le.ResultCode == ldap.LDAPResultConfidentialityRequired || le.ResultCode == ldap.LDAPResultInappropriateAuthentication)
+// classifyLDAPSDialErr turns an error from an "ldaps://" ldap.DialURL call (which does the TCP
+// dial and the TLS handshake/certificate verification in one step) into either errDial - a plain
+// net.OpError, meaning port 636 really is unreachable, the only case that should fall back to
+// plaintext LDAP - or a distinct, non-errDial error for anything else: a bad/untrusted
+// certificate, a hostname mismatch, a protocol mismatch. The caller must fail closed on the
+// latter and never silently downgrade to sending the bind credential in the clear.
+func classifyLDAPSDialErr(err error) error {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return fmt.Errorf("%w: %v", errDial, err)
+	}
+	return fmt.Errorf("LDAPS TLS handshake/certificate verification failed (use --tls-verify=false only for a lab DC with a self-signed/untrusted cert you accept the risk of): %w", err)
 }
 
 func dialAndBind(cfg *model.ScanConfig, server string, useTLS bool) (*ldap.Conn, error) {
@@ -163,14 +171,17 @@ func dialAndBind(cfg *model.ScanConfig, server string, useTLS bool) (*ldap.Conn,
 			ldap.DialWithDialer(dialer),
 			ldap.DialWithTLSConfig(&tls.Config{InsecureSkipVerify: !cfg.TLSVerify, ServerName: server}),
 		)
+		if err != nil {
+			return nil, classifyLDAPSDialErr(err)
+		}
 	} else {
 		conn, err = ldap.DialURL(
 			"ldap://"+net.JoinHostPort(server, "389"),
 			ldap.DialWithDialer(dialer),
 		)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errDial, err)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", errDial, err)
+		}
 	}
 	conn.SetTimeout(30 * time.Second)
 	if err := bind(conn, cfg, server); err != nil {

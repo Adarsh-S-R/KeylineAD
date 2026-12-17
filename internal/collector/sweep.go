@@ -16,6 +16,22 @@ import (
 	smb2 "github.com/cloudsoda/go-smb2"
 )
 
+// redactedSecretPlaceholder replaces a found cleartext AutoLogon password before it is stored,
+// unless the operator opts in with --reveal-secrets. It stays non-empty so the check that looks
+// for "a password is configured" keeps working.
+const redactedSecretPlaceholder = "<redacted: rerun --sweep-hosts --reveal-secrets to capture>"
+
+// redactAutoLogonPassword hides a found non-empty cleartext password behind a placeholder unless
+// reveal is set. The check that reads this field only needs to know a password is configured
+// (non-empty = vulnerable), and the report/UI never display the value, so there is no reason to
+// persist the real credential to SQLite/JSON by default.
+func redactAutoLogonPassword(pass string, reveal bool) string {
+	if pass == "" || reveal {
+		return pass
+	}
+	return redactedSecretPlaceholder
+}
+
 const (
 	srvsvcOpNetrSessionEnum = 12
 
@@ -239,6 +255,7 @@ func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration) (
 	}
 	if user, pass, ok := queryAutoLogonCreds(share); ok {
 		out.autoLogonUser = user
+		pass = redactAutoLogonPassword(pass, cfg.RevealSecrets)
 		out.autoLogonPassword = &pass
 	}
 	return out, true

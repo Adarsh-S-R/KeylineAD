@@ -197,3 +197,18 @@ func TestQuerySamrBuiltinGroups(t *testing.T) {
 		t.Fatalf("mock samr error: %v", err)
 	}
 }
+
+func TestRedactAutoLogonPassword(t *testing.T) {
+	if got := redactAutoLogonPassword("", false); got != "" {
+		t.Fatalf("empty password should stay empty, got %q", got)
+	}
+	if got := redactAutoLogonPassword("", true); got != "" {
+		t.Fatalf("empty password should stay empty even with reveal, got %q", got)
+	}
+	if got := redactAutoLogonPassword("P@ssw0rd123!", false); got != redactedSecretPlaceholder {
+		t.Fatalf("non-empty password should be redacted by default, got %q", got)
+	}
+	if got := redactAutoLogonPassword("P@ssw0rd123!", true); got != "P@ssw0rd123!" {
+		t.Fatalf("--reveal-secrets should keep the real password, got %q", got)
+	}
+}

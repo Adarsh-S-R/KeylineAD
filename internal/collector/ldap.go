@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +29,12 @@ type Client struct {
 }
 
 // Connect establishes an LDAP connection and authenticates with the credential type in cfg.
-// Plain LDAP is tried first; LDAPS is used when the port is closed or the DC demands signing.
+// LDAPS (636) is tried first, with certificate verification unless --tls-verify=false. A TLS
+// handshake/certificate failure always fails closed (never falls back). Plaintext LDAP (389) is
+// used as a fallback only when LDAPS itself cannot be reached (port closed/filtered): for a
+// password bind that also requires --insecure-ldap, since the password would then cross the
+// network unencrypted; a Kerberos ccache bind (no reusable cleartext secret) falls back
+// automatically, with a warning.
 func Connect(cfg *model.ScanConfig) (*Client, error) {
 	if err := validateAuth(cfg); err != nil {
 		return nil, err
@@ -38,11 +44,18 @@ func Connect(cfg *model.ScanConfig) (*Client, error) {
 		server = cfg.Domain
 	}
 
-	conn, err := dialAndBind(cfg, server, false)
-	if err != nil && (errors.Is(err, errDial) || isStrongAuthRequired(err)) {
-		var tlsErr error
-		if conn, tlsErr = dialAndBind(cfg, server, true); tlsErr != nil {
-			return nil, fmt.Errorf("LDAP connect failed: %v; LDAPS fallback: %w", err, tlsErr)
+	conn, err := dialAndBind(cfg, server, true)
+	if err != nil && errors.Is(err, errDial) {
+		if hasPasswordCred(cfg) && !cfg.InsecureLDAP {
+			return nil, fmt.Errorf(
+				"LDAPS (636) unreachable on %s, and a plaintext LDAP (389) fallback would send the "+
+					"bind password over the network unencrypted; pass --insecure-ldap if you accept "+
+					"that risk: %w", server, err)
+		}
+		fmt.Fprintf(os.Stderr, "[!] LDAPS (636) unreachable on %s; falling back to plaintext LDAP (389) - the bind credential will cross the network unencrypted\n", server)
+		var plainErr error
+		if conn, plainErr = dialAndBind(cfg, server, false); plainErr != nil {
+			return nil, fmt.Errorf("LDAPS connect failed: %v; plaintext LDAP fallback: %w", err, plainErr)
 		}
 	} else if err != nil {
 		return nil, err
@@ -127,6 +140,10 @@ func parseSDRaw(raw []byte) (string, []model.ACE) {
 	}
 	owner, _, aces, err := acl.ParseSecurityDescriptor(raw)
 	if err != nil {
+		// A truncated/malformed ACL's partial ACE list could be missing exactly the grant that
+		// would make an object look dangerous; don't let checks draw a false-safe conclusion from
+		// an incomplete DACL, so the whole thing is discarded rather than kept partially.
+		fmt.Fprintf(os.Stderr, "[!] malformed security descriptor, ACL discarded: %v\n", err)
 		return "", nil
 	}
 	for i := range aces {
@@ -185,12 +202,12 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 	// Schema version
 	schemaEntry, _ := c.searchBase(c.schemaDN, []string{"objectVersion"})
 
-	// Recycle Bin
-	rbEntries, _ := c.search(
-		"CN=Recycle Bin Feature,CN=Optional Features,CN=Directory Service,CN=Windows NT,CN=Services,"+c.configDN,
-		"(objectClass=msDS-OptionalFeature)",
-		[]string{"msDS-EnabledFeature"},
-	)
+	// Recycle Bin: the "Recycle Bin Feature" object under Optional Features is the feature's
+	// static schema definition and normally always exists, enabled or not - its presence proves
+	// nothing. Whether it is actually enabled is recorded as a backlink: the Partitions
+	// container's own msDS-EnabledFeature attribute lists the DN of every optional feature
+	// enabled for the forest, so that attribute - not the feature object - is what must be read.
+	partitionsEntry, partitionsErr := c.searchBase("CN=Partitions,"+c.configDN, []string{"msDS-EnabledFeature"})
 
 	// Entra ID sync indicators
 	entraEntries, _ := c.search(c.baseDN,
@@ -219,12 +236,25 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 
 	if forestEntry != nil {
 		info.ForestFunctionalLevel = attrInt(forestEntry, "msDS-Behavior-Version")
+		info.ForestFunctionalLevelCollected = true
 	}
 	if schemaEntry != nil {
 		info.SchemaVersion = attrInt(schemaEntry, "objectVersion")
 	}
 
-	info.IsRecycleBinEnabled = len(rbEntries) > 0
+	if partitionsErr != nil {
+		fmt.Fprintf(os.Stderr, "[!] Recycle Bin status query failed, leaving NotEvaluable: %v\n", partitionsErr)
+	} else {
+		info.RecycleBinCollected = true
+		if partitionsEntry != nil {
+			for _, dn := range partitionsEntry.GetAttributeValues("msDS-EnabledFeature") {
+				if strings.Contains(strings.ToLower(dn), "cn=recycle bin feature,") {
+					info.IsRecycleBinEnabled = true
+					break
+				}
+			}
+		}
+	}
 
 	for _, e := range entraEntries {
 		sam := e.GetAttributeValue("samAccountName")
