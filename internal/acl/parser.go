@@ -15,7 +15,8 @@ func ParseSecurityDescriptor(b []byte) (owner string, group string, aces []model
 		return "", "", nil, fmt.Errorf("SD too short: %d bytes", len(b))
 	}
 	// Revision(1) Sbz1(1) Control(2) OffsetOwner(4) OffsetGroup(4) OffsetSacl(4) OffsetDacl(4)
-	// control := binary.LittleEndian.Uint16(b[2:4])
+	const seDACLPresent = 0x0004
+	control := binary.LittleEndian.Uint16(b[2:4])
 	offsetOwner := binary.LittleEndian.Uint32(b[4:8])
 	offsetGroup := binary.LittleEndian.Uint32(b[8:12])
 	offsetDacl := binary.LittleEndian.Uint32(b[16:20])
@@ -28,6 +29,19 @@ func ParseSecurityDescriptor(b []byte) (owner string, group string, aces []model
 	}
 	if offsetDacl > 0 && int(offsetDacl)+8 <= len(b) {
 		aces, err = parseDACL(b[offsetDacl:])
+	} else if control&seDACLPresent != 0 {
+		// SE_DACL_PRESENT is set but OffsetDacl is 0: a null DACL, not an empty one. Windows
+		// grants Everyone full control when no DACL is present at all - the opposite of an empty
+		// DACL, which denies everyone. Represent it as the ACE it is equivalent to, so every
+		// existing high-privilege/graph-edge check reacts to the real, critical exposure instead
+		// of silently seeing "no ACEs" and treating the object as if it had no grants.
+		aces = []model.ACE{{
+			PrincipalSID: "S-1-1-0", // Everyone
+			IsAllow:      true,
+			AccessType:   "Allow",
+			AccessMask:   0x10000000, // GenericAll
+			Rights:       AccessMaskNames(0x10000000),
+		}}
 	}
 	return owner, group, aces, err
 }
@@ -42,25 +56,31 @@ func parseDACL(b []byte) ([]model.ACE, error) {
 	var aces []model.ACE
 	for i := 0; i < int(aceCount); i++ {
 		if pos+4 > len(b) {
-			break
+			return aces, fmt.Errorf("ACL truncated: %d of %d ACEs parsed", i, aceCount)
 		}
 		aceType := b[pos]
 		aceFlags := b[pos+1]
 		aceSize := int(binary.LittleEndian.Uint16(b[pos+2 : pos+4]))
 		if aceSize < 4 || pos+aceSize > len(b) {
-			break
+			return aces, fmt.Errorf("ACL truncated: %d of %d ACEs parsed", i, aceCount)
 		}
 
 		aceData := b[pos : pos+aceSize]
-		ace := parseACE(aceType, aceFlags, aceData)
-		aces = append(aces, ace)
+		if ace, ok := parseACE(aceType, aceFlags, aceData); ok {
+			aces = append(aces, ace)
+		}
 		pos += aceSize
 	}
 	return aces, nil
 }
 
-func parseACE(aceType, aceFlags byte, b []byte) model.ACE {
-	ace := model.ACE{
+// parseACE decodes a known ACE type. ok is false for a type this parser does not model (a
+// callback/conditional ACE, 0x09-0x0C, or any SACL-only type) - the caller must not treat an
+// unrecognized ACE as an unconditional Allow grant, since a conditional ACE only grants under
+// claim conditions this parser cannot evaluate, and a wrong "Allow" would inflate findings/graph
+// edges with grants that don't actually hold.
+func parseACE(aceType, aceFlags byte, b []byte) (ace model.ACE, ok bool) {
+	ace = model.ACE{
 		IsInherited: aceFlags&0x10 != 0,
 	}
 
@@ -78,12 +98,11 @@ func parseACE(aceType, aceFlags byte, b []byte) model.ACE {
 		ace.IsAllow = false
 		ace.AccessType = "Deny"
 	default:
-		ace.AccessType = "Allow"
-		ace.IsAllow = true
+		return ace, false
 	}
 
 	if len(b) < 8 {
-		return ace
+		return ace, true
 	}
 
 	ace.AccessMask = binary.LittleEndian.Uint32(b[4:8])
@@ -92,7 +111,7 @@ func parseACE(aceType, aceFlags byte, b []byte) model.ACE {
 	// Object ACE types have optional ObjectType and InheritedObjectType GUIDs
 	if aceType == 0x05 || aceType == 0x06 {
 		if len(b) < offset+4 {
-			return ace
+			return ace, true
 		}
 		objFlags := binary.LittleEndian.Uint32(b[offset : offset+4])
 		offset += 4
@@ -113,7 +132,7 @@ func parseACE(aceType, aceFlags byte, b []byte) model.ACE {
 		ace.PrincipalSID = parseSID(b[offset:])
 	}
 	ace.Rights = AccessMaskNames(ace.AccessMask)
-	return ace
+	return ace, true
 }
 
 // parseSID converts raw SID bytes to S-1-X-... string.
@@ -169,12 +188,23 @@ func WellKnownSIDName(sid string) string {
 }
 
 // IsPrivilegedSID returns true for well-known high-privilege SIDs.
+// isUniversalPrivSID holds the well-known SIDs that are the same everywhere - BloodHound CE
+// namespaces a local/builtin SID by domain (e.g. "CORP.EXAMPLE.COM-S-1-5-32-544" for
+// BUILTIN\Administrators, since BUILTIN groups are local per-domain), so these must be matched
+// by suffix, not exact equality, or every BloodHound-imported scan fails to recognize them.
+var isUniversalPrivSID = []string{
+	"S-1-5-32-544", // BUILTIN\Administrators
+	"S-1-5-9",      // Enterprise Domain Controllers
+	"S-1-5-18",     // SYSTEM
+	"S-1-3-0",      // CREATOR OWNER: a placeholder inherited by objects, never a real principal
+	"S-1-5-10",     // SELF
+}
+
 func IsPrivilegedSID(sid string) bool {
-	switch sid {
-	case "S-1-5-32-544", "S-1-5-9", "S-1-5-18",
-		"S-1-3-0",  // CREATOR OWNER: a placeholder inherited by objects, never a real principal
-		"S-1-5-10": // SELF
-		return true
+	for _, wk := range isUniversalPrivSID {
+		if sid == wk || strings.HasSuffix(sid, "-"+wk) {
+			return true
+		}
 	}
 	// Administrator (500), Domain Admins (512), Enterprise Admins (519), Schema Admins (518), Domain Controllers (516),
 	// Enterprise Read-only DCs (498), Key Admins (526) and Enterprise Key Admins (527), which hold
