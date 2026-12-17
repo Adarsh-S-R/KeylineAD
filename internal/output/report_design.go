@@ -94,10 +94,10 @@ type reportHotObject struct {
 	Refs        []reportFindingRef
 }
 
-// The cover's ASCII corner wash and the dashboard hero's matching texture are both a pre-rendered
-// static raster (report.go embeds ascii_wash.webp as a data URI), not generated per-request: the
-// same pattern drawn as ~5,400 individual vector <text> glyphs made PDF viewers (and the live
-// dashboard) stutter badly on scroll. Regenerate it with tools/gen_ascii_wash.py.
+// The HTML hero's ASCII horizon texture is a pre-rendered static raster (report.go embeds
+// ascii_wash.webp as a data URI) hidden in @media print: drawing ~5,400 vector <text> glyphs
+// caused scroll stutter, and PDF exports instead use the pure-vector banner from
+// buildAttackGraphMotifSVG.
 
 func computeRecoveryForecast(sr *model.ScanResult, g *graph.Graph, vuln []reportFindingItem) reportRecoveryForecast {
 	out := reportRecoveryForecast{
