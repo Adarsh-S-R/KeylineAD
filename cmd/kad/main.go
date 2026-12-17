@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -23,6 +26,17 @@ import (
 )
 
 var version = "dev"
+
+// newScanID builds a scan ID that two scans cannot collide on even when launched in the same
+// second (easy to do in automation): the store upserts on scan_id, so a collision silently
+// replaces an earlier scan and its findings/graph rows. A random suffix, not just a finer clock,
+// is used because it stays collision-resistant regardless of clock resolution or how many scans
+// run concurrently.
+func newScanID(prefix string) string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%s-%d-%s", prefix, time.Now().Unix(), hex.EncodeToString(b[:]))
+}
 
 func main() {
 	if err := rootCmd().Execute(); err != nil {
@@ -98,7 +112,7 @@ func scanCmd() *cobra.Command {
 				fqdn = data.Domain.FQDN
 			}
 			sr := &model.ScanResult{
-				ScanID:    fmt.Sprintf("KL-%d", time.Now().Unix()),
+				ScanID:    newScanID("KL"),
 				ScannedAt: time.Now().UTC(),
 				Domain:    fqdn,
 				Score:     score,
@@ -161,7 +175,9 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cfg.SysvolPath, "sysvol", "", "Local path to a copy/mount of SYSVOL\\<domain> (enables GPP cpassword, GptTmpl.inf, registry.pol checks)")
 	cmd.Flags().BoolVar(&cfg.AllACLs, "all-acls", false, "Collect DACLs for every user, group and computer (larger scan; enables multi-hop ACL attack paths)")
 	cmd.Flags().BoolVar(&cfg.SweepHosts, "sweep-hosts", false, "Sweep reachable computers over SMB (445/tcp) for active sessions, local Admin/RDP/WinRM/DCOM groups, and cleartext AutoLogon registry credentials; also probes VNC (5900/tcp) and SNMP default community (161/udp) reachability")
-	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", false, "Verify TLS certificate on LDAPS")
+	cmd.Flags().BoolVar(&cfg.RevealSecrets, "reveal-secrets", false, "Store the real plaintext AutoLogon password found by --sweep-hosts in the scan data/exports instead of a redacted placeholder (handle the resulting .db/.json/.html/.pdf as highly sensitive)")
+	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", true, "Verify the DC's TLS certificate on LDAPS (disable only against a lab DC with a self-signed/untrusted cert)")
+	cmd.Flags().BoolVar(&cfg.InsecureLDAP, "insecure-ldap", false, "Allow a password bind to fall back to plaintext LDAP:389 (and --profile full's signing probe to bind with a password over it) when LDAPS:636 is unreachable; without this, those paths fail instead of sending the password unencrypted")
 	_ = cmd.MarkFlagRequired("domain")
 	return cmd
 }
@@ -182,9 +198,17 @@ func analyzeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Accept both shapes: a raw ScanData document, and a full ScanResult - what
+			// `kad scan -f json`/`kad analyze -f json` actually write (their "ScanData" field
+			// export name notwithstanding) - by unwrapping its nested ScanData field.
 			var data model.ScanData
-			if err := json.Unmarshal(b, &data); err != nil {
-				return fmt.Errorf("parse ScanData JSON: %w", err)
+			var wrapped struct {
+				ScanData *model.ScanData
+			}
+			if err := json.Unmarshal(b, &wrapped); err == nil && wrapped.ScanData != nil {
+				data = *wrapped.ScanData
+			} else if err := json.Unmarshal(b, &data); err != nil {
+				return fmt.Errorf("parse ScanData/ScanResult JSON: %w", err)
 			}
 			acl.ResolveScanPrincipals(&data)
 			results := checks.RunAll(&data)
@@ -196,7 +220,7 @@ func analyzeCmd() *cobra.Command {
 				dom = data.Domain.FQDN
 			}
 			sr := &model.ScanResult{
-				ScanID:    fmt.Sprintf("KL-%d", time.Now().Unix()),
+				ScanID:    newScanID("KL"),
 				ScannedAt: time.Now().UTC(),
 				Domain:    dom,
 				Score:     score,
@@ -281,7 +305,7 @@ func importCmd() *cobra.Command {
 				dom = data.Domain.FQDN
 			}
 			sr := &model.ScanResult{
-				ScanID:    fmt.Sprintf("BH-%d", time.Now().Unix()),
+				ScanID:    newScanID("BH"),
 				ScannedAt: time.Now().UTC(),
 				Domain:    dom,
 				Score:     score,
@@ -307,6 +331,20 @@ func importCmd() *cobra.Command {
 	return cmd
 }
 
+// isLoopbackListenAddr reports whether addr (host:port) only accepts local connections. An empty
+// or unparseable host (e.g. "0.0.0.0:8080", ":8080") is treated as non-loopback.
+func isLoopbackListenAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func uiCmd() *cobra.Command {
 	var (
 		dbPath string
@@ -317,6 +355,14 @@ func uiCmd() *cobra.Command {
 		Short: "Start local KeylineAD Web UI & Analysis REST API",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
+			if !isLoopbackListenAddr(listen) && os.Getenv("KEYLINEAD_ALLOW_REMOTE") != "1" {
+				return fmt.Errorf(
+					"refusing to bind %q: the API has no authentication and includes destructive "+
+						"operations (delete/clear scans, edit findings) and a push endpoint that will "+
+						"POST scan data to any caller-supplied http(s) URL; anyone who can reach this "+
+						"address has full control. Put it behind your own auth/reverse proxy, or set "+
+						"KEYLINEAD_ALLOW_REMOTE=1 to bind anyway", listen)
+			}
 			st, err := store.Open(dbPath)
 			if err != nil {
 				return err
@@ -490,7 +536,7 @@ func reportCmd() *cobra.Command {
 
 // collect runs all LDAP collectors (plus probes on full profile) and returns ScanData.
 func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error) {
-	data := &model.ScanData{RunDate: time.Now().UTC(), Version: "0.2.0"}
+	data := &model.ScanData{RunDate: time.Now().UTC(), Version: version}
 	logWarn := func(label string, err error) {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[!] %s: %v\n", label, err)
@@ -564,10 +610,12 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	fgpps, fgppErr := c.CollectFGPPs()
 	logWarn("FGPPs", fgppErr)
 	data.FGPPs = fgpps
+	data.FGPPsCollected = fgppErr == nil
 
 	gmsas, gmsaErr := c.CollectGMSAs()
 	logWarn("gMSAs", gmsaErr)
 	data.GMSAs = gmsas
+	data.GMSAsCollected = gmsaErr == nil
 
 	zones, dnsErr := c.CollectDNSZones()
 	logWarn("DNS zones", dnsErr)
