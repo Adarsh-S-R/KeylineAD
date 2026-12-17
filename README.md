@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  Single-binary Go CLI (<code>kad</code>), local SQLite store, Tier-0 attack graph, Cypher explorer, and offline HTML reports.
+  Single-binary Go CLI (<code>kad</code>), local SQLite store, Tier-0 attack graph, Cypher explorer, and offline HTML & PDF reports.
 </p>
 
 ---
@@ -24,6 +24,7 @@
 - **Built-in attack graph & Cypher engine**: Trace shortest paths to Tier-0, rank remediation choke points, run Cypher queries, toggle full-screen BloodHound-style graph exploration, search any AD entity, and copy per-edge Linux/Windows abuse commands and remediation notes directly inside the UI.
 - **Remediation simulator**: Preview the score and Tier-0 path impact of fixing chosen findings or the top choke-point edges before touching production (`kad scans simulate`, read-only).
 - **SharpHound & BloodHound CE support**: Import SharpHound `.zip` / `.json` captures (`kad import`), export BloodHound CE `.zip` archives (`kad scans export -f bloodhound`), or upload directly to a running BloodHound CE instance.
+- **Offline HTML & PDF reports**: Export a self-contained interactive HTML dossier or a print-ready A4 vector PDF (cover page, Table of Contents, sequential CRIT-N/HIGH-N/.../LOW-N findings) with zero external requests (`kad scans export -f html|pdf`); PDF rendering needs a Chrome/Chromium binary on `PATH`.
 
 ---
 
@@ -54,7 +55,7 @@
 | **Collection & Parsing** | LDAP/LDAPS (password, `--nthash` NTLM pass-the-hash, `--ccache` Kerberos; `--ccache` needs the DC hostname in `-s`), automatic SMB SYSVOL fetch (`--sysvol` overrides with a local copy), optional `--all-acls` DACL collection for multi-hop ACL paths, binary `nTSecurityDescriptor` and DNS `dNSProperty` parsers, CA X.509 certificate metadata, SYSVOL/GPO parsers (`GptTmpl.inf`, `Registry.pol`, `Groups.xml` `cpassword`), DC protocol probes with `--profile full` (LDAP signing, LDAPS CBT, LDAP null-base RootDSE, SMB signing, SMBv1, Guest/null-session SMB shares, `/certsrv/` `ESC8`, MS-RRP CA/KDC/Schannel/Netlogon/NTDS/Lsa/LanmanServer registry, WSUS TLS), and optional `--sweep-hosts` SMB sweep of reachable computers for SMB signing, active sessions, local Admin/RDP/WinRM/DCOM groups, and cleartext AutoLogon creds. |
 | **Posture Rules & Scoring** | `153`-rule catalog with stable `kad-<area>-<nnn>` IDs covering Authentication, Kerberos, ADCS (`ESC1`-`ESC17`, including `StrongCertificateBindingEnforcement`, `CertificateMappingMethods`, and `altSecurityIdentities`), Delegation, GPO/SYSVOL, PAM, and Directory hygiene (rules needing cloud/event-log/DRS/live-NTFS telemetry report `NotEvaluable` with the exact reason; 144 of 153 rules are implemented), weighted scoring (`0-100`), easy-win flags, and pentest/remediation notes. |
 | **Attack Graph & Cypher** | Tier-0 shortest-path solver, choke-point ranking, Cypher subset engine (`MATCH`, `WHERE`, `shortestPath`, `RETURN`, `LIMIT`), 15 preset queries covering ACLs (`GenericAll`, `WriteDacl`, `WriteOwner`, `AddMember`, `AddSelf`, `WriteAltSecurityIdentities`), ADCS (`ESC1`-`ESC13`), Delegation (`AllowedToDelegate` T2A4D distinction, `AllowedToAct`, `SelfGrantDelegation`), GPO/OU links, Trusts, and `--sweep-hosts` sessions, `isOwned` / `isTier0` tagging, entity drill-down API, target-aware Linux/Windows edge abuse command generator, and full-screen interactive canvas (`Tier-0 Flow`, `Organic`, `Radial`). |
-| **Reporting & Exports** | Standalone single-file HTML report, raw ScanData JSON export, BloodHound CE `.zip` export, and REST API (`127.0.0.1:8080`). |
+| **Reporting & Exports** | Standalone single-file HTML report, print-ready A4 vector PDF dossier (cover, TOC, severity-coded findings), raw ScanData JSON export, BloodHound CE `.zip` export, and REST API (`127.0.0.1:8080`). PDF export shells out to a local headless Chrome, Chromium, or (on Windows) Edge binary found on `PATH`. |
 
 ---
 
@@ -123,14 +124,14 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox
 
 | Command | Purpose |
 | :--- | :--- |
-| `kad scan` | Connect to a target domain (`passive`, `standard`, or `full`), evaluate rules, build the attack graph, save to SQLite, and export `html`, `json`, `bloodhound`, or `sqlite`. |
+| `kad scan` | Connect to a target domain (`passive`, `standard`, or `full`), evaluate rules, build the attack graph, save to SQLite, and export `html`, `pdf`, `json`, `bloodhound`, or `sqlite`. |
 | `kad analyze <file.json>` | Evaluate all checks and graph paths on a saved `ScanData` JSON file. |
 | `kad import <bh.zip\|.json>` | Import SharpHound / BloodHound CE output into SQLite for Cypher and path exploration. |
 | `kad ui` | Start the embedded Web UI and REST API (`--listen 127.0.0.1:8080`). |
 | `kad scans list` | List stored SQLite scans with scores, findings, and path counts. |
 | `kad scans diff <old> <new>` | Diff score changes, regressions, and resolved attack paths between two scans. |
 | `kad scans simulate <scanId>` | Read-only what-if: score and Tier-0 path counts after `--fix <testId>` and `--choke-points N`. |
-| `kad scans export <scanId>` | Export any stored scan to `bloodhound` (`.zip`), `html`, or `json`. |
+| `kad scans export <scanId>` | Export any stored scan to `bloodhound` (`.zip`), `html`, `pdf`, or `json`. |
 | `kad report <scan.json>` | Re-render a standalone HTML report from a saved JSON scan. |
 
 ---
@@ -150,7 +151,7 @@ KeylineAD/
 │   ├── graph/              # Tier-0 attack graph builder, pathfinder, choke points, Cypher engine
 │   ├── input/              # SharpHound / BloodHound CE importer
 │   ├── model/              # ScanConfig, ScanData, CheckResult, and AD structs
-│   ├── output/             # Single-file HTML report, JSON writer, BloodHound CE exporter
+│   ├── output/             # Single-file HTML report, vector PDF exporter (headless Chrome), JSON writer, BloodHound CE exporter
 │   ├── simulate/           # Read-only remediation what-if simulator
 │   ├── scoring/            # Posture scoring and severity summaries
 │   ├── store/              # Pure-Go SQLite storage (scans, findings, overrides, graph)

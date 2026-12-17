@@ -16,8 +16,9 @@ import (
 // WritePDFToWriter renders the same report as WriteHTMLToWriter, then drives a headless Chrome
 // (or Chromium) instance to print it to PDF using the template's own @page / @media print rules
 // (the dedicated A4 cover page, unclipped tables, etc.), and streams the PDF bytes to w.
-// Requires a Chrome or Chromium binary on PATH (or CHROME_PATH set); returns an error naming the
-// requirement if none can be found or launched.
+// Requires a Chrome, Chromium, or (on Windows) Microsoft Edge binary discoverable on PATH or at a
+// well-known install location; returns an error naming the requirement if none can be found or
+// launched.
 func WritePDFToWriter(sr *model.ScanResult, data *model.ScanData, w io.Writer) error {
 	var htmlBuf bytes.Buffer
 	if err := WriteHTMLToWriter(sr, data, &htmlBuf); err != nil {
