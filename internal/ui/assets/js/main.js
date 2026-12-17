@@ -408,7 +408,28 @@ function bindUI() {
       loadInventory();
     });
   });
-  qs("invSearch").addEventListener("input", renderInventory);
+  qs("invSearch").addEventListener("input", () => {
+    state.invPage = 1;
+    renderInventory();
+  });
+  qs("invPageSize")?.addEventListener("change", (e) => {
+    state.invPageSize = Number(e.target.value);
+    state.invPage = 1;
+    renderInventory();
+    if (qs("invTableWrap")) qs("invTableWrap").scrollTop = 0;
+  });
+  qs("invPagePrev")?.addEventListener("click", () => {
+    if (state.invPage > 1) {
+      state.invPage -= 1;
+      renderInventory();
+      if (qs("invTableWrap")) qs("invTableWrap").scrollTop = 0;
+    }
+  });
+  qs("invPageNext")?.addEventListener("click", () => {
+    state.invPage += 1;
+    renderInventory();
+    if (qs("invTableWrap")) qs("invTableWrap").scrollTop = 0;
+  });
 
   const modalIds = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal"];
   modalIds.forEach((id) => {

@@ -413,7 +413,8 @@ button:disabled {
 }
 
 .findings-table-card.is-empty thead,
-.findings-table-card.is-empty .table-pager {
+.findings-table-card.is-empty .table-pager,
+.inv-table-card.is-empty .table-pager {
   display: none;
 }
 .findings-table-card.is-empty tbody td {
@@ -1068,7 +1069,8 @@ button:disabled {
 .inv-table th.inv-sortable {
   cursor: pointer;
   user-select: none;
-  position: relative;
+  position: sticky;
+  top: 0;
   padding-right: 20px;
 }
 

@@ -21,7 +21,9 @@ export const state = {
   cam: { x: 0, y: 0, zoom: 1 },
   drag: { active: false, moved: false, node: null, pan: false, lx: 0, ly: 0 },
   invType: "accounts",
-  invItems: []
+  invItems: [],
+  invPage: 1,
+  invPageSize: 100
 };
 
 export const hooks = {
