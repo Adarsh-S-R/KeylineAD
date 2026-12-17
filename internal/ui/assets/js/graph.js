@@ -233,9 +233,36 @@ function classifyEdgeLayer(kind) {
   return "acl";
 }
 
+let visibleEdgesCache = { src: null, layer: null, list: [] };
+let lastCurveEdges = null;
+
 function visibleEdges() {
-  if (state.edgeLayer === "all") return state.graphEdges;
-  return state.graphEdges.filter((e) => classifyEdgeLayer(e.kind) === state.edgeLayer);
+  if (visibleEdgesCache.src === state.graphEdges && visibleEdgesCache.layer === state.edgeLayer) {
+    return visibleEdgesCache.list;
+  }
+  const list = state.edgeLayer === "all"
+    ? state.graphEdges
+    : state.graphEdges.filter((e) => classifyEdgeLayer(e.kind) === state.edgeLayer);
+  visibleEdgesCache = { src: state.graphEdges, layer: state.edgeLayer, list };
+  return list;
+}
+
+function ensureEdgeCurves(edges) {
+  if (edges === lastCurveEdges) return;
+  lastCurveEdges = edges;
+  const pairCount = new Map();
+  const pairIndex = new Map();
+  for (const e of edges) {
+    const k = e.source < e.target ? `${e.source}|${e.target}` : `${e.target}|${e.source}`;
+    pairCount.set(k, (pairCount.get(k) || 0) + 1);
+  }
+  for (const e of edges) {
+    const k = e.source < e.target ? `${e.source}|${e.target}` : `${e.target}|${e.source}`;
+    const idx = pairIndex.get(k) || 0;
+    pairIndex.set(k, idx + 1);
+    const total = pairCount.get(k) || 1;
+    e._curveOffset = total > 1 ? (idx - (total - 1) / 2) * 32 : 0;
+  }
 }
 
 function updateHud() {
@@ -960,12 +987,7 @@ export function drawGraph() {
     });
   }
 
-  const pairCount = new Map();
-  const pairIndex = new Map();
-  for (const e of edges) {
-    const k = e.source < e.target ? `${e.source}|${e.target}` : `${e.target}|${e.source}`;
-    pairCount.set(k, (pairCount.get(k) || 0) + 1);
-  }
+  ensureEdgeCurves(edges);
 
   for (const e of edges) {
     const a = byId.get(e.source);
@@ -975,11 +997,7 @@ export function drawGraph() {
     if (!highlight && ((a.x < wx0 && b.x < wx0) || (a.x > wx1 && b.x > wx1) || (a.y < wy0 && b.y < wy0) || (a.y > wy1 && b.y > wy1))) {
       continue;
     }
-    const k = e.source < e.target ? `${e.source}|${e.target}` : `${e.target}|${e.source}`;
-    const idx = pairIndex.get(k) || 0;
-    pairIndex.set(k, idx + 1);
-    const total = pairCount.get(k) || 1;
-    const curveOffset = total > 1 ? (idx - (total - 1) / 2) * 32 : 0;
+    const curveOffset = e._curveOffset || 0;
 
     const dangerEdge = e.kind.startsWith("ESC") || e.kind === "DCSync" || e.kind === "GenericAll" || e.kind === "WriteDacl";
     ctx.globalAlpha = hasActivePath && !highlight ? 0.2 : 1;

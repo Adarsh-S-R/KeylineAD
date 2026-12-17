@@ -151,6 +151,19 @@ function renderInvPager(total, startIdx, endIdx, totalPages) {
   }
 }
 
+function buildSearchText(row) {
+  const parts = [];
+  for (const [k, v] of Object.entries(row)) {
+    if (v === null || v === undefined || v === "" || k === "ACEs" || k === "MemberOf") continue;
+    if (Array.isArray(v)) {
+      if (v.length > 0 && v.length <= 20) parts.push(v.join(" "));
+    } else {
+      parts.push(String(v));
+    }
+  }
+  return parts.join("\t").toLowerCase();
+}
+
 export async function loadInventory() {
   if (!state.activeScanId) {
     state.invItems = [];
@@ -159,7 +172,7 @@ export async function loadInventory() {
     return;
   }
   const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/inventory?type=${encodeURIComponent(state.invType)}`);
-  state.invItems = res.items || [];
+  state.invItems = (res.items || []).map((row) => ({ ...row, _q: buildSearchText(row) }));
   invSort = { col: null, dir: 1 };
   state.invPage = 1;
   renderInventory();
@@ -169,8 +182,8 @@ export function renderInventory() {
   const wrap = qs("invTableWrap");
   const card = qs("invTableCard");
   wrap.innerHTML = "";
-  const q = qs("invSearch").value.toLowerCase();
-  let items = state.invItems.filter((item) => !q || JSON.stringify(item).toLowerCase().includes(q));
+  const q = qs("invSearch").value.trim().toLowerCase();
+  let items = q ? state.invItems.filter((item) => (item._q || "").includes(q)) : state.invItems;
   if (card) card.classList.toggle("is-empty", items.length === 0);
   if (items.length === 0) {
     renderInvPager(0, 0, 0, 1);
@@ -197,7 +210,7 @@ export function renderInventory() {
     return;
   }
 
-  const cols = (INV_COLUMNS[state.invType] || Object.keys(items[0]).slice(0, 6)).filter((c) => c in items[0]);
+  const cols = (INV_COLUMNS[state.invType] || Object.keys(items[0]).filter((k) => k !== "_q").slice(0, 6)).filter((c) => c in items[0]);
   if (invSort.col && !cols.includes(invSort.col)) invSort = { col: null, dir: 1 };
   const table = el("table", "inv-table");
   const thead = el("thead");

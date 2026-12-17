@@ -188,9 +188,29 @@ export function openInspector(f) {
   qs("inspAffCount").textContent = String(f.AffectedCount || objs.length);
   const ul = qs("inspAffected");
   ul.innerHTML = "";
-  objs.forEach((o) => {
-    ul.appendChild(el("li", "mono", `${o.DisplayName || o.ID || "object"} · ${o.Type || "ad"}${o.DN ? " · " + o.DN : ""}`));
-  });
+  let affOffset = 0;
+  const affPageSize = 100;
+  let moreBtn = null;
+  const appendAffectedChunk = (chunkSize) => {
+    if (moreBtn && moreBtn.parentNode === ul) moreBtn.remove();
+    const end = Math.min(objs.length, affOffset + chunkSize);
+    const frag = document.createDocumentFragment();
+    for (; affOffset < end; affOffset++) {
+      const o = objs[affOffset];
+      frag.appendChild(el("li", "mono", `${o.DisplayName || o.ID || "object"} · ${o.Type || "ad"}${o.DN ? " · " + o.DN : ""}`));
+    }
+    ul.appendChild(frag);
+    const rem = objs.length - affOffset;
+    if (rem > 0) {
+      moreBtn = el("li", "", "");
+      const btn = el("button", "btn btn-sm", `Show ${Math.min(200, rem)} more (${rem} remaining)`);
+      btn.type = "button";
+      btn.addEventListener("click", () => appendAffectedChunk(200));
+      moreBtn.appendChild(btn);
+      ul.appendChild(moreBtn);
+    }
+  };
+  appendAffectedChunk(affPageSize);
   qs("editOutcome").value = f.Outcome;
   qs("editSeverity").value = f.Severity;
   qs("editNotes").value = f.AnalystNotes || "";
