@@ -1,4 +1,4 @@
-import { state, qs, el, api, buildEmptyNotice } from "./state.js";
+import { state, hooks, qs, el, api, buildEmptyNotice, showToast } from "./state.js";
 
 const INV_COLUMNS = {
   accounts: ["SAMAccountName", "DisplayName", "UPN", "IsEnabled", "AdminCount", "DelegationType", "SPNs", "SID"],
@@ -83,6 +83,267 @@ function renderBoolCell(col, val) {
 }
 
 let invSort = { col: null, dir: 1 };
+let selectedInvRow = null;
+let selectedInvKey = null;
+
+function rowIdentity(row) {
+  return row.SID || row.DN || row.GUID || row.SAMAccountName || row.Hostname || row.Name || row.PartnerDN || "";
+}
+
+function rowTitle(row) {
+  return row.SAMAccountName || row.Hostname || row.Name || row.PartnerDN || row.DN || row.SID || "AD Object";
+}
+
+function graphFocusTarget(row) {
+  return row.SID || row.Name || row.SAMAccountName || row.Hostname || row.PartnerDN || "";
+}
+
+const INV_TYPE_LABELS = {
+  accounts: "User Account",
+  computers: "Computer",
+  dcs: "Domain Controller",
+  groups: "Group",
+  cas: "Enterprise CA",
+  templates: "Certificate Template",
+  gpos: "Group Policy Object",
+  trusts: "Domain Trust"
+};
+
+const HIDDEN_DETAIL_KEYS = new Set([
+  "_q", "ACEs", "PasswordPolicy", "LockoutPolicy", "SecurityOptions",
+  "PrivilegeRights", "RestrictedGroups", "RegistrySettings"
+]);
+
+const DETAIL_LIST_KEYS = [
+  "MemberOf", "Members", "SPNs", "SIDHistory",
+  "LocalAdmins", "ActiveSessions", "CanRDP", "CanPSRemote", "ExecuteDCOM",
+  "AllowedToDelegateTo", "AllowedToActPrincipals", "AltSecurityIdentities",
+  "GuestReadableShares", "GuestWritableShares", "SupportedEncTypes", "KDCEncTypes",
+  "EKUs", "PublishedOnCAs", "LinkedGroups",
+  "OrphanedGPPPasswordFiles", "SysvolScriptPasswordFiles", "RevealedList", "NeverReveal", "RevealOnDemand"
+];
+
+const LIST_KEY_SET = new Set(DETAIL_LIST_KEYS);
+
+const DETAIL_LABELS = {
+  SAMAccountName: "sAMAccountName",
+  DisplayName: "Display Name",
+  UPN: "UPN",
+  DNSHostName: "DNS Hostname",
+  OperatingSystem: "Operating System",
+  OperatingSystemVer: "OS Version",
+  OSBuild: "OS Build",
+  PasswordLastSet: "Password Last Set",
+  LastLogon: "Last Logon",
+  WhenCreated: "Created",
+  LAPSExpiry: "LAPS Expiry",
+  AutoLogonUser: "AutoLogon User",
+  AutoLogonPassword: "AutoLogon Secret",
+  LDAPSigningEnforced: "LDAP Signing",
+  LDAPSChannelBinding: "LDAPS CBT",
+  SupportsSMB1: "SMBv1 Enabled",
+  SMBSigningRequired: "SMB Signing Required",
+  SpoolerRunning: "Print Spooler",
+  WebClientRunning: "WebClient Service",
+  LMCompatibilityLevel: "LM Compatibility",
+  NoLMHash: "NoLMHash",
+  RestrictAnonymous: "RestrictAnonymous",
+  RestrictAnonymousSAM: "RestrictAnonSAM",
+  StrongCertBinding: "Strong Cert Binding",
+  CertMappingMethods: "Cert Mapping Methods",
+  ZerologonEnforced: "Zerologon Patched",
+  SDPropInterval: "SDProp Interval",
+  LDAPNullBaseAllowed: "Null-Base LDAP",
+  NetSessionEnumOpen: "NetSessionEnum Open",
+  LDAPSCertNotAfter: "LDAPS Cert Expires",
+  VNCOpen: "VNC (5900) Open",
+  SNMPPublicCommunity: "SNMP 'public'",
+  IsProtectedUser: "Protected Users",
+  HasUserPassword: "userPassword Attr",
+  HasUnixUserPassword: "unixUserPassword Attr",
+  DescriptionFlagged: "Description Cred Hint",
+  PasswordNeverExpires: "Pwd Never Expires",
+  PasswordNotRequired: "Pwd Not Required",
+  NeverLoggedOn: "Never Logged On",
+  IsStaleLogin: "Stale Login (>90d)",
+  IsPasswordStale: "Stale Password",
+  PrimaryGroupID: "Primary Group ID",
+  GroupCount: "Group Count",
+  ArbitrarySANAllowed: "Arbitrary SAN (ESC6)",
+  SIDSecurityExtensionDisabled: "No SID Ext (ESC9)",
+  EnrolleeSuppliesSubject: "Enrollee Supplies Subject",
+  RequiresManagerApproval: "Manager Approval",
+  AuthorizedSignatures: "Authorized Signatures",
+  SchemaVersion: "Schema Version",
+  FileSysPath: "SYSVOL Path",
+  HasCpassword: "Has GPP cpassword",
+  LDAPServerIntegrity: "GPO LDAP Signing"
+};
+
+function formatDetailValue(key, val) {
+  if (val === null || val === undefined || val === "") return null;
+  if (typeof val === "boolean") return val ? "Yes" : "No";
+  if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(val)) {
+    const d = new Date(val);
+    if (!Number.isNaN(d.getTime())) return d.toISOString().replace("T", " ").slice(0, 19) + " UTC";
+  }
+  return String(val);
+}
+
+function appendChunkedList(container, title, items, formatItem) {
+  if (!items || items.length === 0) return;
+  const sec = el("div", "insp-section");
+  sec.appendChild(el("div", "meta-label", `${title} (${items.length})`));
+  const ul = el("ul", "aff-list");
+  let offset = 0;
+  let moreLi = null;
+  const renderChunk = (size) => {
+    if (moreLi && moreLi.parentNode === ul) moreLi.remove();
+    const end = Math.min(items.length, offset + size);
+    const frag = document.createDocumentFragment();
+    for (; offset < end; offset++) {
+      frag.appendChild(el("li", "mono", formatItem(items[offset])));
+    }
+    ul.appendChild(frag);
+    const rem = items.length - offset;
+    if (rem > 0) {
+      moreLi = el("li", "", "");
+      const btn = el("button", "btn btn-sm", `Show ${Math.min(150, rem)} more (${rem} remaining)`);
+      btn.type = "button";
+      btn.addEventListener("click", () => renderChunk(150));
+      moreLi.appendChild(btn);
+      ul.appendChild(moreLi);
+    }
+  };
+  renderChunk(40);
+  sec.appendChild(ul);
+  container.appendChild(sec);
+}
+
+function appendPolicyObject(container, title, obj) {
+  if (!obj || typeof obj !== "object") return;
+  const entries = Object.entries(obj).filter(([, v]) => v !== null && v !== undefined && v !== "" && (!Array.isArray(v) || v.length > 0));
+  if (entries.length === 0) return;
+  appendChunkedList(container, title, entries, ([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v)}`);
+}
+
+export function closeInvInspector() {
+  selectedInvRow = null;
+  selectedInvKey = null;
+  const layout = qs("invLayout");
+  const panel = qs("invInspector");
+  if (layout) layout.classList.remove("with-insp");
+  if (panel) {
+    panel.setAttribute("aria-hidden", "true");
+    panel.setAttribute("inert", "");
+  }
+  document.querySelectorAll("#invTableWrap tbody tr.selected").forEach((r) => r.classList.remove("selected"));
+}
+
+export function openInvInspector(row) {
+  selectedInvRow = row;
+  selectedInvKey = rowIdentity(row);
+  const layout = qs("invLayout");
+  const panel = qs("invInspector");
+  if (!layout || !panel) return;
+
+  panel.removeAttribute("inert");
+  panel.setAttribute("aria-hidden", "false");
+  layout.classList.add("with-insp");
+
+  qs("invInspTitle").textContent = rowTitle(row);
+  qs("invInspSub").textContent = row.DN || row.GUID || row.SID || "";
+
+  const meta = qs("invInspMeta");
+  meta.innerHTML = "";
+  meta.appendChild(el("span", "tag out-NotEvaluable", INV_TYPE_LABELS[state.invType] || state.invType));
+  if (typeof row.IsEnabled === "boolean") {
+    meta.appendChild(el("span", `tag ${row.IsEnabled ? "out-Secure" : "out-NotEvaluable"}`, row.IsEnabled ? "Enabled" : "Disabled"));
+  }
+  if (row.IsPrivileged) meta.appendChild(el("span", "tag sev-high", "Privileged"));
+  if (row.AdminCount > 0) meta.appendChild(el("span", "tag sev-moderate mono", `adminCount=${row.AdminCount}`));
+  if (row.IsRODC) meta.appendChild(el("span", "tag out-NotEvaluable", "RODC"));
+  if (row.HasLAPS) meta.appendChild(el("span", "tag out-Secure", "LAPS"));
+  if (row.IsLegacyOS) meta.appendChild(el("span", "tag sev-critical", "Legacy OS"));
+  if (row.DelegationType && row.DelegationType !== "none") meta.appendChild(el("span", "tag sev-high", `Delegation: ${row.DelegationType}`));
+  if (row.HasCpassword) meta.appendChild(el("span", "tag sev-critical", "cpassword"));
+
+  const graphBtn = qs("viewInvInGraphBtn");
+  if (graphBtn) {
+    const target = state.invType === "trusts" ? "" : graphFocusTarget(row);
+    graphBtn.disabled = !target;
+    graphBtn.onclick = () => {
+      if (!target) return;
+      state.graphMode = "node";
+      hooks.syncGraphModeBtns();
+      const inp = qs("graphFocusInput");
+      if (inp) inp.value = target;
+      document.querySelector('.nav-item[data-tab="graph"]')?.click();
+    };
+  }
+  const copyBtn = qs("copyInvJsonBtn");
+  if (copyBtn) {
+    copyBtn.onclick = async () => {
+      const clean = { ...row };
+      delete clean._q;
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(clean, null, 2));
+        showToast("Copied object JSON");
+      } catch (_) {
+        showToast("Clipboard unavailable", true);
+      }
+    };
+  }
+
+  const body = qs("invInspBody");
+  body.innerHTML = "";
+
+  const kvEntries = [];
+  for (const [k, v] of Object.entries(row)) {
+    if (HIDDEN_DETAIL_KEYS.has(k) || LIST_KEY_SET.has(k) || k === "DN" || k === "ID") continue;
+    if (Array.isArray(v) || (v !== null && typeof v === "object")) continue;
+    const formatted = formatDetailValue(k, v);
+    if (formatted === null) continue;
+    kvEntries.push([DETAIL_LABELS[k] || COL_LABELS[k] || k, formatted, k === "SID" || k === "FileSysPath" || k === "UPN" || k === "Manager"]);
+  }
+
+  if (kvEntries.length > 0) {
+    const sec = el("div", "insp-section");
+    sec.appendChild(el("div", "meta-label", "Attributes"));
+    const grid = el("div", "inv-kv-grid");
+    kvEntries.forEach(([label, val, wide]) => {
+      const box = el("div", wide ? "inv-kv wide" : "inv-kv");
+      box.appendChild(el("div", "inv-kv-k", label));
+      box.appendChild(el("div", "inv-kv-v mono", val));
+      grid.appendChild(box);
+    });
+    sec.appendChild(grid);
+    body.appendChild(sec);
+  }
+
+  DETAIL_LIST_KEYS.forEach((k) => {
+    if (Array.isArray(row[k]) && row[k].length > 0) {
+      appendChunkedList(body, DETAIL_LABELS[k] || COL_LABELS[k] || k, row[k], (x) => String(x));
+    }
+  });
+
+  appendPolicyObject(body, "Password Policy", row.PasswordPolicy);
+  appendPolicyObject(body, "Lockout Policy", row.LockoutPolicy);
+  appendPolicyObject(body, "Security Options", row.SecurityOptions);
+  appendPolicyObject(body, "Privilege Rights", row.PrivilegeRights);
+  appendPolicyObject(body, "Restricted Groups", row.RestrictedGroups);
+  appendPolicyObject(body, "Registry Settings", row.RegistrySettings);
+
+  if (Array.isArray(row.ACEs) && row.ACEs.length > 0) {
+    appendChunkedList(body, "Permissions (ACEs)", row.ACEs, (a) => {
+      const who = a.PrincipalName || a.PrincipalSID || "unknown";
+      const rights = Array.isArray(a.Rights) && a.Rights.length ? a.Rights.join("|") : (a.AccessType || "ACE");
+      const scope = a.IsInherited ? "Inherited" : "Explicit";
+      const ot = a.ObjectType ? ` · ${a.ObjectType}` : "";
+      return `${who} · ${rights} · ${scope}${ot}`;
+    });
+  }
+}
 
 function sortValue(col, row) {
   const v = row[col];
@@ -165,6 +426,7 @@ function buildSearchText(row) {
 }
 
 export async function loadInventory() {
+  closeInvInspector();
   if (!state.activeScanId) {
     state.invItems = [];
     state.invPage = 1;
@@ -250,6 +512,8 @@ export function renderInventory() {
   const tbody = el("tbody");
   items.slice(startIdx, endIdx).forEach((row) => {
     const tr = el("tr");
+    const rk = rowIdentity(row);
+    if (selectedInvKey && rk === selectedInvKey) tr.classList.add("selected");
     cols.forEach((c) => {
       const v = row[c];
       const td = el("td");
@@ -273,6 +537,15 @@ export function renderInventory() {
         td.textContent = txt;
       }
       tr.appendChild(td);
+    });
+    tr.addEventListener("click", () => {
+      if (selectedInvRow && rk === selectedInvKey) {
+        closeInvInspector();
+        return;
+      }
+      wrap.querySelectorAll("tbody tr.selected").forEach((r) => r.classList.remove("selected"));
+      tr.classList.add("selected");
+      openInvInspector(row);
     });
     tbody.appendChild(tr);
   });
