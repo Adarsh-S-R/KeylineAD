@@ -2,12 +2,14 @@ package checks
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
-func boolPtr(v bool) *bool { return &v }
-func intPtr(v int) *int    { return &v }
+func boolPtr(v bool) *bool           { return &v }
+func intPtr(v int) *int              { return &v }
+func timePtr(v time.Time) *time.Time { return &v }
 
 func TestExtendedChecksCoverage(t *testing.T) {
 	// kad-auth-019
@@ -185,6 +187,66 @@ func TestExtendedChecksCoverage(t *testing.T) {
 		}},
 	}); got.Outcome != model.OutcomeVulnerable {
 		t.Fatalf("kad-cfg-037 GPO RestrictAnonymous=0: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-038 (DC LDAPS certificate expiry)
+	if got := Registry["kad-cfg-038"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-cfg-038 no probe data: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-038"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", LDAPSCertNotAfter: timePtr(time.Now().AddDate(1, 0, 0))}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-038 valid for a year: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-038"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", LDAPSCertNotAfter: timePtr(time.Now().AddDate(0, 0, 10))}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-038 expiring in 10 days: want Vulnerable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-038"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", LDAPSCertNotAfter: timePtr(time.Now().AddDate(0, 0, -5))}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-038 already expired: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-039 (VNC reachable on domain-joined host)
+	if got := Registry["kad-cfg-039"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-cfg-039 no sweep data: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-039"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", VNCOpen: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-039 closed: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-039"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", VNCOpen: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-039 open on computer: want Vulnerable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-039"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", VNCOpen: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-039 open on DC: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-040 (SNMP default community on domain-joined host)
+	if got := Registry["kad-cfg-040"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-cfg-040 no sweep data: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-040"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", SNMPPublicCommunity: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-040 not accepted: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-040"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", SNMPPublicCommunity: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-040 accepted on computer: want Vulnerable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-040"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", SNMPPublicCommunity: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-040 accepted on DC: want Vulnerable, got %s", got.Outcome)
 	}
 
 	// kad-adcs-esc10 (Case 1 StrongCertificateBindingEnforcement + Case 2 CertificateMappingMethods)

@@ -195,7 +195,14 @@ func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration) (
 	out.vncOpen = probeVNCOpen(host, timeout)
 	out.snmpPublicCommunity = probeSNMPPublicCommunity(host, timeout)
 
-	reachable := out.smbSigningRequired != nil || out.vncOpen != nil || out.snmpPublicCommunity != nil
+	otherSignalsReachable := out.smbSigningRequired != nil || out.vncOpen != nil
+	if out.snmpPublicCommunity == nil && otherSignalsReachable {
+		// Host is confirmed up by another probe, and SNMP stayed silent: that is a real "not
+		// found" rather than an inconclusive timeout caused by the host itself being down.
+		notFound := false
+		out.snmpPublicCommunity = &notFound
+	}
+	reachable := otherSignalsReachable || out.snmpPublicCommunity != nil
 
 	sess, err := dialAuthSMB(host, cfg, timeout)
 	if err != nil {
@@ -208,6 +215,10 @@ func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration) (
 		return out, reachable
 	}
 	defer share.Umount()
+	if out.snmpPublicCommunity == nil {
+		notFound := false
+		out.snmpPublicCommunity = &notFound
+	}
 
 	if f, err := share.OpenFile("srvsvc", os.O_RDWR, 0); err == nil {
 		if sessions, qerr := querySrvsvcSessions(f); qerr == nil {

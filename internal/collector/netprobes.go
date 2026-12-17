@@ -6,10 +6,15 @@ import (
 	"time"
 )
 
-// probeVNCOpen reports whether TCP/5900 is open on host. nil means inconclusive (dial timed out
-// or some other transient error); a definite RST (connection refused) is reported as false.
+// probeVNCOpen reports whether TCP/5900 is open on host. See probeTCPOpen for the nil/false rules.
 func probeVNCOpen(host string, timeout time.Duration) *bool {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "5900"), timeout)
+	return probeTCPOpen(host, "5900", timeout)
+}
+
+// probeTCPOpen reports whether TCP port is open on host. nil means inconclusive (dial timed out or
+// some other transient error); a definite RST (connection refused) is reported as false.
+func probeTCPOpen(host, port string, timeout time.Duration) *bool {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), timeout)
 	if err == nil {
 		conn.Close()
 		open := true
@@ -28,8 +33,11 @@ func probeVNCOpen(host string, timeout time.Duration) *bool {
 var snmpSysDescrOID = []int{1, 3, 6, 1, 2, 1, 1, 1, 0}
 
 // probeSNMPPublicCommunity sends an SNMPv1 GetRequest for sysDescr.0 using community "public" over
-// UDP/161 and reports whether a well-formed GetResponse came back for that same community. No
-// response (closed/filtered/no agent) is reported as nil, since UDP gives no equivalent of a TCP RST.
+// UDP/161 and reports whether a well-formed GetResponse came back for that same community. A read
+// error carrying an ICMP port-unreachable ("connection refused" on a connected UDP socket) is a
+// definite signal that nothing is listening on 161, so it is reported as false. Any other failure
+// (timeout, no ICMP at all) is inconclusive and reported as nil, since plain silence on UDP cannot
+// otherwise be told apart from a filtered port.
 func probeSNMPPublicCommunity(host string, timeout time.Duration) *bool {
 	conn, err := net.DialTimeout("udp", net.JoinHostPort(host, "161"), timeout)
 	if err != nil {
@@ -40,18 +48,23 @@ func probeSNMPPublicCommunity(host string, timeout time.Duration) *bool {
 
 	req := buildSNMPv1GetRequest("public", snmpSysDescrOID)
 	if _, err := conn.Write(req); err != nil {
+		if strings.Contains(err.Error(), "refused") {
+			closed := false
+			return &closed
+		}
 		return nil
 	}
 	buf := make([]byte, 2048)
 	n, err := conn.Read(buf)
 	if err != nil {
+		if strings.Contains(err.Error(), "refused") {
+			closed := false
+			return &closed
+		}
 		return nil
 	}
-	if isValidSNMPGetResponse(buf[:n], "public") {
-		found := true
-		return &found
-	}
-	return nil
+	found := isValidSNMPGetResponse(buf[:n], "public")
+	return &found
 }
 
 func buildSNMPv1GetRequest(community string, oid []int) []byte {

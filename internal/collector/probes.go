@@ -55,10 +55,16 @@ func (c *Client) RunProbes(dcs []model.DomainController, cfg model.ScanConfig) [
 // probeLDAPSCertExpiry dials port 636 and returns the leaf certificate's NotAfter time.
 // The dial never validates the chain: an expired or self-signed DC cert must still be read.
 func probeLDAPSCertExpiry(host string, pcfg ProbeConfig) *time.Time {
+	return dialCertNotAfter(net.JoinHostPort(host, "636"), host, pcfg)
+}
+
+// dialCertNotAfter dials addr over TLS (chain validation skipped: an expired/self-signed DC cert
+// must still be read) and returns the leaf certificate's NotAfter time.
+func dialCertNotAfter(addr, serverName string, pcfg ProbeConfig) *time.Time {
 	d := &net.Dialer{Timeout: pcfg.Timeout}
-	conn, err := tls.DialWithDialer(d, "tcp", net.JoinHostPort(host, "636"), &tls.Config{
+	conn, err := tls.DialWithDialer(d, "tcp", addr, &tls.Config{
 		InsecureSkipVerify: true,
-		ServerName:         host,
+		ServerName:         serverName,
 	})
 	if err != nil {
 		return nil
