@@ -12,24 +12,42 @@
     </div>
     <input id="invSearch" type="search" placeholder="Filter objects" aria-label="Filter inventory" />
   </div>
-  <div class="card table-card inv-table-card" id="invTableCard">
-    <div id="invTableWrap"></div>
-    <div class="table-pager" id="invPager">
-      <div class="pager-left">
-        <span class="pager-info mono" id="invPageInfo">0 objects</span>
-        <label class="pager-size-label" for="invPageSize">Rows</label>
-        <select id="invPageSize" aria-label="Inventory rows per page">
-          <option value="50">50</option>
-          <option value="100" selected>100</option>
-          <option value="250">250</option>
-          <option value="0">All</option>
-        </select>
-      </div>
-      <div class="pager-controls">
-        <button type="button" class="btn btn-sm" id="invPagePrev">Prev</button>
-        <div class="pager-nums" id="invPageNums"></div>
-        <button type="button" class="btn btn-sm" id="invPageNext">Next</button>
+  <div class="findings-layout" id="invLayout">
+    <div class="card table-card inv-table-card" id="invTableCard">
+      <div id="invTableWrap"></div>
+      <div class="table-pager" id="invPager">
+        <div class="pager-left">
+          <span class="pager-info mono" id="invPageInfo">0 objects</span>
+          <label class="pager-size-label" for="invPageSize">Rows</label>
+          <select id="invPageSize" aria-label="Inventory rows per page">
+            <option value="50">50</option>
+            <option value="100" selected>100</option>
+            <option value="250">250</option>
+            <option value="0">All</option>
+          </select>
+        </div>
+        <div class="pager-controls">
+          <button type="button" class="btn btn-sm" id="invPagePrev">Prev</button>
+          <div class="pager-nums" id="invPageNums"></div>
+          <button type="button" class="btn btn-sm" id="invPageNext">Next</button>
+        </div>
       </div>
     </div>
+
+    <aside class="card inspector" id="invInspector" aria-hidden="true" inert>
+      <div class="inspector-head">
+        <div class="inv-insp-title-wrap">
+          <h3 id="invInspTitle">Object details</h3>
+          <div class="insp-id mono inv-insp-sub" id="invInspSub"></div>
+        </div>
+        <button type="button" class="btn btn-sm" id="closeInvInspectorBtn">Close</button>
+      </div>
+      <div class="insp-meta" id="invInspMeta"></div>
+      <div class="inv-insp-actions">
+        <button type="button" class="btn btn-sm btn-primary" id="viewInvInGraphBtn">View 1-hop in graph</button>
+        <button type="button" class="btn btn-sm" id="copyInvJsonBtn">Copy JSON</button>
+      </div>
+      <div class="inv-insp-body" id="invInspBody"></div>
+    </aside>
   </div>
 </section>

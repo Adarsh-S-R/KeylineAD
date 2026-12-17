@@ -11,7 +11,7 @@ import {
   fitGraphToView, zoomAroundCenter, drawGraph, scheduleDraw, relayoutAndFit, renderExploreSummary, setupCanvasEvents,
   toggleGraphFullscreen, setGraphFullscreen, toggleGraphDrawer, resetCypherQueryUI
 } from "./graph.js";
-import { loadInventory, renderInventory } from "./inventory.js";
+import { loadInventory, renderInventory, closeInvInspector } from "./inventory.js";
 import { loadDocs } from "./docs.js";
 import { enhanceSelects, syncSelectUI } from "./ui-controls.js";
 
@@ -408,6 +408,9 @@ function bindUI() {
       loadInventory();
     });
   });
+  qs("closeInvInspectorBtn")?.addEventListener("click", () => {
+    closeInvInspector();
+  });
   let invSearchTimer = null;
   qs("invSearch").addEventListener("input", () => {
     clearTimeout(invSearchTimer);
@@ -449,6 +452,7 @@ function bindUI() {
       const el = qs(id);
       if (el && !el.classList.contains("hidden")) el.classList.add("hidden");
     });
+    if (qs("invLayout")?.classList.contains("with-insp")) closeInvInspector();
   });
 
   setupCanvasEvents();
