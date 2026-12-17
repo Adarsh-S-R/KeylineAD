@@ -63,13 +63,14 @@
 ### 1. Install or Build
 
 ```bash
-# Install via Go (places `kad` in $GOBIN)
+# Download a prebuilt archive (Linux, macOS, Windows) from GitHub Releases when tagged,
+# or install via Go (places `kad` in $GOBIN):
 go install github.com/Adarsh-S-R/KeylineAD/cmd/kad@latest
 
-# Or build from source
+# Or build from source (CGO_ENABLED=0 standalone binary)
 git clone https://github.com/Adarsh-S-R/KeylineAD.git
 cd KeylineAD
-go build -o kad ./cmd/kad
+CGO_ENABLED=0 go build -o kad ./cmd/kad
 ```
 
 ### 2. Run an Active Directory Scan
