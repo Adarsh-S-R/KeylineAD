@@ -408,9 +408,13 @@ function bindUI() {
       loadInventory();
     });
   });
+  let invSearchTimer = null;
   qs("invSearch").addEventListener("input", () => {
-    state.invPage = 1;
-    renderInventory();
+    clearTimeout(invSearchTimer);
+    invSearchTimer = setTimeout(() => {
+      state.invPage = 1;
+      renderInventory();
+    }, 120);
   });
   qs("invPageSize")?.addEventListener("change", (e) => {
     state.invPageSize = Number(e.target.value);
