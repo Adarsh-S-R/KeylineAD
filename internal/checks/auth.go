@@ -56,12 +56,26 @@ func registerAuthChecks() {
 
 	// Kerberoastable service accounts (enabled user with SPNs, not krbtgt)
 	Registry["kad-auth-004"] = func(data *model.ScanData) model.CheckResult {
+		// A gMSA has a 240-byte password that rotates automatically and is never known/crackable
+		// the way a Kerberoasted hash of a human-chosen password is; gMSAs almost always carry an
+		// SPN (that's their purpose), so without this exclusion every gMSA imported into Accounts
+		// (BloodHound CE's Users export is not always strictly limited to human/service accounts
+		// with a crackable password) looks like a Kerberoastable finding.
+		gmsa := map[string]bool{}
+		for _, g := range data.GMSAs {
+			if g.DN != "" {
+				gmsa[strings.ToLower(g.DN)] = true
+			}
+		}
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if !a.IsEnabled {
 				continue
 			}
 			if strings.EqualFold(a.SAMAccountName, "krbtgt") {
+				continue
+			}
+			if gmsa[strings.ToLower(a.DN)] || strings.Contains(strings.ToLower(a.DN), "cn=managed service accounts,") {
 				continue
 			}
 			if len(a.SPNs) > 0 {

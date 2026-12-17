@@ -1,6 +1,8 @@
 package input
 
 import (
+	"archive/zip"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -106,5 +108,123 @@ func TestSharpHoundHostSessionsAndLocalAdminsImport(t *testing.T) {
 	}
 	if g.Stats.PathCount == 0 {
 		t.Fatalf("expected Tier-0 path via AdminTo -> IT-WKST -> HasSession -> da_admin")
+	}
+}
+
+// TestBloodHoundZipRejectsTooManyEntries guards against unbounded entry-count resource
+// exhaustion: nothing previously capped how many JSON entries an archive could contain.
+func TestBloodHoundZipRejectsTooManyEntries(t *testing.T) {
+	zipPath := filepath.Join(t.TempDir(), "bomb.zip")
+	zf, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	for i := 0; i < maxBHEntries+1; i++ {
+		w, err := zw.Create(fmt.Sprintf("f%d.json", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte("[]")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = zf.Close()
+
+	f, err := os.Open(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportBloodHoundZip(f, st.Size()); err == nil {
+		t.Fatal("expected an error for an archive over the JSON entry-count limit")
+	}
+}
+
+// TestBloodHoundZipRejectsTruncatedEntry guards against a per-entry LimitReader silently
+// accepting an oversized (possibly truncated-looking) entry as if it were complete.
+func TestBloodHoundZipRejectsTruncatedEntry(t *testing.T) {
+	zipPath := filepath.Join(t.TempDir(), "oversized.zip")
+	zf, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	w, err := zw.Create("big.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One byte over the per-entry cap: must be rejected outright, not silently truncated to the cap.
+	oversized := make([]byte, maxBHFileBytes+1)
+	if _, err := w.Write(oversized); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = zf.Close()
+
+	f, err := os.Open(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportBloodHoundZip(f, st.Size()); err == nil {
+		t.Fatal("expected an error for an entry over the per-entry size limit")
+	}
+}
+
+func TestBloodHoundImportGMSAAndEntraIDSyncSeparation(t *testing.T) {
+	raw := []byte(`{
+	  "meta": {"type": "users", "count": 2, "version": 5},
+	  "data": [
+	    {
+	      "ObjectIdentifier": "S-1-5-21-1-2-3-2001",
+	      "Properties": {
+	        "name": "ADFS_GMSA$@CORP.LOCAL",
+	        "samaccountname": "adfs_gmsa$",
+	        "distinguishedname": "CN=ADFS_GMSA,CN=Managed Service Accounts,DC=corp,DC=local",
+	        "domain": "CORP.LOCAL",
+	        "domainsid": "S-1-5-21-1-2-3",
+	        "enabled": true,
+	        "pwdlastset": 1700000000
+	      }
+	    },
+	    {
+	      "ObjectIdentifier": "S-1-5-21-1-2-3-2002",
+	      "Properties": {
+	        "name": "AZUREADSSOACC$@CORP.LOCAL",
+	        "samaccountname": "AZUREADSSOACC$",
+	        "distinguishedname": "CN=AZUREADSSOACC,CN=Computers,DC=corp,DC=local",
+	        "domain": "CORP.LOCAL",
+	        "domainsid": "S-1-5-21-1-2-3",
+	        "enabled": true
+	      }
+	    }
+	  ]
+	}`)
+	data, err := ImportBloodHoundJSON(raw)
+	if err != nil {
+		t.Fatalf("ImportBloodHoundJSON: %v", err)
+	}
+	if len(data.GMSAs) != 1 || data.GMSAs[0].SAMAccountName != "adfs_gmsa$" {
+		t.Fatalf("expected only adfs_gmsa$ in GMSAs (not AZUREADSSOACC$), got %+v", data.GMSAs)
+	}
+	if data.GMSAs[0].PasswordLastSet == nil {
+		t.Fatalf("expected pwdlastset to populate PasswordLastSet on imported gMSA")
+	}
+	if data.Domain == nil || !data.Domain.EntraIDSyncDetected || data.Domain.EntraIDSSOAccount != "AZUREADSSOACC$" {
+		t.Fatalf("expected EntraIDSyncDetected for AZUREADSSOACC$, got %+v", data.Domain)
 	}
 }

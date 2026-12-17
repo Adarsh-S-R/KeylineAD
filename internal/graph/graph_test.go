@@ -456,3 +456,37 @@ func TestGOADGraphEdgesAddSelfESC4ESC11AndAltSec(t *testing.T) {
 		t.Fatalf("expected Tier-0 shortest path via AddSelf / ESC4 / WriteAltSecurityIdentities")
 	}
 }
+
+func TestWorkstationGenericAllDoesNotCreateFakeSelfGrantDelegationToDC(t *testing.T) {
+	data := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3"},
+		DCs: []model.DomainController{
+			{Hostname: "DC01.corp.local", SID: "S-1-5-21-1-2-3-1000", DN: "CN=DC01,OU=Domain Controllers,DC=corp,DC=local"},
+		},
+		Accounts: []model.Account{
+			{SAMAccountName: "helpdesk", SID: "S-1-5-21-1-2-3-1101", DN: "CN=helpdesk,DC=corp,DC=local", IsEnabled: true},
+		},
+		Computers: []model.Computer{
+			{Name: "WS01", DNSHostName: "WS01.corp.local", SID: "S-1-5-21-1-2-3-1201", DN: "CN=WS01,CN=Computers,DC=corp,DC=local", IsEnabled: true},
+		},
+		ACLs: []model.ObjectACL{
+			{
+				ObjectDN:   "CN=WS01,CN=Computers,DC=corp,DC=local",
+				ObjectType: "computer",
+				ACEs: []model.ACE{
+					{PrincipalSID: "S-1-5-21-1-2-3-1101", PrincipalType: "User", IsAllow: true, AccessMask: 0x10000000},
+				},
+			},
+		},
+	}
+
+	g := Build(data)
+	for _, e := range g.Edges {
+		if e.Kind == "SelfGrantDelegation" {
+			t.Fatalf("unexpected SelfGrantDelegation edge (computer control does not grant SeEnableDelegationPrivilege): %+v", e)
+		}
+	}
+	if g.Stats.PathCount != 0 {
+		t.Fatalf("expected 0 Tier-0 paths from workstation GenericAll alone, got %d", g.Stats.PathCount)
+	}
+}

@@ -376,6 +376,11 @@ func registerADCSChecks() {
 
 	// ESC14 - Writable altSecurityIdentities (explicit certificate mapping) or key credential write rights on target objects
 	Registry["kad-adcs-esc14"] = func(data *model.ScanData) model.CheckResult {
+		// Consistent with every other ESC check: ESC14 is explicit-certificate-mapping/shadow-
+		// credential abuse via issued certs, which needs a CA to issue from in the first place.
+		if len(data.CAs) == 0 {
+			return notEvaluable("no ADCS CA found in domain")
+		}
 		if len(data.ACLs) == 0 {
 			return notEvaluable("ACLs not collected")
 		}

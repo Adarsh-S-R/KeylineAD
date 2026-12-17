@@ -12,7 +12,11 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
-const maxBHFileBytes = 100 << 20 // 100 MiB safety cap per archive entry
+const (
+	maxBHFileBytes  = 100 << 20 // 100 MiB safety cap per archive entry
+	maxBHTotalBytes = 2 << 30   // 2 GiB aggregate uncompressed cap across the whole archive
+	maxBHEntries    = 20000     // refuse an archive with an implausible number of JSON entries
+)
 
 type bhGenericEnvelope struct {
 	Meta struct {
@@ -101,18 +105,34 @@ func ImportBloodHoundZip(r io.ReaderAt, size int64) (*model.ScanData, error) {
 	}
 
 	buckets := map[string][]bhRawNode{}
+	var totalBytes int64
+	entryCount := 0
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || !strings.HasSuffix(strings.ToLower(f.Name), ".json") {
 			continue
+		}
+		entryCount++
+		if entryCount > maxBHEntries {
+			return nil, fmt.Errorf("archive has more than %d JSON entries, refusing to import (possible resource-exhaustion attempt)", maxBHEntries)
 		}
 		rc, err := f.Open()
 		if err != nil {
 			return nil, fmt.Errorf("open %s: %w", f.Name, err)
 		}
-		raw, readErr := io.ReadAll(io.LimitReader(rc, maxBHFileBytes))
+		// Read one byte past the cap so a file at or under it is never confused with one that
+		// was silently truncated by the LimitReader - accepting truncated JSON as complete could
+		// understate collected data (e.g. a partial ACL list) rather than fail loudly.
+		raw, readErr := io.ReadAll(io.LimitReader(rc, maxBHFileBytes+1))
 		_ = rc.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("read %s: %w", f.Name, readErr)
+		}
+		if int64(len(raw)) > maxBHFileBytes {
+			return nil, fmt.Errorf("%s exceeds the %d MiB per-entry limit, refusing to import a possibly truncated file", f.Name, maxBHFileBytes>>20)
+		}
+		totalBytes += int64(len(raw))
+		if totalBytes > maxBHTotalBytes {
+			return nil, fmt.Errorf("archive exceeds the %d MiB aggregate uncompressed-size limit, refusing to import (possible resource-exhaustion attempt)", maxBHTotalBytes>>20)
 		}
 
 		var env bhGenericEnvelope
@@ -310,7 +330,30 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 				ACEs:       fromBHACEs(u.Aces),
 			})
 		}
+		// A gMSA's 240-byte password rotates automatically and is unlike a human-chosen one;
+		// BloodHound CE's "Users" export sometimes includes Managed Service Accounts, so record
+		// objects from CN=Managed Service Accounts in data.GMSAs (instead of matching any "$"
+		// suffix, which would misclassify AZUREADSSOACC$ or trust accounts as gMSAs).
+		if strings.Contains(strings.ToLower(dn), "cn=managed service accounts,") {
+			data.GMSAs = append(data.GMSAs, model.ManagedServiceAccount{
+				SAMAccountName:  short,
+				DN:              dn,
+				IsGMSA:          true,
+				SPNs:            spns,
+				PasswordLastSet: propUnixTime(u.Properties, "pwdlastset"),
+			})
+			data.GMSAsCollected = true
+		}
 		ensureDomainFallback(data, propStr(u.Properties, "domain"), propStr(u.Properties, "domainsid"))
+		if data.Domain != nil {
+			if strings.EqualFold(short, "AZUREADSSOACC$") {
+				data.Domain.EntraIDSyncDetected = true
+				data.Domain.EntraIDSSOAccount = short
+			} else if strings.HasPrefix(strings.ToUpper(short), "MSOL_") || strings.HasPrefix(strings.ToUpper(short), "AAD_") {
+				data.Domain.EntraIDSyncDetected = true
+				data.Domain.MSOnlineAccount = short
+			}
+		}
 	}
 
 	// Computers & DCs
@@ -688,6 +731,15 @@ func propInt(m map[string]any, key string) int {
 		}
 	}
 	return 0
+}
+
+func propUnixTime(m map[string]any, key string) *time.Time {
+	v := propInt(m, key)
+	if v <= 0 {
+		return nil
+	}
+	t := time.Unix(int64(v), 0).UTC()
+	return &t
 }
 
 func propStrings(m map[string]any, key string) []string {
