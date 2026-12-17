@@ -266,17 +266,37 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 				keepEdges[eid] = true
 			}
 		}
-		// Always show Tier-0 nodes & non-MemberOf attack edges even if no full path found
+		for _, cp := range g.ChokePoints {
+			keepEdges[cp.EdgeID] = true
+			keepNodes[cp.SourceID] = true
+			keepNodes[cp.TargetID] = true
+		}
+		// Also include direct non-structural attack edges onto Tier-0 targets (even when
+		// g.Paths hits the 250-path cap elsewhere), while excluding bulk Contains/MemberOf
+		// directory trees and non-Tier-0 edges that caused tens of thousands of hairball lines.
+		extra := 0
 		for _, e := range g.Edges {
-			if e.Kind != "MemberOf" {
+			if keepEdges[e.ID] {
+				continue
+			}
+			if e.Kind == "MemberOf" || e.Kind == "Contains" {
+				continue
+			}
+			if nodeMap[e.Target].IsTier0 || (len(g.Paths) == 0 && nodeMap[e.Source].IsTier0) {
 				keepEdges[e.ID] = true
 				keepNodes[e.Source] = true
 				keepNodes[e.Target] = true
+				extra++
+				if extra >= 250 {
+					break
+				}
 			}
 		}
-		for _, n := range g.Nodes {
-			if n.IsTier0 && len(keepNodes) < 150 {
-				keepNodes[n.ID] = true
+		if len(g.Paths) == 0 {
+			for _, n := range g.Nodes {
+				if n.IsTier0 && len(keepNodes) < 150 {
+					keepNodes[n.ID] = true
+				}
 			}
 		}
 	}
