@@ -86,7 +86,7 @@ let invSort = { col: null, dir: 1 };
 
 function sortValue(col, row) {
   const v = row[col];
-  if (Array.isArray(v)) return v.length;
+  if (Array.isArray(v)) return v.length === 0 ? null : v.length;
   if (typeof v === "boolean") return v ? 1 : 0;
   if (v === null || v === undefined || v === "") return null;
   if (NUM_COLS.has(col)) {
@@ -96,36 +96,84 @@ function sortValue(col, row) {
   return String(v).toLowerCase();
 }
 
-function compareRows(col, dir, a, b) {
+function compareRows(col, dir, a, b, primaryCol) {
   const va = sortValue(col, a);
   const vb = sortValue(col, b);
   // Missing/blank values always sort to the end, regardless of direction.
-  if (va === null && vb === null) return 0;
+  if (va === null && vb === null) {
+    return primaryCol && primaryCol !== col ? compareRows(primaryCol, 1, a, b, null) : 0;
+  }
   if (va === null) return 1;
   if (vb === null) return -1;
   if (va < vb) return -dir;
   if (va > vb) return dir;
+  if (primaryCol && primaryCol !== col) {
+    return compareRows(primaryCol, 1, a, b, null);
+  }
   return 0;
+}
+
+function renderInvPager(total, startIdx, endIdx, totalPages) {
+  const info = qs("invPageInfo");
+  if (info) {
+    info.textContent = total === 0 ? "0 objects" : `Showing ${startIdx + 1}-${endIdx} of ${total}`;
+  }
+  const prevBtn = qs("invPagePrev");
+  const nextBtn = qs("invPageNext");
+  if (prevBtn) prevBtn.disabled = state.invPage <= 1 || total === 0;
+  if (nextBtn) nextBtn.disabled = state.invPage >= totalPages || total === 0;
+
+  const nums = qs("invPageNums");
+  if (!nums) return;
+  nums.innerHTML = "";
+  if (totalPages <= 1) return;
+
+  const pages = new Set([1, totalPages]);
+  for (let p = Math.max(1, state.invPage - 1); p <= Math.min(totalPages, state.invPage + 1); p++) {
+    pages.add(p);
+  }
+  const sorted = Array.from(pages).sort((a, b) => a - b);
+  let last = 0;
+  for (const p of sorted) {
+    if (last && p - last > 1) {
+      nums.appendChild(el("span", "pager-info mono", "..."));
+    }
+    const b = el("button", `pager-num ${p === state.invPage ? "active" : ""}`, String(p));
+    b.type = "button";
+    b.addEventListener("click", () => {
+      state.invPage = p;
+      renderInventory();
+      const w = qs("invTableWrap");
+      if (w) w.scrollTop = 0;
+    });
+    nums.appendChild(b);
+    last = p;
+  }
 }
 
 export async function loadInventory() {
   if (!state.activeScanId) {
     state.invItems = [];
+    state.invPage = 1;
     renderInventory();
     return;
   }
   const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/inventory?type=${encodeURIComponent(state.invType)}`);
   state.invItems = res.items || [];
   invSort = { col: null, dir: 1 };
+  state.invPage = 1;
   renderInventory();
 }
 
 export function renderInventory() {
   const wrap = qs("invTableWrap");
+  const card = qs("invTableCard");
   wrap.innerHTML = "";
   const q = qs("invSearch").value.toLowerCase();
   let items = state.invItems.filter((item) => !q || JSON.stringify(item).toLowerCase().includes(q));
+  if (card) card.classList.toggle("is-empty", items.length === 0);
   if (items.length === 0) {
+    renderInvPager(0, 0, 0, 1);
     if (!state.activeScanId) {
       wrap.appendChild(buildEmptyNotice({
         title: "No active scan selected",
@@ -138,7 +186,7 @@ export function renderInventory() {
         title: "No matching inventory items",
         copy: "No directory objects matched your current search text in this category.",
         actionLabel: "Clear filter",
-        onAction: () => { qs("invSearch").value = ""; renderInventory(); }
+        onAction: () => { qs("invSearch").value = ""; state.invPage = 1; renderInventory(); }
       }));
     } else {
       wrap.appendChild(buildEmptyNotice({
@@ -158,8 +206,16 @@ export function renderInventory() {
     const th = el("th", (NUM_COLS.has(c) ? "num " : "") + "inv-sortable", COL_LABELS[c] || c);
     if (invSort.col === c) th.classList.add(invSort.dir > 0 ? "inv-sort-asc" : "inv-sort-desc");
     th.addEventListener("click", () => {
-      invSort = invSort.col === c ? { col: c, dir: -invSort.dir } : { col: c, dir: 1 };
+      if (invSort.col !== c) {
+        invSort = { col: c, dir: 1 };
+      } else if (invSort.dir === 1) {
+        invSort = { col: c, dir: -1 };
+      } else {
+        invSort = { col: null, dir: 1 };
+      }
+      state.invPage = 1;
       renderInventory();
+      wrap.scrollTop = 0;
     });
     hr.appendChild(th);
   });
@@ -167,11 +223,19 @@ export function renderInventory() {
   table.appendChild(thead);
 
   if (invSort.col) {
-    items = items.slice().sort((a, b) => compareRows(invSort.col, invSort.dir, a, b));
+    const primaryCol = cols[0] || null;
+    items = items.slice().sort((a, b) => compareRows(invSort.col, invSort.dir, a, b, primaryCol));
   }
 
+  const total = items.length;
+  const pageSize = Number(state.invPageSize);
+  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(total / pageSize)) : 1;
+  state.invPage = Math.max(1, Math.min(state.invPage || 1, totalPages));
+  const startIdx = pageSize > 0 ? (state.invPage - 1) * pageSize : 0;
+  const endIdx = pageSize > 0 ? Math.min(total, startIdx + pageSize) : total;
+
   const tbody = el("tbody");
-  items.slice(0, 250).forEach((row) => {
+  items.slice(startIdx, endIdx).forEach((row) => {
     const tr = el("tr");
     cols.forEach((c) => {
       const v = row[c];
@@ -201,4 +265,5 @@ export function renderInventory() {
   });
   table.appendChild(tbody);
   wrap.appendChild(table);
+  renderInvPager(total, startIdx, endIdx, totalPages);
 }
