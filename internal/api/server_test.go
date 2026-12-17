@@ -23,7 +23,7 @@ func TestAnalyzeCraftFindingsGraphAndExports(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. Analyze raw ScanData JSON 
+	// 1. Analyze raw ScanData JSON
 	rawScan := `{
 		"Domain": {"FQDN": "corp.local", "SID": "S-1-5-21-10-20-30", "MachineAccountQuota": 10},
 		"Accounts": [

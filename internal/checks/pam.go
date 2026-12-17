@@ -4,15 +4,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 // well-known privileged group RIDs (suffix of domain SID)
 const (
-	ridDomainAdmins    = "-512"
-	ridEnterpriseAdmins = "-519"
-	ridSchemaAdmins    = "-518"
+	ridDomainAdmins       = "-512"
+	ridEnterpriseAdmins   = "-519"
+	ridSchemaAdmins       = "-518"
 	ridGroupPolicyCreator = "-520"
 )
 
@@ -607,9 +607,9 @@ func registerPAMChecks() {
 // isWellKnownPrivSID checks whether a SID belongs to a legitimately privileged principal.
 func isWellKnownPrivSID(sid string) bool {
 	wellKnown := []string{
-		"S-1-5-32-544",   // BUILTIN\Administrators
-		"S-1-5-9",        // Enterprise Domain Controllers
-		"S-1-5-18",       // SYSTEM
+		"S-1-5-32-544", // BUILTIN\Administrators
+		"S-1-5-9",      // Enterprise Domain Controllers
+		"S-1-5-18",     // SYSTEM
 	}
 	for _, wk := range wellKnown {
 		if sid == wk {

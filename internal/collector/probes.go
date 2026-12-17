@@ -412,7 +412,7 @@ var defaultShares = map[string]bool{
 }
 
 // dialNoCredsSMB tries a true null session (empty username, the classic RestrictAnonymous=0
-// bypass used by `nxc smb -u '' -p ''`) first, then falls back to the Guest account (blank
+// bypass used by `nxc smb -u ” -p ”`) first, then falls back to the Guest account (blank
 // password) if the server rejects it. These are two independently-configurable exposures -
 // a DC can block one while still allowing the other - so both must be tried, not just Guest.
 func dialNoCredsSMB(conn net.Conn, ctx context.Context) (*smb2.Session, error) {

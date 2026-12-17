@@ -65,10 +65,10 @@ func (l *bhList[T]) UnmarshalJSON(data []byte) error {
 }
 
 type bhRawNode struct {
-	ObjectIdentifier     string                 `json:"ObjectIdentifier"`
-	Properties           map[string]any         `json:"Properties"`
-	Members              []bhPrincipalRef       `json:"Members"`
-	Links                []struct {
+	ObjectIdentifier string           `json:"ObjectIdentifier"`
+	Properties       map[string]any   `json:"Properties"`
+	Members          []bhPrincipalRef `json:"Members"`
+	Links            []struct {
 		GUID string `json:"GUID"`
 	} `json:"Links"`
 	Trusts []struct {

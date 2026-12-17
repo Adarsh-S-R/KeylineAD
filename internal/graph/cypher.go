@@ -120,9 +120,9 @@ func BuiltinQueries() []SavedQuery {
 }
 
 type nodeSpec struct {
-	alias  string
-	label  string
-	props  map[string]any
+	alias string
+	label string
+	props map[string]any
 }
 
 type relSpec struct {
@@ -134,16 +134,16 @@ type relSpec struct {
 }
 
 type parsedMatch struct {
-	isPath       bool
-	shortest     bool
-	allShortest  bool
-	pathVar      string
-	left         nodeSpec
-	rel          *relSpec
-	right        *nodeSpec
-	whereClause  string
-	returnItems  []string
-	limit        int
+	isPath      bool
+	shortest    bool
+	allShortest bool
+	pathVar     string
+	left        nodeSpec
+	rel         *relSpec
+	right       *nodeSpec
+	whereClause string
+	returnItems []string
+	limit       int
 }
 
 var (
