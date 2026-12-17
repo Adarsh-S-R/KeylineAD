@@ -119,7 +119,7 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 		return computers, dcs, stats
 	}
 
-	const maxWorkers = 8
+	const maxWorkers = 32
 	workers := maxWorkers
 	if len(targets) < workers {
 		workers = len(targets)
@@ -133,7 +133,7 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 		go func() {
 			defer wg.Done()
 			for tgt := range ch {
-				res, ok := sweepSingleHost(tgt.host, cfg, 3*time.Second)
+				res, ok := sweepSingleHost(tgt.host, cfg, 1500*time.Millisecond)
 				if !ok {
 					continue
 				}
@@ -219,6 +219,10 @@ func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration) (
 		out.snmpPublicCommunity = &notFound
 	}
 	reachable := otherSignalsReachable || out.snmpPublicCommunity != nil
+	// Avoid re-dialing 445 for SMB auth when probeSMBSigning already confirmed port 445 is closed/filtered.
+	if out.smbSigningRequired == nil {
+		return out, reachable
+	}
 
 	sess, err := dialAuthSMB(host, cfg, timeout)
 	if err != nil {

@@ -374,8 +374,8 @@ func uiCmd() *cobra.Command {
 				Addr:              listen,
 				Handler:           srv.Handler(),
 				ReadHeaderTimeout: 10 * time.Second,
-				ReadTimeout:       30 * time.Second,
-				WriteTimeout:      60 * time.Second,
+				ReadTimeout:       2 * time.Minute,
+				WriteTimeout:      5 * time.Minute,
 			}
 
 			fmt.Fprintf(os.Stderr, "[+] KeylineAD UI + API listening on http://%s (db=%s)\n", listen, dbPath)
