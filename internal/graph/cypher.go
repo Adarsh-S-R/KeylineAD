@@ -322,10 +322,9 @@ func bfsCypherPaths(
 	shortestLen := -1
 	steps := 0
 
-	for len(queue) > 0 && steps < 15000 {
+	for head := 0; head < len(queue) && steps < 15000; head++ {
 		steps++
-		cur := queue[0]
-		queue = queue[1:]
+		cur := queue[head]
 		depth := len(cur.edges)
 		if shortestLen > 0 && depth >= shortestLen {
 			continue

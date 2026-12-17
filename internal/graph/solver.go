@@ -17,21 +17,50 @@ func Analyze(g *Graph) {
 		nodeMap[n.ID] = n
 	}
 
-	adj := map[string][]Edge{}
+	adj := make(map[string][]Edge, len(g.Nodes))
+	revAdj := make(map[string][]string, len(g.Nodes))
 	for _, e := range g.Edges {
 		adj[e.Source] = append(adj[e.Source], e)
+		revAdj[e.Target] = append(revAdj[e.Target], e.Source)
 	}
 
 	const maxPaths = 250
 	const maxDepth = 6
 
+	// Single reverse BFS from Tier-0 nodes within maxDepth hops: eliminates tens of thousands
+	// of unreachable start principals on large directories before running forward BFS.
+	canReachTier0 := make(map[string]bool)
+	type revStep struct {
+		id    string
+		depth int
+	}
+	revQueue := make([]revStep, 0, 64)
+	for _, n := range g.Nodes {
+		if n.IsTier0 {
+			canReachTier0[n.ID] = true
+			revQueue = append(revQueue, revStep{id: n.ID, depth: 0})
+		}
+	}
+	for head := 0; head < len(revQueue); head++ {
+		cur := revQueue[head]
+		if cur.depth >= maxDepth {
+			continue
+		}
+		for _, prevID := range revAdj[cur.id] {
+			if !canReachTier0[prevID] {
+				canReachTier0[prevID] = true
+				revQueue = append(revQueue, revStep{id: prevID, depth: cur.depth + 1})
+			}
+		}
+	}
+
 	var paths []AttackPath
 	edgeHitCount := map[string]int{}
 	adcsPaths := 0
 
-	// Start BFS from enabled non-Tier-0 principals (Users, Computers, and well-known low-priv groups)
+	// Start BFS from enabled non-Tier-0 principals that can reach Tier-0 within maxDepth hops.
 	for _, start := range g.Nodes {
-		if start.IsTier0 || !start.Enabled {
+		if start.IsTier0 || !start.Enabled || !canReachTier0[start.ID] {
 			continue
 		}
 		if start.Kind != "User" && start.Kind != "Computer" && start.Kind != "Group" {
@@ -51,14 +80,16 @@ func Analyze(g *Graph) {
 		visited := map[string]bool{start.ID: true}
 		foundForStart := false
 
-		for len(queue) > 0 && !foundForStart {
-			cur := queue[0]
-			queue = queue[1:]
+		for head := 0; head < len(queue) && !foundForStart; head++ {
+			cur := queue[head]
 			if len(cur.edgeSeq) >= maxDepth {
 				continue
 			}
 
 			for _, e := range adj[cur.nodeID] {
+				if !canReachTier0[e.Target] {
+					continue
+				}
 				nextNode, ok := nodeMap[e.Target]
 				if !ok {
 					continue
@@ -360,9 +391,8 @@ func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView
 	shortestLen := -1
 	const maxFound = 40
 
-	for len(queue) > 0 && len(paths) < maxFound {
-		cur := queue[0]
-		queue = queue[1:]
+	for head := 0; head < len(queue) && len(paths) < maxFound; head++ {
+		cur := queue[head]
 		depth := len(cur.edges)
 		if mode != "all" && shortestLen > 0 && depth >= shortestLen {
 			continue
