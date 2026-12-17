@@ -191,7 +191,7 @@ func (s *Server) handleListScans(w http.ResponseWriter, r *http.Request) {
 // handleAnalyze accepts raw ScanData JSON (or a ScanResult wrapper), evaluates all checks,
 // builds the attack graph, persists in SQLite, and returns the analyzed ScanResult.
 func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 50<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<20)
 	defer r.Body.Close()
 
 	var payload struct {
@@ -717,14 +717,14 @@ func (s *Server) handleNodeTag(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 100<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<20)
 	defer r.Body.Close()
 
 	var raw []byte
 	var err error
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.Contains(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(100 << 20); err != nil {
+		if err := r.ParseMultipartForm(256 << 20); err != nil {
 			writeErr(w, http.StatusBadRequest, "multipart parse failed: "+err.Error())
 			return
 		}
@@ -734,7 +734,7 @@ func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		defer f.Close()
-		raw, err = io.ReadAll(io.LimitReader(f, 100<<20))
+		raw, err = io.ReadAll(io.LimitReader(f, 256<<20))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
