@@ -66,6 +66,12 @@ func TestParseSecurityDescriptorAndResolve(t *testing.T) {
 	if aces[0].ObjectType == "" || aces[0].ObjectType[:29] != "DS-Replication-Get-Changes-Al" {
 		t.Fatalf("expected DCSync object type, got %q", aces[0].ObjectType)
 	}
+	// The labeled "Name (guid)" ObjectType (not a bare GUID) must still be recognized as the
+	// DCSync extended right by IsHighPrivilege - this is the exact real-world shape every DCSync
+	// check (kad-dir-027, kad-cfg-014) receives from a parsed ACE, not a bare GUID.
+	if !IsHighPrivilege(aces[0].AccessMask, aces[0].ObjectType) {
+		t.Fatalf("DCSync ACE with labeled ObjectType %q must be recognized as high privilege", aces[0].ObjectType)
+	}
 
 	data := &model.ScanData{
 		ACLs: []model.ObjectACL{{ObjectDN: "DC=corp,DC=local", ObjectType: "domain", OwnerSID: owner, ACEs: aces}},
@@ -84,5 +90,104 @@ func TestIsPrivilegedSIDIncludesDefaultHolders(t *testing.T) {
 	}
 	if IsPrivilegedSID("S-1-5-21-1-2-3-513") {
 		t.Error("Domain Users must not be privileged")
+	}
+}
+
+// buildSD builds a minimal self-relative SECURITY_DESCRIPTOR with the given control bits and an
+// optional DACL at offset 20 (pass dacl == nil for OffsetDacl == 0, a null/absent DACL).
+func buildSD(control uint16, dacl []byte) []byte {
+	sd := make([]byte, 20)
+	sd[0] = 1
+	binary.LittleEndian.PutUint16(sd[2:4], control)
+	if dacl != nil {
+		binary.LittleEndian.PutUint32(sd[16:20], 20)
+		sd = append(sd, dacl...)
+	}
+	return sd
+}
+
+// TestParseSecurityDescriptorNullDACL guards a real, critical misread: a null DACL
+// (SE_DACL_PRESENT set, OffsetDacl == 0) means Windows grants Everyone full control - the
+// opposite of an empty DACL (present, zero ACEs), which denies everyone. Both must not collapse
+// to the same "no ACEs" result.
+func TestParseSecurityDescriptorNullDACL(t *testing.T) {
+	const seSelfRelative, seDACLPresent = 0x8000, 0x0004
+	sd := buildSD(seSelfRelative|seDACLPresent, nil)
+	_, _, aces, err := ParseSecurityDescriptor(sd)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(aces) != 1 || aces[0].PrincipalSID != "S-1-1-0" || !aces[0].IsAllow || aces[0].AccessMask&0x10000000 == 0 {
+		t.Fatalf("null DACL must be reported as Everyone/GenericAll, got %+v", aces)
+	}
+}
+
+// TestParseSecurityDescriptorEmptyDACL confirms a genuinely empty DACL (present, zero ACEs,
+// e.g. an explicit deny-all) still reports no ACEs, unlike the null-DACL case above.
+func TestParseSecurityDescriptorEmptyDACL(t *testing.T) {
+	const seSelfRelative, seDACLPresent = 0x8000, 0x0004
+	acl := make([]byte, 8) // ACL header only, AceCount = 0
+	acl[0] = 2
+	binary.LittleEndian.PutUint16(acl[2:4], 8)
+	sd := buildSD(seSelfRelative|seDACLPresent, acl)
+	_, _, aces, err := ParseSecurityDescriptor(sd)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(aces) != 0 {
+		t.Fatalf("a present, empty DACL must report zero ACEs, got %+v", aces)
+	}
+}
+
+// TestParseDACLSkipsUnknownACEType guards against a callback/conditional ACE (type 0x09, not
+// one of the four types this parser models) being silently treated as an unconditional Allow.
+func TestParseDACLSkipsUnknownACEType(t *testing.T) {
+	acl := make([]byte, 16)
+	acl[0] = 2
+	binary.LittleEndian.PutUint16(acl[2:4], 16)
+	binary.LittleEndian.PutUint16(acl[4:6], 1) // AceCount = 1
+	acl[8] = 0x09                              // ACCESS_ALLOWED_CALLBACK (unsupported)
+	binary.LittleEndian.PutUint16(acl[10:12], 8)
+	binary.LittleEndian.PutUint32(acl[12:16], 0x10000000)
+
+	aces, err := parseDACL(acl)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(aces) != 0 {
+		t.Fatalf("an unknown ACE type must be skipped, not treated as Allow, got %+v", aces)
+	}
+}
+
+// TestParseDACLReportsTruncation guards against a truncated ACL silently returning a partial,
+// misleadingly-complete-looking ACE list with no error.
+func TestParseDACLReportsTruncation(t *testing.T) {
+	acl := make([]byte, 8)
+	acl[0] = 2
+	binary.LittleEndian.PutUint16(acl[2:4], 8)
+	binary.LittleEndian.PutUint16(acl[4:6], 2) // AceCount = 2, but no ACE bytes follow
+
+	_, err := parseDACL(acl)
+	if err == nil {
+		t.Fatal("a truncated ACL (fewer ACEs present than AceCount claims) must return an error")
+	}
+}
+
+// TestIsPrivilegedSIDMatchesBloodHoundDomainPrefixedForm: BloodHound CE namespaces a
+// BUILTIN/local SID by domain name (e.g. "CORP.CANSEL.CA-S-1-5-32-544" for
+// BUILTIN\Administrators), since BUILTIN groups are local per-domain. An exact match against the
+// bare SID misses every one of these on a BloodHound-imported scan.
+func TestIsPrivilegedSIDMatchesBloodHoundDomainPrefixedForm(t *testing.T) {
+	for _, sid := range []string{
+		"CORP.CANSEL.CA-S-1-5-32-544", // BUILTIN\Administrators
+		"CORP.CANSEL.CA-S-1-5-9",      // Enterprise Domain Controllers
+		"CORP.CANSEL.CA-S-1-5-18",     // SYSTEM
+	} {
+		if !IsPrivilegedSID(sid) {
+			t.Errorf("%s (BloodHound domain-prefixed form) must be recognized as privileged", sid)
+		}
+	}
+	if IsPrivilegedSID("CORP.CANSEL.CA-S-1-5-21-1-2-3-1105") {
+		t.Error("an ordinary domain-prefixed user SID must not be treated as privileged")
 	}
 }

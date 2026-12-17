@@ -1,6 +1,10 @@
 package acl
 
-import "github.com/Adarsh-S-R/KeylineAD/internal/model"
+import (
+	"strings"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+)
 
 // Well-known extended-right and schema GUIDs
 var ExtendedRightNames = map[string]string{
@@ -106,17 +110,23 @@ func IsHighPrivilege(mask uint32, objectTypeGUID string) bool {
 	if mask&0x80000 != 0 { // WriteOwner
 		return true
 	}
+	// objectTypeGUID is parser.go's ObjectType field, which for a named right is "Name (guid)" not
+	// a bare guid (see ExtendedRightNames); Contains, not ==, is required here - every other GUID
+	// comparison against this field elsewhere in the codebase already uses Contains for the same
+	// reason, and an exact match here previously made this function silently never fire for
+	// DCSync/member-write/msDS-KeyCredentialLink/Certificate-Enrollment on any real parsed ACL.
+	guid := strings.ToLower(objectTypeGUID)
 	// WriteProperty on member or msDS-KeyCredentialLink
 	if mask&0x20 != 0 {
-		if objectTypeGUID == "bf9679c0-0de6-11d0-a285-00aa003049e2" || // member
-			objectTypeGUID == "5b47d60f-6090-40b2-9f37-2a4de88f3063" { // msDS-KeyCredentialLink
+		if strings.Contains(guid, "bf9679c0-0de6-11d0-a285-00aa003049e2") || // member
+			strings.Contains(guid, "5b47d60f-6090-40b2-9f37-2a4de88f3063") { // msDS-KeyCredentialLink
 			return true
 		}
 	}
 	// ExtendedRight: DCSync, Enroll
 	if mask&0x100 != 0 {
-		if objectTypeGUID == "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2" || // GetChangesAll
-			objectTypeGUID == "0e10c968-78fb-11d2-90d4-00c04f79dc55" { // Certificate-Enrollment
+		if strings.Contains(guid, "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2") || // GetChangesAll
+			strings.Contains(guid, "0e10c968-78fb-11d2-90d4-00c04f79dc55") { // Certificate-Enrollment
 			return true
 		}
 	}
