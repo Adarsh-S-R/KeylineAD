@@ -337,14 +337,9 @@ func probeLDAPNullBase(host string, cfg ProbeConfig) *bool {
 
 // probeAnonymousNetSession tests whether an unauthenticated SMB session can open the srvsvc pipe.
 func probeAnonymousNetSession(host string, cfg ProbeConfig) *bool {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), cfg.Timeout)
-	if err != nil {
-		return nil
-	}
-	defer conn.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 	defer cancel()
-	sess, err := dialNoCredsSMB(conn, ctx, host)
+	sess, err := dialNoCredsSMB(ctx, host, cfg.Timeout)
 	if err != nil {
 		return nil
 	}
@@ -415,13 +410,21 @@ var defaultShares = map[string]bool{
 // bypass used by `nxc smb -u ” -p ”`) first, then falls back to the Guest account (blank
 // password) if the server rejects it. These are two independently-configurable exposures -
 // a DC can block one while still allowing the other - so both must be tried, not just Guest.
-func dialNoCredsSMB(conn net.Conn, ctx context.Context, host string) (*smb2.Session, error) {
+func dialNoCredsSMB(ctx context.Context, host string, timeout time.Duration) (*smb2.Session, error) {
+	addr := net.JoinHostPort(host, "445")
 	for _, user := range []string{"", "Guest"} {
+		conn, err := net.DialTimeout("tcp", addr, timeout)
+		if err != nil {
+			return nil, err
+		}
 		init := &smb2.NTLMInitiator{User: user, Password: ""}
-		sess, err := (&smb2.Dialer{Initiator: init}).DialConn(ctx, conn, net.JoinHostPort(host, "445"))
+		// A fresh TCP connection per attempt: DialConn's own docs say a connection that has
+		// already negotiated a session cannot be renegotiated for another one.
+		sess, err := (&smb2.Dialer{Initiator: init}).DialConn(ctx, conn, addr)
 		if err == nil {
 			return sess, nil
 		}
+		conn.Close()
 	}
 	return nil, errors.New("neither null session nor Guest account was accepted")
 }
@@ -433,15 +436,9 @@ func dialNoCredsSMB(conn net.Conn, ctx context.Context, host string) (*smb2.Sess
 // (nil, nil) if no such session could be established (nothing learned), otherwise two slices
 // (possibly empty): shares readable, and shares writable, without credentials.
 func probeGuestShares(host string, cfg ProbeConfig) (*[]string, *[]string) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), cfg.Timeout)
-	if err != nil {
-		return nil, nil
-	}
-	defer conn.Close()
-
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 	defer cancel()
-	sess, err := dialNoCredsSMB(conn, ctx, host)
+	sess, err := dialNoCredsSMB(ctx, host, cfg.Timeout)
 	if err != nil {
 		return nil, nil // no no-creds session available: nothing learned either way
 	}
