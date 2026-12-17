@@ -659,6 +659,13 @@ func probeLDAPSigning(host string, cfg model.ScanConfig, pcfg ProbeConfig) *bool
 	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") {
 		return nil
 	}
+	// The simple-bind branch below sends the real password over plaintext LDAP:389 by design (it
+	// has to, to observe whether the DC rejects an unsigned bind); only run it with --insecure-ldap.
+	// The NTHash branch sends an NTLM challenge-response, not a reusable cleartext password, so it
+	// is not gated the same way.
+	if cfg.NTHash == "" && !cfg.InsecureLDAP {
+		return nil
+	}
 	conn, err := ldap.DialURL(fmt.Sprintf("ldap://%s:389", host),
 		ldap.DialWithDialer(&net.Dialer{Timeout: pcfg.Timeout}))
 	if err != nil {

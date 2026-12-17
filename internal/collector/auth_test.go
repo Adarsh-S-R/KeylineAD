@@ -1,10 +1,19 @@
 package collector
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
@@ -97,5 +106,75 @@ func TestBindUserFormatting(t *testing.T) {
 	}
 	if got := ntlmBindUser(&model.ScanConfig{Domain: "kitsune.local", Username: "bob@kitsune.local"}); got != `KITSUNE\bob` {
 		t.Errorf("ntlmBindUser upn = %q", got)
+	}
+}
+
+// TestClassifyLDAPSDialErrNetworkUnreachable: a pure TCP-level failure (port closed) is the only
+// case that should be reported as errDial and allowed to fall back to plaintext LDAP.
+func TestClassifyLDAPSDialErrNetworkUnreachable(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	ln.Close() // nothing listening now -> connection refused
+
+	_, dialErr := net.DialTimeout("tcp", addr, time.Second)
+	if dialErr == nil {
+		t.Fatal("expected a dial error against a closed port")
+	}
+
+	got := classifyLDAPSDialErr(dialErr)
+	if !errors.Is(got, errDial) {
+		t.Fatalf("a closed-port dial error must classify as errDial (fallback-eligible), got: %v", got)
+	}
+}
+
+// TestClassifyLDAPSDialErrCertFailure: a TLS/certificate verification failure must NOT classify
+// as errDial, or Connect() would silently downgrade to sending the bind credential in the clear.
+func TestClassifyLDAPSDialErrCertFailure(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "untrusted-dc"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create cert: %v", err)
+	}
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatalf("tls listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		if tc, ok := c.(*tls.Conn); ok {
+			_ = tc.Handshake()
+		}
+	}()
+
+	// Verification left on (the --tls-verify=true default): the self-signed cert above is not
+	// trusted, so the handshake must fail with an x509 error, not a net.OpError.
+	_, dialErr := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", ln.Addr().String(), &tls.Config{ServerName: "untrusted-dc"})
+	if dialErr == nil {
+		t.Fatal("expected a certificate verification error against an untrusted self-signed cert")
+	}
+
+	got := classifyLDAPSDialErr(dialErr)
+	if errors.Is(got, errDial) {
+		t.Fatalf("a TLS/certificate verification error must NOT classify as errDial (no plaintext fallback), got: %v", got)
 	}
 }
