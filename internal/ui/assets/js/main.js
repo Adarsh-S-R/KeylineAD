@@ -1,5 +1,6 @@
 import {
-  state, hooks, TAB_TITLES, qs, el, api, showToast, openConfirm, bindConfirmModal, setScanActionsEnabled, emptyArtSrc
+  state, hooks, TAB_TITLES, qs, el, api, showToast, openConfirm, bindConfirmModal,
+  setScanActionsEnabled, emptyArtSrc, setContainerLoader, withBusy
 } from "./state.js";
 import { buildDemoScanData } from "./sample-data.js";
 import { renderOverview, runDiff } from "./overview.js";
@@ -50,132 +51,156 @@ function initTheme() {
 }
 
 async function refreshScans(preferredId) {
-  const res = await api("/api/v1/scans");
-  state.scans = res.scans || [];
-  const sel = qs("scanSelect");
-  const baseSel = qs("baselineSelect");
-  sel.innerHTML = "";
-  baseSel.innerHTML = "";
+  const ws = document.querySelector(".content");
+  setContainerLoader(ws, true, "Loading scans...", "Querying SQLite workspace");
+  try {
+    const res = await api("/api/v1/scans");
+    state.scans = res.scans || [];
+    const sel = qs("scanSelect");
+    const baseSel = qs("baselineSelect");
+    sel.innerHTML = "";
+    baseSel.innerHTML = "";
 
-  if (state.scans.length === 0) {
-    state.activeScanId = null;
-    state.scanDetail = null;
-    state.selectedFinding = null;
-    state.selectedNodeId = null;
-    state.graphSummary = null;
-    state.graphLayout = [];
-    state.graphEdges = [];
-    closeInspector();
-    qs("emptyState").classList.remove("hidden");
-    qs("overviewContent").classList.add("hidden");
-    qs("scorePill").textContent = "--";
-    qs("navVulnCount").textContent = "0";
-    qs("navPathCount").textContent = "0";
-    qs("pageSubtitle").textContent = "No scans in database";
-    state.findings = [];
-    state.invItems = [];
-    renderFindingsPage();
-    renderInventory();
-    if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
-    renderExploreSummary();
-    setScanActionsEnabled(false);
-    syncSelectUI();
-    drawGraph();
-    return;
+    if (state.scans.length === 0) {
+      state.activeScanId = null;
+      state.scanDetail = null;
+      state.selectedFinding = null;
+      state.selectedNodeId = null;
+      state.graphSummary = null;
+      state.graphLayout = [];
+      state.graphEdges = [];
+      closeInspector();
+      qs("emptyState").classList.remove("hidden");
+      qs("overviewContent").classList.add("hidden");
+      qs("scorePill").textContent = "--";
+      qs("navVulnCount").textContent = "0";
+      qs("navPathCount").textContent = "0";
+      qs("pageSubtitle").textContent = "No scans in database";
+      state.findings = [];
+      state.invItems = [];
+      renderFindingsPage();
+      renderInventory();
+      if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
+      renderExploreSummary();
+      setScanActionsEnabled(false);
+      syncSelectUI();
+      drawGraph();
+      return;
+    }
+    setScanActionsEnabled(true);
+    qs("emptyState").classList.add("hidden");
+    qs("overviewContent").classList.remove("hidden");
+
+    for (const s of state.scans) {
+      const label = `${s.domain} · ${s.score}/100 (${s.scanId})`;
+      const opt = el("option", "", label);
+      opt.value = s.scanId;
+      opt.title = label;
+      opt.dataset.domain = s.domain;
+      opt.dataset.score = String(s.score);
+      opt.dataset.scanid = s.scanId;
+      opt.dataset.display = `${s.domain} · ${s.scanId}`;
+      sel.appendChild(opt);
+
+      const bopt = el("option", "", label);
+      bopt.value = s.scanId;
+      bopt.dataset.domain = s.domain;
+      bopt.dataset.score = String(s.score);
+      bopt.dataset.scanid = s.scanId;
+      bopt.dataset.display = `${s.domain} (${s.score}/100) · ${s.scanId}`;
+      baseSel.appendChild(bopt);
+    }
+
+    const targetId = preferredId && state.scans.some((s) => s.scanId === preferredId)
+      ? preferredId
+      : state.scans[0].scanId;
+    sel.value = targetId;
+    if (state.scans.length > 1) baseSel.value = state.scans[1].scanId;
+    syncSelectUI(sel);
+    syncSelectUI(baseSel);
+    await loadScan(targetId);
+  } finally {
+    setContainerLoader(ws, false);
   }
-  setScanActionsEnabled(true);
-  qs("emptyState").classList.add("hidden");
-  qs("overviewContent").classList.remove("hidden");
-
-  for (const s of state.scans) {
-    const label = `${s.domain} · ${s.score}/100 (${s.scanId})`;
-    const opt = el("option", "", label);
-    opt.value = s.scanId;
-    opt.title = label;
-    opt.dataset.domain = s.domain;
-    opt.dataset.score = String(s.score);
-    opt.dataset.scanid = s.scanId;
-    opt.dataset.display = `${s.domain} · ${s.scanId}`;
-    sel.appendChild(opt);
-
-    const bopt = el("option", "", label);
-    bopt.value = s.scanId;
-    bopt.dataset.domain = s.domain;
-    bopt.dataset.score = String(s.score);
-    bopt.dataset.scanid = s.scanId;
-    bopt.dataset.display = `${s.domain} (${s.score}/100) · ${s.scanId}`;
-    baseSel.appendChild(bopt);
-  }
-
-  const targetId = preferredId && state.scans.some((s) => s.scanId === preferredId)
-    ? preferredId
-    : state.scans[0].scanId;
-  sel.value = targetId;
-  if (state.scans.length > 1) baseSel.value = state.scans[1].scanId;
-  syncSelectUI(sel);
-  syncSelectUI(baseSel);
-  await loadScan(targetId);
 }
 
 async function loadScan(scanId) {
   if (!scanId) return;
-  state.activeScanId = scanId;
-  state.selectedFinding = null;
-  state.selectedNodeId = null;
-  state.graphSummary = null;
-  closeInspector();
-  qs("diffOutput").textContent = "Select a baseline scan to compare score delta and path changes";
-  if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
-  if (qs("bhNodeSearch")) qs("bhNodeSearch").value = "";
+  const ws = document.querySelector(".content");
+  setContainerLoader(ws, true, "Loading domain posture...", scanId);
+  try {
+    state.activeScanId = scanId;
+    state.selectedFinding = null;
+    state.selectedNodeId = null;
+    state.graphSummary = null;
+    closeInspector();
+    qs("diffOutput").textContent = "Select a baseline scan to compare score delta and path changes";
+    if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
+    if (qs("bhNodeSearch")) qs("bhNodeSearch").value = "";
 
-  const detail = await api(`/api/v1/scans/${encodeURIComponent(scanId)}`);
-  state.scanDetail = detail;
-  renderOverview(detail);
-  populateCategories(detail.checks || []);
-  await loadFindings();
-  if (qs("tab-graph").classList.contains("active")) await loadGraph();
-  if (qs("tab-inventory").classList.contains("active")) await loadInventory();
+    const detail = await api(`/api/v1/scans/${encodeURIComponent(scanId)}`);
+    state.scanDetail = detail;
+    renderOverview(detail);
+    populateCategories(detail.checks || []);
+    await loadFindings();
+    if (qs("tab-graph").classList.contains("active")) await loadGraph();
+    if (qs("tab-inventory").classList.contains("active")) await loadInventory();
+  } finally {
+    setContainerLoader(ws, false);
+  }
 }
 
 async function analyzeRawPayload(payload) {
-  const res = await api("/api/v1/analyze", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  });
-  await refreshScans(res.scan.ScanID);
+  const ws = document.querySelector(".content");
+  setContainerLoader(ws, true, "Analyzing directory snapshot...", "Evaluating rules and building Tier-0 attack graph");
+  try {
+    const res = await api("/api/v1/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    await refreshScans(res.scan.ScanID);
+  } finally {
+    setContainerLoader(ws, false);
+  }
 }
 
 async function submitAnalyzeJson() {
-  try {
-    const raw = JSON.parse(qs("analyzeJsonInput").value);
-    await analyzeRawPayload(raw);
-    qs("analyzeModal").classList.add("hidden");
-    showToast("Raw scan analyzed and saved to SQLite");
-  } catch (err) {
-    showToast("Analyze failed: " + err.message, true);
-  }
+  const btn = qs("submitAnalyzeBtn");
+  await withBusy(btn, "Analyzing...", async () => {
+    try {
+      const raw = JSON.parse(qs("analyzeJsonInput").value);
+      qs("analyzeModal").classList.add("hidden");
+      await analyzeRawPayload(raw);
+      showToast("Raw scan analyzed and saved to SQLite");
+    } catch (err) {
+      showToast("Analyze failed: " + err.message, true);
+    }
+  });
 }
 
 async function submitPushBHCE(e) {
   e.preventDefault();
   if (!state.activeScanId) return;
-  try {
-    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/push/bloodhound`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        url: qs("bhUrl").value,
-        tokenId: qs("bhTokenId").value,
-        tokenKey: qs("bhTokenKey").value,
-        bearerToken: qs("bhBearer").value
-      })
-    });
-    qs("pushBHModal").classList.add("hidden");
-    showToast(`Uploaded BloodHound zip (${res.bytes} bytes, job #${res.jobId})`);
-  } catch (err) {
-    showToast("Push failed: " + err.message, true);
-  }
+  const submitBtn = e.target.querySelector('button[type="submit"]');
+  await withBusy(submitBtn, "Uploading...", async () => {
+    try {
+      const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/push/bloodhound`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: qs("bhUrl").value,
+          tokenId: qs("bhTokenId").value,
+          tokenKey: qs("bhTokenKey").value,
+          bearerToken: qs("bhBearer").value
+        })
+      });
+      qs("pushBHModal").classList.add("hidden");
+      showToast(`Uploaded BloodHound zip (${res.bytes} bytes, job #${res.jobId})`);
+    } catch (err) {
+      showToast("Push failed: " + err.message, true);
+    }
+  });
 }
 
 function activateTab(rawTab, updateHash = true) {
@@ -216,7 +241,7 @@ function bindUI() {
   });
 
   qs("scanSelect").addEventListener("change", (e) => loadScan(e.target.value));
-  qs("runDiffBtn").addEventListener("click", runDiff);
+  qs("runDiffBtn").addEventListener("click", () => withBusy(qs("runDiffBtn"), "Comparing...", runDiff));
 
   ["findSearch", "findOutcome", "findSeverity", "findCategory", "findEasy", "findCustom"].forEach((id) => {
     qs(id).addEventListener("input", loadFindings);
@@ -294,26 +319,31 @@ function bindUI() {
     if (file) qs("analyzeJsonInput").value = await file.text();
   });
   qs("submitAnalyzeBtn").addEventListener("click", submitAnalyzeJson);
-  qs("loadSampleBtn").addEventListener("click", async () => {
+  qs("loadSampleBtn").addEventListener("click", () => withBusy(qs("loadSampleBtn"), "Loading lab...", async () => {
     await analyzeRawPayload(buildDemoScanData());
     showToast("Sample AD lab loaded and analyzed");
-  });
+  }));
 
   qs("openImportBHBtn").addEventListener("click", () => qs("importBHFileInput").click());
   qs("importBHFileInput").addEventListener("change", async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await api("/api/v1/import/bloodhound", { method: "POST", body: fd });
-      showToast(`Imported ${file.name} (${res.graphStats?.totalNodes || 0} nodes)`);
-      await refreshScans(res.scan.ScanID);
-    } catch (err) {
-      showToast("Import failed: " + err.message, true);
-    } finally {
-      e.target.value = "";
-    }
+    const ws = document.querySelector(".content");
+    setContainerLoader(ws, true, "Importing SharpHound archive...", `${file.name} · parsing directory & solving Tier-0 paths`);
+    await withBusy(qs("openImportBHBtn"), "Importing...", async () => {
+      try {
+        const fd = new FormData();
+        fd.append("file", file);
+        const res = await api("/api/v1/import/bloodhound", { method: "POST", body: fd });
+        showToast(`Imported ${file.name} (${res.graphStats?.totalNodes || 0} nodes)`);
+        await refreshScans(res.scan.ScanID);
+      } catch (err) {
+        showToast("Import failed: " + err.message, true);
+      } finally {
+        setContainerLoader(ws, false);
+        e.target.value = "";
+      }
+    });
   });
 
   qs("exportBHBtn").addEventListener("click", () => {
@@ -329,7 +359,10 @@ function bindUI() {
     if (state.activeScanId) window.location = `/api/v1/scans/${encodeURIComponent(state.activeScanId)}/export/html`;
   });
   qs("exportPDFBtn").addEventListener("click", () => {
-    if (state.activeScanId) window.open(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/export/pdf`, "_blank");
+    if (state.activeScanId) {
+      showToast("Rendering PDF dossier...");
+      window.open(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/export/pdf`, "_blank");
+    }
   });
   qs("exportJSONBtn").addEventListener("click", () => {
     if (state.activeScanId) window.location = `/api/v1/scans/${encodeURIComponent(state.activeScanId)}/export/json`;

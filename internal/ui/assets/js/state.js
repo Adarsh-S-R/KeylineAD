@@ -171,3 +171,77 @@ export function setScanActionsEnabled(enabled) {
     if (b) b.disabled = !enabled;
   });
 }
+
+const BRAND_LOADER_SVG = `<svg class="kl-loader-svg" xmlns="http://www.w3.org/2000/svg" viewBox="12 12 760 445" fill="none" aria-hidden="true">
+  <line x1="208.0" y1="46.5" x2="48.5" y2="329.5" stroke="var(--kl-net, #3B82F6)" stroke-width="9.5" stroke-linecap="round"/>
+  <line x1="208.0" y1="46.5" x2="367.5" y2="329.5" stroke="var(--kl-net, #3B82F6)" stroke-width="9.5" stroke-linecap="round"/>
+  <line x1="48.5" y1="139.5" x2="208.0" y2="422.5" stroke="var(--kl-net, #3B82F6)" stroke-width="9.5" stroke-linecap="round"/>
+  <line x1="208.0" y1="422.5" x2="367.5" y2="139.5" stroke="var(--kl-net, #3B82F6)" stroke-width="9.5" stroke-linecap="round"/>
+  <line x1="48.5" y1="329.5" x2="155.6" y2="329.5" stroke="var(--kl-net, #3B82F6)" stroke-width="9.5" stroke-linecap="round"/>
+  <line x1="260.4" y1="139.5" x2="367.5" y2="139.5" stroke="var(--kl-net, #3B82F6)" stroke-width="9.5" stroke-linecap="round"/>
+  <line x1="48.5" y1="139.5" x2="367.5" y2="329.5" stroke="var(--accent, #189CE0)" stroke-width="9.5" stroke-linecap="round"/>
+  <line x1="155.6" y1="139.5" x2="208.0" y2="234.5" stroke="var(--accent, #189CE0)" stroke-width="9.5" stroke-linecap="round"/>
+  <line x1="155.6" y1="139.5" x2="260.4" y2="139.5" stroke="var(--accent, #189CE0)" stroke-width="9.5" stroke-linecap="round"/>
+  <line x1="155.6" y1="329.5" x2="367.5" y2="329.5" stroke="var(--accent, #189CE0)" stroke-width="9.5" stroke-linecap="round"/>
+  <line class="kl-keyline-flow" x1="155.6" y1="329.5" x2="208.0" y2="234.5" stroke="var(--tier0, #F59E0B)" stroke-width="11" stroke-linecap="round"/>
+  <line class="kl-keyline-flow" x1="208.0" y1="234.5" x2="367.5" y2="139.5" stroke="var(--tier0, #F59E0B)" stroke-width="11" stroke-linecap="round"/>
+  <path class="kl-blade-bar" d="M 422 221 L 744 221 L 754 233.5 L 422 233.5 A 6.25 6.25 0 0 1 422 221 Z" fill="var(--kl-net, #3B82F6)"/>
+  <path class="kl-outline-flow" d="M 374 162 L 426 162 L 426 188 L 718 188 L 757 234.5 L 718 281.5 L 691.5 281.5 L 691.5 336.5 L 648.5 336.5 L 648.5 304.5 L 608.5 304.5 L 608.5 328.5 L 565.5 328.5 L 565.5 281.5 L 540 281.5 L 522 264.5 L 504 281.5 L 426 281.5 L 426 310.5 L 374 310.5" stroke="var(--kl-ink, #F1F5F9)" stroke-width="15" stroke-linejoin="round" stroke-linecap="round"/>
+  <path class="kl-hex-trace" d="M 367.5 139.5 L 208.0 46.5 L 48.5 139.5 L 48.5 329.5 L 208.0 422.5 L 367.5 329.5" stroke="var(--kl-ink, #F1F5F9)" stroke-width="15" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="208.0" cy="46.5" r="21.5" fill="var(--accent, #189CE0)" stroke="var(--kl-ink, #F1F5F9)" stroke-width="13"/>
+  <circle cx="367.5" cy="139.5" r="21.5" fill="var(--accent, #189CE0)" stroke="var(--kl-ink, #F1F5F9)" stroke-width="13"/>
+  <circle cx="367.5" cy="329.5" r="21.5" fill="var(--accent, #189CE0)" stroke="var(--kl-ink, #F1F5F9)" stroke-width="13"/>
+  <circle cx="208.0" cy="422.5" r="21.5" fill="var(--accent, #189CE0)" stroke="var(--kl-ink, #F1F5F9)" stroke-width="13"/>
+  <circle cx="48.5" cy="329.5" r="21.5" fill="var(--accent, #189CE0)" stroke="var(--kl-ink, #F1F5F9)" stroke-width="13"/>
+  <circle cx="48.5" cy="139.5" r="21.5" fill="var(--accent, #189CE0)" stroke="var(--kl-ink, #F1F5F9)" stroke-width="13"/>
+  <circle cx="260.4" cy="139.5" r="13.5" fill="var(--accent, #189CE0)" stroke="var(--kl-ink, #F1F5F9)" stroke-width="11"/>
+  <circle cx="155.6" cy="329.5" r="13.5" fill="var(--accent, #189CE0)" stroke="var(--kl-ink, #F1F5F9)" stroke-width="11"/>
+  <circle class="kl-core-node" cx="208.0" cy="234.5" r="25" fill="var(--tier0, #F59E0B)" stroke="var(--kl-ink, #F1F5F9)" stroke-width="13"/>
+</svg>`;
+
+export function buildBrandLoader(title = "Loading...", subtitle = "") {
+  const box = el("div", "kl-loader-box");
+  box.setAttribute("role", "status");
+  box.setAttribute("aria-live", "polite");
+  const mark = el("div", "kl-loader-mark");
+  mark.innerHTML = BRAND_LOADER_SVG;
+  box.appendChild(mark);
+  box.appendChild(el("div", "kl-loader-title", title));
+  if (subtitle) box.appendChild(el("div", "kl-loader-sub", subtitle));
+  return box;
+}
+
+export function setContainerLoader(host, active, title = "Loading...", subtitle = "") {
+  if (!host) return;
+  let overlay = host.querySelector(":scope > .kl-loading-overlay");
+  if (!active) {
+    if (overlay) overlay.remove();
+    host.classList.remove("kl-loader-host");
+    return;
+  }
+  host.classList.add("kl-loader-host");
+  if (!overlay) {
+    overlay = el("div", "kl-loading-overlay");
+    host.appendChild(overlay);
+  }
+  overlay.innerHTML = "";
+  overlay.appendChild(buildBrandLoader(title, subtitle));
+}
+
+export async function withBusy(btn, busyLabel, fn) {
+  if (!btn) return fn();
+  const prevText = btn.textContent;
+  const prevDisabled = btn.disabled;
+  btn.disabled = true;
+  btn.classList.add("is-busy");
+  btn.setAttribute("aria-busy", "true");
+  if (busyLabel) btn.textContent = busyLabel;
+  try {
+    return await fn();
+  } finally {
+    btn.classList.remove("is-busy");
+    btn.removeAttribute("aria-busy");
+    btn.textContent = prevText;
+    btn.disabled = prevDisabled;
+  }
+}

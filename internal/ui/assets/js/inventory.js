@@ -1,4 +1,4 @@
-import { state, hooks, qs, el, api, buildEmptyNotice, showToast } from "./state.js";
+import { state, hooks, qs, el, api, buildEmptyNotice, showToast, setContainerLoader } from "./state.js";
 
 const INV_COLUMNS = {
   accounts: ["SAMAccountName", "DisplayName", "UPN", "IsEnabled", "AdminCount", "DelegationType", "SPNs", "SID"],
@@ -433,11 +433,17 @@ export async function loadInventory() {
     renderInventory();
     return;
   }
-  const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/inventory?type=${encodeURIComponent(state.invType)}`);
-  state.invItems = (res.items || []).map((row) => ({ ...row, _q: buildSearchText(row) }));
-  invSort = { col: null, dir: 1 };
-  state.invPage = 1;
-  renderInventory();
+  const card = qs("invTableCard");
+  setContainerLoader(card, true, `Loading ${INV_TYPE_LABELS[state.invType] || state.invType}...`, "Building searchable directory table");
+  try {
+    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/inventory?type=${encodeURIComponent(state.invType)}`);
+    state.invItems = (res.items || []).map((row) => ({ ...row, _q: buildSearchText(row) }));
+    invSort = { col: null, dir: 1 };
+    state.invPage = 1;
+    renderInventory();
+  } finally {
+    setContainerLoader(card, false);
+  }
 }
 
 export function renderInventory() {
