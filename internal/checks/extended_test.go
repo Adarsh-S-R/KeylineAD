@@ -249,6 +249,81 @@ func TestExtendedChecksCoverage(t *testing.T) {
 		t.Fatalf("kad-cfg-040 accepted on DC: want Vulnerable, got %s", got.Outcome)
 	}
 
+	// kad-cfg-041 (FTP anonymous access on domain-joined host)
+	if got := Registry["kad-cfg-041"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-cfg-041 no sweep data: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-041"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", FTPAnonymousAccess: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-041 rejected: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-041"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", FTPAnonymousAccess: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-041 accepted: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-042 (Telnet exposed on domain-joined host)
+	if got := Registry["kad-cfg-042"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-cfg-042 no sweep data: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-042"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", TelnetOpen: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-042 closed: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-042"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", TelnetOpen: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-042 open on DC: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-043 (outdated/weak SSH version)
+	if got := Registry["kad-cfg-043"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-cfg-043 no sweep data: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-043"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", SSHBanner: "SSH-2.0-OpenSSH_9.6", SSHOutdatedOrWeak: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-043 current version: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-043"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", SSHBanner: "SSH-2.0-OpenSSH_6.6", SSHOutdatedOrWeak: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-043 outdated version: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-044 (Redis unauthenticated access)
+	if got := Registry["kad-cfg-044"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-cfg-044 no sweep data: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-044"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", RedisUnauthAccess: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-044 auth required: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-044"](&model.ScanData{
+		Computers: []model.Computer{{Name: "WS01", RedisUnauthAccess: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-044 no auth: want Vulnerable, got %s", got.Outcome)
+	}
+
+	// kad-cfg-045 (MongoDB unauthenticated access)
+	if got := Registry["kad-cfg-045"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("kad-cfg-045 no sweep data: want NotEvaluable, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-045"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", MongoDBUnauthAccess: boolPtr(false)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-045 auth required: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-045"](&model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", MongoDBUnauthAccess: boolPtr(true)}},
+	}); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("kad-cfg-045 no auth: want Vulnerable, got %s", got.Outcome)
+	}
+
 	// kad-dir-022 (No Fine-Grained Password Policies): a failed/skipped collection must not
 	// look like a confirmed "no FGPPs configured" finding.
 	if got := Registry["kad-dir-022"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {

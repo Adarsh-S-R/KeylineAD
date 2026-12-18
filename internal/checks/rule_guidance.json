@@ -2189,5 +2189,79 @@
       "CWE-1188: Insecure Default Initialization of Resource",
       "CWE-306: Missing Authentication for Critical Function"
     ]
+  },
+  {
+    "id": "kad-cfg-041",
+    "name": "FTP Anonymous Access Allowed on Domain-Joined Host",
+    "description": "A domain-joined computer or Domain Controller runs an FTP server on TCP/21 that accepts the standard anonymous login (USER anonymous / PASS <email>). Whatever that account can read or write - config files, backups, scripts - is exposed to anyone on the network with no credential at all.",
+    "hacker_insight": "ftp <host>, login as anonymous with any password, then ls/get to see what the anonymous account can reach; it is a common place to find leftover backups, scripts with embedded credentials, or a writable drop directory.",
+    "verification_cmd": "ftp <host> (login: anonymous / anonymous@example.com)",
+    "remediation_summary": "Disable anonymous FTP login, or disable the FTP service entirely if it is not required; restrict it to specific management-station source IPs if it must stay.",
+    "remediation_cli": "Set-ItemProperty -Path 'IIS:\\Sites\\<ftp-site>' -Name ftpServer.security.authentication.anonymousAuthentication.enabled -Value $false",
+    "remediation_gui": "1. Open IIS Manager. 2. Select the FTP site. 3. Open FTP Authentication and disable Anonymous Authentication, or stop/remove the FTP service if unused.",
+    "validation_cmd": "ftp <host> (confirm anonymous login is now rejected)",
+    "references": [
+      "CWE-287: Improper Authentication",
+      "CWE-306: Missing Authentication for Critical Function"
+    ]
+  },
+  {
+    "id": "kad-cfg-042",
+    "name": "Telnet Service Exposed on Domain-Joined Host",
+    "description": "A domain-joined computer or Domain Controller has TCP/23 (Telnet) reachable. Telnet sends the login credential and every subsequent command and response in cleartext, so anyone who can observe the traffic (on-path, a tap, a compromised switch) recovers the password outright.",
+    "hacker_insight": "A simple packet capture (tcpdump/Wireshark) of a Telnet session recovers the username and password directly from the wire; no cracking or brute-forcing needed once you can see the traffic.",
+    "verification_cmd": "nmap -Pn -sV -p23 <host>",
+    "remediation_summary": "Disable the Telnet service and use SSH or another encrypted remote-management protocol instead. If a legacy device truly requires Telnet, isolate it on a restricted management VLAN.",
+    "remediation_cli": "Disable-WindowsOptionalFeature -Online -FeatureName TelnetServer",
+    "remediation_gui": "1. Open Server Manager > Remove Roles and Features. 2. Uncheck Telnet Server (or stop/disable the Telnet service on the device). 3. Re-point remote administration at SSH/WinRM instead.",
+    "validation_cmd": "nmap -Pn -p23 <host>",
+    "references": [
+      "CWE-319: Cleartext Transmission of Sensitive Information"
+    ]
+  },
+  {
+    "id": "kad-cfg-043",
+    "name": "Outdated or Weak SSH Version Detected",
+    "description": "A domain-joined computer or Domain Controller is running a legacy SSH-1.x server, or an OpenSSH release older than 7.4, based on the version-exchange banner read from TCP/22. Pre-7.4 OpenSSH carries several well-documented CVEs (e.g. CVE-2016-10009/10010/10011/10012, CVE-2015-5600), and SSH-1.x has known cryptographic design flaws that let an on-path attacker recover session data or inject commands.",
+    "hacker_insight": "nc <host> 22 (or nmap -sV -p22 <host>) reads the banner directly; searchsploit/cvedetails against the exact version string often turns up a ready-made public exploit for anything that old.",
+    "verification_cmd": "nmap -Pn -sV -p22 <host>",
+    "remediation_summary": "Upgrade OpenSSH to a current release (7.4+) and disable SSH protocol 1 entirely if it is still enabled anywhere.",
+    "remediation_cli": "sudo apt-get update && sudo apt-get install --only-upgrade openssh-server",
+    "remediation_gui": "On the affected host, use its OS's package manager or vendor firmware update process to upgrade the SSH server, then confirm Protocol 2 only in sshd_config.",
+    "validation_cmd": "nmap -Pn -sV -p22 <host>",
+    "references": [
+      "CWE-1104: Use of Unmaintained Third Party Components",
+      "CWE-327: Use of a Broken or Risky Cryptographic Algorithm"
+    ]
+  },
+  {
+    "id": "kad-cfg-044",
+    "name": "Redis Unauthenticated Access",
+    "description": "A domain-joined computer or Domain Controller runs a Redis server on TCP/6379 that answers commands (confirmed with PING) with no AUTH at all. An unauthenticated Redis instance typically allows full read/write of all stored data, and several documented techniques (writing a cron file, an SSH authorized_keys entry, or loading a malicious module) escalate this to remote code execution on the host.",
+    "hacker_insight": "redis-cli -h <host> ping confirms no-auth access; from there, CONFIG SET dir/dbfilename plus SAVE (the classic cron/SSH-key write primitive) is a well-known path to code execution on the underlying host.",
+    "verification_cmd": "redis-cli -h <host> ping",
+    "remediation_summary": "Require a strong password (requirepass) or ACLs, bind Redis to localhost/an internal management interface only, and never expose 6379 to the general network.",
+    "remediation_cli": "redis-cli -h <host> CONFIG SET requirepass '<strong-password>'",
+    "remediation_gui": "1. Edit redis.conf on the host. 2. Set `requirepass <strong-password>` and `bind 127.0.0.1` (or the correct internal interface). 3. Restart the Redis service and firewall off 6379 from the general network.",
+    "validation_cmd": "redis-cli -h <host> ping (confirm NOAUTH Authentication required)",
+    "references": [
+      "CWE-306: Missing Authentication for Critical Function",
+      "CWE-284: Improper Access Control"
+    ]
+  },
+  {
+    "id": "kad-cfg-045",
+    "name": "MongoDB Unauthenticated Access",
+    "description": "A domain-joined computer or Domain Controller runs a MongoDB server on TCP/27017 that answers a listDatabases command with no authentication. An unauthenticated MongoDB instance exposes every database it holds to full read, and typically write, access to anyone who can reach the port - one of the most common causes of mass data-exposure incidents in the wild.",
+    "hacker_insight": "mongo --host <host> --eval 'db.adminCommand(\"listDatabases\")' with no credentials lists every database; mongodump against an unauthenticated instance can exfiltrate the entire dataset in one command.",
+    "verification_cmd": "mongo --host <host> --eval 'db.adminCommand(\"listDatabases\")'",
+    "remediation_summary": "Enable MongoDB's authentication/authorization (security.authorization: enabled), create least-privilege users, and bind MongoDB to localhost/an internal management interface only rather than the general network.",
+    "remediation_cli": "mongod --auth --bind_ip 127.0.0.1",
+    "remediation_gui": "1. Edit mongod.conf on the host. 2. Set `security.authorization: enabled` and restrict `net.bindIp` to localhost/internal interfaces only. 3. Create an admin user with a strong password before restarting with auth enforced.",
+    "validation_cmd": "mongo --host <host> --eval 'db.adminCommand(\"listDatabases\")' (confirm it now requires authentication)",
+    "references": [
+      "CWE-306: Missing Authentication for Critical Function",
+      "CWE-284: Improper Access Control"
+    ]
   }
 ]

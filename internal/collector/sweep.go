@@ -78,6 +78,12 @@ type hostAccessData struct {
 	smbSigningRequired  *bool
 	vncOpen             *bool
 	snmpPublicCommunity *bool
+	ftpAnonymous        *bool
+	telnetOpen          *bool
+	redisUnauth         *bool
+	mongoUnauth         *bool
+	sshBanner           string
+	sshOutdatedOrWeak   *bool
 }
 
 // SweepHosts connects to enabled domain computers and DCs over SMB (445/tcp) to collect active
@@ -85,9 +91,11 @@ type hostAccessData struct {
 // Unreachable hosts are skipped cleanly without failing the scan.
 func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg model.ScanConfig) ([]model.Computer, []model.DomainController, SweepStats) {
 	var stats SweepStats
-	if cfg.CCachePath != "" || cfg.Username == "" || (!cfg.PasswordSet && cfg.Password == "" && cfg.NTHash == "") {
-		return computers, dcs, stats
-	}
+	// The SMB session/local-group/AutoLogon-registry probes below need an authenticated session,
+	// so they are skipped without a usable credential (Kerberos ccache binds LDAP but this sweep
+	// only knows how to auth SMB with a password/NTLM hash). The unauthenticated protocol probes
+	// (VNC/SNMP/FTP/Telnet/SSH/Redis/MongoDB) need no credential at all and still run either way.
+	haveSMBCred := cfg.CCachePath == "" && cfg.Username != "" && (cfg.PasswordSet || cfg.Password != "" || cfg.NTHash != "")
 
 	type target struct {
 		isDC bool
@@ -133,7 +141,7 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 		go func() {
 			defer wg.Done()
 			for tgt := range ch {
-				res, ok := sweepSingleHost(tgt.host, cfg, 1500*time.Millisecond)
+				res, ok := sweepSingleHost(tgt.host, cfg, 1500*time.Millisecond, haveSMBCred)
 				if !ok {
 					continue
 				}
@@ -157,6 +165,22 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 					if res.snmpPublicCommunity != nil {
 						dcs[tgt.idx].SNMPPublicCommunity = res.snmpPublicCommunity
 					}
+					if res.ftpAnonymous != nil {
+						dcs[tgt.idx].FTPAnonymousAccess = res.ftpAnonymous
+					}
+					if res.telnetOpen != nil {
+						dcs[tgt.idx].TelnetOpen = res.telnetOpen
+					}
+					if res.redisUnauth != nil {
+						dcs[tgt.idx].RedisUnauthAccess = res.redisUnauth
+					}
+					if res.mongoUnauth != nil {
+						dcs[tgt.idx].MongoDBUnauthAccess = res.mongoUnauth
+					}
+					if res.sshOutdatedOrWeak != nil {
+						dcs[tgt.idx].SSHBanner = res.sshBanner
+						dcs[tgt.idx].SSHOutdatedOrWeak = res.sshOutdatedOrWeak
+					}
 				} else {
 					computers[tgt.idx].LocalAdmins = mergeUniqueStrings(computers[tgt.idx].LocalAdmins, res.admins)
 					computers[tgt.idx].CanRDP = mergeUniqueStrings(computers[tgt.idx].CanRDP, res.rdp)
@@ -175,6 +199,22 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 					}
 					if res.snmpPublicCommunity != nil {
 						computers[tgt.idx].SNMPPublicCommunity = res.snmpPublicCommunity
+					}
+					if res.ftpAnonymous != nil {
+						computers[tgt.idx].FTPAnonymousAccess = res.ftpAnonymous
+					}
+					if res.telnetOpen != nil {
+						computers[tgt.idx].TelnetOpen = res.telnetOpen
+					}
+					if res.redisUnauth != nil {
+						computers[tgt.idx].RedisUnauthAccess = res.redisUnauth
+					}
+					if res.mongoUnauth != nil {
+						computers[tgt.idx].MongoDBUnauthAccess = res.mongoUnauth
+					}
+					if res.sshOutdatedOrWeak != nil {
+						computers[tgt.idx].SSHBanner = res.sshBanner
+						computers[tgt.idx].SSHOutdatedOrWeak = res.sshOutdatedOrWeak
 					}
 				}
 				mu.Unlock()
@@ -205,13 +245,28 @@ func resolveSweepHost(dnsName, shortName, fallbackServer, domain string) string 
 	return strings.TrimSpace(fallbackServer)
 }
 
-func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration) (hostAccessData, bool) {
+func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration, haveSMBCred bool) (hostAccessData, bool) {
 	var out hostAccessData
-	out.smbSigningRequired = probeSMBSigning(host, ProbeConfig{Timeout: timeout})
-	out.vncOpen = probeVNCOpen(host, timeout)
-	out.snmpPublicCommunity = probeSNMPPublicCommunity(host, timeout)
+	// These 8 probes are each a separate blocking dial with its own timeout and are otherwise
+	// independent, so they run concurrently: run them one after another instead and a single host
+	// that drops packets silently (no RST/ICMP, common on a Windows firewall) would cost up to
+	// 8x the per-probe timeout instead of ~1x, multiplying total sweep time badly on networks with
+	// several unresponsive hosts.
+	var wg sync.WaitGroup
+	wg.Add(8)
+	go func() { defer wg.Done(); out.smbSigningRequired = probeSMBSigning(host, ProbeConfig{Timeout: timeout}) }()
+	go func() { defer wg.Done(); out.vncOpen = probeVNCOpen(host, timeout) }()
+	go func() { defer wg.Done(); out.snmpPublicCommunity = probeSNMPPublicCommunity(host, timeout) }()
+	go func() { defer wg.Done(); out.ftpAnonymous = probeFTPAnonymous(host, timeout) }()
+	go func() { defer wg.Done(); out.telnetOpen = probeTelnetOpen(host, timeout) }()
+	go func() { defer wg.Done(); out.redisUnauth = probeRedisUnauth(host, timeout) }()
+	go func() { defer wg.Done(); out.mongoUnauth = probeMongoUnauth(host, timeout) }()
+	go func() { defer wg.Done(); out.sshBanner, out.sshOutdatedOrWeak = probeSSHBanner(host, timeout) }()
+	wg.Wait()
 
-	otherSignalsReachable := out.smbSigningRequired != nil || out.vncOpen != nil
+	otherSignalsReachable := out.smbSigningRequired != nil || out.vncOpen != nil ||
+		out.ftpAnonymous != nil || out.telnetOpen != nil || out.redisUnauth != nil ||
+		out.mongoUnauth != nil || out.sshOutdatedOrWeak != nil
 	if out.snmpPublicCommunity == nil && otherSignalsReachable {
 		// Host is confirmed up by another probe, and SNMP stayed silent: that is a real "not
 		// found" rather than an inconclusive timeout caused by the host itself being down.
@@ -219,8 +274,9 @@ func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration) (
 		out.snmpPublicCommunity = &notFound
 	}
 	reachable := otherSignalsReachable || out.snmpPublicCommunity != nil
-	// Avoid re-dialing 445 for SMB auth when probeSMBSigning already confirmed port 445 is closed/filtered.
-	if out.smbSigningRequired == nil {
+	// Avoid re-dialing 445 for SMB auth when probeSMBSigning already confirmed port 445 is closed/filtered,
+	// or when no SMB credential was supplied at all (the session/local-group/AutoLogon probes below need one).
+	if out.smbSigningRequired == nil || !haveSMBCred {
 		return out, reachable
 	}
 

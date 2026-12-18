@@ -13,6 +13,16 @@ func init() {
 	registerExtendedChecks()
 }
 
+// sshDisplayName formats a host's SSH finding label, omitting the empty parens that
+// fmt.Sprintf("%s (%s)", name, "") would otherwise produce when SSHBanner wasn't actually
+// captured (e.g. hand-edited or externally supplied scan data setting SSHOutdatedOrWeak directly).
+func sshDisplayName(name, banner string) string {
+	if banner == "" {
+		return name
+	}
+	return fmt.Sprintf("%s (%s)", name, banner)
+}
+
 func isWeakSPNString(spn string) bool {
 	s := strings.TrimSpace(spn)
 	if s == "" || strings.Contains(s, "*") || strings.ContainsAny(s, " \t") {
@@ -546,6 +556,161 @@ func registerExtendedChecks() {
 		}
 		if !evaluated {
 			return notEvaluable("SNMP reachability requires a host sweep (--sweep-hosts)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// FTP Anonymous Access Allowed on Domain-Joined Host (requires --sweep-hosts).
+	Registry["kad-cfg-041"] = func(data *model.ScanData) model.CheckResult {
+		evaluated := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			if dc.FTPAnonymousAccess == nil {
+				continue
+			}
+			evaluated = true
+			if *dc.FTPAnonymousAccess {
+				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (FTP anonymous login accepted)", DN: dc.DN})
+			}
+		}
+		for _, c := range data.Computers {
+			if c.FTPAnonymousAccess == nil {
+				continue
+			}
+			evaluated = true
+			if *c.FTPAnonymousAccess {
+				affected = append(affected, model.AffectedObject{ID: c.SID, Type: "computer", DisplayName: c.Name + " (FTP anonymous login accepted)", DN: c.DN})
+			}
+		}
+		if !evaluated {
+			return notEvaluable("FTP reachability requires a host sweep (--sweep-hosts)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Telnet Service Exposed on Domain-Joined Host (requires --sweep-hosts).
+	Registry["kad-cfg-042"] = func(data *model.ScanData) model.CheckResult {
+		evaluated := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			if dc.TelnetOpen == nil {
+				continue
+			}
+			evaluated = true
+			if *dc.TelnetOpen {
+				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (23/tcp open)", DN: dc.DN})
+			}
+		}
+		for _, c := range data.Computers {
+			if c.TelnetOpen == nil {
+				continue
+			}
+			evaluated = true
+			if *c.TelnetOpen {
+				affected = append(affected, model.AffectedObject{ID: c.SID, Type: "computer", DisplayName: c.Name + " (23/tcp open)", DN: c.DN})
+			}
+		}
+		if !evaluated {
+			return notEvaluable("Telnet reachability requires a host sweep (--sweep-hosts)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Outdated or Weak SSH Version Detected (requires --sweep-hosts).
+	Registry["kad-cfg-043"] = func(data *model.ScanData) model.CheckResult {
+		evaluated := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			if dc.SSHOutdatedOrWeak == nil {
+				continue
+			}
+			evaluated = true
+			if *dc.SSHOutdatedOrWeak {
+				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: sshDisplayName(dc.Hostname, dc.SSHBanner), DN: dc.DN})
+			}
+		}
+		for _, c := range data.Computers {
+			if c.SSHOutdatedOrWeak == nil {
+				continue
+			}
+			evaluated = true
+			if *c.SSHOutdatedOrWeak {
+				affected = append(affected, model.AffectedObject{ID: c.SID, Type: "computer", DisplayName: sshDisplayName(c.Name, c.SSHBanner), DN: c.DN})
+			}
+		}
+		if !evaluated {
+			return notEvaluable("SSH reachability requires a host sweep (--sweep-hosts)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Redis Unauthenticated Access (requires --sweep-hosts).
+	Registry["kad-cfg-044"] = func(data *model.ScanData) model.CheckResult {
+		evaluated := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			if dc.RedisUnauthAccess == nil {
+				continue
+			}
+			evaluated = true
+			if *dc.RedisUnauthAccess {
+				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (Redis 6379/tcp accepts commands with no AUTH)", DN: dc.DN})
+			}
+		}
+		for _, c := range data.Computers {
+			if c.RedisUnauthAccess == nil {
+				continue
+			}
+			evaluated = true
+			if *c.RedisUnauthAccess {
+				affected = append(affected, model.AffectedObject{ID: c.SID, Type: "computer", DisplayName: c.Name + " (Redis 6379/tcp accepts commands with no AUTH)", DN: c.DN})
+			}
+		}
+		if !evaluated {
+			return notEvaluable("Redis reachability requires a host sweep (--sweep-hosts)")
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// MongoDB Unauthenticated Access (requires --sweep-hosts).
+	Registry["kad-cfg-045"] = func(data *model.ScanData) model.CheckResult {
+		evaluated := false
+		var affected []model.AffectedObject
+		for _, dc := range data.DCs {
+			if dc.MongoDBUnauthAccess == nil {
+				continue
+			}
+			evaluated = true
+			if *dc.MongoDBUnauthAccess {
+				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (MongoDB 27017/tcp listDatabases with no auth)", DN: dc.DN})
+			}
+		}
+		for _, c := range data.Computers {
+			if c.MongoDBUnauthAccess == nil {
+				continue
+			}
+			evaluated = true
+			if *c.MongoDBUnauthAccess {
+				affected = append(affected, model.AffectedObject{ID: c.SID, Type: "computer", DisplayName: c.Name + " (MongoDB 27017/tcp listDatabases with no auth)", DN: c.DN})
+			}
+		}
+		if !evaluated {
+			return notEvaluable("MongoDB reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
 			return secure()
