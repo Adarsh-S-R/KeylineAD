@@ -303,8 +303,22 @@ func buildTelemetryScope(sr *model.ScanResult, data *model.ScanData, env reportE
 	// signing/VNC/SNMP were "checked" for a BloodHound-only import would be false.
 	probedHosts, importedOnlyHosts := 0, 0
 	for _, c := range data.Computers {
-		probed := c.SMBSigningRequired != nil || c.VNCOpen != nil || c.SNMPPublicCommunity != nil
+		probed := c.SMBSigningRequired != nil || c.VNCOpen != nil || c.SNMPPublicCommunity != nil ||
+			c.FTPAnonymousAccess != nil || c.TelnetOpen != nil || c.SSHOutdatedOrWeak != nil ||
+			c.RedisUnauthAccess != nil || c.MongoDBUnauthAccess != nil
 		imported := len(c.LocalAdmins) > 0 || len(c.ActiveSessions) > 0
+		switch {
+		case probed:
+			probedHosts++
+		case imported:
+			importedOnlyHosts++
+		}
+	}
+	for _, dc := range data.DCs {
+		probed := dc.SMBSigningRequired != nil || dc.VNCOpen != nil || dc.SNMPPublicCommunity != nil ||
+			dc.FTPAnonymousAccess != nil || dc.TelnetOpen != nil || dc.SSHOutdatedOrWeak != nil ||
+			dc.RedisUnauthAccess != nil || dc.MongoDBUnauthAccess != nil
+		imported := len(dc.LocalAdmins) > 0 || len(dc.ActiveSessions) > 0
 		switch {
 		case probed:
 			probedHosts++
@@ -329,11 +343,11 @@ func buildTelemetryScope(sr *model.ScanResult, data *model.ScanData, env reportE
 		hostSt = "ok"
 		switch {
 		case probedHosts > 0 && importedOnlyHosts > 0:
-			hostDet = "Some hosts probed (SMB signing, VNC, SNMP); others are BloodHound-imported sessions/local admins only, not probed"
+			hostDet = "Some hosts probed (SMB signing, VNC, SNMP, FTP/Telnet/SSH/Redis/MongoDB exposure); others are BloodHound-imported sessions/local admins only, not probed"
 		case probedHosts > 0:
-			hostDet = "Host SMB signing, local groups, sessions, VNC/SNMP checked"
+			hostDet = "Host SMB signing, local groups, sessions, VNC/SNMP, and FTP/Telnet/SSH/Redis/MongoDB exposure checked"
 		default:
-			hostDet = "Host sessions/local admins imported (SMB signing, VNC, SNMP not probed)"
+			hostDet = "Host sessions/local admins imported (SMB signing, VNC, SNMP, and other network exposure not probed)"
 		}
 	}
 
