@@ -109,6 +109,17 @@ type Computer struct {
 	// nil = not probed; non-nil = probed (false means checked and not found).
 	VNCOpen             *bool
 	SNMPPublicCommunity *bool
+	// FTPAnonymousAccess, TelnetOpen, RedisUnauthAccess, and MongoDBUnauthAccess come from
+	// --sweep-hosts unauthenticated protocol probes against this host; nil = not probed.
+	FTPAnonymousAccess  *bool
+	TelnetOpen          *bool
+	RedisUnauthAccess   *bool
+	MongoDBUnauthAccess *bool
+	// SSHBanner is the raw version-exchange banner read from port 22, if any (e.g.
+	// "SSH-2.0-OpenSSH_6.6.1"); empty when not probed or not reachable. SSHOutdatedOrWeak flags a
+	// pre-7.4 OpenSSH version or the legacy SSH-1.x protocol; nil = not probed.
+	SSHBanner         string
+	SSHOutdatedOrWeak *bool
 }
 
 type DomainController struct {
@@ -175,6 +186,14 @@ type DomainController struct {
 	// VNCOpen and SNMPPublicCommunity come from --sweep-hosts TCP/UDP probes against this DC.
 	VNCOpen             *bool
 	SNMPPublicCommunity *bool
+	// FTPAnonymousAccess, TelnetOpen, RedisUnauthAccess, and MongoDBUnauthAccess come from
+	// --sweep-hosts unauthenticated protocol probes against this DC; nil = not probed.
+	FTPAnonymousAccess  *bool
+	TelnetOpen          *bool
+	RedisUnauthAccess   *bool
+	MongoDBUnauthAccess *bool
+	SSHBanner           string
+	SSHOutdatedOrWeak   *bool
 }
 
 type Group struct {
