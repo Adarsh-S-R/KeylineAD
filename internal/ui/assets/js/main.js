@@ -260,8 +260,11 @@ function bindUI() {
   qs("scanSelect").addEventListener("change", (e) => loadScan(e.target.value));
   qs("runDiffBtn").addEventListener("click", () => withBusy(qs("runDiffBtn"), "Comparing...", runDiff));
 
-  ["findSearch", "findOutcome", "findSeverity", "findCategory", "findEasy", "findCustom"].forEach((id) => {
-    qs(id).addEventListener("input", loadFindings);
+  // findSearch is free text: only "input" fires while typing. The rest are a checkbox or a
+  // select, where a single click fires both "input" and "change" in modern browsers, so binding
+  // both here would fire loadFindings twice per click and could race two in-flight requests.
+  qs("findSearch").addEventListener("input", loadFindings);
+  ["findOutcome", "findSeverity", "findCategory", "findEasy", "findCustom"].forEach((id) => {
     qs(id).addEventListener("change", loadFindings);
   });
   qs("findPageSize")?.addEventListener("change", (e) => {

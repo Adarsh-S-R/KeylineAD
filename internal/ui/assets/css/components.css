@@ -2003,7 +2003,11 @@ body.graph-fullscreen .path-list {
 
 .graph-focus-chip {
   pointer-events: auto;
-  padding: 5px 9px;
+  /* Padding gives this its real click area (>=32px tall) without enlarging the text. */
+  padding: 8px 9px;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
   border-radius: 7px;
   background: var(--accent-soft);
   border: 1px solid var(--accent);
@@ -2095,9 +2099,11 @@ body.graph-fullscreen .path-list {
 }
 
 .graph-zoom-controls .btn-sm {
-  height: 26px;
-  min-width: 28px;
-  padding: 0 8px;
+  /* Keep a >=32px CSS-pixel tap/click target (WCAG 2.5.5-ish target size) even though these
+     icon-heavy controls look compact; the icon glyphs themselves stay small. */
+  height: 32px;
+  min-width: 32px;
+  padding: 0 10px;
   font-size: 12px;
 }
 

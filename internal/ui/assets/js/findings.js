@@ -296,32 +296,40 @@ export async function saveFindingEdit() {
   if (!state.selectedFinding || !state.activeScanId) return;
   const f = state.selectedFinding;
   await withBusy(qs("saveFindingEditBtn"), "Saving...", async () => {
-    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings/${encodeURIComponent(f.TestID)}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        outcome: qs("editOutcome").value,
-        severity: qs("editSeverity").value,
-        analystNotes: qs("editNotes").value
-      })
-    });
-    showToast(`Saved override · Score ${res.scoreAvailable === false ? "N/A" : `${res.score}/100`}`);
-    const keepId = f.TestID;
-    await hooks.refreshScans(state.activeScanId);
-    const refreshed = (state.scanDetail?.checks || []).find((c) => c.TestID === keepId);
-    if (refreshed) openInspector(refreshed);
+    try {
+      const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings/${encodeURIComponent(f.TestID)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          outcome: qs("editOutcome").value,
+          severity: qs("editSeverity").value,
+          analystNotes: qs("editNotes").value
+        })
+      });
+      showToast(`Saved override · Score ${res.scoreAvailable === false ? "N/A" : `${res.score}/100`}`);
+      const keepId = f.TestID;
+      await hooks.refreshScans(state.activeScanId);
+      const refreshed = (state.scanDetail?.checks || []).find((c) => c.TestID === keepId);
+      if (refreshed) openInspector(refreshed);
+    } catch (err) {
+      showToast("Save failed: " + err.message, true);
+    }
   });
 }
 
 export async function deleteCustomFinding() {
   if (!state.selectedFinding || !state.activeScanId) return;
   await withBusy(qs("deleteFindingBtn"), "Deleting...", async () => {
-    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings/${encodeURIComponent(state.selectedFinding.TestID)}`, {
-      method: "DELETE"
-    });
-    closeInspector();
-    showToast(`Custom finding removed · Score ${res.scoreAvailable === false ? "N/A" : `${res.score}/100`}`);
-    await hooks.refreshScans(state.activeScanId);
+    try {
+      const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings/${encodeURIComponent(state.selectedFinding.TestID)}`, {
+        method: "DELETE"
+      });
+      closeInspector();
+      showToast(`Custom finding removed · Score ${res.scoreAvailable === false ? "N/A" : `${res.score}/100`}`);
+      await hooks.refreshScans(state.activeScanId);
+    } catch (err) {
+      showToast("Delete failed: " + err.message, true);
+    }
   });
 }
 
@@ -330,30 +338,34 @@ export async function submitCraftFinding(e) {
   if (!state.activeScanId) return;
   const submitBtn = e.target.querySelector('button[type="submit"]');
   await withBusy(submitBtn, "Saving...", async () => {
-    const targets = qs("cAffected").value.split(",").map((s) => s.trim()).filter(Boolean).map((name) => ({
-      ID: name, Type: "custom", DisplayName: name
-    }));
-    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        Name: qs("cName").value,
-        Category: qs("cCategory").value,
-        Severity: qs("cSeverity").value,
-        Outcome: qs("cOutcome").value,
-        AffectedCount: targets.length,
-        AffectedObjects: targets,
-        Description: qs("cDesc").value,
-        HackerInsight: qs("cPoC").value,
-        Remediation: qs("cRem").value,
-        IsEasyWin: true
-      })
-    });
-    qs("craftForm").reset();
-    syncSelectUI("cSeverity");
-    syncSelectUI("cOutcome");
-    qs("craftModal").classList.add("hidden");
-    showToast(`Crafted finding saved · Score ${res.scoreAvailable === false ? "N/A" : `${res.score}/100`}`);
-    await hooks.refreshScans(state.activeScanId);
+    try {
+      const targets = qs("cAffected").value.split(",").map((s) => s.trim()).filter(Boolean).map((name) => ({
+        ID: name, Type: "custom", DisplayName: name
+      }));
+      const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          Name: qs("cName").value,
+          Category: qs("cCategory").value,
+          Severity: qs("cSeverity").value,
+          Outcome: qs("cOutcome").value,
+          AffectedCount: targets.length,
+          AffectedObjects: targets,
+          Description: qs("cDesc").value,
+          HackerInsight: qs("cPoC").value,
+          Remediation: qs("cRem").value,
+          IsEasyWin: true
+        })
+      });
+      qs("craftForm").reset();
+      syncSelectUI("cSeverity");
+      syncSelectUI("cOutcome");
+      qs("craftModal").classList.add("hidden");
+      showToast(`Crafted finding saved · Score ${res.scoreAvailable === false ? "N/A" : `${res.score}/100`}`);
+      await hooks.refreshScans(state.activeScanId);
+    } catch (err) {
+      showToast("Save failed: " + err.message, true);
+    }
   });
 }
