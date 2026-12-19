@@ -13,6 +13,14 @@ type Version struct {
 	HasUBR bool
 }
 
+// String renders "build.UBR" (or "build" without UBR).
+func (v Version) String() string {
+	if v.HasUBR {
+		return strconv.Itoa(v.Build) + "." + strconv.Itoa(v.UBR)
+	}
+	return strconv.Itoa(v.Build)
+}
+
 // ParseBuild reads the forms kad stores in OSBuild: "17763" (LDAP operatingSystemVersion),
 // "17763.7434" (registry CurrentBuildNumber.UBR) and also "10.0.17763.7434" or "6.3.9600".
 // ok=false when no build number can be read.
