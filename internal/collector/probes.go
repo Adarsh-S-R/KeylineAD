@@ -312,21 +312,10 @@ func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 	}
 
 	// OS build and update revision (UBR) tell whether the February 2021 Netlogon enforcement
-	// update is installed; from then on secure RPC is enforced whatever the registry says.
-	if cvKey, err := cli.openKey(hklm, `SOFTWARE\Microsoft\Windows NT\CurrentVersion`); err == nil {
-		build := dc.OSBuild
-		if _, raw, rc, err := cli.queryValue(cvKey, "CurrentBuildNumber"); err == nil && rc == 0 {
-			if b := strings.TrimSpace(decodeUTF16SZ(raw)); b != "" {
-				build = b
-			}
-		}
-		if ubr, rc, err := cli.queryDword(cvKey, "UBR"); err == nil && rc == 0 && build != "" {
-			dc.OSBuild = fmt.Sprintf("%s.%d", strings.SplitN(build, ".", 2)[0], ubr)
-		} else if build != "" && dc.OSBuild == "" {
-			dc.OSBuild = build
-		}
-		cli.closeKey(cvKey)
-	}
+	// update is installed (from then on secure RPC is enforced whatever the registry says), and
+	// feed the patch-level rules.
+	dc.OSBuild = fpReadOSBuild(cli, hklm, dc.OSBuild)
+	fpReadDCKerberos(cli, hklm, dc)
 
 	if netlogonKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Services\Netlogon\Parameters`); err == nil {
 		if val, rc, err := cli.queryDword(netlogonKey, "FullSecureChannelProtection"); err == nil {
@@ -757,6 +746,9 @@ func probeCAWinReg(host string, cfg model.ScanConfig, pcfg ProbeConfig, ca *mode
 		return
 	}
 	defer cli.closeKey(hklm)
+
+	// The CA server's build and UBR feed the AD CS patch-level rule.
+	ca.OSBuild = fpReadOSBuild(cli, hklm, ca.OSBuild)
 
 	caKeyPath := `SYSTEM\CurrentControlSet\Services\CertSvc\Configuration\` + ca.Name
 	if caKey, err := cli.openKey(hklm, caKeyPath); err == nil {

@@ -162,9 +162,25 @@ type DomainController struct {
 	RestrictAnonymous    *int
 	RestrictAnonymousSAM *int
 	SCHANNELFlags        map[string]interface{}
+	// KDCEncTypes is the KDC's DefaultDomainSupportedEncTypes (HKLM\SYSTEM\CurrentControlSet\
+	// Services\Kdc), the encryption types assumed for accounts without msDS-SupportedEncryptionTypes.
+	// nil = not set or not read; KDCEncTypesCollected says the value was queried (nil then means
+	// the KDC uses its build's default: 0x27 with RC4 before the April 2026 updates, 0x18 after).
 	KDCEncTypes          *int64
-	StrongCertBinding    *int
-	CertMappingMethods   *int
+	KDCEncTypesCollected bool `json:"kdcEncTypesCollected,omitempty"`
+	// RC4DefaultDisablementPhase (KB5073381, HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\
+	// Policies\System\Kerberos\Parameters): 0 no audit, 1 audit, 2 assume RC4 is not enabled by
+	// default. nil = not set or not read; RC4PhaseCollected says the value was queried.
+	RC4DefaultDisablementPhase *int `json:"rc4DefaultDisablementPhase,omitempty"`
+	RC4PhaseCollected          bool `json:"rc4PhaseCollected,omitempty"`
+	// KDCArmoringEnabled: "KDC support for claims, compound authentication and Kerberos armoring"
+	// is enabled in the DC's applied policy (HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\
+	// Policies\System\KDC\Parameters EnableCbacAndArmor = 1). false = absent or 0 (the default,
+	// armoring not supported); nil = not read. KDCArmoringLevel is CbacAndArmorLevel when set.
+	KDCArmoringEnabled *bool `json:"kdcArmoringEnabled,omitempty"`
+	KDCArmoringLevel   *int  `json:"kdcArmoringLevel,omitempty"`
+	StrongCertBinding  *int
+	CertMappingMethods *int
 	// FullSecureChannelProtection (Netlogon\Parameters): 0 vulnerable to Zerologon (CVE-2020-1472)
 	// unless the DC enforces it via the August 2020 patch's enforcement mode regardless of this
 	// value; nil means not probed. KB4598838 (Feb 2021) always enforces secure RPC, making this
@@ -317,6 +333,9 @@ type CertificateAuthority struct {
 	// 0x1 ManageCA, 0x2 ManageCertificates, 0x100 Read, 0x200 Enroll.
 	CASecurityACEs      []ACE
 	CASecurityCollected bool
+	// OSBuild is the CA server's "CurrentBuildNumber.UBR" (e.g. "17763.9487"), read over MS-RRP
+	// with the CA registry in --profile full; "" when not read.
+	OSBuild string `json:"osBuild,omitempty"`
 }
 
 type CertTemplate struct {
