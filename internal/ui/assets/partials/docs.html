@@ -37,15 +37,17 @@
             <ul class="docs-ul">
               <li>LDAP/LDAPS domain root, trusts, password &amp; lockout policies, FGPPs, KRBTGT, MAQ, and accounts/groups/computers/DCs.</li>
               <li>Binary <code>nTSecurityDescriptor</code> parser with ACE rights decoding and SID resolution.</li>
-              <li>ADCS Enterprise CAs &amp; Certificate Templates (ESC1 through ESC17; ESC12 is not covered yet).</li>
+              <li>ADCS Enterprise CAs &amp; Certificate Templates (ESC1 through ESC17; ESC12 is not covered yet), the NTAuth store and each CA's certificate thumbprint. Template ESCs only fire when a non-Tier-0 principal can enroll in the template <em>and</em> at a publishing CA, and logon-based ESCs also need that CA to be in NTAuth.</li>
+              <li>GPO link scope: <code>gPLink</code> options (disabled / enforced) on the domain root, OUs and sites, GPO <code>flags</code>, and Block Inheritance, so policy rules only read GPOs that actually apply (DC rules use the winning GPO per DC).</li>
               <li>SYSVOL GPO settings (<code>GptTmpl.inf</code>, <code>Registry.pol</code>, <code>audit.csv</code>, <code>Groups.xml</code> <code>cpassword</code>, scripts), fetched over SMB automatically with a password or <code>--nthash</code>, or read from a mounted copy via <code>--sysvol</code>.</li>
-              <li>Direct DC protocol probes with <code>--profile full</code> (LDAP signing, LDAPS channel binding, SMB signing, SMBv1). Print Spooler and WebClient need an authenticated probe and are reported as NotEvaluable.</li>
+              <li>Direct DC protocol probes with <code>--profile full</code> (LDAP signing, LDAPS channel binding, SMB signing, SMBv1, Print Spooler and WebClient pipes over an authenticated SMB session, CA registry flags and the CA's own security descriptor).</li>
+              <li>Safe coercion probe with <code>--profile full</code>: checks whether MS-EFSR, MS-RPRN, MS-DFSNM, MS-FSRVP and MS-EVEN coercion methods answer on DCs (and on swept hosts with <code>--sweep-hosts</code>). Each call carries an empty request body that the RPC runtime rejects before the method runs, so no authentication is ever triggered.</li>
             </ul>
           </div>
           <div class="docs-callout">
             <div class="meta-label">Scope vs. SharpHound</div>
             <ul class="docs-ul">
-              <li>KeylineAD does <strong>not</strong> sweep workstations over SMB/RPC for active logon sessions (<code>HasSession</code>) or local administrator lists (<code>AdminTo</code>).</li>
+              <li>KeylineAD only sweeps member hosts over SMB/RPC when asked with <code>--sweep-hosts</code> (sessions, local groups, SMB signing, WebClient, AutoLogon).</li>
               <li>When host session sweeps are needed, collect with SharpHound and import directly via <code>kad import sharphound.zip</code> or the sidebar <strong>Import SharpHound</strong> action.</li>
               <li><strong>Running Abuse Snippets:</strong> Attack Graph Linux/Windows commands are copy-ready operator snippets; <code>kad</code> does not execute attacks against targets.</li>
             </ul>
@@ -388,6 +390,16 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
             <li>Stops at the <strong>first</strong> shortest path found per starting (non-Tier-0) principal, not every path from it</li>
             <li>Searches at most <strong>6 hops</strong> deep per path, and caps the overall result at <strong>250 paths</strong></li>
             <li>The on-demand <code>shortestPath</code> Cypher query and right-click &quot;Path to Tier-0&quot; allow up to <strong>8 hops</strong></li>
+          </ul>
+        </div>
+
+        <div class="docs-callout" style="margin-top: 4px;">
+          <div class="meta-label">Computed Edges</div>
+          <ul class="docs-ul">
+            <li><code>Owns</code> from an object's owner. With <code>BlockOwnerImplicitRights</code> (dSHeuristics character 29) enforced, owners of computers, MSAs and gMSAs get no edge and <code>WriteOwner</code> on them is dropped; where OWNER RIGHTS ACEs exist, the edge becomes <code>OwnsLimitedRights</code> / <code>WriteOwnerLimitedRights</code> or disappears.</li>
+            <li><code>CoerceAndRelayNTLMToSMB</code>, <code>ToLDAP</code>, <code>ToLDAPS</code>, <code>ToADCS</code>, <code>ToADCSRPC</code> from Authenticated Users to a computer that can be taken over by coercing a machine account and relaying it (BloodHound CE edge names). Hosts where the coercion probe found nothing, Protected Users members at DFL 2012 R2+, and hosts whose GPOs deny outgoing NTLM are skipped.</li>
+            <li><code>GPLink</code> from domain-root links as well as OU links; disabled links and fully disabled GPOs give no edge.</li>
+            <li><code>Enroll</code> and <code>ESC1</code>/<code>ESC2</code>/<code>ESC3</code>/<code>ESC13</code> only for principals that can enroll at the CA, and <code>ESC6</code>/<code>ESC8</code>/<code>ESC11</code> only for CAs in NTAuth.</li>
           </ul>
         </div>
 
