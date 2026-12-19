@@ -91,6 +91,8 @@ var findingEdges = map[string]edgeRule{
 	"kad-cfg-034":  {kinds: []string{"ReadBitLockerRecovery"}, scoped: true, fallbackAll: true},
 	"kad-pam-036":  {kinds: []string{"AllowedToAct"}, scoped: true},
 	"kad-pam-039":  {kinds: []string{"HasSession"}, scoped: true},
+	"kad-pam-041":  {kinds: []string{"BadSuccessor"}, scoped: true, fallbackAll: true},
+	"kad-pam-042":  {kinds: []string{"BadSuccessor", "ReadGMSAPassword"}, scoped: true},
 }
 
 // EdgesForFinding returns the IDs of the graph edges that fixing check c would remove.

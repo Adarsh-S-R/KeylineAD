@@ -1223,6 +1223,28 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
+	// dMSA edges (Windows Server 2025): BadSuccessor rights, migrated dMSAs and their password
+	// readers. See internal/dmsa for the conditions.
+	fdEmitDMSAEdges(data, domTargetID, domainFQDN, fdGraphOps{
+		node: func(dmsaDN, sam string) string {
+			id := dnToID[strings.ToLower(dmsaDN)]
+			if id == "" {
+				id = "DMSA:" + strings.ToUpper(sam)
+				addNode(Node{ID: id, Kind: "GMSA", Name: qualifyName(sam, domainFQDN), DN: dmsaDN,
+					Domain: domainFQDN, Enabled: true, Props: map[string]any{"isDmsa": true}})
+			} else if n := nodeMap[id]; n != nil {
+				if n.Props == nil {
+					n.Props = map[string]any{}
+				}
+				n.Props["isDmsa"] = true
+			}
+			return id
+		},
+		lookup:    func(dn string) string { return dnToID[strings.ToLower(dn)] },
+		principal: func(sid, name string) string { return ensurePrincipalNode(sid, name, "") },
+		edge:      addEdge,
+	})
+
 	// Coerce-and-relay NTLM edges (BloodHound CE edge names): any authenticated
 	// user can coerce a computer and relay its machine account somewhere that
 	// accepts it, ending in control of the target computer.
