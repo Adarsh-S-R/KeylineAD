@@ -33,7 +33,7 @@ func init() {
 				continue // OWNER RIGHTS ACEs replace the implicit rights and grant no control back
 			}
 			affected = append(affected, model.AffectedObject{ID: o.OwnerSID, Type: o.ObjectType,
-				DisplayName: acl.WellKnownSIDName(o.OwnerSID) + " owns " + o.ObjectDN, DN: o.ObjectDN})
+				DisplayName: ownerDisplayName(o) + " owns " + o.ObjectDN, DN: o.ObjectDN})
 		}
 		maq := 0
 		if data.Domain != nil {
