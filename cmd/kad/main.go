@@ -565,9 +565,13 @@ func goSummaryLine(sr *model.ScanResult, g *graph.Graph) string {
 	if g.Stats.PathsTruncated {
 		paths = fmt.Sprintf("%d (first %d kept)", g.Stats.TotalPaths, len(g.Paths))
 	}
-	return fmt.Sprintf("[+] Score: %s | Vulnerable: %d of %d evaluated | Graph: %d nodes, %d edges, %s principal(s) with a Tier-0 path",
+	line := fmt.Sprintf("[+] Score: %s | Vulnerable: %d of %d evaluated | Graph: %d nodes, %d edges, %s principal(s) with a Tier-0 path",
 		scoring.Label(sr.Score, scoring.Available(sr)), sr.Summary.Vulnerable, sr.Summary.Vulnerable+sr.Summary.Secure,
 		g.Stats.TotalNodes, g.Stats.TotalEdges, paths)
+	if g.Stats.TotalPaths > 0 {
+		line += fmt.Sprintf(" (%d likely, exposure %.2f)", g.Stats.LikelyPaths, g.Stats.Exposure)
+	}
+	return line
 }
 
 // collect runs all LDAP collectors (plus probes on full profile) and returns ScanData.

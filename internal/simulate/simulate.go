@@ -29,6 +29,11 @@ type Snapshot struct {
 	// Tier0Paths counts principals that can reach Tier-0 (graph Stats.TotalPaths, not capped).
 	Tier0Paths int `json:"tier0Paths"`
 	ADCSPaths  int `json:"adcsPaths"`
+	// Exposure is the graph's Stats.Exposure: the sum of every principal's best-route likelihood.
+	// It drops when a fix makes routes less likely even if Tier0Paths does not change.
+	Exposure float64 `json:"exposure"`
+	// LikelyPaths counts principals whose best route is at least graph.LikelyThreshold.
+	LikelyPaths int `json:"likelyPaths"`
 }
 
 // RemovedEdge describes one edge the simulation deleted and why.
@@ -202,7 +207,11 @@ func Run(sr *model.ScanResult, g *graph.Graph, req Request) (*Result, error) {
 				break
 			}
 			if _, ok := removeReason[cp.EdgeID]; !ok {
-				removeReason[cp.EdgeID] = fmt.Sprintf("choke point (cuts %d principal(s) off from Tier-0)", cp.PathsCount)
+				if cp.PathsCount > 0 {
+					removeReason[cp.EdgeID] = fmt.Sprintf("choke point (cuts %d principal(s) off from Tier-0)", cp.PathsCount)
+				} else {
+					removeReason[cp.EdgeID] = fmt.Sprintf("choke point (weakens %d principal(s)' best route)", cp.PathsWeakened)
+				}
 			}
 		}
 		known := map[string]graph.Edge{}
@@ -246,6 +255,8 @@ func snapshot(checks []model.CheckResult, g *graph.Graph, remove map[string]stri
 		graph.Analyze(c)
 		s.Tier0Paths = c.Stats.TotalPaths
 		s.ADCSPaths = c.Stats.ADCSPaths
+		s.Exposure = c.Stats.Exposure
+		s.LikelyPaths = c.Stats.LikelyPaths
 	}
 	return s
 }
