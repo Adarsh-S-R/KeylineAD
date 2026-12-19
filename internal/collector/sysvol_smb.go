@@ -54,24 +54,36 @@ var sysvolScriptDirs = []string{"Machine/Scripts", "User/Scripts"}
 // FetchSYSVOL downloads the policy files KeylineAD parses from \\host\SYSVOL into a private temp directory.
 // The caller must invoke cleanup, because the files can hold cpassword values.
 func FetchSYSVOL(cfg *model.ScanConfig, host string, gpos []model.GPO) (root string, cleanup func(), err error) {
+	root, _, _, cleanup, err = FetchSYSVOLWithACLs(cfg, host, gpos)
+	return root, cleanup, err
+}
+
+// FetchSYSVOLWithACLs is FetchSYSVOL that also reads the NTFS owner and DACL of SYSVOL folders,
+// GPO files and scripts (read-only, see sysvol_acl.go). aclsOK is false when none could be read.
+func FetchSYSVOLWithACLs(cfg *model.ScanConfig, host string, gpos []model.GPO) (root string, acls []model.SysvolACL, aclsOK bool, cleanup func(), err error) {
+	root, cleanup, acls, aclsOK, err = fetchSYSVOLSession(cfg, host, gpos)
+	return root, acls, aclsOK, cleanup, err
+}
+
+func fetchSYSVOLSession(cfg *model.ScanConfig, host string, gpos []model.GPO) (root string, cleanup func(), acls []model.SysvolACL, aclsOK bool, err error) {
 	if cfg.CCachePath != "" {
-		return "", nil, errors.New("SMB SYSVOL fetch supports password or --nthash; use --sysvol with a mounted copy for Kerberos-only access")
+		return "", nil, nil, false, errors.New("SMB SYSVOL fetch supports password or --nthash; use --sysvol with a mounted copy for Kerberos-only access")
 	}
 	if cfg.Username == "" || (!cfg.PasswordSet && cfg.Password == "" && cfg.NTHash == "") {
-		return "", nil, errors.New("SMB SYSVOL fetch needs --username with --password or --nthash")
+		return "", nil, nil, false, errors.New("SMB SYSVOL fetch needs --username with --password or --nthash")
 	}
 	init := &smb2.NTLMInitiator{User: splitUser(cfg.Username), Password: cfg.Password, Domain: netbiosDomain(cfg)}
 	if cfg.NTHash != "" {
 		h, err := normalizeNTHash(cfg.NTHash)
 		if err != nil {
-			return "", nil, err
+			return "", nil, nil, false, err
 		}
 		init.Hash = hexDecode(h)
 		init.Password = ""
 	}
 	raw, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), 10*time.Second)
 	if err != nil {
-		return "", nil, fmt.Errorf("SMB connect: %w", err)
+		return "", nil, nil, false, fmt.Errorf("SMB connect: %w", err)
 	}
 	// Each read/write must finish within 60s and the whole fetch within 20 minutes, so a DC
 	// that stalls mid-transfer cannot hang the scan.
@@ -81,32 +93,35 @@ func FetchSYSVOL(cfg *model.ScanConfig, host string, gpos []model.GPO) (root str
 	sess, err := (&smb2.Dialer{Initiator: init}).DialConn(ctx, conn, net.JoinHostPort(host, "445"))
 	if err != nil {
 		conn.Close()
-		return "", nil, fmt.Errorf("SMB session: %w (if NTLM is disabled on this host, SMB session setup always fails here - mount SYSVOL with Kerberos instead, e.g. 'sudo mount -t cifs //%s/SYSVOL /mnt/sysvol -o sec=krb5,cruid=$(id -u)' or impacket's smbclient.py -k, then rerun with --sysvol <path>)", err, host)
+		return "", nil, nil, false, fmt.Errorf("SMB session: %w (if NTLM is disabled on this host, SMB session setup always fails here - mount SYSVOL with Kerberos instead, e.g. 'sudo mount -t cifs //%s/SYSVOL /mnt/sysvol -o sec=krb5,cruid=$(id -u)' or impacket's smbclient.py -k, then rerun with --sysvol <path>)", err, host)
 	}
 	share, err := sess.Mount(`\\` + host + `\SYSVOL`)
 	if err != nil {
 		sess.Logoff()
-		return "", nil, fmt.Errorf("mount SYSVOL: %w (a low-level SMB I/O error here - e.g. \"Still Busy\"/\"request is not supported\" - usually means this NTLM session cannot actually perform IO on a hardened DC even though it connected; mount SYSVOL with Kerberos instead, e.g. 'sudo mount -t cifs //%s/SYSVOL /mnt/sysvol -o sec=krb5,cruid=$(id -u)' or impacket's smbclient.py -k, then rerun with --sysvol <path>)", err, host)
+		return "", nil, nil, false, fmt.Errorf("mount SYSVOL: %w (a low-level SMB I/O error here - e.g. \"Still Busy\"/\"request is not supported\" - usually means this NTLM session cannot actually perform IO on a hardened DC even though it connected; mount SYSVOL with Kerberos instead, e.g. 'sudo mount -t cifs //%s/SYSVOL /mnt/sysvol -o sec=krb5,cruid=$(id -u)' or impacket's smbclient.py -k, then rerun with --sysvol <path>)", err, host)
 	}
 	closeAll := func() { share.Umount(); sess.Logoff() }
 
 	dest, err := os.MkdirTemp("", "kad-sysvol-")
 	if err != nil {
 		closeAll()
-		return "", nil, err
+		return "", nil, nil, false, err
 	}
 	cleanup = func() { os.RemoveAll(dest) }
 	n, ferr := fetchSYSVOLFrom(share, cfg.Domain, gpos, dest)
+	if ferr == nil {
+		acls, aclsOK = collectSysvolACLs(smbShareFS{share}, cfg.Domain, gpos)
+	}
 	closeAll()
 	if ferr != nil {
 		cleanup()
-		return "", nil, ferr
+		return "", nil, nil, false, ferr
 	}
 	if n == 0 {
 		cleanup()
-		return "", nil, errors.New("SYSVOL reachable but no policy files could be read")
+		return "", nil, nil, false, errors.New("SYSVOL reachable but no policy files could be read")
 	}
-	return dest, cleanup, nil
+	return dest, cleanup, acls, aclsOK, nil
 }
 
 func hexDecode(h string) []byte {

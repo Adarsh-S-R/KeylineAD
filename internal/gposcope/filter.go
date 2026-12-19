@@ -14,7 +14,7 @@ import (
 // Apply Group Policy extended right on the GPO and no Deny of it. GPO DACLs
 // that grant Apply Group Policy to nobody at all are treated as not collected
 // (BloodHound imports, for example, carry only abusable rights), so the GPO is
-// kept. WMI filters are not collected and are not evaluated.
+// kept. WMI filters drop a GPO only when they are known not to match (wmi.go).
 
 const applyGroupPolicyGUID = "edacfd8f-ffb3-11d1-b41d-00a0c968f939"
 
@@ -46,6 +46,9 @@ func NewScope(data *model.ScanData) *Scope {
 // AppliesTo reports whether the GPO's security filtering lets it apply to the
 // computer with this SID (empty SID: only the broad groups are considered).
 func (s *Scope) AppliesTo(g model.GPO, sid string, isDC bool) bool {
+	if WMIExcludes(s.data, g, isDC) {
+		return false
+	}
 	anyApply := false
 	for _, a := range g.ACEs {
 		if a.IsAllow && applyRight(a) {
@@ -91,7 +94,11 @@ func (s *Scope) AppliesTo(g model.GPO, sid string, isDC bool) bool {
 // Effective is gposcope.Effective with security filtering for the computer
 // object at objectDN (objectSID may be empty).
 func (s *Scope) Effective(objectDN, objectSID string, isDC bool) ([]model.GPO, bool) {
-	gpos, ok := Effective(s.data, objectDN)
+	site := ""
+	if isDC {
+		site = SiteOfDC(s.data, objectDN)
+	}
+	gpos, ok := EffectiveAt(s.data, objectDN, site)
 	if !ok {
 		return nil, false
 	}

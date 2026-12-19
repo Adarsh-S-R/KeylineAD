@@ -25,3 +25,7 @@ Portions of the attack-path logic were informed by other open-source projects:
   module, Copyright (c) 2025, Marshall-Hallenbeck, NeffIsBack, zblurx,
   mpgn_x64 and Copyright (c) 2022, byt3bl33d3r, BSD 2-Clause License; the
   full notice is in THIRD_PARTY_NOTICES.
+- The AD Explorer snapshot reader (internal/adexplorer) is a Go port of the
+  parser in ADExplorerSnapshot.py by Cedric Van Bockhaven,
+  https://github.com/c3c/ADExplorerSnapshot.py, MIT License; the notice is
+  in THIRD_PARTY_NOTICES.

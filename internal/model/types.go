@@ -76,6 +76,13 @@ type Account struct {
 	// CredentialRoaming is true when credential roaming data (msPKIAccountCredentials,
 	// msPKIDPAPIMasterKeys or msPKIRoamingTimeStamp) was visible on the account.
 	CredentialRoaming bool `json:"credentialRoaming,omitempty"`
+	// SourceAnchorSet is true when mS-DS-ConsistencyGuid is set: Entra Connect uses it as the
+	// source anchor, so the account is synchronized to Entra ID.
+	SourceAnchorSet bool `json:"sourceAnchorSet,omitempty"`
+	// EntraConnectServer and EntraTenant are read from an Entra Connect connector account's
+	// description (MSOL_ accounts only).
+	EntraConnectServer string `json:"entraConnectServer,omitempty"`
+	EntraTenant        string `json:"entraTenant,omitempty"`
 	// SupersededManagedAccountLink is msDS-SupersededManagedAccountLink (Windows Server 2025):
 	// the DN of the dMSA that replaced this account in a dMSA migration. With the dMSA's own
 	// msDS-ManagedAccountPrecededByLink it forms the two-sided link patched KDCs require.
@@ -424,6 +431,35 @@ type GPO struct {
 	// SysvolFolderFound is nil when SYSVOL was not read, else whether the GPO's
 	// Policies\{GUID} folder exists in SYSVOL.
 	SysvolFolderFound *bool `json:"sysvolFolderFound,omitempty"`
+	// WMIFilter is the ID (GUID, lower case, no braces) of the WMI filter linked to the GPO
+	// (gPCWQLFilter); empty when none.
+	WMIFilter string `json:"wmiFilter,omitempty"`
+}
+
+// WMIFilter is an msWMI-Som object (a Group Policy WMI filter).
+type WMIFilter struct {
+	ID      string   `json:"id"` // msWMI-ID, lower case, no braces
+	Name    string   `json:"name,omitempty"`
+	DN      string   `json:"dn,omitempty"`
+	Queries []string `json:"queries,omitempty"` // WQL queries from msWMI-Parm2; all must match
+	// Namespaces are the WMI namespaces of Queries, index for index.
+	Namespaces []string `json:"namespaces,omitempty"`
+	OwnerSID   string   `json:"ownerSid,omitempty"`
+	ACEs       []ACE    `json:"aces,omitempty"`
+}
+
+// SysvolACL is the NTFS owner and DACL of one SYSVOL folder or file, read over SMB.
+type SysvolACL struct {
+	// Path is relative to the domain's SYSVOL folder, with forward slashes ("Policies/{GUID}",
+	// "scripts/logon.bat").
+	Path  string `json:"path"`
+	IsDir bool   `json:"isDir,omitempty"`
+	// Kind is domain-root, policies, gpo-folder, gpo-file, gpo-script or netlogon-script
+	// (netlogon is the scripts folder itself, also published as the NETLOGON share).
+	Kind     string `json:"kind"`
+	GPOGUID  string `json:"gpoGuid,omitempty"`
+	OwnerSID string `json:"ownerSid,omitempty"`
+	ACEs     []ACE  `json:"aces,omitempty"`
 }
 
 // GPOLocalGroup is one local-group setting of a GPO.
@@ -689,6 +725,148 @@ type ScanData struct {
 	KDSRootKeysCollected bool         `json:"kdsRootKeysCollected,omitempty"`
 	// DeletedObjectsACL is the DACL of CN=Deleted Objects; nil when it could not be read.
 	DeletedObjectsACL *ObjectACL `json:"deletedObjectsACL,omitempty"`
+
+	// ReplMetadata holds msDS-ReplAttributeMetaData (when each attribute last changed at its
+	// originating DC) for the domain root, AdminSDHolder and sensitive accounts, computers,
+	// groups and GPOs. ReplMetadataCollected is false when the step failed or did not run.
+	ReplMetadata          []ReplObjectMeta `json:"replMetadata,omitempty"`
+	ReplMetadataCollected bool             `json:"replMetadataCollected,omitempty"`
+
+	// SCCM is what Configuration Manager publishes in AD (System Management container, sites,
+	// management points) plus WDS PXE servers. nil = not collected. The container's DACL is in
+	// ACLs with ObjectType "sccm".
+	SCCM *SCCMInfo `json:"sccm,omitempty"`
+
+	// WMIFilters are the domain's Group Policy WMI filters; WMIFiltersCollected is false when
+	// the search failed or did not run.
+	WMIFilters          []WMIFilter `json:"wmiFilters,omitempty"`
+	WMIFiltersCollected bool        `json:"wmiFiltersCollected,omitempty"`
+	// SysvolACLs are NTFS permissions of SYSVOL folders, GPO files and logon scripts, read over
+	// SMB with the SYSVOL fetch. SysvolACLsCollected is false for a local --sysvol copy (copies
+	// do not keep the DC's permissions) or when the reads failed.
+	SysvolACLs          []SysvolACL `json:"sysvolAcls,omitempty"`
+	SysvolACLsCollected bool        `json:"sysvolAclsCollected,omitempty"`
+
+	// Events is authentication telemetry read from exported DC event logs (kad --evtx).
+	// nil = no logs were given.
+	Events *EventTelemetry `json:"events,omitempty"`
+}
+
+// EventTelemetry summarizes DC event logs (.evtx) for the rules that need event data.
+type EventTelemetry struct {
+	Files  int        `json:"files"`
+	Events int        `json:"events"`
+	From   *time.Time `json:"from,omitempty"`
+	To     *time.Time `json:"to,omitempty"`
+	// Channels counts events per log (Security, System, Directory Service, ...), so a rule can
+	// tell "this log was not given" from "the log had no such event".
+	Channels map[string]int `json:"channels,omitempty"`
+	// LogonEvents counts 4624 events; NTLMLogons those that used NTLM.
+	LogonEvents int `json:"logonEvents,omitempty"`
+	NTLMLogons  int `json:"ntlmLogons,omitempty"`
+	// LegacyAuth lists NTLMv1 and LM logons (4624 LmPackageName), grouped by user and source.
+	LegacyAuth []AuthUse `json:"legacyAuth,omitempty"`
+	// NTLMAudit lists NTLM authentications the DC audited (NTLM/Operational 8004).
+	NTLMAudit []AuthUse `json:"ntlmAudit,omitempty"`
+	// InsecureLDAPBinds lists clients that bound without signing or with a cleartext simple bind
+	// (Directory Service 2889), and LDAPS binds without channel binding (3039).
+	InsecureLDAPBinds []AuthUse `json:"insecureLdapBinds,omitempty"`
+	// LDAPBindSummary holds the DC's daily 2887 counts: [simple binds without TLS, unsigned SASL].
+	UnsignedLDAPSimple int `json:"unsignedLdapSimple,omitempty"`
+	UnsignedLDAPSASL   int `json:"unsignedLdapSasl,omitempty"`
+	// KerberosRC4 lists KDC events 201-209 (Kerberos-Key-Distribution-Center) about RC4 use or
+	// accounts without AES keys.
+	KerberosRC4 []AuthUse `json:"kerberosRc4,omitempty"`
+	// KDCEvents counts events from the Kerberos Key Distribution Center source (any ID), so the
+	// RC4 rule knows the DCs' System log was given.
+	KDCEvents int `json:"kdcEvents,omitempty"`
+}
+
+// AuthUse is one grouped authentication observation.
+type AuthUse struct {
+	EventID  int        `json:"eventId"`
+	User     string     `json:"user,omitempty"`
+	Source   string     `json:"source,omitempty"` // workstation, client IP or service
+	Detail   string     `json:"detail,omitempty"` // package, bind type or event text
+	Computer string     `json:"computer,omitempty"`
+	Count    int        `json:"count"`
+	LastSeen *time.Time `json:"lastSeen,omitempty"`
+}
+
+// SCCMInfo is Configuration Manager's footprint in Active Directory.
+type SCCMInfo struct {
+	ContainerDN      string                `json:"containerDn,omitempty"`
+	ContainerExists  bool                  `json:"containerExists"`
+	Sites            []SCCMSite            `json:"sites,omitempty"`
+	ManagementPoints []SCCMManagementPoint `json:"managementPoints,omitempty"`
+	// PXEHosts are computers with an IntelliMirror (WDS PXE) service connection point.
+	PXEHosts []string `json:"pxeHosts,omitempty"`
+}
+
+// SCCMSite is an mSSMSSite object.
+type SCCMSite struct {
+	Name     string `json:"name"`
+	SiteCode string `json:"siteCode,omitempty"`
+	DN       string `json:"dn,omitempty"`
+}
+
+// SCCMManagementPoint is an mSSMSManagementPoint object.
+type SCCMManagementPoint struct {
+	Name        string `json:"name"`
+	DNSHostName string `json:"dnsHostName,omitempty"`
+	SiteCode    string `json:"siteCode,omitempty"`
+	Default     bool   `json:"default,omitempty"`
+	DN          string `json:"dn,omitempty"`
+}
+
+// ReplAttrMeta is one value of msDS-ReplAttributeMetaData (a DS_REPL_ATTR_META_DATA entry).
+type ReplAttrMeta struct {
+	Attribute             string     `json:"attribute"`
+	Version               int        `json:"version,omitempty"`
+	LastOriginatingChange *time.Time `json:"lastOriginatingChange,omitempty"`
+	// OriginatingDSA is the DN of the NTDS Settings object of the DC where the change was made.
+	OriginatingDSA string `json:"originatingDsa,omitempty"`
+}
+
+// ReplObjectMeta is the replication metadata of one object.
+type ReplObjectMeta struct {
+	DN   string `json:"dn"`
+	SID  string `json:"sid,omitempty"`
+	Kind string `json:"kind"` // domain | adminsdholder | account | computer | group | gpo
+	Name string `json:"name,omitempty"`
+	// Tier0 is true for objects KeylineAD treats as Tier-0 (privileged accounts and groups,
+	// DCs, the domain root, AdminSDHolder, krbtgt and Entra Connect accounts).
+	Tier0      bool           `json:"tier0,omitempty"`
+	Attributes []ReplAttrMeta `json:"attributes"`
+}
+
+// Attr returns the metadata entry for an attribute (case-insensitive), or nil.
+func (o ReplObjectMeta) Attr(name string) *ReplAttrMeta {
+	for i := range o.Attributes {
+		if equalFoldASCII(o.Attributes[i].Attribute, name) {
+			return &o.Attributes[i]
+		}
+	}
+	return nil
+}
+
+func equalFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		x, y := a[i], b[i]
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
 }
 
 // Coverage says which collection steps ran and succeeded. Rules must treat a false field as
@@ -717,6 +895,8 @@ type Coverage struct {
 	LogonScripts bool `json:"logonScripts,omitempty"`
 	// CredentialRoaming is true when the credential roaming attribute search ran.
 	CredentialRoaming bool `json:"credentialRoaming,omitempty"`
+	// ReplMetadata is true when msDS-ReplAttributeMetaData was read for the sensitive objects.
+	ReplMetadata bool `json:"replMetadata,omitempty"`
 }
 
 // Check result types

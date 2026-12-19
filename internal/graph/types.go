@@ -24,6 +24,9 @@ type Edge struct {
 	Proof       string `json:"proof,omitempty"`
 	PoC         string `json:"poc,omitempty"`
 	Remediation string `json:"remediation,omitempty"`
+	// Likelihood (0-1) estimates how reliably an attacker can take this step; see likelihood.go.
+	// Analyze sets it on every edge.
+	Likelihood float64 `json:"likelihood,omitempty"`
 }
 
 // AttackPath is a resolved multi-hop path from a starting principal to a Tier-0 target.
@@ -37,6 +40,27 @@ type AttackPath struct {
 	NodeIDs   []string `json:"nodeIds"`
 	EdgeIDs   []string `json:"edgeIds"`
 	Summary   string   `json:"summary"`
+	// Likelihood is the product of the path's edge likelihoods (0-1). Paths are chosen as the most
+	// likely route within the hop limit, with fewer hops breaking ties.
+	Likelihood float64 `json:"likelihood,omitempty"`
+	// RiskRank orders the kept paths by Likelihood across all starts (1 = most likely).
+	RiskRank int `json:"riskRank,omitempty"`
+	// Alternatives are the next most likely loop-free routes from the same start (k-shortest
+	// paths by likelihood, at most MaxAlternatives). AlternativesTruncated is true when the search
+	// stopped at its work limit before finding all of them.
+	Alternatives          []PathAlternative `json:"alternatives,omitempty"`
+	AlternativesTruncated bool              `json:"alternativesTruncated,omitempty"`
+}
+
+// PathAlternative is a further route from an AttackPath's start to Tier-0.
+type PathAlternative struct {
+	EndID      string   `json:"endId"`
+	EndName    string   `json:"endName"`
+	Length     int      `json:"length"`
+	NodeIDs    []string `json:"nodeIds"`
+	EdgeIDs    []string `json:"edgeIds"`
+	Summary    string   `json:"summary"`
+	Likelihood float64  `json:"likelihood"`
 }
 
 // ChokePoint identifies an edge whose removal cuts principals off from Tier-0.
@@ -53,6 +77,13 @@ type ChokePoint struct {
 	PathsThrough int    `json:"pathsThrough,omitempty"`
 	Proof        string `json:"proof,omitempty"`
 	Remediation  string `json:"remediation,omitempty"`
+	// Likelihood is the edge's own estimate (0-1).
+	Likelihood float64 `json:"likelihood,omitempty"`
+	// PathsWeakened is how many principals keep a route to Tier-0 without this edge but a less
+	// likely one. ExposureReduction is the measured drop in GraphStats.Exposure when the edge is
+	// removed (the sum, over every principal, of its best-route likelihood).
+	PathsWeakened     int     `json:"pathsWeakened,omitempty"`
+	ExposureReduction float64 `json:"exposureReduction,omitempty"`
 }
 
 // GraphStats holds summary graph metrics.
@@ -68,6 +99,14 @@ type GraphStats struct {
 	TotalPaths     int  `json:"totalPaths"`
 	PathsTruncated bool `json:"pathsTruncated,omitempty"`
 	ADCSPaths      int  `json:"adcsPaths"`
+	// Exposure is the sum, over every principal that can reach Tier-0, of the likelihood of its
+	// most likely route. It falls when a fix makes routes harder, even if they still exist, so
+	// it is the number to compare before and after remediation. MaxLikelihood is the single most
+	// likely route's estimate, and LikelyPaths counts principals whose best route is at least
+	// LikelyThreshold.
+	Exposure      float64 `json:"exposure,omitempty"`
+	MaxLikelihood float64 `json:"maxLikelihood,omitempty"`
+	LikelyPaths   int     `json:"likelyPaths,omitempty"`
 }
 
 // Graph is the complete attack graph for a scan.

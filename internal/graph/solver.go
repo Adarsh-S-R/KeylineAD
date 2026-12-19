@@ -2,6 +2,7 @@ package graph
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -164,12 +165,16 @@ func goPathSummary(startName string, edges []Edge, endName string) string {
 	return fmt.Sprintf("%s -[%s]-> %s", startName, strings.Join(parts, " -> "), endName)
 }
 
-// Analyze computes shortest Tier-0 attack paths and ranks top choke points in-place.
+// Analyze computes Tier-0 attack paths and ranks choke points in-place.
 //
 // Every enabled, non-Tier-0 user, computer, group or gMSA that can reach a Tier-0 object within
 // six hops counts once (Stats.TotalPaths); the first 250 of them, in a stable order, keep their
-// shortest path in g.Paths. A choke point's PathsCount is measured, not estimated: the edge is
-// removed and the number of starts that can no longer reach Tier-0 is counted.
+// most likely route in g.Paths, with up to MaxAlternatives further routes each. Every edge gets
+// a Likelihood (see likelihood.go) and every path the product of its edges.
+//
+// A choke point's numbers are measured, not estimated: the edge is removed and the solver runs
+// again. PathsCount is how many starts lose every route to Tier-0, PathsWeakened how many keep
+// only less likely routes, and ExposureReduction how much Stats.Exposure falls.
 func Analyze(g *Graph) {
 	if g == nil {
 		return
@@ -178,11 +183,14 @@ func Analyze(g *Graph) {
 	g.ChokePoints = nil
 	g.Stats.PathCount, g.Stats.TotalPaths, g.Stats.ADCSPaths = 0, 0, 0
 	g.Stats.PathsTruncated = false
+	g.Stats.Exposure, g.Stats.MaxLikelihood, g.Stats.LikelyPaths = 0, 0, 0
 	if len(g.Nodes) == 0 {
 		RecalculateStats(g)
 		return
 	}
+	AssignLikelihoods(g)
 	s := goNewSolver(g)
+	r := newRanker(s)
 	dist := s.tier0Dist(nil)
 	starts := s.starts(dist)
 	sort.SliceStable(starts, func(i, j int) bool {
@@ -199,22 +207,44 @@ func Analyze(g *Graph) {
 		}
 		return starts[i].ID < starts[j].ID
 	})
+	startIdx := make([]int, len(starts))
+	for i, st := range starts {
+		startIdx[i] = r.idx[st.ID]
+	}
+	lb := make([]int, r.n)
+	for i, id := range r.ids {
+		if d, ok := dist[id]; ok {
+			lb[i] = d
+		} else {
+			lb[i] = -1
+		}
+	}
+
+	best := r.bestTable(nil)
+	exposure, maxP, likely, _ := r.exposure(best, startIdx)
 
 	var paths []AttackPath
 	hits := map[string]int{}
+	weight := map[string]float64{}
 	adcsPaths := 0
-	for idx, start := range starts {
-		edges := s.shortestPath(start.ID, dist, nil)
-		if len(edges) == 0 {
+	for i, start := range starts {
+		route := r.walk(startIdx[i], best, nil)
+		if len(route) == 0 {
 			continue
 		}
+		edges := make([]Edge, len(route))
+		for j, ei := range route {
+			edges[j] = r.edges[ei]
+		}
+		p := costToLikelihood(r.pathCost(route))
 		hasADCS := false
 		for _, pe := range edges {
-			if strings.HasPrefix(pe.Kind, "ESC") || pe.Kind == "Enroll" {
+			if isADCSEdgeKind(pe.Kind) {
 				hasADCS = true
 			}
-			if idx < goMaxHitStarts && (pe.Kind != "MemberOf" || len(edges) > 1) {
+			if i < goMaxHitStarts && (pe.Kind != "MemberOf" || len(edges) > 1) {
 				hits[pe.ID]++
+				weight[pe.ID] += p
 			}
 		}
 		if hasADCS {
@@ -223,38 +253,42 @@ func Analyze(g *Graph) {
 		if len(paths) >= goMaxPaths {
 			continue
 		}
-		end := s.nodes[edges[len(edges)-1].Target]
-		nodeIDs := make([]string, 0, len(edges)+1)
-		nodeIDs = append(nodeIDs, start.ID)
-		edgeIDs := make([]string, len(edges))
-		for i, pe := range edges {
-			edgeIDs[i] = pe.ID
-			nodeIDs = append(nodeIDs, pe.Target)
+		ap := r.attackPath(start, route, len(paths)+1)
+		alts, truncated := r.kShortest(startIdx[i], route, MaxAlternatives+1, lb)
+		for _, alt := range alts[1:] {
+			ap.Alternatives = append(ap.Alternatives, r.alternative(start, alt))
 		}
-		paths = append(paths, AttackPath{
-			ID:        fmt.Sprintf("path-%d", len(paths)+1),
-			StartID:   start.ID,
-			StartName: start.Name,
-			EndID:     end.ID,
-			EndName:   end.Name,
-			Length:    len(edges),
-			NodeIDs:   nodeIDs,
-			EdgeIDs:   edgeIDs,
-			Summary:   goPathSummary(start.Name, edges, end.Name),
-		})
+		ap.AlternativesTruncated = truncated
+		paths = append(paths, ap)
 	}
 	total := len(starts)
 
-	// Choke points: measure the real impact of the most-used edges.
-	edgeByID := make(map[string]Edge, len(g.Edges))
-	for _, e := range g.Edges {
-		edgeByID[e.ID] = e
+	// RiskRank: most likely first; shorter, then list order, break ties.
+	order := make([]int, len(paths))
+	for i := range order {
+		order[i] = i
 	}
+	sort.SliceStable(order, func(a, b int) bool {
+		pa, pb := paths[order[a]], paths[order[b]]
+		if math.Abs(pa.Likelihood-pb.Likelihood) > 1e-9 {
+			return pa.Likelihood > pb.Likelihood
+		}
+		return pa.Length < pb.Length
+	})
+	for rank, i := range order {
+		paths[i].RiskRank = rank + 1
+	}
+
+	// Choke points: measure the real impact of the most-used edges, weighted by how likely the
+	// routes through them are.
 	cands := make([]string, 0, len(hits))
 	for id := range hits {
 		cands = append(cands, id)
 	}
 	sort.Slice(cands, func(i, j int) bool {
+		if math.Abs(weight[cands[i]]-weight[cands[j]]) > 1e-9 {
+			return weight[cands[i]] > weight[cands[j]]
+		}
 		if hits[cands[i]] != hits[cands[j]] {
 			return hits[cands[i]] > hits[cands[j]]
 		}
@@ -263,30 +297,48 @@ func Analyze(g *Graph) {
 	if len(cands) > goChokeCandidates {
 		cands = cands[:goChokeCandidates]
 	}
+	_, _, _, reachBefore := r.exposure(best, startIdx)
 	var chokes []ChokePoint
 	for _, id := range cands {
+		ei := r.edgeIdx[id]
+		removed := map[int]bool{ei: true}
 		after := s.countStarts(s.tier0Dist(map[string]bool{id: true}))
 		broken := total - after
-		if broken <= 0 {
+		bestAfter := r.bestTable(removed)
+		expAfter, _, _, reachAfter := r.exposure(bestAfter, startIdx)
+		weakened := 0
+		for k := range reachBefore {
+			if reachAfter[k] > 0 && reachAfter[k] < reachBefore[k]-1e-9 {
+				weakened++
+			}
+		}
+		reduction := exposure - expAfter
+		if broken <= 0 && reduction < 0.005 {
 			continue
 		}
-		e := edgeByID[id]
+		e := r.edges[ei]
 		chokes = append(chokes, ChokePoint{
-			EdgeID:       e.ID,
-			SourceID:     e.Source,
-			SourceName:   s.nodes[e.Source].Name,
-			EdgeKind:     e.Kind,
-			TargetID:     e.Target,
-			TargetName:   s.nodes[e.Target].Name,
-			PathsCount:   broken,
-			PathsThrough: hits[id],
-			Proof:        e.Proof,
-			Remediation:  e.Remediation,
+			EdgeID:            e.ID,
+			SourceID:          e.Source,
+			SourceName:        s.nodes[e.Source].Name,
+			EdgeKind:          e.Kind,
+			TargetID:          e.Target,
+			TargetName:        s.nodes[e.Target].Name,
+			PathsCount:        broken,
+			PathsThrough:      hits[id],
+			Proof:             e.Proof,
+			Remediation:       e.Remediation,
+			Likelihood:        e.Likelihood,
+			PathsWeakened:     weakened,
+			ExposureReduction: roundLikelihood(reduction),
 		})
 	}
 	sort.SliceStable(chokes, func(i, j int) bool {
 		if chokes[i].PathsCount != chokes[j].PathsCount {
 			return chokes[i].PathsCount > chokes[j].PathsCount
+		}
+		if math.Abs(chokes[i].ExposureReduction-chokes[j].ExposureReduction) > 1e-9 {
+			return chokes[i].ExposureReduction > chokes[j].ExposureReduction
 		}
 		if chokes[i].PathsThrough != chokes[j].PathsThrough {
 			return chokes[i].PathsThrough > chokes[j].PathsThrough
@@ -303,7 +355,76 @@ func Analyze(g *Graph) {
 	g.Stats.TotalPaths = total
 	g.Stats.PathsTruncated = total > len(paths)
 	g.Stats.ADCSPaths = adcsPaths
+	g.Stats.Exposure = roundLikelihood(exposure)
+	g.Stats.MaxLikelihood = roundLikelihood(maxP)
+	g.Stats.LikelyPaths = likely
 	RecalculateStats(g)
+}
+
+func isADCSEdgeKind(kind string) bool {
+	return strings.HasPrefix(kind, "ESC") || kind == "Enroll" || kind == "ManageCA" || kind == "ManageCertificates" ||
+		kind == "CoerceAndRelayNTLMToADCS" || kind == "CoerceAndRelayNTLMToADCSRPC"
+}
+
+func (r *ranker) attackPath(start Node, route []int, n int) AttackPath {
+	alt := r.alternative(start, route)
+	return AttackPath{
+		ID:         fmt.Sprintf("path-%d", n),
+		StartID:    start.ID,
+		StartName:  start.Name,
+		EndID:      alt.EndID,
+		EndName:    alt.EndName,
+		Length:     alt.Length,
+		NodeIDs:    alt.NodeIDs,
+		EdgeIDs:    alt.EdgeIDs,
+		Summary:    alt.Summary,
+		Likelihood: alt.Likelihood,
+	}
+}
+
+func (r *ranker) alternative(start Node, route []int) PathAlternative {
+	edges := make([]Edge, len(route))
+	nodeIDs := make([]string, 0, len(route)+1)
+	nodeIDs = append(nodeIDs, start.ID)
+	edgeIDs := make([]string, len(route))
+	for i, ei := range route {
+		edges[i] = r.edges[ei]
+		edgeIDs[i] = edges[i].ID
+		nodeIDs = append(nodeIDs, edges[i].Target)
+	}
+	end := r.s.nodes[edges[len(edges)-1].Target]
+	return PathAlternative{
+		EndID:      end.ID,
+		EndName:    end.Name,
+		Length:     len(edges),
+		NodeIDs:    nodeIDs,
+		EdgeIDs:    edgeIDs,
+		Summary:    goPathSummary(start.Name, edges, end.Name),
+		Likelihood: roundLikelihood(costToLikelihood(r.pathCost(route))),
+	}
+}
+
+// Exposure returns Stats.Exposure for the graph with the given edges removed, without changing
+// the graph. The simulator uses it to compare before and after.
+func Exposure(g *Graph, removedEdgeIDs map[string]bool) (exposure float64, likely int) {
+	if g == nil || len(g.Nodes) == 0 {
+		return 0, 0
+	}
+	s := goNewSolver(g)
+	r := newRanker(s)
+	removed := map[int]bool{}
+	for id := range removedEdgeIDs {
+		if i, ok := r.edgeIdx[id]; ok {
+			removed[i] = true
+		}
+	}
+	dist := s.tier0Dist(nil)
+	var idx []int
+	for _, st := range s.starts(dist) {
+		idx = append(idx, r.idx[st.ID])
+	}
+	sum, _, likely, _ := r.exposure(r.bestTable(removed), idx)
+	return roundLikelihood(sum), likely
 }
 
 // ReachableStarts counts the principals that can reach Tier-0 once the given edges are removed
