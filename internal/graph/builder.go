@@ -776,6 +776,19 @@ func Build(data *model.ScanData) *Graph {
 		emitACLAttackEdges(id, gpo.Name, "gpo", gpo.ACEs, ownerByDN[strings.ToLower(gpo.DN)])
 	}
 
+	// GPO-derived edges: WriteGPLink (OUs, domain root, sites), site GPLink edges, and local
+	// group edges from Restricted Groups / GPP (see gpo_edges.go).
+	fgc := &fgCtx{data: data, g: g, nodeMap: nodeMap, domainSID: domainSID, domainFQDN: domainFQDN,
+		addNode: addNode, addEdge: addEdge, ensure: ensurePrincipalNode, skip: skipPrincipal}
+	if data.Domain != nil {
+		fgc.domID = domainSID
+		if fgc.domID == "" {
+			fgc.domID = "DOMAIN:" + domainFQDN
+		}
+	}
+	fgEmitWriteGPLinkEdges(fgc, gpoByGUID)
+	fgEmitGPOLocalGroupEdges(fgc)
+
 	// Inheritable OU delegations (often inherit-only, so absent from ou.ACEs). An unscoped
 	// GenericAll/GenericWrite/WriteDacl/WriteOwner flows to every descendant: model it as
 	// BloodHound does, an edge to the OU marked as applying to descendants, with the OU's
