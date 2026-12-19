@@ -770,12 +770,6 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 	return data, nil
 }
 
-// fromBHACEs converts BloodHound ACEs into KeylineAD ACEs (kept for callers that only need the
-// ACE list); fromBHACL also returns the owner and the non-ACE grants.
-func fromBHACEs(raw []bhRawACE) []model.ACE {
-	return fromBHACL(raw).ACEs
-}
-
 // fromBHACL maps BloodHound RightNames onto the access masks and object types the checks and the
 // graph understand. Owns becomes the owner, ReadGMSAPassword a gMSA reader, and ManageCA /
 // ManageCertificates / CA Enroll the CA's own security descriptor.
