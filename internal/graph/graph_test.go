@@ -317,9 +317,11 @@ func TestWriteupsGraphEdgesCoverage(t *testing.T) {
 		CAs: []model.CertificateAuthority{
 			{
 				Name: "avenford-CA", DN: "CN=avenford-CA,DC=avenford,DC=hsm",
-				ACEs: []model.ACE{
+				// ManageCA lives in the CA's own security descriptor (ESC7), not the AD DACL.
+				CASecurityACEs: []model.ACE{
 					{PrincipalSID: "S-1-5-21-1-2-3-1102", PrincipalType: "User", IsAllow: true, AccessMask: 0x1},
 				},
+				CASecurityCollected: true,
 			},
 		},
 		BitLockerRecoveryACLs: []model.ObjectACL{
@@ -363,7 +365,7 @@ func TestHostAccessAndHasSessionTier0Path(t *testing.T) {
 		Domain: &model.DomainInfo{FQDN: "avenford.hsm", SID: "S-1-5-21-1-2-3"},
 		Accounts: []model.Account{
 			{SAMAccountName: "m.wallace", SID: "S-1-5-21-1-2-3-1101", DN: "CN=m.wallace,DC=avenford,DC=hsm", IsEnabled: true},
-			{SAMAccountName: "da_admin", SID: "S-1-5-21-1-2-3-1102", DN: "CN=da_admin,DC=avenford,DC=hsm", IsEnabled: true, AdminCount: 1},
+			{SAMAccountName: "da_admin", SID: "S-1-5-21-1-2-3-1102", DN: "CN=da_admin,DC=avenford,DC=hsm", IsEnabled: true, AdminCount: 1, IsPrivileged: true},
 		},
 		Computers: []model.Computer{
 			{

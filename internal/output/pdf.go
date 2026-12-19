@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
@@ -19,9 +20,9 @@ import (
 // Requires a Chrome, Chromium, or (on Windows) Microsoft Edge binary discoverable on PATH or at a
 // well-known install location; returns an error naming the requirement if none can be found or
 // launched.
-func WritePDFToWriter(sr *model.ScanResult, data *model.ScanData, w io.Writer) error {
+func WritePDFToWriter(sr *model.ScanResult, data *model.ScanData, g *graph.Graph, w io.Writer) error {
 	var htmlBuf bytes.Buffer
-	if err := WriteHTMLToWriter(sr, data, &htmlBuf); err != nil {
+	if err := WriteHTMLToWriter(sr, data, g, &htmlBuf); err != nil {
 		return fmt.Errorf("render html: %w", err)
 	}
 

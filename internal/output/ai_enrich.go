@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -38,27 +37,36 @@ var (
 	aiNotified sync.Once
 )
 
+// aiReportEnabled reports whether the analyst opted in to the AI executive brief. It is off
+// unless KEYLINEAD_AI_REPORT=1 (or the CLI's --ai-brief flag, which sets it), so a stray API
+// key never starts sending report data to a third party.
+func aiReportEnabled() bool {
+	if strings.EqualFold(os.Getenv("KEYLINEAD_DISABLE_AI_REPORT"), "1") {
+		return false
+	}
+	return strings.TrimSpace(os.Getenv("KEYLINEAD_AI_REPORT")) == "1"
+}
+
+// resolveGeminiAPIKey reads GEMINI_API_KEY from the environment, or from a .env file in the
+// current working directory only (never a parent directory, which could belong to an unrelated
+// workspace).
 func resolveGeminiAPIKey() string {
 	if v := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); v != "" {
 		return v
 	}
-	// Convenience fallback for local operator workflows with a workspace .env file.
-	for _, cand := range []string{".env", filepath.Join("..", "..", ".env")} {
-		raw, err := os.ReadFile(cand)
-		if err != nil {
+	raw, err := os.ReadFile(".env")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || !strings.Contains(line, "=") {
 			continue
 		}
-		for _, line := range strings.Split(string(raw), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") || !strings.Contains(line, "=") {
-				continue
-			}
-			k, v, _ := strings.Cut(line, "=")
-			if strings.EqualFold(strings.TrimSpace(k), "GEMINI_API_KEY") {
-				val := strings.Trim(strings.TrimSpace(v), `"'`)
-				if val != "" {
-					return val
-				}
+		k, v, _ := strings.Cut(line, "=")
+		if strings.EqualFold(strings.TrimSpace(k), "GEMINI_API_KEY") {
+			if val := strings.Trim(strings.TrimSpace(v), `"'`); val != "" {
+				return val
 			}
 		}
 	}
@@ -83,7 +91,7 @@ func applyOptionalAIEnrichment(v *reportViewData) string {
 	if v == nil || v.SR == nil {
 		return ""
 	}
-	if strings.EqualFold(os.Getenv("KEYLINEAD_DISABLE_AI_REPORT"), "1") {
+	if !aiReportEnabled() {
 		return ""
 	}
 	apiKey := resolveGeminiAPIKey()
@@ -91,9 +99,8 @@ func applyOptionalAIEnrichment(v *reportViewData) string {
 		return ""
 	}
 	aiNotified.Do(func() {
-		fmt.Fprintln(os.Stderr, "[*] GEMINI_API_KEY found: sending domain name, score, finding counts/names/severities, "+
-			"and custom-finding descriptions to Google's Gemini API for the executive brief (not the full directory "+
-			"dataset). Set KEYLINEAD_DISABLE_AI_REPORT=1 to disable.")
+		fmt.Fprintln(os.Stderr, "[*] AI brief enabled: sending the domain name, score, finding counts and built-in rule "+
+			"names/severities to Google's Gemini API (never analyst-written custom findings or directory data).")
 	})
 
 	cacheKey := buildEnrichmentCacheKey(v)
@@ -105,7 +112,11 @@ func applyOptionalAIEnrichment(v *reportViewData) string {
 
 	var customInputs []map[string]string
 	for _, f := range v.Vulnerable {
-		if f.IsCustom || f.HackerProse == "" || f.RemediationCLI == "" {
+		// Analyst-written custom findings never leave the machine.
+		if f.IsCustom {
+			continue
+		}
+		if f.HackerProse == "" || f.RemediationCLI == "" {
 			customInputs = append(customInputs, map[string]string{
 				"name":     f.Name,
 				"category": f.Category,
@@ -119,21 +130,24 @@ func applyOptionalAIEnrichment(v *reportViewData) string {
 	}
 
 	var topNames []string
-	for i, f := range v.TopFindings {
-		if i >= 5 {
+	for _, f := range v.TopFindings {
+		if len(topNames) >= 5 {
 			break
+		}
+		if f.IsCustom {
+			continue
 		}
 		topNames = append(topNames, fmt.Sprintf("%s (%s)", f.Name, f.Severity))
 	}
 
 	promptObj := map[string]any{
 		"domain":          v.Domain,
-		"score":           v.SR.Score,
+		"score":           v.ScoreText,
 		"grade":           v.Grade,
 		"vulnerable":      len(v.Vulnerable),
 		"critical":        v.SR.Summary.Critical,
 		"high":            v.SR.Summary.High,
-		"tier0_paths":     len(v.Graph.Paths),
+		"tier0_paths":     v.Graph.Stats.TotalPaths,
 		"top_findings":    topNames,
 		"custom_findings": customInputs,
 	}

@@ -11,11 +11,7 @@ type ScanConfig struct {
 	PasswordSet   bool   // explicit --password (including empty -p '')
 	NTHash        string // Pass-the-Hash
 	CCachePath    string // Kerberos .ccache
-	CurrentUser   bool   // Windows SSPI
 	Profile       Profile
-	RateLimit     int // ms between LDAP requests; 0 = no limit
-	Socks5        string
-	DNSTCP        string
 	TLSVerify     bool
 	InsecureLDAP  bool   // opt-in: allow a bind credential to cross the network over plaintext LDAP:389 (connect fallback and the --profile full signing probe) when LDAPS is unreachable
 	AllACLs       bool   // collect DACLs for all users/groups/computers
@@ -643,4 +639,7 @@ type ScanResult struct {
 	Summary   ScanSummary
 	Checks    []CheckResult
 	ScanData  *ScanData
+	// ScoreAvailable is false when no rule could be evaluated: Score is then meaningless and is
+	// shown as "N/A" (results saved before this field existed: see scoring.Available).
+	ScoreAvailable bool `json:"ScoreAvailable,omitempty"`
 }

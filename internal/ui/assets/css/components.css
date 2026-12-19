@@ -2106,6 +2106,7 @@ body.graph-fullscreen .path-list {
 .dot.tier0 { background: var(--tier0); }
 .dot.owned { background: var(--sev-crit); box-shadow: inset 0 0 0 2px var(--bg-card); border: 1px solid var(--sev-crit); }
 .dot.user { background: var(--sev-low); }
+.dot.gmsa { background: #14b8a6; }
 .dot.comp { background: var(--accent); }
 .dot.group { background: var(--sev-mod); }
 .dot.adcs { background: #8b5cf6; }

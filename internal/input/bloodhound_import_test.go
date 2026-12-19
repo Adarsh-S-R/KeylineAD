@@ -72,6 +72,13 @@ func TestSharpHoundHostSessionsAndLocalAdminsImport(t *testing.T) {
 	      {"ObjectIdentifier": "S-1-5-21-1-2-3-5120", "Properties": {"samaccountname": "da_admin", "domain": "avenford.hsm", "domainsid": "S-1-5-21-1-2-3", "enabled": true, "admincount": 1}}
 	    ]
 	  },
+	  "groups": {
+	    "meta": {"type": "groups", "count": 1, "version": 5},
+	    "data": [
+	      {"ObjectIdentifier": "S-1-5-21-1-2-3-512", "Properties": {"samaccountname": "Domain Admins", "domain": "avenford.hsm", "domainsid": "S-1-5-21-1-2-3"},
+	       "Members": [{"ObjectIdentifier": "S-1-5-21-1-2-3-5120", "ObjectType": "User"}]}
+	    ]
+	  },
 	  "computers": {
 	    "meta": {"type": "computers", "count": 1, "version": 5},
 	    "data": [
