@@ -3,9 +3,10 @@ import {
   setScanActionsEnabled, emptyArtSrc, setContainerLoader, withBusy
 } from "./state.js";
 import { buildDemoScanData } from "./sample-data.js";
-import { renderOverview, runDiff } from "./overview.js";
+import { renderOverview, runDiff, bindSimulator } from "./overview.js";
 import {
-  populateCategories, loadFindings, renderFindingsPage, openInspector, closeInspector, saveFindingEdit, deleteCustomFinding, submitCraftFinding
+  populateCategories, loadFindings, renderFindingsPage, openInspector, closeInspector, saveFindingEdit, deleteCustomFinding, submitCraftFinding,
+  previewFindingFix, addSelectedToFixPlan
 } from "./findings.js";
 import {
   syncGraphModeBtns, switchGraphSideTab, loadSavedQueries, loadGraph, runCypher, runPathfind,
@@ -13,7 +14,7 @@ import {
   toggleGraphFullscreen, setGraphFullscreen, toggleGraphDrawer, resetCypherQueryUI
 } from "./graph.js";
 import { loadInventory, renderInventory, closeInvInspector } from "./inventory.js";
-import { loadDocs } from "./docs.js";
+import { loadDocs, renderDocsCatalog } from "./docs.js";
 import { enhanceSelects, syncSelectUI } from "./ui-controls.js";
 
 function applyTheme(theme) {
@@ -54,7 +55,14 @@ async function refreshScans(preferredId) {
   const ws = document.querySelector(".content");
   setContainerLoader(ws, true, "Loading scans...", "Querying SQLite workspace");
   try {
-    const res = await api("/api/v1/scans");
+    let res;
+    try {
+      res = await api("/api/v1/scans");
+    } catch (err) {
+      qs("pageSubtitle").textContent = "Cannot reach the kad server";
+      showToast(err.message, true);
+      return;
+    }
     state.scans = res.scans || [];
     const sel = qs("scanSelect");
     const baseSel = qs("baselineSelect");
@@ -139,13 +147,21 @@ async function loadScan(scanId) {
     if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
     if (qs("bhNodeSearch")) qs("bhNodeSearch").value = "";
 
-    const detail = await api(`/api/v1/scans/${encodeURIComponent(scanId)}`);
+    let detail;
+    try {
+      detail = await api(`/api/v1/scans/${encodeURIComponent(scanId)}`);
+    } catch (err) {
+      showToast(`Could not load scan ${scanId}: ${err.message}`, true);
+      return;
+    }
+    if (state.activeScanId !== scanId) return; // another scan was picked while this one loaded
     state.scanDetail = detail;
     renderOverview(detail);
     populateCategories(detail.checks || []);
     await loadFindings();
     if (qs("tab-graph").classList.contains("active")) await loadGraph();
     if (qs("tab-inventory").classList.contains("active")) await loadInventory();
+    renderDocsCatalog();
   } finally {
     setContainerLoader(ws, false);
   }
@@ -272,6 +288,8 @@ function bindUI() {
   });
   qs("saveFindingEditBtn").addEventListener("click", saveFindingEdit);
   qs("deleteFindingBtn").addEventListener("click", deleteCustomFinding);
+  qs("previewFixBtn")?.addEventListener("click", previewFindingFix);
+  qs("addFixPlanBtn")?.addEventListener("click", addSelectedToFixPlan);
   qs("viewFindingInGraphBtn").addEventListener("click", () => {
     document.querySelector('.nav-item[data-tab="graph"]').click();
   });
@@ -286,6 +304,8 @@ function bindUI() {
   qs("craftForm").addEventListener("submit", submitCraftFinding);
 
   bindConfirmModal();
+  bindSimulator();
+  document.addEventListener("kad:sync-selects", () => syncSelectUI());
 
   qs("deleteScanBtn").addEventListener("click", () => {
     if (!state.activeScanId) return;
@@ -321,8 +341,12 @@ function bindUI() {
   });
   qs("submitAnalyzeBtn").addEventListener("click", submitAnalyzeJson);
   qs("loadSampleBtn").addEventListener("click", () => withBusy(qs("loadSampleBtn"), "Loading lab...", async () => {
-    await analyzeRawPayload(buildDemoScanData());
-    showToast("Sample AD lab loaded and analyzed");
+    try {
+      await analyzeRawPayload(buildDemoScanData());
+      showToast("Sample AD lab loaded and analyzed");
+    } catch (err) {
+      showToast("Sample lab failed: " + err.message, true);
+    }
   }));
 
   qs("openImportBHBtn").addEventListener("click", () => qs("importBHFileInput").click());

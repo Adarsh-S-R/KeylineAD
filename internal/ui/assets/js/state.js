@@ -160,7 +160,11 @@ export function bindConfirmModal() {
     if (pendingConfirmFn) {
       const fn = pendingConfirmFn;
       pendingConfirmFn = null;
-      await fn();
+      try {
+        await fn();
+      } catch (err) {
+        showToast(err?.message || String(err), true);
+      }
     }
   });
 }

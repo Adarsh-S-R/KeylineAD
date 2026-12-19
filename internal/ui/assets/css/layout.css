@@ -374,3 +374,61 @@
     padding-right: 20px;
   }
 }
+
+/* Narrow screens: the sidebar becomes a compact header (brand, scan picker, then the pages,
+   actions and exports as rows of buttons) instead of a full-height column pushed above the page. */
+@media (max-width: 880px) {
+  .sidebar {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+  .sidebar-brand {
+    padding-bottom: 6px;
+  }
+  .brand-logo {
+    height: 28px;
+  }
+  .brand-caption,
+  .sidebar-nav .section-label {
+    display: none;
+  }
+  .sidebar-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 4px;
+  }
+  .sidebar-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .sidebar-section {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 4px;
+  }
+  .sidebar-section .section-label {
+    flex: 0 0 auto;
+    padding: 0 4px 0 2px;
+    margin: 0;
+  }
+  .nav-item,
+  .nav-action {
+    flex: 0 0 auto;
+    width: auto;
+    height: 30px;
+  }
+  .nav-action {
+    font-size: 12.5px;
+    padding: 0 8px;
+  }
+  .sidebar-footer {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 0;
+  }
+  .sidebar-footer .theme-switch {
+    width: 200px;
+  }
+}

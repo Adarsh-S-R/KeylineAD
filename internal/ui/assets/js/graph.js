@@ -1,5 +1,6 @@
 import { state, qs, el, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
 import { getEdgeIntel } from "./edge-intel.js";
+import { EDGE_FAMILIES, edgeFamily, isDangerEdge, shortEdgeLabel, nodeDisplayKind, propLabel, formatPropValue } from "./ad-meta.js";
 import { syncSelectUI } from "./ui-controls.js";
 
 let drawQueued = false;
@@ -184,7 +185,9 @@ export async function loadGraph() {
     return;
   }
   const wrap = qs("graphCanvasWrap");
-  setContainerLoader(wrap, true, "Mapping attack graph...", `View: ${state.graphMode}`);
+  const scanAtStart = state.activeScanId;
+  graphLoadError = null;
+  setContainerLoader(wrap, true, "Mapping attack graph...", GRAPH_MODE_LABELS[state.graphMode] || state.graphMode);
   try {
     const params = new URLSearchParams({ mode: state.graphMode });
     if (qs("graphFocusInput").value) params.set("node", qs("graphFocusInput").value.trim());
@@ -192,12 +195,34 @@ export async function loadGraph() {
       api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/graph?${params}`),
       loadGraphSummary()
     ]);
-    const shown = `${(view.nodes || []).length} nodes · ${(view.edges || []).length} edges`;
-    applyGraphView(view, view.truncated ? `${shown} (partial view, limit reached)` : shown);
+    if (state.activeScanId !== scanAtStart) return; // a newer scan was selected meanwhile
+    if (view.error) showToast(view.error, true);
+    applyGraphView(view);
+  } catch (err) {
+    if (state.activeScanId !== scanAtStart) return;
+    graphLoadError = err?.message || String(err);
+    state.graphView = null;
+    state.graphLayout = [];
+    state.graphEdges = [];
+    renderPathList([]);
+    drawGraph();
   } finally {
     setContainerLoader(wrap, false);
   }
 }
+
+const GRAPH_MODE_LABELS = {
+  tier0: "Tier-0 paths",
+  owned: "Owned to Tier-0",
+  adcs: "ADCS escalation",
+  chokepoints: "Choke points",
+  all: "Full graph",
+  node: "Node neighbourhood",
+  outbound: "Outbound control",
+  inbound: "Inbound control"
+};
+
+let graphLoadError = null;
 
 export async function runCypher(query) {
   if (!state.activeScanId || !query || !query.trim()) return;
@@ -212,7 +237,7 @@ export async function runCypher(query) {
       });
       const rows = res.rows || [];
       const nodes = res.view?.nodes || [];
-      applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `${res.elapsedMs}ms · ${rows.length} rows`);
+      applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `Cypher ${res.elapsedMs}ms, ${rows.length} rows`);
       renderCypherTable(res.columns || [], rows);
       if (rows.length > 0 && nodes.length === 0) {
         switchGraphSideTab("rows");
@@ -241,8 +266,11 @@ export async function runPathfind(mode) {
       const view = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/pathfind?${params}`);
       if (view.error) showToast(view.error, true);
       const n = (view.paths || []).length;
-      applyGraphView(view, view.truncated ? `${n} path(s), search stopped at its limit` : `${n} path(s)`);
+      applyGraphView(view, view.truncated ? "path search stopped at its limit" : "pathfinder");
       if (n > 0) switchGraphSideTab("paths");
+      else if (!view.error) showToast(`No path from ${from} to ${to} within 6 hops`);
+    } catch (err) {
+      showToast("Pathfinder error: " + err.message, true);
     } finally {
       setContainerLoader(wrap, false);
     }
@@ -250,11 +278,7 @@ export async function runPathfind(mode) {
 }
 
 function classifyEdgeLayer(kind) {
-  if (kind === "MemberOf") return "member";
-  if (kind.startsWith("ESC") || kind === "Enroll") return "adcs";
-  if (kind === "AllowedToDelegate" || kind === "AllowedToAct" || kind === "UnconstrainedDelegation") return "delegation";
-  if (kind === "GPLink" || kind === "WriteGPLink" || kind === "Contains") return "gpo";
-  return "acl";
+  return edgeFamily(kind);
 }
 
 let visibleEdgesCache = { src: null, layer: null, list: [] };
@@ -293,10 +317,17 @@ function updateHud() {
   const hud = qs("graphHudPill");
   if (!hud) return;
   const n = state.graphLayout.length;
+  const allE = state.graphEdges.length;
   const e = visibleEdges().length;
-  const p = (state.graphView?.paths || []).length;
   const z = Math.round(state.cam.zoom * 100);
-  hud.textContent = `${n} nodes · ${e} edges · ${p} paths · ${z}%`;
+  const parts = [`${n} nodes`, state.edgeLayer === "all" ? `${e} edges` : `${e} of ${allE} edges`, viewPathText(state.graphView)];
+  if (state.graphView?.truncated) parts.push("partial view");
+  if (hudExtra) parts.push(hudExtra);
+  parts.push(`${z}%`);
+  hud.textContent = parts.join(" · ");
+  hud.title = state.graphView?.truncated
+    ? "This view hit its size or work limit, so only part of the result is drawn. Narrow it with a node focus, a Cypher query or the Edges filter."
+    : "";
   const chip = qs("graphFocusClearBtn");
   const focused = (qs("graphFocusInput")?.value || "").trim();
   if (chip) {
@@ -309,14 +340,27 @@ function updateHud() {
   }
 }
 
+// viewPathText says how many Tier-0 paths a view holds, and when the backend kept only part of
+// them ("250 of 1204 paths").
+function viewPathText(view) {
+  const listed = (view?.paths || []).length;
+  if (listed === 0 && !["tier0", "owned", "adcs", "chokepoints"].includes(state.graphMode)) return "no paths in this view";
+  const st = view?.stats || {};
+  if (st.pathsTruncated && st.totalPaths > listed) return `${listed} of ${st.totalPaths} paths`;
+  return `${listed} path${listed === 1 ? "" : "s"}`;
+}
+
+let hudExtra = "";
+
 function applyGraphView(view, statusText) {
+  hudExtra = statusText || "";
+  graphLoadError = null;
   state.graphView = view;
   state.selectedPathEdgeIds.clear();
   state.hoveredNodeId = null;
   state.hoveredEdgeId = null;
   populateNodeDatalist(view.nodes || []);
   renderPathList(view.paths || []);
-  if (statusText && qs("graphHudPill")) qs("graphHudPill").textContent = statusText;
   if (!state.selectedNodeId) renderExploreSummary();
 
   const layoutAndFit = (animate) => {
@@ -464,16 +508,26 @@ function renderCypherTable(cols, rows) {
   wrap.appendChild(table);
 }
 
-function renderPathList(paths) {
+const PATH_LIST_STEP = 60;
+
+function renderPathList(paths, shown = PATH_LIST_STEP) {
+  const st = state.graphView?.stats || {};
+  const truncatedTotal = st.pathsTruncated && st.totalPaths > paths.length ? st.totalPaths : 0;
   qs("pathListCount").textContent = String(paths.length);
+  qs("pathListCount").parentElement.title = truncatedTotal ? `${paths.length} of ${truncatedTotal} paths kept` : "";
   const box = qs("pathList");
   box.innerHTML = "";
   if (paths.length === 0) {
-    box.appendChild(el("div", "meta-sub", "No Tier-0 paths in current filter"));
+    box.appendChild(el("div", "meta-sub", state.activeScanId ? "No Tier-0 paths in this view. Paths show in the Tier-0, Owned, ADCS and pathfinder views." : "No scan loaded"));
     return;
   }
-  paths.slice(0, 60).forEach((p) => {
-    const item = el("div", "path-item mono", p.summary);
+  if (truncatedTotal) {
+    box.appendChild(el("div", "path-note", `${truncatedTotal} principals can reach Tier-0. KeylineAD keeps the ${paths.length} shortest paths, so this list and the graph show those only.`));
+  }
+  paths.slice(0, shown).forEach((p) => {
+    const item = el("button", "path-item mono", p.summary);
+    item.type = "button";
+    item.title = `${p.startName} to ${p.endName}, ${p.length} hop(s)`;
     item.addEventListener("click", () => {
       document.querySelectorAll(".path-item").forEach((x) => x.classList.remove("active"));
       item.classList.add("active");
@@ -491,6 +545,12 @@ function renderPathList(paths) {
     });
     box.appendChild(item);
   });
+  if (paths.length > shown) {
+    const more = el("button", "btn btn-sm path-more", `Show ${Math.min(PATH_LIST_STEP, paths.length - shown)} more (${paths.length - shown} not listed)`);
+    more.type = "button";
+    more.addEventListener("click", () => renderPathList(paths, shown + PATH_LIST_STEP));
+    box.appendChild(more);
+  }
 }
 
 function renderPathDetails(p) {
@@ -515,8 +575,16 @@ function renderPathDetails(p) {
     const left = el("div");
     left.appendChild(el("div", "choke-title", `${idx + 1}. ${src} → ${tgt}`));
     row.appendChild(left);
-    row.appendChild(el("span", `bh-rel-edge ${e.isAcl ? "danger" : ""}`, e.kind));
+    row.appendChild(edgeChip(e));
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
     row.addEventListener("click", () => showEdgeAbuseDrawer(e));
+    row.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        showEdgeAbuseDrawer(e);
+      }
+    });
     list.appendChild(row);
   });
   sec.appendChild(list);
@@ -781,15 +849,26 @@ function drawPillLabel(ctx, text, x, y, bg, fg, font, borderCol = null) {
   ctx.fillText(text, x, y + 0.5);
 }
 
+// Fixed colours for kinds that have no theme token; they read on both themes.
+export const KIND_COLORS = {
+  gmsa: "#14b8a6", // service accounts (teal, close to users)
+  adcs: "#8b5cf6",
+  domain: "#1c4bd9", // logo royal blue
+  site: "#64748b" // AD sites (slate)
+};
+
 function nodeColor(n, pal) {
   if (n.isTier0) return pal ? pal.tier0 : themeVar("--tier0", "#f59e0b");
+  const dk = nodeDisplayKind(n);
+  if (dk === "Site") return KIND_COLORS.site;
   switch (n.kind) {
     case "User": return pal ? pal.user : themeVar("--sev-low", "#4cc38a");
-    case "GMSA": return "#14b8a6"; // group-managed service account (teal, close to users)
+    case "GMSA": return KIND_COLORS.gmsa;
+    case "Domain": return KIND_COLORS.domain;
     case "Computer": return pal ? pal.computer : themeVar("--accent", "#189ce0");
     case "Group": return pal ? pal.group : themeVar("--sev-mod", "#d4a72c");
     case "EnterpriseCA":
-    case "CertTemplate": return "#8b5cf6";
+    case "CertTemplate": return KIND_COLORS.adcs;
     case "GPO":
     case "OU": return pal ? pal.ou : themeVar("--sev-high", "#e07b39");
     default: return pal ? pal.muted : themeVar("--text-muted", "#7a8296");
@@ -866,6 +945,33 @@ function drawNodeGlyph(ctx, n, x, y, fg) {
   ctx.lineWidth = 1.6;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
+  const dk = nodeDisplayKind(n);
+  if (dk === "Site") {
+    // map pin
+    ctx.beginPath();
+    ctx.arc(x, y - 1.6, 4.6, Math.PI * 0.86, Math.PI * 0.14, false);
+    ctx.lineTo(x, y + 6.2);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y - 1.6, 1.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+  if (dk === "dMSA") {
+    // service account with a hand-off arrow (it inherits a predecessor's rights)
+    drawPersonGlyph(ctx, x - 2, y, 0.92);
+    ctx.beginPath();
+    ctx.moveTo(x + 1.8, y - 4.4);
+    ctx.lineTo(x + 6.6, y - 4.4);
+    ctx.moveTo(x + 4.6, y - 6.6);
+    ctx.lineTo(x + 6.8, y - 4.4);
+    ctx.lineTo(x + 4.6, y - 2.2);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
   switch (n.kind) {
     case "User":
       drawPersonGlyph(ctx, x, y, 1.05);
@@ -937,7 +1043,14 @@ function syncGraphEmptyOverlay() {
     return;
   }
   overlay.innerHTML = "";
-  if (!state.activeScanId) {
+  if (graphLoadError) {
+    overlay.appendChild(buildEmptyNotice({
+      title: "The graph could not be loaded",
+      copy: graphLoadError,
+      actionLabel: "Try again",
+      onAction: () => loadGraph()
+    }));
+  } else if (!state.activeScanId) {
     overlay.appendChild(buildEmptyNotice({
       title: "No active scan selected",
       copy: "Load the sample lab dataset or analyze a snapshot to map Tier-0 attack paths and ACL edges.",
@@ -945,14 +1058,17 @@ function syncGraphEmptyOverlay() {
       onAction: () => qs("loadSampleBtn")?.click()
     }));
   } else {
-    const isOwned = state.graphMode === "owned";
+    const msg = {
+      owned: ["No owned footholds marked", "Switch to Full graph and right-click any principal to mark it as Owned."],
+      tier0: ["No principal reaches Tier-0", "KeylineAD found no attack path to a Tier-0 object in this scan. Full graph shows every object and edge it collected."],
+      adcs: ["No ADCS escalation paths", "No certificate template or CA in this scan gives a non-Tier-0 principal a route to Tier-0."],
+      chokepoints: ["No choke points", "With no Tier-0 paths there is no single edge to cut."]
+    }[state.graphMode] || ["No nodes match this graph view", "Try Tier-0 paths or Full graph, or run a broader Cypher query."];
     overlay.appendChild(buildEmptyNotice({
-      title: isOwned ? "No owned footholds marked" : "No nodes match this graph view",
-      copy: isOwned
-        ? "Switch to Full graph and right-click any principal to mark it as Owned."
-        : "Try switching back to Tier-0 paths or Full graph, or run a broader Cypher query.",
-      actionLabel: "Show Full Graph",
-      onAction: () => qs("bhPresetTabs")?.querySelector('[data-gmode="full"]')?.click()
+      title: msg[0],
+      copy: msg[1],
+      actionLabel: state.graphMode === "all" ? null : "Show full graph",
+      onAction: () => qs("bhPresetTabs")?.querySelector('[data-gmode="all"]')?.click()
     }));
   }
   overlay.classList.remove("hidden");
@@ -1031,7 +1147,7 @@ export function drawGraph() {
     }
     const curveOffset = e._curveOffset || 0;
 
-    const dangerEdge = e.kind.startsWith("ESC") || e.kind === "DCSync" || e.kind === "GenericAll" || e.kind === "WriteDacl" || e.kind === "BadSuccessor";
+    const dangerEdge = isDangerEdge(e.kind);
     ctx.globalAlpha = hasActivePath && !highlight ? 0.2 : 1;
     ctx.strokeStyle = highlight ? cAccent : (dangerEdge ? cHigh : cEdge);
     ctx.lineWidth = highlight ? 2.5 : 1.4;
@@ -1072,7 +1188,7 @@ export function drawGraph() {
     }
 
     if (highlight || showAllEdgeLabels) {
-      drawPillLabel(ctx, e.kind, e._mx, e._my, pillBg, highlight ? cAccent : (dangerEdge ? cHigh : cMuted), "600 10.5px monospace", highlight ? cAccent : null);
+      drawPillLabel(ctx, highlight ? e.kind : shortEdgeLabel(e.kind), e._mx, e._my, pillBg, highlight ? cAccent : (dangerEdge ? cHigh : cMuted), "600 10.5px monospace", highlight ? cAccent : null);
     }
   }
 
@@ -1105,7 +1221,7 @@ export function drawGraph() {
     ctx.lineWidth = (hovered || selected) ? 3 : 2.2;
     ctx.stroke();
 
-    const glyphInk = (!n.isTier0 && (n.kind === "EnterpriseCA" || n.kind === "CertTemplate")) ? "#ffffff" : "#0b0d14";
+    const glyphInk = (!n.isTier0 && (n.kind === "EnterpriseCA" || n.kind === "CertTemplate" || n.kind === "Domain" || nodeDisplayKind(n) === "Site")) ? "#ffffff" : "#0b0d14";
     drawNodeGlyph(ctx, n, n.x, n.y, glyphInk);
 
     if (n.isTier0) {
@@ -1415,6 +1531,7 @@ export function setupCanvasEvents() {
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     const editing = tag === "input" || tag === "textarea" || tag === "select";
     if (ev.key === "Escape") {
+      if (!qs("bhSearchResults")?.classList.contains("hidden")) return; // the search list closes first
       const ctxMenu = qs("graphContextMenu");
       if (ctxMenu && !ctxMenu.classList.contains("hidden")) {
         hideContextMenu();
@@ -1452,26 +1569,47 @@ export function setupCanvasEvents() {
   const searchInput = qs("bhNodeSearch");
   const drop = qs("bhSearchResults");
   if (searchInput && drop) {
+    searchInput.setAttribute("aria-controls", "bhSearchResults");
+    searchInput.setAttribute("aria-expanded", "false");
+    drop.setAttribute("role", "listbox");
+    let searchSeq = 0;
+    const setOpen = (open) => {
+      drop.classList.toggle("hidden", !open);
+      searchInput.setAttribute("aria-expanded", String(open));
+    };
     const runSearch = async () => {
       if (!state.activeScanId) return;
       const q = searchInput.value.trim();
-      const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes?q=${encodeURIComponent(q)}&limit=15`);
+      const seq = ++searchSeq;
+      let res;
+      try {
+        res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes?q=${encodeURIComponent(q)}&limit=15`);
+      } catch (err) {
+        drop.innerHTML = "";
+        drop.appendChild(el("div", "choke-sub", "Search failed: " + err.message));
+        setOpen(true);
+        return;
+      }
+      if (seq !== searchSeq) return; // a newer keystroke's results will replace these
       const items = res.nodes || [];
       drop.innerHTML = "";
       if (items.length === 0) {
-        drop.appendChild(el("div", "choke-sub", "No matching AD entities"));
+        drop.appendChild(el("div", "choke-sub", q ? `No object matches "${q}"` : "No objects in this scan"));
       } else {
         items.forEach((n) => {
           const btn = el("button", "bh-search-item");
           btn.type = "button";
-          btn.appendChild(el("span", "", n.name));
+          btn.setAttribute("role", "option");
+          const nameEl = el("span", "bh-search-item-name", n.name);
+          nameEl.title = n.name;
+          btn.appendChild(nameEl);
           const meta = el("span", "bh-search-item-meta");
-          meta.appendChild(el("span", "mono", n.kind));
+          meta.appendChild(el("span", "mono", nodeDisplayKind(n)));
           if (n.isTier0) meta.appendChild(el("span", "tag sev-critical", "Tier-0"));
           if (n.isOwned) meta.appendChild(el("span", "tag sev-high", "Owned"));
           btn.appendChild(meta);
           btn.addEventListener("click", () => {
-            drop.classList.add("hidden");
+            setOpen(false);
             searchInput.value = n.name;
             state.selectedNodeId = n.id;
             qs("graphFocusInput").value = n.name;
@@ -1483,18 +1621,80 @@ export function setupCanvasEvents() {
           drop.appendChild(btn);
         });
       }
-      drop.classList.remove("hidden");
+      setOpen(true);
     };
     searchInput.addEventListener("input", () => {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(runSearch, 140);
     });
     searchInput.addEventListener("focus", runSearch);
+    // Arrow keys move through the results, Enter opens one, Escape closes the list.
+    const moveFocus = (dir) => {
+      const opts = Array.from(drop.querySelectorAll(".bh-search-item"));
+      if (opts.length === 0) return;
+      const i = opts.indexOf(document.activeElement);
+      const next = i < 0 ? (dir > 0 ? 0 : opts.length - 1) : (i + dir + opts.length) % opts.length;
+      opts[next].focus();
+    };
+    searchInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        if (drop.classList.contains("hidden")) runSearch();
+        else moveFocus(1);
+      } else if (ev.key === "Enter") {
+        const first = drop.querySelector(".bh-search-item");
+        if (first && !drop.classList.contains("hidden")) {
+          ev.preventDefault();
+          first.click();
+        }
+      } else if (ev.key === "Escape") {
+        setOpen(false);
+      }
+    });
+    drop.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        moveFocus(1);
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        moveFocus(-1);
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        setOpen(false);
+        searchInput.focus();
+      }
+    });
     document.addEventListener("click", (ev) => {
-      if (!ev.target.closest(".bh-search-wrap")) drop.classList.add("hidden");
+      if (!ev.target.closest(".bh-search-wrap")) setOpen(false);
       if (!ev.target.closest(".graph-canvas-wrap")) hideContextMenu();
     });
   }
+}
+
+// edgeChip renders an edge kind as a tag coloured by risk, with the full name as its tooltip.
+function edgeChip(edge) {
+  const kind = typeof edge === "string" ? edge : edge.kind;
+  const chip = el("span", `bh-rel-edge ${isDangerEdge(kind) ? "danger" : ""}`, kind);
+  chip.title = `${kind}${typeof edge === "object" && edge.proof ? ` · ${edge.proof}` : ""}`;
+  return chip;
+}
+
+function relRow(text, edge, onOpen) {
+  const row = el("div", "bh-rel-row");
+  const label = el("span", "bh-rel-name", text);
+  label.title = text;
+  row.appendChild(label);
+  row.appendChild(edgeChip(edge));
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.addEventListener("click", onOpen);
+  row.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      onOpen();
+    }
+  });
+  return row;
 }
 
 // BLOODHOUND EXPLORE DRAWER (SUMMARY / ENTITY INFO / EDGE ABUSE)
@@ -1516,7 +1716,7 @@ export function renderExploreSummary() {
   [
     ["Tier-0 Targets", String(gs.tier0Nodes || 0), () => { state.graphMode = "tier0"; syncGraphModeBtns(); loadGraph(); }],
     ["Owned Footholds", String(gs.ownedNodes || 0), () => { state.graphMode = "owned"; syncGraphModeBtns(); loadGraph(); }],
-    ["Paths to Tier-0", gs.pathsTruncated ? `${gs.pathCount || 0} of ${gs.totalPaths}` : String(gs.totalPaths ?? gs.pathCount ?? 0), () => switchGraphSideTab("paths")],
+    ["Principals with a Tier-0 path", gs.pathsTruncated ? `${gs.totalPaths} (${gs.pathCount || 0} kept)` : String(gs.totalPaths ?? gs.pathCount ?? 0), () => switchGraphSideTab("paths")],
     ["ADCS Paths", String(gs.adcsPaths || 0), () => { state.graphMode = "adcs"; syncGraphModeBtns(); loadGraph(); }]
   ].forEach(([k, v, fn]) => {
     const t = el("button", "bh-metric-tile");
@@ -1548,10 +1748,18 @@ export function renderExploreSummary() {
     const list = el("div", "bh-rel-list");
     edgeEntries.forEach(([k, v]) => {
       const row = el("div", "bh-rel-row");
-      row.appendChild(el("span", `bh-rel-edge ${k === "DCSync" || k.startsWith("ESC") || k === "GenericAll" || k === "BadSuccessor" ? "danger" : ""}`, k));
-      row.appendChild(el("span", "mono", `${v} edge(s)`));
-      row.addEventListener("click", () => {
-        runCypher(`MATCH p = (s)-[r:${k}]->(t) RETURN p LIMIT 100`);
+      row.appendChild(edgeChip(k));
+      row.appendChild(el("span", "mono", `${v} edge${v === 1 ? "" : "s"}`));
+      row.tabIndex = 0;
+      row.setAttribute("role", "button");
+      row.title = `Show every ${k} edge`;
+      const open = () => runCypher(`MATCH p = (s)-[r:${k}]->(t) RETURN p LIMIT 100`);
+      row.addEventListener("click", open);
+      row.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          open();
+        }
       });
       list.appendChild(row);
     });
@@ -1596,7 +1804,7 @@ function renderNodeDetails(details) {
   head.appendChild(titleRow);
 
   const badges = el("div", "bh-entity-badges");
-  badges.appendChild(el("span", "tag out-NotEvaluable mono", n.kind));
+  badges.appendChild(el("span", "tag out-NotEvaluable mono", nodeDisplayKind(n)));
   if (n.isTier0) badges.appendChild(el("span", "tag sev-critical", "Tier-0"));
   if (n.isOwned) badges.appendChild(el("span", "tag sev-high", "Owned"));
   badges.appendChild(el("span", `tag ${n.enabled ? "out-Secure" : "out-NotEvaluable"}`, n.enabled ? "Enabled" : "Disabled"));
@@ -1664,12 +1872,13 @@ function renderNodeDetails(details) {
     ["Domain", n.domain || "-"]
   ];
   Object.entries(n.props || {}).forEach(([k, v]) => {
-    const val = Array.isArray(v) ? (v.length ? v.join(", ") : "-") : String(v);
-    baseProps.push([k, val]);
+    baseProps.push([propLabel(k), formatPropValue(v)]);
   });
   baseProps.forEach(([k, v]) => {
     propGrid.appendChild(el("div", "bh-prop-k", k));
-    propGrid.appendChild(el("div", "bh-prop-v mono", v));
+    const val = el("div", "bh-prop-v mono", v);
+    val.title = v;
+    propGrid.appendChild(val);
   });
   propSec.appendChild(propGrid);
   box.appendChild(propSec);
@@ -1683,15 +1892,11 @@ function renderNodeDetails(details) {
   outSec.appendChild(outHead);
   const outWrap = el("div", "bh-rel-list");
   if (outList.length === 0) {
-    outWrap.appendChild(el("div", "bh-rel-row", "No outbound edges"));
+    outWrap.appendChild(el("div", "bh-rel-empty", "No outbound edges"));
   } else {
     outList.forEach((rel) => {
-      const row = el("div", "bh-rel-row");
-      const targetTxt = `${rel.peerName || rel.edge.target} (${rel.peerKind || "Object"})`;
-      row.appendChild(el("span", "", targetTxt));
-      row.appendChild(el("span", `bh-rel-edge ${rel.edge.isAcl ? "danger" : ""}`, rel.edge.kind));
-      row.addEventListener("click", () => showEdgeAbuseDrawer(rel.edge, details));
-      outWrap.appendChild(row);
+      const targetTxt = `${rel.peerName || rel.edge.target} (${peerKindLabel(rel)})`;
+      outWrap.appendChild(relRow(targetTxt, rel.edge, () => showEdgeAbuseDrawer(rel.edge, details)));
     });
   }
   outSec.appendChild(outWrap);
@@ -1706,19 +1911,22 @@ function renderNodeDetails(details) {
   inSec.appendChild(inHead);
   const inWrap = el("div", "bh-rel-list");
   if (inList.length === 0) {
-    inWrap.appendChild(el("div", "bh-rel-row", "No inbound edges"));
+    inWrap.appendChild(el("div", "bh-rel-empty", "No inbound edges"));
   } else {
     inList.forEach((rel) => {
-      const row = el("div", "bh-rel-row");
-      const srcTxt = `${rel.peerName || rel.edge.source} (${rel.peerKind || "Object"})`;
-      row.appendChild(el("span", "", srcTxt));
-      row.appendChild(el("span", `bh-rel-edge ${rel.edge.isAcl ? "danger" : ""}`, rel.edge.kind));
-      row.addEventListener("click", () => showEdgeAbuseDrawer(rel.edge, details));
-      inWrap.appendChild(row);
+      const srcTxt = `${rel.peerName || rel.edge.source} (${peerKindLabel(rel)})`;
+      inWrap.appendChild(relRow(srcTxt, rel.edge, () => showEdgeAbuseDrawer(rel.edge, details)));
     });
   }
   inSec.appendChild(inWrap);
   box.appendChild(inSec);
+}
+
+function peerKindLabel(rel) {
+  const id = rel.peerId || "";
+  if (rel.peerKind === "Container" && /^SITE:/i.test(id)) return "Site";
+  if (rel.peerKind === "GMSA") return /^DMSA:/i.test(id) ? "dMSA" : "gMSA";
+  return rel.peerKind || "Object";
 }
 
 function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
@@ -1761,9 +1969,18 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
   head.appendChild(el("div", "bh-entity-name", `${srcName} -[${edge.kind}]-> ${tgtName}`));
   const tags = el("div", "bh-entity-badges");
   tags.appendChild(el("span", `tag ${edge.isAcl ? "sev-high" : "out-NotEvaluable"}`, edge.isAcl ? "Explicit ACL" : "Relationship"));
+  tags.appendChild(el("span", `tag ${isDangerEdge(edge.kind) ? "sev-critical" : "out-NotEvaluable"}`, EDGE_FAMILIES[edgeFamily(edge.kind)] || "Edge"));
   if (edge.inherited) tags.appendChild(el("span", "tag out-NotEvaluable", "Inherited"));
+  if (/from GPO /.test(edge.proof || "")) tags.appendChild(el("span", "tag tag-custom", "From GPO setting"));
   head.appendChild(tags);
   box.appendChild(head);
+
+  if (edge.proof) {
+    const ev = el("div", "bh-evidence");
+    ev.appendChild(el("div", "meta-label", "Why KeylineAD drew this edge"));
+    ev.appendChild(el("p", "insp-text", edge.proof));
+    box.appendChild(ev);
+  }
 
   const tabs = el("div", "bh-abuse-tabs");
   tabs.setAttribute("role", "tablist");
@@ -1777,8 +1994,8 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
     });
     body.innerHTML = "";
     if (which === "abuse") {
-      body.appendChild(el("div", "meta-label", "Edge Overview & Evidence"));
-      body.appendChild(el("p", "insp-text", intel.summary));
+      body.appendChild(el("div", "meta-label", "What this edge lets an attacker do"));
+      body.appendChild(el("p", "insp-text", intel.baseSummary || intel.summary));
       body.appendChild(renderCopyCodeBlock("Linux Abuse (NetExec / bloodyAD / Certipy / Impacket)", intel.linuxAbuse));
       body.appendChild(renderCopyCodeBlock("Windows Abuse (PowerView / Rubeus / Certify / SharpGPOAbuse)", intel.windowsAbuse));
     } else if (which === "linux") {
@@ -1795,6 +2012,9 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
     } else {
       body.appendChild(el("div", "meta-label", "Remediation Guidance"));
       body.appendChild(el("p", "insp-text", intel.remediation));
+      if (edge.poc) {
+        body.appendChild(renderCopyCodeBlock("Proof of concept noted by the scan", edge.poc));
+      }
       body.appendChild(el("div", "meta-label", "Technique & BloodHound References"));
       const ul = el("ul", "aff-list");
       (intel.references || []).forEach((ref) => ul.appendChild(el("li", "mono", ref)));
@@ -1821,6 +2041,7 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
   box.appendChild(body);
   renderTab("abuse");
 }
+
 
 async function toggleNodeTag(nodeId, body) {
   if (!state.activeScanId) return;

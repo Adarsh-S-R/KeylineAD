@@ -1,5 +1,6 @@
 import { state, hooks, qs, el, api, showToast, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
 import { syncSelectUI } from "./ui-controls.js";
+import { addSimFix, simulateFixes, renderSimDelta } from "./overview.js";
 
 export function populateCategories(checks) {
   const sel = qs("findCategory");
@@ -68,22 +69,36 @@ export function renderFindingsPage() {
     for (const f of pageItems) {
       const tr = el("tr");
       if (state.selectedFinding && state.selectedFinding.TestID === f.TestID) tr.classList.add("selected");
-      const tdName = el("td");
-      tdName.appendChild(document.createTextNode(f.Name));
-      if (f.IsCustom) tdName.appendChild(el("span", "tag tag-custom", "Crafted"));
+      const tdName = el("td", "find-name-cell");
+      const nameLine = el("div", "find-name");
+      nameLine.appendChild(document.createTextNode(f.Name));
+      if (f.IsCustom) nameLine.appendChild(el("span", "tag tag-custom", "Crafted"));
+      tdName.appendChild(nameLine);
+      const sub = el("div", "find-sub");
+      sub.appendChild(el("span", "mono find-id", f.TestID));
+      if (f.Outcome === "NotEvaluable" && f.NotEvaluableReason) {
+        const why = el("span", "find-why", f.NotEvaluableReason);
+        why.title = f.NotEvaluableReason;
+        sub.appendChild(why);
+      }
+      tdName.appendChild(sub);
       tr.appendChild(tdName);
-      tr.appendChild(el("td", "", f.Category));
+      const tdCat = el("td", "find-cat", f.Category);
+      tdCat.title = f.Category;
+      tr.appendChild(tdCat);
 
       const tdSev = el("td");
       tdSev.appendChild(el("span", `tag sev-${f.Severity}`, f.Severity));
       tr.appendChild(tdSev);
 
       const tdOut = el("td");
-      tdOut.appendChild(el("span", `tag out-${f.Outcome}`, f.Outcome));
+      tdOut.appendChild(el("span", `tag out-${f.Outcome}`, f.Outcome === "NotEvaluable" ? "Not evaluable" : f.Outcome));
       tr.appendChild(tdOut);
 
       tr.appendChild(el("td", "num mono", f.AffectedCount > 0 ? String(f.AffectedCount) : "-"));
-      tr.addEventListener("click", () => {
+      tr.tabIndex = 0;
+      tr.setAttribute("aria-label", `${f.Name}, ${f.Severity}, ${f.Outcome}`);
+      const toggle = () => {
         if (state.selectedFinding && state.selectedFinding.TestID === f.TestID) {
           closeInspector();
           return;
@@ -91,6 +106,17 @@ export function renderFindingsPage() {
         document.querySelectorAll("#findingsBody tr").forEach((r) => r.classList.remove("selected"));
         tr.classList.add("selected");
         openInspector(f);
+      };
+      tr.addEventListener("click", toggle);
+      tr.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          toggle();
+        } else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+          ev.preventDefault();
+          const sib = ev.key === "ArrowDown" ? tr.nextElementSibling : tr.previousElementSibling;
+          if (sib) sib.focus();
+        }
       });
       tbody.appendChild(tr);
     }
@@ -153,10 +179,17 @@ export async function loadFindings() {
     if (qs("findEasy").checked) params.set("easyWin", "true");
     if (qs("findCustom").checked) params.set("custom", "true");
 
+    const scanAtStart = state.activeScanId;
     const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings?${params}`);
+    if (state.activeScanId !== scanAtStart) return;
     state.findings = res.findings || [];
     state.findPage = 1;
+    if (state.selectedFinding && !state.findings.some((f) => f.TestID === state.selectedFinding.TestID)) {
+      closeInspector();
+    }
     renderFindingsPage();
+  } catch (err) {
+    showToast("Could not load findings: " + err.message, true);
   } finally {
     setContainerLoader(card, false);
   }
@@ -183,11 +216,21 @@ export function openInspector(f) {
   const meta = qs("inspMeta");
   meta.innerHTML = "";
   meta.appendChild(el("span", `tag sev-${f.Severity}`, f.Severity));
-  meta.appendChild(el("span", `tag out-${f.Outcome}`, f.Outcome));
+  meta.appendChild(el("span", `tag out-${f.Outcome}`, f.Outcome === "NotEvaluable" ? "Not evaluable" : f.Outcome));
   if (f.IsEasyWin) meta.appendChild(el("span", "tag out-NotEvaluable", "Easy win"));
   if (f.IsCustom) meta.appendChild(el("span", "tag tag-custom", "Custom"));
 
-  qs("inspDesc").textContent = f.Description || f.NotEvaluableReason || "No description provided";
+  qs("inspDesc").textContent = f.Description || "No description provided";
+  const neBox = qs("inspNotEval");
+  if (neBox) {
+    const showNE = f.Outcome === "NotEvaluable";
+    neBox.classList.toggle("hidden", !showNE);
+    qs("inspNotEvalReason").textContent = f.NotEvaluableReason
+      || "No reason was recorded. Usually the data this rule needs was not collected in this scan.";
+  }
+  const simSec = qs("inspSimSection");
+  if (simSec) simSec.classList.toggle("hidden", f.Outcome !== "Vulnerable");
+  if (qs("inspSimResult")) qs("inspSimResult").innerHTML = "";
   qs("inspPoC").textContent = f.HackerInsight || "No verification command attached";
   qs("inspRem").textContent = f.Remediation || "No remediation steps attached";
   const objs = f.AffectedObjects || [];
@@ -223,6 +266,30 @@ export function openInspector(f) {
   syncSelectUI("editOutcome");
   syncSelectUI("editSeverity");
   qs("deleteFindingBtn").classList.toggle("hidden", !f.IsCustom);
+}
+
+export async function previewFindingFix() {
+  const f = state.selectedFinding;
+  if (!f || !state.activeScanId) return;
+  const out = qs("inspSimResult");
+  await withBusy(qs("previewFixBtn"), "Previewing...", async () => {
+    try {
+      const res = await simulateFixes({ fixFindings: [f.TestID] });
+      if (state.selectedFinding !== f) return;
+      out.innerHTML = "";
+      out.appendChild(renderSimDelta(res));
+    } catch (err) {
+      out.innerHTML = "";
+      out.appendChild(el("div", "sim-error", "Preview failed: " + err.message));
+    }
+  });
+}
+
+export function addSelectedToFixPlan() {
+  const f = state.selectedFinding;
+  if (!f) return;
+  addSimFix(f.TestID, f.Name);
+  showToast(`Added to the fix plan on Overview: ${f.Name}`);
 }
 
 export async function saveFindingEdit() {
