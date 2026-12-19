@@ -1291,6 +1291,11 @@ func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, p
 				fmt.Sprintf("bloodyAD set password '%s' 'NewPass123!'", targetName),
 				"Remove User-Force-Change-Password ACE"
 		}
+		if strings.Contains(otLower, "ms-mcs-admpwd") || strings.Contains(otLower, "mslaps-password") || strings.Contains(otLower, "mslaps-encryptedpassword") {
+			return "ReadLAPSPassword",
+				fmt.Sprintf("nxc ldap <dc> -u '%s' -p <pass> -M laps", srcName),
+				"Restrict LAPS password read rights on " + targetName + " to Tier-1/Tier-0 admins"
+		}
 		if (strings.Contains(otLower, "0e10c968") || strings.Contains(otLower, "a05b8cc2")) && targetKind != "ca" {
 			return "Enroll", "", ""
 		}
