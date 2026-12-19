@@ -105,6 +105,11 @@ type Computer struct {
 	AutoLogonUser      string
 	AutoLogonPassword  *string
 	SMBSigningRequired *bool
+	// WebClientRunning: the WebClient (WebDAV) service pipe is open, so the host
+	// can be coerced into NTLM over HTTP (relayable to LDAP/LDAPS). nil = not probed.
+	WebClientRunning *bool
+	// Coercion: which authentication-coercion RPC methods answer (nil = not probed).
+	Coercion *CoercionSurface
 	// VNCOpen and SNMPPublicCommunity come from --sweep-hosts TCP/UDP probes against this host.
 	// nil = not probed; non-nil = probed (false means checked and not found).
 	VNCOpen             *bool
@@ -146,6 +151,7 @@ type DomainController struct {
 	OSBuild                string
 	SpoolerRunning         *bool
 	WebClientRunning       *bool
+	Coercion               *CoercionSurface // nil = not probed
 	SysvolReady            *bool
 	// SCHANNEL / LSA from registry
 	LMCompatibilityLevel *int
@@ -194,6 +200,21 @@ type DomainController struct {
 	MongoDBUnauthAccess *bool
 	SSHBanner           string
 	SSHOutdatedOrWeak   *bool
+}
+
+// CoercionSurface records which authentication-coercion RPC interfaces a host
+// answers on (MS-EFSR, MS-RPRN, MS-DFSNM, MS-FSRVP, MS-EVEN). It is found with
+// deliberately malformed requests that the RPC runtime rejects before the
+// method runs, so no authentication is ever triggered.
+type CoercionSurface struct {
+	// Reachable lists "PROTOCOL Method (\\pipe\\name)" entries whose call reached
+	// the interface (the server answered RPC_X_BAD_STUB_DATA).
+	Reachable []string
+	// Protocols lists the protocols with at least one reachable method.
+	Protocols []string
+	// Blocked lists protocols whose methods were refused (access denied), for
+	// example by an RPC filter.
+	Blocked []string
 }
 
 type Group struct {

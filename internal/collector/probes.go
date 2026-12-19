@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -142,7 +143,15 @@ func probeDCAuthenticatedSMB(host string, cfg model.ScanConfig, pcfg ProbeConfig
 
 	dc.SpoolerRunning = probeNamedPipe(share, "spoolss")
 	dc.WebClientRunning = probeNamedPipe(share, "DAV RPC SERVICE")
+	dc.Coercion = probeCoercionSurface(sharePipeOpener(share))
 	probeDCWinReg(share, dc)
+}
+
+// sharePipeOpener opens named pipes on a mounted IPC$ share.
+func sharePipeOpener(share *smb2.Share) pipeOpener {
+	return func(name string) (io.ReadWriteCloser, error) {
+		return share.OpenFile(name, os.O_RDWR, 0)
+	}
 }
 
 func probeNamedPipe(share *smb2.Share, pipe string) *bool {
