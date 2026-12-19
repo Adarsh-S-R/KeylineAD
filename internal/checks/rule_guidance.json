@@ -1150,13 +1150,13 @@
   {
     "id": "kad-cfg-011",
     "name": "Overly Permissive GPO-Deployed File",
-    "description": "GPOs can deploy files to target machines, often containing sensitive configurations or scripts. If these files have weak NTFS permissions, local users can modify them to execute arbitrary code with SYSTEM privileges.",
+    "description": "GPOs deploy their settings from files in SYSVOL: security templates (GptTmpl.inf), Registry.pol, Group Policy Preferences XML and the GPO folders that hold them. KeylineAD reads the NTFS owner and DACL of the SYSVOL root, the Policies folder, each GPO folder and its Machine/User folders, and each policy file it parses, over the same SMB session as the SYSVOL fetch (read-only, READ_CONTROL), and lists those that a non-Tier-0 principal can write, delete or re-permission, or owns. If these files have weak NTFS permissions, anyone with that access changes what the GPO deploys without touching the GPO object in AD.",
     "hacker_insight": "Attackers enumerate SYSVOL for GPO-deployed files and check ACLs for write access. If found, they inject malicious payloads into scripts or configuration files to achieve persistence or privilege escalation.",
     "verification_cmd": "Get-ChildItem -Path '\\\\domain.com\\SYSVOL\\domain.com\\Policies' -Recurse | Get-Acl | Where-Object {$_.Access -match 'Everyone|Authenticated Users'}",
     "remediation_summary": "Restrict NTFS permissions on GPO-deployed files to only allow necessary administrative access.",
     "remediation_cli": "$acl = Get-Acl 'C:\\Path\\To\\File'; $acl.SetAccessRuleProtection($true, $false); Set-Acl 'C:\\Path\\To\\File' $acl",
     "remediation_gui": "1. Navigate to the file location in SYSVOL. 2. Right-click Properties > Security. 3. Remove unnecessary groups and restrict access to Administrators.",
-    "validation_cmd": "Get-Acl 'C:\\Path\\To\\File' | Select-Object -ExpandProperty Access",
+    "validation_cmd": "icacls \\\\<domain>\\SYSVOL\\<domain>\\Policies\\{GUID} ; rescan (SYSVOL fetched over SMB, not --sysvol)",
     "references": [
       "MITRE ATT&CK T1548",
       "Microsoft Learn: GPO Security"
@@ -1207,13 +1207,13 @@
   {
     "id": "kad-cfg-015",
     "name": "Risky GPO Login Script Permissions",
-    "description": "Login scripts stored in SYSVOL must be protected from unauthorized modification. If a user can write to these scripts, they can execute code as any user who logs into the machine.",
+    "description": "Login scripts stored in SYSVOL must be protected from unauthorized modification. If a user can write to these scripts, they can execute code as any user who logs into the machine. KeylineAD reads the NTFS permissions of the scripts folder (NETLOGON), executable files under it, and each GPO's Machine/User Scripts folders and files over SMB, and lists any a non-Tier-0 principal can write, delete or re-permission, or owns.",
     "hacker_insight": "Attackers modify login scripts to include malicious commands that execute when a user logs in, often leading to credential harvesting or further lateral movement.",
     "verification_cmd": "Get-Acl '\\\\domain.com\\SYSVOL\\domain.com\\Policies\\{GUID}\\User\\Scripts\\Logon' | Select-Object -ExpandProperty Access",
     "remediation_summary": "Ensure only Domain Admins have write access to the scripts folder within the SYSVOL share.",
     "remediation_cli": "$acl = Get-Acl 'Path'; $acl.SetAccessRuleProtection($true, $false); Set-Acl 'Path' $acl",
     "remediation_gui": "1. Navigate to the script path in SYSVOL. 2. Right-click Properties > Security. 3. Remove write permissions for non-admin users.",
-    "validation_cmd": "Get-Acl 'Path' | Select-Object -ExpandProperty Access",
+    "validation_cmd": "icacls \\\\<domain>\\NETLOGON\\* ; rescan (SYSVOL fetched over SMB, not --sysvol)",
     "references": [
       "MITRE ATT&CK T1037.001"
     ]
@@ -1658,7 +1658,7 @@
   {
     "id": "kad-pam-011",
     "name": "RODC with SYSVOL Write Access",
-    "description": "RODCs should not have write access to SYSVOL. If they do, they could potentially be used to modify GPOs, leading to domain-wide compromise. Secure state requires ensuring RODCs have read-only access to SYSVOL.",
+    "description": "RODCs should not have write access to SYSVOL. If they do, they could potentially be used to modify GPOs, leading to domain-wide compromise. KeylineAD reads the NTFS permissions of SYSVOL folders, GPO files and scripts over SMB and flags any that grant write, delete or DACL/owner change to an RODC computer account or to the Read-only Domain Controllers or Enterprise Read-only Domain Controllers groups. SYSVOL permissions replicate between DCs, so the writable DC's view is the RODC's view.",
     "hacker_insight": "Attackers exploit write access on an RODC to inject malicious scripts into GPOs, which are then replicated to all clients.",
     "verification_cmd": "Get-SmbShare -Name SYSVOL",
     "remediation_summary": "Ensure SYSVOL is configured as read-only for RODCs.",

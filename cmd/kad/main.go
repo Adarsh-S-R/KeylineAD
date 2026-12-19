@@ -688,12 +688,16 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 				host = cfg.Domain
 			}
 			fmt.Fprintf(os.Stderr, "[*] Fetching SYSVOL policy files over SMB from %s...\n", host)
-			root, cleanup, fetchErr := collector.FetchSYSVOL(cfg, host, gpos)
+			root, sysACLs, sysACLsOK, cleanup, fetchErr := collector.FetchSYSVOLWithACLs(cfg, host, gpos)
 			failed("SYSVOL over SMB (use --sysvol with a mounted copy as a fallback)",
 				"SYSVOL could not be fetched over SMB; GPO file settings (GPP passwords, security templates, Registry.pol) were not read.", fetchErr)
 			if fetchErr == nil {
 				defer cleanup()
 				sysvolRoot = root
+				data.SysvolACLs, data.SysvolACLsCollected = sysACLs, sysACLsOK
+				if !sysACLsOK {
+					cov.Notes = append(cov.Notes, "SYSVOL file permissions could not be read; SYSVOL permission rules were not evaluated.")
+				}
 			}
 		}
 	}
