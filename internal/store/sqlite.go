@@ -398,6 +398,8 @@ func (s *Store) GetScan(scanID string) (*model.ScanResult, *graph.Graph, *ScanMe
 		if err := json.Unmarshal([]byte(graphJSON), g); err != nil {
 			return nil, nil, nil, fmt.Errorf("decode stored graph for scan %s: %w", scanID, err)
 		}
+		origTotalPaths := g.Stats.TotalPaths
+		origExposure := g.Stats.Exposure
 		// Scans stored before Stats.TotalPaths existed decode it as 0; every caller of GetScan
 		// (the API's graphStats JSON included) should see the same real count the scans list and
 		// diff logic already fall back to, not a stale zero.
@@ -406,6 +408,11 @@ func (s *Store) GetScan(scanID string) (*model.ScanResult, *graph.Graph, *ScanMe
 		// too; recompute from the stored graph so the API's graphStats doesn't show a false "no
 		// exposure" for a scan that actually has Tier-0 paths.
 		g.Stats.Exposure, g.Stats.LikelyPaths, g.Stats.MaxLikelihood = goExposureStats(g)
+		if g.Stats.TotalPaths != origTotalPaths || (origExposure == 0 && g.Stats.Exposure > 0) {
+			if updated, merr := json.Marshal(g); merr == nil {
+				_, _ = s.db.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, string(updated), g.Stats.TotalPaths, scanID)
+			}
+		}
 	}
 
 	checks, err := s.loadFindings(scanID)
