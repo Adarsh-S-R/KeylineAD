@@ -161,7 +161,7 @@ func TestGPODerivedAdminIsLessLikely(t *testing.T) {
 
 func TestEntraConnectServerIsTier0(t *testing.T) {
 	data := &model.ScanData{
-		Domain: &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3"},
+		Domain:   &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3"},
 		Accounts: []model.Account{{SAMAccountName: "MSOL_abc", SID: "S-1-5-21-1-2-3-1500", DN: "CN=MSOL_abc,CN=Users,DC=corp,DC=local", IsEnabled: true, EntraConnectServer: "AADC01"}},
 		Computers: []model.Computer{{Name: "AADC01", SID: "S-1-5-21-1-2-3-2001", DN: "CN=AADC01,DC=corp,DC=local", IsEnabled: true},
 			{Name: "WS01", SID: "S-1-5-21-1-2-3-2002", DN: "CN=WS01,DC=corp,DC=local", IsEnabled: true}},

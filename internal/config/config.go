@@ -165,6 +165,9 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-049", "Domain Controllers Missing AD Security Updates", "Policy and Configuration Management", model.SeverityCritical, 10, 2, true},
 	{"kad-cfg-050", "Certificate Authority Servers Missing AD CS Security Updates", "Policy and Configuration Management", model.SeverityCritical, 10, 2, true},
 	{"kad-cfg-051", "Domain Controllers or CA Servers on End-of-Support Windows Server", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
+	{"kad-cfg-066", "Non-Tier-0 Principals Can Write the SCCM System Management Container", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-cfg-067", "SCCM Site Systems Can Be Taken Over by Coerce-and-Relay (SMB Signing Not Required)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, false},
+	{"kad-cfg-068", "PXE Boot Servers Published in Active Directory (Check PXE Media Password)", "Policy and Configuration Management", model.SeverityLow, 1, 2, false},
 	// Privileged Access Management (45)
 	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
