@@ -64,3 +64,141 @@ func TestBuiltinQueriesAndCypher(t *testing.T) {
 		t.Fatalf("expected bidirectional MemberOf match")
 	}
 }
+
+func cypherNames(t *testing.T, g *Graph, q string) []string {
+	t.Helper()
+	res, err := ExecuteCypher(g, q)
+	if err != nil {
+		t.Fatalf("query %q failed: %v", q, err)
+	}
+	var out []string
+	for _, row := range res.Rows {
+		for _, col := range []string{"n", "u", "node"} {
+			if v, ok := row[col]; ok {
+				out = append(out, v.(string))
+			}
+		}
+	}
+	return out
+}
+
+func TestCypherRegexOperator(t *testing.T) {
+	g := sampleGraph()
+
+	got := cypherNames(t, g, `MATCH (n) WHERE n.name =~ "(?i)domain.*" RETURN n`)
+	if len(got) != 1 || got[0] != "DOMAIN ADMINS@CORP.LOCAL" {
+		t.Fatalf("=~ with (?i) should match DOMAIN ADMINS only, got %v", got)
+	}
+	// Neo4j semantics: whole-string match, case-sensitive.
+	if got := cypherNames(t, g, `MATCH (n) WHERE n.name =~ "DOMAIN" RETURN n`); len(got) != 0 {
+		t.Fatalf("=~ must match the whole string, got %v", got)
+	}
+	if got := cypherNames(t, g, `MATCH (n) WHERE n.name =~ "domain.*" RETURN n`); len(got) != 0 {
+		t.Fatalf("=~ must be case-sensitive without (?i), got %v", got)
+	}
+	if got := cypherNames(t, g, `MATCH (u:User) WHERE u.name =~ '.*@CORP\.LOCAL' AND NOT u.name =~ 'BOB.*' RETURN u`); len(got) != 1 || got[0] != "ALICE@CORP.LOCAL" {
+		t.Fatalf("=~ combined with AND NOT, got %v", got)
+	}
+	if _, err := ExecuteCypher(g, `MATCH (n) WHERE n.name =~ "([" RETURN n`); err == nil {
+		t.Fatalf("expected an error for an invalid regular expression")
+	}
+}
+
+func TestCypherOperatorsInsideQuotedValues(t *testing.T) {
+	g := sampleGraph()
+	g.Nodes = append(g.Nodes,
+		Node{ID: "G2", Kind: "Group", Name: "R&D = OPS AND QA", Enabled: true},
+		Node{ID: "G3", Kind: "Group", Name: "SALES OR MARKETING", Enabled: true},
+	)
+
+	if got := cypherNames(t, g, `MATCH (n:Group) WHERE n.name CONTAINS "= OPS AND" RETURN n`); len(got) != 1 || got[0] != "R&D = OPS AND QA" {
+		t.Fatalf("CONTAINS with '=' and AND inside quotes, got %v", got)
+	}
+	if got := cypherNames(t, g, `MATCH (n:Group) WHERE n.name = "SALES OR MARKETING" RETURN n`); len(got) != 1 {
+		t.Fatalf("OR inside a quoted value must not split the clause, got %v", got)
+	}
+	if got := cypherNames(t, g, `MATCH (n:Group) WHERE n.name STARTS WITH "it" OR n.name STARTS WITH "sales" RETURN n`); len(got) != 2 {
+		t.Fatalf("top-level OR, got %v", got)
+	}
+}
+
+func TestCypherRejectsUnsupportedWhere(t *testing.T) {
+	g := sampleGraph()
+	bad := []string{
+		`MATCH (n) WHERE n.foo > 5 RETURN n`,
+		`MATCH (n) WHERE n.foo <= 5 RETURN n`,
+		`MATCH (n) WHERE n.name ENDS WITH "LOCAL" RETURN n`,
+		`MATCH (n) WHERE n.name IN ["A"] RETURN n`,
+		`MATCH (n) WHERE n.name IS NULL RETURN n`,
+		`MATCH (n) WHERE (n.enabled = true OR n.isTier0 = true) RETURN n`,
+		`MATCH (n) WHERE x.name = "A" RETURN n`,
+		`MATCH (n) WHERE garbage RETURN n`,
+		`MATCH p = (a)-[r]->(b) WHERE p.length = 1 RETURN p`,
+	}
+	for _, q := range bad {
+		res, err := ExecuteCypher(g, q)
+		if err == nil {
+			t.Fatalf("expected an error for %q, got %d rows", q, len(res.Rows))
+		}
+	}
+
+	// Bare boolean property and NOT still work.
+	if got := cypherNames(t, g, `MATCH (n) WHERE n.isTier0 RETURN n`); len(got) != 2 {
+		t.Fatalf("bare boolean property, got %v", got)
+	}
+	if got := cypherNames(t, g, `MATCH (n) WHERE NOT n.isTier0 = true RETURN n`); len(got) != 3 {
+		t.Fatalf("NOT condition, got %v", got)
+	}
+	// A quoted '>' is a value, not an operator.
+	if _, err := ExecuteCypher(g, `MATCH (n) WHERE n.name = "A > B" RETURN n`); err != nil {
+		t.Fatalf("quoted '>' should be accepted: %v", err)
+	}
+}
+
+func TestCypherCount(t *testing.T) {
+	g := sampleGraph()
+
+	res, err := ExecuteCypher(g, `MATCH (u:User) RETURN count(u)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Columns) != 1 || res.Columns[0] != "count(u)" || len(res.Rows) != 1 || res.Rows[0]["count(u)"] != 2 {
+		t.Fatalf("count(u) want 2, got cols=%v rows=%v", res.Columns, res.Rows)
+	}
+
+	res, err = ExecuteCypher(g, `MATCH (n) WHERE n.isTier0 = false RETURN COUNT(*) AS total`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Rows[0]["total"] != 3 {
+		t.Fatalf("count(*) AS total want 3, got %v", res.Rows)
+	}
+
+	// count() ignores LIMIT for the total but keeps the drawn view to LIMIT.
+	res, err = ExecuteCypher(g, `MATCH (n) RETURN count(n) LIMIT 2`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Rows[0]["count(n)"] != 5 || len(res.View.Nodes) != 2 {
+		t.Fatalf("count with LIMIT: rows=%v viewNodes=%d", res.Rows, len(res.View.Nodes))
+	}
+
+	res, err = ExecuteCypher(g, `MATCH p = (s)-[r:MemberOf|WriteDacl|DCSync]->(t) RETURN count(p)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Rows[0]["count(p)"] != 3 {
+		t.Fatalf("count(p) over relationships want 3, got %v", res.Rows)
+	}
+
+	for _, q := range []string{
+		`MATCH (u:User) RETURN u.name, count(u)`,
+		`MATCH (u:User) RETURN count(x)`,
+		`MATCH (u:User) RETURN collect(u)`,
+		`MATCH (u:User) RETURN count(DISTINCT u)`,
+	} {
+		if _, err := ExecuteCypher(g, q); err == nil {
+			t.Fatalf("expected an error for %q", q)
+		}
+	}
+}
