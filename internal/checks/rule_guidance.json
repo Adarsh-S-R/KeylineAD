@@ -2088,6 +2088,39 @@
     ]
   },
   {
+    "id": "kad-auth-027",
+    "name": "Domain Controllers Allow RC4 by Default for Accounts Without Encryption Types",
+    "description": "These DCs still hand out RC4 (or DES) Kerberos tickets for accounts whose msDS-SupportedEncryptionTypes is empty: DefaultDomainSupportedEncTypes is set with the RC4 or DES bits, or the KDC runs a build from before the April 2026 update (CVE-2026-20833, KB5073381) without RC4DefaultDisablementPhase set to 2. From the April 2026 updates the KDC default for such accounts is AES-SHA1 only (0x18); an explicit DefaultDomainSupportedEncTypes is always honoured, and Event 205 flags an insecure one. kad reads HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc DefaultDomainSupportedEncTypes, HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Kerberos\\Parameters RC4DefaultDisablementPhase and the build/UBR over remote registry in --profile full.",
+    "hacker_insight": "Any domain user can request a service ticket for an account with an SPN. When the KDC picks RC4, the ticket is encrypted with the service account's NT hash, so Kerberoasting cracks it offline far faster than an AES ticket. Accounts that never had msDS-SupportedEncryptionTypes set are exactly the old service accounts with old passwords.",
+    "verification_cmd": "reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v DefaultDomainSupportedEncTypes ; reg query \\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Kerberos\\Parameters /v RC4DefaultDisablementPhase ; Get-WinEvent -ComputerName <dc> -FilterHashtable @{LogName='System';ProviderName='Kdcsvc';Id=201,202,205,206,207}",
+    "remediation_summary": "Install the April 2026 or later cumulative update on every DC, remove RC4 and DES from DefaultDomainSupportedEncTypes (or delete the value to take the AES-SHA1 default 0x18), and fix the accounts the Kdcsvc 201/202/206/207 audit events name (set AES in msDS-SupportedEncryptionTypes and reset their passwords so AES keys exist) before you enforce.",
+    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Kdc' -Name DefaultDomainSupportedEncTypes -Value 0x18 -Type DWord   # or Remove-ItemProperty ... to use the default ; on a January to March 2026 build: Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Kerberos\\Parameters' -Name RC4DefaultDisablementPhase -Value 2 -Type DWord ; Set-ADUser <svc> -KerberosEncryptionType AES128,AES256",
+    "remediation_gui": "1. Patch all DCs to the April 2026 or later cumulative update. 2. Review the Kdcsvc warnings in the System log on each DC and give the listed accounts AES (Active Directory Users and Computers > account > Account tab > 'This account supports Kerberos AES 256 bit encryption'), then reset their passwords. 3. In regedit on each DC, remove DefaultDomainSupportedEncTypes or set it to 0x18. 4. Keep 0x24 (RC4 with AES session keys) only as a dated, documented exception for a named legacy service.",
+    "validation_cmd": "reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v DefaultDomainSupportedEncTypes ; klist get <svc-spn> (the ticket's KerbTicket Encryption Type should be AES-256-CTS-HMAC-SHA1-96)",
+    "references": [
+      "Microsoft KB5073381: How to manage Kerberos KDC usage of RC4 for service account ticket issuance changes related to CVE-2026-20833",
+      "Microsoft KB5021131: How to manage the Kerberos protocol changes related to CVE-2022-37966 (DefaultDomainSupportedEncTypes)",
+      "Microsoft Learn: Kerberos protocol registry entries and KDC configuration keys in Windows",
+      "MITRE ATT&CK T1558.003: Kerberoasting"
+    ]
+  },
+  {
+    "id": "kad-auth-028",
+    "name": "Kerberos Armoring (FAST) Not Enabled on Domain Controllers",
+    "description": "The 'KDC support for claims, compound authentication and Kerberos armoring' policy is not enabled for these DCs (EnableCbacAndArmor under HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters). Its default is 'Not supported', so no client can wrap its AS and TGS exchanges in a FAST armor tunnel. kad reads the value from each DC's registry in --profile full, or from the winning GPO for each DC in SYSVOL. With the policy on but the domain functional level below Windows Server 2012, DCs do not advertise armoring to clients, which kad also reports.",
+    "hacker_insight": "Without armoring, AS-REQ pre-authentication is not protected: anyone on the wire can capture the encrypted timestamp and crack the user's password offline (AS-REQ roasting), and AS-REP and TGS replies are open to downgrade and spoofing. Armoring also lets the KDC reject unarmored requests from roast and brute-force tools once all clients support it.",
+    "verification_cmd": "reg query \\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters ; Get-GPResultantSetOfPolicy -Computer <dc> -ReportType Html -Path rsop.html",
+    "remediation_summary": "In a GPO linked to the Domain Controllers OU enable 'KDC support for claims, compound authentication and Kerberos armoring' (Supported), enable 'Kerberos client support for claims, compound authentication and Kerberos armoring' for clients, raise the domain functional level to Windows Server 2012 or later, and move to 'Fail unarmored authentication requests' only after every client supports armoring.",
+    "remediation_cli": "Set-GPRegistryValue -Name '<DC policy GPO>' -Key 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters' -ValueName EnableCbacAndArmor -Type DWord -Value 1   (then pick the option in the Group Policy editor) ; Set-ADDomainMode -Identity <domain> -DomainMode Windows2012Domain",
+    "remediation_gui": "1. Group Policy Management > edit the GPO linked to the Domain Controllers OU. 2. Computer Configuration > Policies > Administrative Templates > System > KDC > 'KDC support for claims, compound authentication and Kerberos armoring' > Enabled, option Supported. 3. In a GPO for clients: System > Kerberos > 'Kerberos client support for claims, compound authentication and Kerberos armoring' > Enabled. 4. After testing, consider 'Fail unarmored authentication requests' for Tier-0 accounts via authentication policies.",
+    "validation_cmd": "reg query \\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters /v EnableCbacAndArmor   (expect 0x1 on every DC) ; gpresult /scope computer /r (on a DC)",
+    "references": [
+      "Microsoft Learn: Policy CSP ADMX_kdc (CbacAndArmor)",
+      "Microsoft Learn: What's New in Kerberos Authentication (Windows Server 2012), Kerberos armoring",
+      "RFC 6113: A Generalized Framework for Kerberos Pre-Authentication (FAST)"
+    ]
+  },
+  {
     "id": "kad-pam-038",
     "name": "Nested Groups Inside Privileged Groups",
     "description": "Non-privileged Active Directory groups are nested directly or transitively inside Tier-0 or Operator privileged groups. This creates hidden privilege escalation chains where compromising a downstream group member grants full administrative access.",
@@ -2325,6 +2358,58 @@
       "BloodHound CE documentation: CoerceAndRelayNTLMToSMB, ToLDAP, ToLDAPS, ToADCS edges",
       "Microsoft KB5005413: Mitigating NTLM relay attacks on AD CS",
       "Microsoft ADV190023: LDAP channel binding and signing"
+    ]
+  },
+  {
+    "id": "kad-cfg-049",
+    "name": "Domain Controllers Missing AD Security Updates",
+    "description": "These DCs run an update revision (UBR) below the first fixed build of one or more security updates that matter for Active Directory: CVE-2025-33073 (SMB client, NTLM reflection), CVE-2025-53779 (Kerberos, BadSuccessor, Windows Server 2025), CVE-2025-54918 (NTLM), CVE-2025-58726 (SMB server, Ghost SPN Kerberos reflection), CVE-2026-20833 (Kerberos RC4), CVE-2026-27912 (Kerberos, ResetNightmare), CVE-2026-70229 (AD DS) and CVE-2026-118737 (RPC runtime). kad reads CurrentBuildNumber and UBR from each DC's registry in --profile full and compares them with the first fixed build in Microsoft's CVE records. Patch table last reviewed 2026-12-19. Hotpatch-enrolled Windows Server 2025 hosts report their own UBR series; check them with Get-HotFix.",
+    "hacker_insight": "Each listed CVE has public research and most have public tooling: NTLM and Kerberos reflection give SYSTEM on the target from a domain user, BadSuccessor and ResetNightmare give domain takeover, and the AD DS and RPC runtime flaws are remote code execution. A DC that missed one Patch Tuesday is the shortest path to Domain Admin.",
+    "verification_cmd": "reg query \"\\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\" /v UBR ; nxc smb <dc> -u <user> -p <pass> -M enum_cve",
+    "remediation_summary": "Install the latest cumulative update on every DC, keep DCs in a patch ring that is updated within days of Patch Tuesday, and alert when a DC's UBR falls behind the others.",
+    "remediation_cli": "Install-WindowsUpdate -ComputerName <dc> -AcceptAll   (PSWindowsUpdate) ; or: wusa.exe <latest-LCU>.msu /quiet /norestart ; then Restart-Computer <dc>",
+    "remediation_gui": "1. On each DC open Settings > Windows Update (or your WSUS / Configuration Manager console) and install the latest cumulative update. 2. Restart the DC in a maintenance window, one DC at a time. 3. Re-run kad with --profile full to confirm the UBR.",
+    "validation_cmd": "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' | Select CurrentBuildNumber, UBR ; Get-HotFix | Sort InstalledOn -Desc | Select -First 3",
+    "references": [
+      "Microsoft Security Update Guide (msrc.microsoft.com/update-guide)",
+      "NetExec enum_cve module (BSD-2-Clause), table layout reused with notice",
+      "Synacktiv: NTLM reflection is dead, long live NTLM reflection (CVE-2025-33073)",
+      "Semperis: Exploiting Ghost SPNs and Kerberos reflection (CVE-2025-58726)",
+      "Akamai: BadSuccessor is dead, analyzing the BadSuccessor patch (CVE-2025-53779)",
+      "CrowdStrike: Analyzing the NTLM LDAP authentication bypass (CVE-2025-54918)",
+      "Semperis: ResetNightmare (CVE-2026-27912)"
+    ]
+  },
+  {
+    "id": "kad-cfg-050",
+    "name": "Certificate Authority Servers Missing AD CS Security Updates",
+    "description": "These enterprise CA servers run an update revision (UBR) below the first fixed build of an AD CS security update (CVE-2024-49019, EKUwu / ESC15; CVE-2026-54121, Certighost) or of a host-wide update that turns a domain user into SYSTEM on the CA (CVE-2025-33073, CVE-2025-58726, CVE-2026-118737). kad reads CurrentBuildNumber and UBR from the CA server's registry together with the CA configuration in --profile full (or uses the DC's build when the CA runs on a DC). Patch table last reviewed 2026-12-19.",
+    "hacker_insight": "The CA's private key signs every logon certificate in the forest. ESC15 lets a user add arbitrary application policies to a schema version 1 template request, Certighost lets a low-privileged user obtain a certificate that impersonates a DC, and SYSTEM on the CA host means a forged-certificate (golden certificate) persistence that survives password resets.",
+    "verification_cmd": "reg query \"\\\\<ca-host>\\HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\" /v UBR ; certipy find -u <user> -p <pass> -dc-ip <dc> -vulnerable -stdout",
+    "remediation_summary": "Patch every CA server to the latest cumulative update, treat CA servers as Tier 0 with the same patch cadence as DCs, and in the meantime remove enroll rights for low-privileged users from schema version 1 templates that allow enrollee-supplied subjects.",
+    "remediation_cli": "Install-WindowsUpdate -ComputerName <ca-host> -AcceptAll ; Restart-Computer <ca-host> ; certutil -ping",
+    "remediation_gui": "1. Install the latest cumulative update on the CA server through Windows Update, WSUS or Configuration Manager. 2. Restart in a maintenance window and confirm Certificate Services starts. 3. Re-run kad with --profile full.",
+    "validation_cmd": "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' | Select CurrentBuildNumber, UBR ; certutil -ping",
+    "references": [
+      "Microsoft Security Update Guide: CVE-2024-49019, CVE-2026-54121",
+      "TrustedSec: EKUwu, not just another AD CS ESC (CVE-2024-49019)",
+      "Kudelski Security: Certighost (CVE-2026-54121)",
+      "NetExec enum_cve module (BSD-2-Clause), table layout reused with notice"
+    ]
+  },
+  {
+    "id": "kad-cfg-051",
+    "name": "Domain Controllers or CA Servers on End-of-Support Windows Server",
+    "description": "These DCs or CA servers run a Windows Server release that is out of support, or whose support ends within 180 days. Windows Server 2012 and 2012 R2 left extended support on 2023-10-10 and their paid Extended Security Updates ended on 2026-10-13; Windows Server 2016 extended support ends on 2027-01-12; Windows Server 2008 R2 and older ended on 2020-01-14. kad takes the build from the registry or operatingSystemVersion, or the release from operatingSystem. Support dates last reviewed 2026-12-19 (Microsoft Lifecycle).",
+    "hacker_insight": "An unsupported DC stops receiving fixes, so every AD vulnerability published after its end date stays open for good. Attackers check the operatingSystem attribute first: one Windows Server 2012 R2 DC is enough, whatever the other DCs run.",
+    "verification_cmd": "Get-ADDomainController -Filter * | Select HostName, OperatingSystem, OperatingSystemVersion",
+    "remediation_summary": "Replace out-of-support DCs with new Windows Server 2022 or 2025 DCs (promote, move FSMO roles, demote the old ones), migrate CA servers with a backup and restore of the CA, and plan the Windows Server 2016 DCs' replacement before 2027-01-12.",
+    "remediation_cli": "Install-ADDSDomainController -DomainName <domain> -InstallDns (on the new server) ; Move-ADDirectoryServerOperationMasterRole -Identity <new-dc> -OperationMasterRole 0,1,2,3,4 ; Uninstall-ADDSDomainController (on the old DC)",
+    "remediation_gui": "1. Build a new Windows Server 2022/2025 server, add the AD DS role and promote it. 2. Move the FSMO roles (ntdsutil or Active Directory Users and Computers / Domains and Trusts / Schema). 3. Demote and remove the old DC. 4. For a CA, back up the CA database and key, install AD CS on the new server with the same CA name and restore.",
+    "validation_cmd": "Get-ADDomainController -Filter * | Select HostName, OperatingSystem",
+    "references": [
+      "Microsoft Lifecycle: Windows Server 2012 R2, Windows Server 2012, Windows Server 2016, Windows Server 2008 R2",
+      "Microsoft: Extended Security Updates for Windows Server"
     ]
   }
 ]

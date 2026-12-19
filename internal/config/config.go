@@ -20,7 +20,7 @@ type CheckMeta struct {
 }
 
 var CheckCatalog = []CheckMeta{
-	// Authentication and Authorization (26)
+	// Authentication and Authorization (28)
 	{"kad-auth-001", "AS-REP Roastable Accounts", "Authentication and Authorization", model.SeverityCritical, 10, 3, true},
 	{"kad-auth-002", "Privileged Accounts with Password Not Required", "Authentication and Authorization", model.SeverityCritical, 10, 2, true},
 	{"kad-auth-003", "Default Administrator Account in Use", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
@@ -47,6 +47,8 @@ var CheckCatalog = []CheckMeta{
 	{"kad-auth-024", "Legacy Authentication Protocols Detected", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
 	{"kad-auth-025", "Pre-Created Computer Accounts with Default Password", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
 	{"kad-auth-026", "Accounts with Cleartext Passwords or Credential Hints in AD Attributes", "Authentication and Authorization", model.SeverityHigh, 5, 1, true},
+	{"kad-auth-027", "Domain Controllers Allow RC4 by Default for Accounts Without Encryption Types", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
+	{"kad-auth-028", "Kerberos Armoring (FAST) Not Enabled on Domain Controllers", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
 	// Directory Services Issues (32)
 	{"kad-dir-001", "AD Recycle Bin Not Enabled", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-002", "Accidental Deletion Protection Not on OUs", "Directory Services Issues", model.SeverityLow, 1, 2, true},
@@ -80,7 +82,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-030", "Replication Failure Detected", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
 	{"kad-dir-031", "Non-Privileged Principal Can Create DNS Records in an AD-Integrated Zone", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-032", "GPOs That Apply Nowhere (Unlinked, Disabled Links, or All Settings Disabled)", "Directory Services Issues", model.SeverityLow, 1, 1, true},
-	// Policy and Configuration Management (64)
+	// Policy and Configuration Management (67)
 	{"kad-adcs-esc1", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc2", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc3", "Misconfigured Enrollment Agent Templates in ADCS (ESC3)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
@@ -145,6 +147,9 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-046", "Owner Implicit Rights on Computer Objects Not Blocked (BlockOwnerImplicitRights)", "Policy and Configuration Management", model.SeverityLow, 2, 2, true},
 	{"kad-cfg-047", "Authentication Coercion RPC Interfaces Reachable on Domain Controllers", "Policy and Configuration Management", model.SeverityHigh, 5, 2, false},
 	{"kad-cfg-048", "NTLM Coerce-and-Relay Paths to Computer Takeover", "Policy and Configuration Management", model.SeverityHigh, 8, 3, false},
+	{"kad-cfg-049", "Domain Controllers Missing AD Security Updates", "Policy and Configuration Management", model.SeverityCritical, 10, 2, true},
+	{"kad-cfg-050", "Certificate Authority Servers Missing AD CS Security Updates", "Policy and Configuration Management", model.SeverityCritical, 10, 2, true},
+	{"kad-cfg-051", "Domain Controllers or CA Servers on End-of-Support Windows Server", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
 	// Privileged Access Management (40)
 	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
