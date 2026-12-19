@@ -396,7 +396,7 @@ type PasswordPolicy struct {
 type LockoutPolicy struct {
 	Threshold         int
 	Duration          int // minutes
-	ObservationWindow int // minutes
+	ObservationWindow int
 	// UntilAdminUnlock is true when locked accounts stay locked until an administrator
 	// unlocks them (lockoutDuration "forever", GptTmpl LockoutDuration -1); Duration is then 0.
 	UntilAdminUnlock bool `json:"untilAdminUnlock,omitempty"`
@@ -483,16 +483,13 @@ type DomainInfo struct {
 	IsRecycleBinEnabled            bool
 	RecycleBinCollected            bool // false = the Partitions msDS-EnabledFeature query failed, not "confirmed disabled"
 	EntraIDSyncDetected            bool
-	// AzureADKerberosDetected is true when the Entra Kerberos server objects (AzureADKerberos$
-	// computer or krbtgt_AzureAD account) exist in the domain.
-	AzureADKerberosDetected bool   `json:"azureADKerberosDetected,omitempty"`
-	EntraIDSSOAccount       string // AZUREADSSOACC$
-	MSOnlineAccount         string // MSOL_* account
-	KRBTGTPasswordLastSet   *time.Time
-	KRBTGTPasswordAge       int // days
-	MachineAccountQuota     int
-	PreAuth2kGroup          string // "Pre-Windows 2000 Compatible Access" members
-	Pre2kGroupPermissive    bool
+	EntraIDSSOAccount              string // AZUREADSSOACC$
+	MSOnlineAccount                string // MSOL_* account
+	KRBTGTPasswordLastSet          *time.Time
+	KRBTGTPasswordAge              int // days
+	MachineAccountQuota            int
+	PreAuth2kGroup                 string // "Pre-Windows 2000 Compatible Access" members
+	Pre2kGroupPermissive           bool
 	// Pre2kCollected is true when the Pre-Windows 2000 Compatible Access group (S-1-5-32-554)
 	// was read; Pre2kMembers lists its member SIDs/DNs.
 	Pre2kCollected    bool     `json:"pre2kCollected,omitempty"`
@@ -506,6 +503,9 @@ type DomainInfo struct {
 	SubnetCount       int
 	WSUSTLSProbed     bool
 	WSUSWeakTLS       []string
+	// AzureADKerberosDetected is true when the Entra Kerberos server objects (AzureADKerberos$
+	// computer or krbtgt_AzureAD account) exist in the domain.
+	AzureADKerberosDetected bool `json:"azureADKerberosDetected,omitempty"`
 }
 
 // DisplaySpecifier holds the extension entries of one displaySpecifier object.
