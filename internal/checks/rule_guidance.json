@@ -186,7 +186,7 @@
   {
     "id": "kad-auth-014",
     "name": "Anonymous LDAP Enumeration Allowed",
-    "description": "Allowing anonymous LDAP queries enables attackers to enumerate domain users, groups, and computers without authentication.",
+    "description": "Allowing anonymous LDAP queries (dSHeuristics 7th character = 2, fLDAPBlockAnonOps off) enables attackers to enumerate domain users, groups, and computers without authentication. Not Evaluable when dSHeuristics could not be read.",
     "hacker_insight": "Attackers use anonymous LDAP to map the network, identify targets, and gather information for further exploitation.",
     "verification_cmd": "nxc ldap <dc> -u '' -p '' --null-session",
     "remediation_summary": "Restrict anonymous access to the directory by modifying the 'RestrictAnonymous' registry key.",
@@ -580,7 +580,7 @@
   {
     "id": "kad-dir-017",
     "name": "RODC Configuration Issues",
-    "description": "Read-Only Domain Controllers (RODCs) must have restricted Password Replication Policies (PRP) to prevent credential caching for unauthorized users. Improper configuration allows sensitive credentials to be cached on physically insecure hardware. Secure state involves explicit allow/deny lists for password replication.",
+    "description": "Read-Only Domain Controllers (RODCs) must have restricted Password Replication Policies (PRP) to prevent credential caching for unauthorized users. kad flags an RODC with no msDS-NeverRevealGroup deny list, no ManagedBy delegation, or an Allowed list that names a broad principal (Everyone, Authenticated Users, BUILTIN\\Users, Domain Users or Domain Computers, by SID or exact DN). The default Allowed RODC Password Replication Group is not broad.",
     "hacker_insight": "Attackers compromise the RODC host to extract cached credentials from the NTDS.dit file. This provides lateral movement paths into the production environment.",
     "verification_cmd": "Get-ADDomainController -Filter * | Where-Object {$_.ReadOnly -eq $true} | Get-ADDomainControllerPasswordReplicationPolicy",
     "remediation_summary": "Configure the Password Replication Policy to only allow necessary accounts to cache credentials.",
@@ -594,7 +594,7 @@
   {
     "id": "kad-dir-018",
     "name": "Duplicate SPN Detected",
-    "description": "Duplicate Service Principal Names (SPNs) cause authentication failures and potential Kerberos ticket hijacking. When two accounts share an SPN, the KDC may issue a ticket for the wrong service account. Secure state requires unique SPNs for every service account.",
+    "description": "Duplicate Service Principal Names (SPNs) cause authentication failures and potential Kerberos ticket hijacking. When two accounts share an SPN, the KDC may issue a ticket for the wrong service account. Each affected account or computer is listed once with all of its duplicated SPNs.",
     "hacker_insight": "Attackers exploit duplicate SPNs to intercept service tickets intended for legitimate services, facilitating Kerberoasting or service impersonation.",
     "verification_cmd": "setspn -X",
     "remediation_summary": "Identify and remove the duplicate SPN from the incorrect service account object.",
@@ -1177,7 +1177,7 @@
   {
     "id": "kad-cfg-013",
     "name": "Risky GPO Assignment to Local Groups",
-    "description": "GPOs can be used to add domain users or groups to local administrative groups on workstations. Over-assignment of these rights increases the attack surface for lateral movement.",
+    "description": "A GPO's Restricted Groups place a broad principal (Everyone, Authenticated Users, Domain Users, Domain Computers, Users) in a local admin-class group (Administrators, Remote Desktop Users, Remote Management Users, Backup Operators), either as '<group>__Members' or as '<principal>__Memberof'. Every user then gets that access on every computer the GPO applies to.",
     "hacker_insight": "Attackers identify domain groups with local admin rights via GPO and target those accounts for compromise to gain full control over the workstation fleet.",
     "verification_cmd": "Get-GPOReport -All -Xml | Select-String 'RestrictedGroups'",
     "remediation_summary": "Audit and remove unnecessary domain accounts from local administrative groups via GPO.",
@@ -1275,7 +1275,7 @@
   {
     "id": "kad-cfg-020",
     "name": "WSUS Configured with User Proxy",
-    "description": "Configuring WSUS to use a user-level proxy can lead to credential exposure or unauthorized access to update traffic.",
+    "description": "Since the September 2020 update, Windows Update clients use only the system proxy unless SetProxyBehaviorForUpdateDetection=1 lets them fall back to the user's proxy. With an http:// WSUS server that fallback lets a low-privileged user's proxy intercept and inject updates (WSUSpect-style) that run as SYSTEM. kad flags GPOs that set the value to 1 for an http:// server; HTTPS servers and the default are not flagged.",
     "hacker_insight": "Attackers exploit proxy configurations to intercept or redirect update traffic to malicious WSUS servers.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name 'ProxyServer'",
     "remediation_summary": "Use system-level proxy settings or direct connections for WSUS.",
@@ -1430,7 +1430,7 @@
   {
     "id": "kad-cfg-031",
     "name": "Unprivileged Control over OUs and GPO Links",
-    "description": "Non-admin principals with write rights on an OU, its gPLink, or its DACL can link a malicious GPO or grant themselves control of every object beneath it. This allows for unauthorized configuration changes or privilege escalation. Secure state requires strict adherence to the Principle of Least Privilege for OU management.",
+    "description": "A non-Tier-0 principal holds explicit full control, generic write, WriteDacl, WriteOwner, or a write to all properties, gPLink or gPOptions on an OU (or the same rights flowing to its child OUs), so it can link a malicious GPO, block inheritance or take over everything beneath it. Delegations that flow to computer objects under an OU holding domain controllers are reported too, since they give control of the DCs. Ordinary delegations scoped to users or computers elsewhere are not flagged.",
     "hacker_insight": "Check for WriteProperty on gPLink or GenericAll/WriteDacl on OUs, then link an attacker-controlled GPO or take over child objects. This provides a direct path to domain-wide configuration control.",
     "verification_cmd": "Get-Acl 'AD:\\OU=Users,DC=domain,DC=com' | Select-Object -ExpandProperty Access",
     "remediation_summary": "Remove direct ACEs for non-admin principals on OUs; use scoped delegation groups limited to the intended object classes.",
@@ -1445,7 +1445,7 @@
   {
     "id": "kad-cfg-032",
     "name": "Enrollable Certificate Templates with Weak Key Size",
-    "description": "Templates that let low-privileged users request authentication certificates with keys under 2048 bits weaken the trust placed in issued certificates. Weak keys are susceptible to factorization attacks, allowing for impersonation. Secure state requires a minimum key size of 2048 bits.",
+    "description": "Published templates that low-privileged users can enroll in for authentication certificates allow keys below 2048 bits (RSA) or below 256 bits (ECC, read from the template's CNG key algorithm). Weak keys are susceptible to factorization attacks, allowing for impersonation. Not Evaluable on BloodHound data, which lacks the minimum key size.",
     "hacker_insight": "certipy find -u user -p pass -dc-ip <dc> and review minimum key size on enrollable templates. Attackers exploit weak keys to forge certificates and bypass authentication mechanisms.",
     "verification_cmd": "certutil -v -template <TemplateName> | findstr 'msPKI-Minimal-Key-Size'",
     "remediation_summary": "Raise the template minimum key size to 2048 bits or higher (preferably 3072/ECDSA P-256+) and re-issue affected certificates.",
@@ -1460,7 +1460,7 @@
   {
     "id": "kad-pam-001",
     "name": "Dangerous Control over Privileged Objects",
-    "description": "Unprivileged users or groups possess high-level permissions (GenericAll, WriteDacl, WriteProperty) over privileged objects like Domain Admins or Domain Controllers. This allows for direct account takeover or credential theft. Secure state requires removing all non-administrative ACEs from privileged objects.",
+    "description": "Unprivileged users or groups hold rights that hand over a privileged object (Domain Admins and other protected groups, privileged accounts, DCs, AdminSDHolder or the domain root): full control, generic write, WriteDacl, WriteOwner, write-all-properties, all extended rights, writes to member or the Membership property set, Self-Membership, password reset, or SPN / key credential / RBCD / altSecurityIdentities / scriptPath writes. Replication rights are reported by the DCSync rule.",
     "hacker_insight": "Attackers use tools like BloodHound to identify paths to Domain Admin via object control. Once identified, they modify the DACL to grant themselves full control.",
     "verification_cmd": "Get-ADObject -Filter 'MemberOf -like \"*Domain Admins*\"' -Properties nTSecurityDescriptor | Select-Object Name, nTSecurityDescriptor",
     "remediation_summary": "Remove unauthorized principals from the DACLs of privileged groups and users.",
@@ -1670,7 +1670,7 @@
   {
     "id": "kad-pam-015",
     "name": "gMSA Password Readable by Unprivileged Principals",
-    "description": "If unprivileged users can read the msDS-GroupMSAPassword attribute, they can retrieve the gMSA password and impersonate the service account. Secure state requires restricting read access to this attribute to only the authorized service account.",
+    "description": "A gMSA's password (msDS-ManagedPassword) can be retrieved by a non-Tier-0 user, a broad group (Everyone, Authenticated Users, Domain Users, Domain Computers), or a non-Tier-0 group that contains users. Computers and groups made only of computers are the intended readers and are not flagged; Tier-0 principals are not flagged.",
     "hacker_insight": "Attackers read the gMSA password to gain access to services running under that account, often leading to further privilege escalation.",
     "verification_cmd": "Get-Acl 'AD:\\CN=gMSA,CN=Managed Service Accounts,DC=domain,DC=com' | Select-Object -ExpandProperty Access",
     "remediation_summary": "Restrict read access on msDS-GroupMSAPassword to the service account only.",
@@ -1771,7 +1771,7 @@
   {
     "id": "kad-pam-022",
     "name": "Privileged Groups Missing from RODC Denied List",
-    "description": "Sensitive groups should be added to the RODC Password Replication Policy Denied list.",
+    "description": "Tier-0 groups (Domain/Enterprise/Schema Admins, Administrators, Key Admins, Account/Server/Backup Operators) must be kept off RODCs, either through the Denied RODC Password Replication Group (directly or nested) or through every RODC's msDS-NeverRevealGroup list, where Administrators and the operator groups sit by default. Domain Controllers, Read-only Domain Controllers, Print Operators and Replicator are not required.",
     "hacker_insight": "If a RODC is compromised, credentials of users in privileged groups cached on it can be extracted.",
     "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity 'RODC_Name' -Allowed",
     "remediation_summary": "Add sensitive groups to the RODC Denied RODC Password Replication Group.",
@@ -1785,7 +1785,7 @@
   {
     "id": "kad-pam-023",
     "name": "Protected Users Group Not Utilized",
-    "description": "The Protected Users group provides non-configurable protection for sensitive accounts.",
+    "description": "Enabled privileged accounts (effective members of protected groups, including nested and primary-group membership) are not in Protected Users, directly or through a nested group, so they keep NTLM, RC4/DES, delegation and long-lived TGTs. The Protected Users group provides non-configurable protection for sensitive accounts.",
     "hacker_insight": "Accounts not in Protected Users are vulnerable to credential theft techniques like Pass-the-Hash.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Protected Users'",
     "remediation_summary": "Add highly privileged users to the Protected Users group.",
@@ -1799,7 +1799,7 @@
   {
     "id": "kad-pam-024",
     "name": "RODC Privileged Groups Can Be Exposed",
-    "description": "Ensure that privileged groups are not allowed to replicate to RODCs.",
+    "description": "An RODC may cache the password of a privileged account or group: the account is (transitively) in the RODC's Allowed list (msDS-RevealOnDemandGroup) and not (transitively) in its Denied list (msDS-NeverRevealGroup) or the Denied RODC Password Replication Group. Deny wins on an RODC, so allowed-but-denied accounts are not reported.",
     "hacker_insight": "Exposure of privileged credentials on RODCs allows attackers to bypass domain security.",
     "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity 'RODC_Name' -Allowed",
     "remediation_summary": "Remove privileged groups from the RODC Allowed list.",
@@ -1827,7 +1827,7 @@
   {
     "id": "kad-pam-026",
     "name": "Risky LAPS Read Permissions",
-    "description": "Ensure only authorized users can read LAPS passwords.",
+    "description": "A non-Tier-0 principal holds full control or all extended rights on an OU or the domain root, directly or through a delegation that flows to computer objects, which lets it read LAPS passwords of the computers beneath it.",
     "hacker_insight": "Unauthorized access to LAPS passwords allows attackers to compromise local administrator accounts on workstations.",
     "verification_cmd": "Get-ADPermission -Identity 'OU=Workstations,DC=domain,DC=com' -User 'Authenticated Users'",
     "remediation_summary": "Restrict 'ms-MCS-AdmPwd' read permissions to a specific security group.",
@@ -1939,7 +1939,7 @@
   {
     "id": "kad-pam-034",
     "name": "Orphaned adminCount Accounts",
-    "description": "Accounts retain adminCount=1 and disabled inheritance after leaving privileged groups. These accounts are often overlooked by security audits and may retain excessive permissions or stale credentials.",
+    "description": "Accounts keep adminCount=1 after leaving every AdminSDHolder-protected group (including Key Admins and Enterprise Key Admins, nested groups and primary-group membership). Operator groups excluded through dSHeuristics dwAdminSDExMask no longer protect their members. These accounts are often overlooked by security audits and may retain excessive permissions or stale credentials.",
     "hacker_insight": "Attackers target these accounts because they often have legacy permissions or weak passwords while appearing as high-value targets in enumeration tools. They serve as persistent backdoors that bypass standard group-based security monitoring.",
     "verification_cmd": "Get-ADUser -LDAPFilter '(adminCount=1)' | Where-Object {!(Get-ADPrincipalGroupMembership $_.DistinguishedName | Where-Object {$_.DistinguishedName -like '*CN=AdminSDHolder*'})}",
     "remediation_summary": "Verify the account is no longer privileged, set the adminCount attribute to 0, and re-enable ACL inheritance.",
@@ -2029,7 +2029,7 @@
   {
     "id": "kad-cfg-034",
     "name": "BitLocker Recovery Passwords Readable by Non-Tier0 Principal",
-    "description": "A non-Tier-0 principal holds ReadProperty, an ExtendedRight, or GenericAll on an msFVE-RecoveryInformation object stored under a computer account, letting it read the BitLocker recovery password escrowed for that machine's volume.",
+    "description": "A non-Tier-0 principal can read the BitLocker recovery password escrowed on an msFVE-RecoveryInformation object. msFVE-RecoveryPassword is a confidential attribute, so reading it needs both ReadProperty and Control Access on it (or on all properties / all extended rights), or full control; GenericRead alone is not enough.",
     "hacker_insight": "bloodyAD --host <dc> -d <domain> -u <user> -p <pass> get search --base 'DC=...' --filter '(objectClass=msFVE-RecoveryInformation)' --attr msFVE-RecoveryPassword,msFVE-RecoveryGuid; the recovery key unlocks a BitLocker-protected disk offline with no TPM or local admin needed, including virtual disks attached from a domain-joined server.",
     "verification_cmd": "bloodyAD --host <dc> -d <domain> -u <user> -p <pass> get search --filter '(objectClass=msFVE-RecoveryInformation)' --attr msFVE-RecoveryPassword",
     "remediation_summary": "Restrict delegated read/control access on msFVE-RecoveryInformation objects to Tier-0 admin groups only; audit OU delegation wizards that may have granted broader groups (e.g. Help Desk) the 'Reset ms-FVE recovery information' task.",
@@ -2134,7 +2134,7 @@
   {
     "id": "kad-cfg-037",
     "name": "Anonymous SAMR / Null-Session Enumeration Allowed",
-    "description": "A Domain Controller or linked GPO has RestrictAnonymous or RestrictAnonymousSAM set to 0 under HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa, permitting anonymous null-session enumeration of domain users, groups, password policy, and SAM/RPC metadata.",
+    "description": "A domain controller (or a GPO when the DC registry was not probed) allows anonymous enumeration: RestrictAnonymousSAM=0, or RestrictAnonymous=0 combined with anonymous sessions getting Everyone access (EveryoneIncludesAnonymous=1, or Anonymous Logon in Pre-Windows 2000 Compatible Access). RestrictAnonymous=0 alone is the Windows default and is not reported, since RestrictAnonymousSAM=1 still blocks anonymous SAM enumeration.",
     "hacker_insight": "rpcclient -U \"\" -N <dc> -c 'enumdomusers;enumdomgroups' or nxc smb <dc> -u '' -p '' --users lets an unauthenticated attacker dump usernames, group memberships, and description fields (including cleartext credential hints) prior to spraying.",
     "verification_cmd": "reg.py <domain>/<user>:<pass>@<dc> query -keyName 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa'",
     "remediation_summary": "Set RestrictAnonymousSAM to 1 and RestrictAnonymous to 1 (or 2 where legacy compatibility is not required) via Domain Controllers Policy Security Options.",
@@ -2282,7 +2282,7 @@
   {
     "id": "kad-cfg-046",
     "name": "Owner Implicit Rights on Computer Objects Not Blocked (BlockOwnerImplicitRights)",
-    "description": "The owner of an AD object implicitly holds READ_CONTROL and WRITE_DAC, so owning an object means being able to grant yourself full control of it. Computer accounts are usually owned by whoever created them, including ordinary users through MachineAccountQuota. The BlockOwnerImplicitRights setting (dSHeuristics character 29 = 1, added with KB5008383) removes these implicit rights for owners of computer, MSA and gMSA objects who are not Domain or Enterprise Admins.",
+    "description": "The owner of an AD object implicitly holds READ_CONTROL and WRITE_DAC, so owning an object means being able to grant yourself full control of it. Computer accounts are usually owned by whoever created them, including ordinary users through MachineAccountQuota. kad flags computer-derived objects owned by non-Tier-0 principals unless BlockOwnerImplicitRights is on or OWNER RIGHTS ACEs replace the implicit rights with grants that give no write, DACL, owner or extended-right access back.",
     "hacker_insight": "A user who joined a machine, or created one through MachineAccountQuota, still owns it. As owner they can rewrite its DACL at any time and then set up resource-based constrained delegation or shadow credentials, even after explicit ACEs were cleaned up. BloodHound CE shows these as Owns edges unless BlockOwnerImplicitRights is enforced.",
     "verification_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics ; Get-ADComputer -Filter * -Properties nTSecurityDescriptor | Select-Object Name,@{n='Owner';e={$_.nTSecurityDescriptor.Owner}}",
     "remediation_summary": "Set the computer owners to Domain Admins, set MachineAccountQuota to 0, and plan enforcing BlockOwnerImplicitRights by setting the 29th character of dSHeuristics to 1 after testing.",

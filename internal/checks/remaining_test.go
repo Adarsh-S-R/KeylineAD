@@ -15,7 +15,8 @@ func want(t *testing.T, name, id string, d *model.ScanData, exp model.Outcome) {
 }
 
 func TestAnonymousLDAPAndTombstoneAndSites(t *testing.T) {
-	want(t, "anon default", "kad-auth-014", &model.ScanData{}, model.OutcomeSecure)
+	want(t, "anon not collected", "kad-auth-014", &model.ScanData{}, model.OutcomeNotEvaluable)
+	want(t, "anon default", "kad-auth-014", &model.ScanData{DSHeuristicsCollected: true}, model.OutcomeSecure)
 	want(t, "anon 0000002", "kad-auth-014", &model.ScanData{DSHeuristics: "0000002"}, model.OutcomeVulnerable)
 	want(t, "anon 0000000", "kad-auth-014", &model.ScanData{DSHeuristics: "0000000"}, model.OutcomeSecure)
 
@@ -152,7 +153,11 @@ func TestExchangeRestrictedGroupsWSUSAndLAPS(t *testing.T) {
 	}
 	want(t, "wsus http", http, ws("http://wsus:8530", nil), model.OutcomeVulnerable)
 	want(t, "wsus https", http, ws("https://wsus:8531", nil), model.OutcomeSecure)
-	want(t, "wsus proxy default", proxy, ws("https://wsus", nil), model.OutcomeVulnerable)
+	// Since Sept 2020 the client only uses the system proxy unless the value is 1, and only an
+	// http:// server is exposed to user-proxy injection.
+	want(t, "wsus proxy default", proxy, ws("http://wsus", nil), model.OutcomeSecure)
+	want(t, "wsus proxy fallback on", proxy, ws("http://wsus", map[string]interface{}{"setproxybehaviorforupdatedetection": uint32(1)}), model.OutcomeVulnerable)
+	want(t, "wsus proxy fallback on https", proxy, ws("https://wsus", map[string]interface{}{"setproxybehaviorforupdatedetection": uint32(1)}), model.OutcomeSecure)
 	want(t, "wsus proxy off", proxy, ws("https://wsus", map[string]interface{}{"setproxybehaviorforupdatedetection": uint32(0)}), model.OutcomeSecure)
 	want(t, "no wsus", http, &model.ScanData{GPOs: []model.GPO{{RegistrySettings: map[string]interface{}{}}}}, model.OutcomeNotEvaluable)
 

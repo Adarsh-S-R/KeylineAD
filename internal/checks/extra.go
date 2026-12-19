@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -130,29 +131,25 @@ func gpoRegDWORD(g model.GPO, key string) (uint32, bool) {
 
 func registerExtraChecks() {
 
-	// Protected Users Group Not Utilized
+	// Protected Users Group Not Utilized: enabled privileged accounts (acl.MarkPrivileged) that are
+	// not in Protected Users, directly, through a nested group or by primary group.
 	Registry["kad-pam-023"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain != nil && data.Domain.DomainFunctionalLevel < 6 {
 			return notEvaluable("Protected Users requires domain functional level 2012 R2 or later")
 		}
-		var members map[string]bool
-		for _, g := range data.Groups {
-			if strings.HasSuffix(g.SID, "-525") || strings.EqualFold(g.SAMAccountName, "Protected Users") {
-				members = map[string]bool{}
-				for _, m := range g.Members {
-					members[strings.ToLower(m)] = true
-				}
-				break
-			}
-		}
-		if members == nil {
+		inPU, found := r2ProtectedUsersMembers(data)
+		if !found {
 			return notEvaluable("Protected Users group not found")
 		}
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if a.IsEnabled && a.IsPrivileged && !strings.EqualFold(a.SAMAccountName, "krbtgt") && !members[strings.ToLower(a.DN)] {
-				affected = append(affected, accountObj(a))
+			if !a.IsEnabled || !a.IsPrivileged || strings.EqualFold(a.SAMAccountName, "krbtgt") {
+				continue
 			}
+			if a.IsProtectedUser || a.PrimaryGroupID == 525 || inPU(a) {
+				continue
+			}
+			affected = append(affected, accountObj(a))
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -204,16 +201,25 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Duplicate SPN Detected
+	// Duplicate SPN Detected: one affected object per account/computer, listing its duplicate SPNs.
 	Registry["kad-dir-018"] = func(data *model.ScanData) model.CheckResult {
-		owners := map[string]map[string]model.AffectedObject{}
+		owners := map[string]map[string]bool{} // SPN -> object keys
+		objs := map[string]model.AffectedObject{}
 		add := func(spns []string, o model.AffectedObject) {
+			key := strings.ToLower(o.DN)
+			if key == "" {
+				key = o.ID
+			}
+			objs[key] = o
 			for _, s := range spns {
-				k := strings.ToLower(s)
-				if owners[k] == nil {
-					owners[k] = map[string]model.AffectedObject{}
+				k := strings.ToLower(strings.TrimSpace(s))
+				if k == "" {
+					continue
 				}
-				owners[k][o.DN] = o
+				if owners[k] == nil {
+					owners[k] = map[string]bool{}
+				}
+				owners[k][key] = true
 			}
 		}
 		for _, a := range data.Accounts {
@@ -222,19 +228,26 @@ func registerExtraChecks() {
 		for _, c := range data.Computers {
 			add(c.SPNs, computerObj(c))
 		}
-		seen := map[string]bool{}
-		var affected []model.AffectedObject
-		for spn, objs := range owners {
-			if len(objs) < 2 {
+		dupes := map[string][]string{}
+		for spn, keys := range owners {
+			if len(keys) < 2 {
 				continue
 			}
-			for dn, o := range objs {
-				if !seen[spn+dn] {
-					seen[spn+dn] = true
-					o.DisplayName = o.DisplayName + " (" + spn + ")"
-					affected = append(affected, o)
-				}
+			for k := range keys {
+				dupes[k] = append(dupes[k], spn)
 			}
+		}
+		keys := make([]string, 0, len(dupes))
+		for k := range dupes {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var affected []model.AffectedObject
+		for _, k := range keys {
+			o := objs[k]
+			sort.Strings(dupes[k])
+			o.DisplayName = o.DisplayName + " (" + strings.Join(dupes[k], ", ") + ")"
+			affected = append(affected, o)
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -391,7 +404,11 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Dangerous Control over Privileged Objects
+	// Dangerous Control over Privileged Objects: full control, generic write, DACL/owner change,
+	// write-all-properties, all extended rights, group membership writes (member attribute,
+	// Membership property set, Self-Membership), password reset and SPN / key-credential /
+	// RBCD / altSecurityIdentities / scriptPath writes on privileged groups, accounts, DCs,
+	// AdminSDHolder or the domain root. Replication rights are left to the DCSync rule.
 	Registry["kad-pam-001"] = func(data *model.ScanData) model.CheckResult {
 		objs := privilegedObjectACLs(data)
 		if len(objs) == 0 {
@@ -404,9 +421,7 @@ func registerExtraChecks() {
 				if !a.IsAllow || !untrustedPrincipal(a.PrincipalSID, priv) {
 					continue
 				}
-				m := a.AccessMask
-				allProps := a.ObjectType == "" && m&(aceWriteProp|aceExtRight) != 0
-				if m&(aceGenericAll|aceGenericWrit|aceWriteDacl|aceWriteOwner) != 0 || allProps {
+				if r2DangerousControl(a) {
 					affected = append(affected, aclObj(o, a))
 					break
 				}
@@ -481,21 +496,33 @@ func registerExtraChecks() {
 		return notEvaluable("tracked under kad-dir-027 (AdminSDHolder ACL Modified) to avoid double-counting")
 	}
 
-	// gMSA Password Readable by Unprivileged Principals
+	// gMSA Password Readable by Unprivileged Principals: a non-Tier-0 user, a broad group, or a
+	// non-Tier-0 group that holds users may read the password. Computers (the hosts that run the
+	// service) and groups made only of computers are the intended readers.
 	Registry["kad-pam-015"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GMSAs) == 0 {
+			if !data.GMSAsCollected {
+				return notEvaluable("gMSAs not collected")
+			}
 			return notEvaluable("no gMSAs found")
 		}
-		users := map[string]model.Account{}
-		for _, a := range data.Accounts {
-			users[a.SID] = a
-		}
+		priv := privilegedSIDs(data)
+		kind := r2PrincipalKinds(data)
 		var affected []model.AffectedObject
 		for _, g := range data.GMSAs {
 			for _, sid := range g.PrincipalsAllowedToRetrieve {
-				_, isUser := users[sid]
-				if isUser || sid == "S-1-1-0" || sid == "S-1-5-11" || strings.HasSuffix(sid, "-513") {
-					affected = append(affected, model.AffectedObject{ID: sid, Type: "gmsa", DisplayName: g.SAMAccountName + " <- " + acl.WellKnownSIDName(sid), DN: g.DN})
+				bad := false
+				switch {
+				case r2BroadReader(sid):
+					bad = true
+				case !untrustedPrincipal(sid, priv):
+				case kind.isUser(sid):
+					bad = true
+				case kind.isGroup(sid):
+					bad = kind.groupHoldsUser(sid, priv)
+				}
+				if bad {
+					affected = append(affected, model.AffectedObject{ID: sid, Type: "gmsa", DisplayName: g.SAMAccountName + " <- " + kind.name(sid), DN: g.DN})
 				}
 			}
 		}
