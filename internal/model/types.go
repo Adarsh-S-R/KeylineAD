@@ -746,6 +746,51 @@ type ScanData struct {
 	// do not keep the DC's permissions) or when the reads failed.
 	SysvolACLs          []SysvolACL `json:"sysvolAcls,omitempty"`
 	SysvolACLsCollected bool        `json:"sysvolAclsCollected,omitempty"`
+
+	// Events is authentication telemetry read from exported DC event logs (kad --evtx).
+	// nil = no logs were given.
+	Events *EventTelemetry `json:"events,omitempty"`
+}
+
+// EventTelemetry summarizes DC event logs (.evtx) for the rules that need event data.
+type EventTelemetry struct {
+	Files  int        `json:"files"`
+	Events int        `json:"events"`
+	From   *time.Time `json:"from,omitempty"`
+	To     *time.Time `json:"to,omitempty"`
+	// Channels counts events per log (Security, System, Directory Service, ...), so a rule can
+	// tell "this log was not given" from "the log had no such event".
+	Channels map[string]int `json:"channels,omitempty"`
+	// LogonEvents counts 4624 events; NTLMLogons those that used NTLM.
+	LogonEvents int `json:"logonEvents,omitempty"`
+	NTLMLogons  int `json:"ntlmLogons,omitempty"`
+	// LegacyAuth lists NTLMv1 and LM logons (4624 LmPackageName), grouped by user and source.
+	LegacyAuth []AuthUse `json:"legacyAuth,omitempty"`
+	// NTLMAudit lists NTLM authentications the DC audited (NTLM/Operational 8004).
+	NTLMAudit []AuthUse `json:"ntlmAudit,omitempty"`
+	// InsecureLDAPBinds lists clients that bound without signing or with a cleartext simple bind
+	// (Directory Service 2889), and LDAPS binds without channel binding (3039).
+	InsecureLDAPBinds []AuthUse `json:"insecureLdapBinds,omitempty"`
+	// LDAPBindSummary holds the DC's daily 2887 counts: [simple binds without TLS, unsigned SASL].
+	UnsignedLDAPSimple int `json:"unsignedLdapSimple,omitempty"`
+	UnsignedLDAPSASL   int `json:"unsignedLdapSasl,omitempty"`
+	// KerberosRC4 lists KDC events 201-209 (Kerberos-Key-Distribution-Center) about RC4 use or
+	// accounts without AES keys.
+	KerberosRC4 []AuthUse `json:"kerberosRc4,omitempty"`
+	// KDCEvents counts events from the Kerberos Key Distribution Center source (any ID), so the
+	// RC4 rule knows the DCs' System log was given.
+	KDCEvents int `json:"kdcEvents,omitempty"`
+}
+
+// AuthUse is one grouped authentication observation.
+type AuthUse struct {
+	EventID  int        `json:"eventId"`
+	User     string     `json:"user,omitempty"`
+	Source   string     `json:"source,omitempty"` // workstation, client IP or service
+	Detail   string     `json:"detail,omitempty"` // package, bind type or event text
+	Computer string     `json:"computer,omitempty"`
+	Count    int        `json:"count"`
+	LastSeen *time.Time `json:"lastSeen,omitempty"`
 }
 
 // SCCMInfo is Configuration Manager's footprint in Active Directory.
