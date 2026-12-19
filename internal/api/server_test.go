@@ -224,7 +224,7 @@ func TestRejectCrossOriginMutations(t *testing.T) {
 	h := NewServer(st).Handler()
 
 	// Cross-origin DELETE must be rejected before it ever reaches the handler.
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/scans", nil)
+	req := httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:8080/api/v1/scans", nil)
 	req.Header.Set("Origin", "http://attacker.example")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -233,7 +233,7 @@ func TestRejectCrossOriginMutations(t *testing.T) {
 	}
 
 	// Same-origin (Origin host matches the request's own Host) must still work.
-	req = httptest.NewRequest(http.MethodDelete, "/api/v1/scans", nil)
+	req = httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:8080/api/v1/scans", nil)
 	req.Header.Set("Origin", "http://"+req.Host)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -242,7 +242,7 @@ func TestRejectCrossOriginMutations(t *testing.T) {
 	}
 
 	// No Origin header at all (non-browser client, e.g. curl) must still work.
-	req = httptest.NewRequest(http.MethodDelete, "/api/v1/scans", nil)
+	req = httptest.NewRequest(http.MethodDelete, "http://localhost:8080/api/v1/scans", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code == http.StatusForbidden {
@@ -250,11 +250,88 @@ func TestRejectCrossOriginMutations(t *testing.T) {
 	}
 
 	// A plain GET must never be blocked regardless of Origin.
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	req = httptest.NewRequest(http.MethodGet, "http://[::1]:8080/api/v1/health", nil)
 	req.Header.Set("Origin", "http://attacker.example")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("cross-origin GET /health: want 200, got %d", rec.Code)
+	}
+}
+
+// TestRejectDNSRebinding: a page on attacker.example that re-resolves its name to 127.0.0.1 sends
+// matching Origin and Host headers, so only a Host allowlist stops it, for reads as well as writes.
+func TestRejectDNSRebinding(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "rebind.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	h := NewServer(st).Handler()
+
+	for _, tc := range []struct {
+		method, host string
+		origin       bool
+		want         int
+	}{
+		{http.MethodGet, "rebind.example:8080", false, http.StatusForbidden},
+		{http.MethodGet, "rebind.example:8080", true, http.StatusForbidden},
+		{http.MethodDelete, "rebind.example:8080", true, http.StatusForbidden},
+		{http.MethodGet, "127.0.0.1.nip.io:8080", false, http.StatusForbidden},
+		{http.MethodGet, "localhost.attacker.example", false, http.StatusForbidden},
+		{http.MethodGet, "", false, http.StatusForbidden},
+		{http.MethodGet, "127.0.0.1:8080", false, http.StatusOK},
+		{http.MethodGet, "127.0.0.1", false, http.StatusOK},
+		{http.MethodGet, "LOCALHOST:8080", false, http.StatusOK},
+		{http.MethodGet, "[::1]:8080", false, http.StatusOK},
+		{http.MethodDelete, "127.0.0.1:8080", true, http.StatusOK},
+	} {
+		req := httptest.NewRequest(tc.method, "/api/v1/health", nil)
+		if tc.method == http.MethodDelete {
+			req = httptest.NewRequest(tc.method, "/api/v1/scans", nil)
+		}
+		req.Host = tc.host
+		if tc.origin {
+			req.Header.Set("Origin", "http://"+tc.host)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("%s Host=%q origin=%v: want %d, got %d", tc.method, tc.host, tc.origin, tc.want, rec.Code)
+		}
+	}
+
+	// Remote binds: the configured host is accepted, other names still are not.
+	h = NewServer(st, "10.0.0.5", "kad.corp.example").Handler()
+	for host, want := range map[string]int{
+		"10.0.0.5:8080":       http.StatusOK,
+		"KAD.corp.example":    http.StatusOK,
+		"rebind.example:8080": http.StatusForbidden,
+		"10.0.0.6:8080":       http.StatusForbidden,
+		"127.0.0.1:8080":      http.StatusOK,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("remote allowlist Host=%q: want %d, got %d", host, want, rec.Code)
+		}
+	}
+}
+
+func TestAllowedHostsForListen(t *testing.T) {
+	t.Setenv("KEYLINEAD_ALLOWED_HOSTS", " kad.corp.example , ")
+	got := AllowedHostsForListen("10.0.0.5:8080")
+	if len(got) != 2 || got[0] != "10.0.0.5" || got[1] != "kad.corp.example" {
+		t.Fatalf("specific bind: got %v", got)
+	}
+	got = AllowedHostsForListen("[fe80::1]:8080")
+	if len(got) < 1 || got[0] != "fe80::1" {
+		t.Fatalf("ipv6 bind: got %v", got)
+	}
+	got = AllowedHostsForListen("0.0.0.0:8080")
+	if len(got) < 2 || got[len(got)-1] != "kad.corp.example" {
+		t.Fatalf("wildcard bind should list interface addresses and the env entry, got %v", got)
 	}
 }
