@@ -914,7 +914,11 @@ func GetNodeDetails(g *Graph, nodeQuery string) (NodeDetails, bool) {
 		}
 		q := []step{{nid: target.ID, nodes: []string{target.ID}}}
 		seen := map[string]bool{target.ID: true}
-		for len(q) > 0 && len(details.PathsToTier0) < 12 {
+		for len(q) > 0 {
+			if len(details.PathsToTier0) >= 12 {
+				details.PathsTruncated = true
+				break
+			}
 			cur := q[0]
 			q = q[1:]
 			if len(cur.edges) >= 6 {
@@ -927,6 +931,9 @@ func GetNodeDetails(g *Graph, nodeQuery string) (NodeDetails, bool) {
 				nextEdges := append(append([]Edge(nil), cur.edges...), e)
 				nextNodes := append(append([]string(nil), cur.nodes...), e.Target)
 				peer := nodeMap[e.Target]
+				if !goTraversable(peer) {
+					continue // a disabled account is not a usable hop
+				}
 				if peer.IsTier0 {
 					tier0Targets[peer.ID] = true
 					if minHops == 0 || len(nextEdges) < minHops {
