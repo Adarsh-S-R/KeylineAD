@@ -8,10 +8,27 @@ function scoreGrade(score) {
   return ["F", "var(--sev-crit)", "sev-critical"];
 }
 
-function renderScoreGauge(score) {
+// pathCountText shows the real number of principals with a Tier-0 path, and says when the
+// kept path list is capped ("250 of 1204").
+export function pathCountText(gs) {
+  const total = gs.totalPaths ?? gs.pathCount ?? 0;
+  if (gs.pathsTruncated) return `${gs.pathCount || 0} of ${total}`;
+  return String(total);
+}
+
+// scoreText renders a score, or N/A when the scan evaluated no rule.
+export function scoreText(score, available) {
+  return available === false ? "N/A" : `${score}/100`;
+}
+
+function renderScoreGauge(score, available = true) {
   const wrap = qs("scoreGaugeWrap");
   wrap.innerHTML = "";
-  const [grade, color, pillCls] = scoreGrade(score);
+  let [grade, color, pillCls] = scoreGrade(score);
+  if (!available) {
+    [grade, color, pillCls] = ["N/A", "var(--text-muted)", ""];
+    score = 0;
+  }
   const pill = qs("heroGradePill");
   if (pill) {
     pill.className = `tag ${pillCls} mono`;
@@ -36,8 +53,8 @@ function renderScoreGauge(score) {
   if (score > 0) {
     svg.appendChild(svgEl("path", { d: arcPath(startAngle, valAngle), fill: "none", stroke: color, "stroke-width": "8.5", "stroke-linecap": "round" }));
   }
-  svg.appendChild(svgEl("text", { x: cx, y: cy + 4, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "32", "font-weight": "700", class: "mono" }, String(score)));
-  svg.appendChild(svgEl("text", { x: cx, y: cy + 23, "text-anchor": "middle", fill: "var(--text-muted)", "font-size": "11.5", "font-weight": "500", class: "mono" }, "of 100"));
+  svg.appendChild(svgEl("text", { x: cx, y: cy + 4, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "32", "font-weight": "700", class: "mono" }, available ? String(score) : "N/A"));
+  svg.appendChild(svgEl("text", { x: cx, y: cy + 23, "text-anchor": "middle", fill: "var(--text-muted)", "font-size": "11.5", "font-weight": "500", class: "mono" }, available ? "of 100" : "not assessed"));
   wrap.appendChild(svg);
 }
 
@@ -86,7 +103,7 @@ function renderEnvFacts(d) {
   const dom = es.domain || {};
   const gs = d.graphStats || {};
   const facts = [
-    ["Tier-0 paths", String(gs.pathCount || 0)],
+    ["Tier-0 paths", pathCountText(gs)],
     ["Owned / Tier-0", `${gs.ownedNodes || 0} / ${gs.tier0Nodes || 0}`],
     ["Users / Computers", `${es.accounts || 0} / ${es.computers || 0}`],
     ["DCs / GPOs", `${es.dcs || 0} / ${es.gpos || 0}`],
@@ -174,7 +191,8 @@ function renderSurfaceChart(d) {
 export function renderOverview(d) {
   const sum = d.summary || {};
   const gs = d.graphStats || {};
-  qs("scorePill").textContent = `${d.score}/100`;
+  const scoreOK = d.scoreAvailable !== false;
+  qs("scorePill").textContent = scoreText(d.score, d.scoreAvailable);
   qs("pageSubtitle").textContent = `${d.domain} · ${d.meta?.scanId || state.activeScanId} · ${d.meta?.profile || "standard"} profile`;
 
   qs("kpiDomain").textContent = d.domain;
@@ -184,9 +202,9 @@ export function renderOverview(d) {
   qs("kpiEasy").textContent = String(sum.EasyWins || 0);
 
   qs("navVulnCount").textContent = String(sum.Vulnerable || 0);
-  qs("navPathCount").textContent = String(gs.pathCount || 0);
+  qs("navPathCount").textContent = pathCountText(gs);
 
-  renderScoreGauge(d.score || 0);
+  renderScoreGauge(d.score || 0, scoreOK);
   renderOutcomeBar(sum);
   renderEnvFacts(d);
   renderSurfaceChart(d);
@@ -204,7 +222,7 @@ export function renderOverview(d) {
   if (qs("heroCovFill")) qs("heroCovFill").style.width = `${covPct}%`;
   qs("heroCoverage").textContent = `${covPct}%`;
   qs("heroChokes").textContent = String((d.chokePoints || []).length);
-  if (qs("heroAuditMeta")) qs("heroAuditMeta").textContent = gradeBand(d.score || 0);
+  if (qs("heroAuditMeta")) qs("heroAuditMeta").textContent = scoreOK ? gradeBand(d.score || 0) : "Not assessed";
   const cats = {};
   for (const c of d.checks || []) {
     if (!cats[c.Category]) cats[c.Category] = { vuln: 0, sec: 0, ne: 0 };
@@ -261,7 +279,9 @@ export function renderOverview(d) {
       left.appendChild(el("div", "choke-title", `${cp.sourceName} · ${cp.edgeKind} → ${cp.targetName}`));
       left.appendChild(el("div", "choke-sub", cp.remediation || cp.proof || ""));
       item.appendChild(left);
-      item.appendChild(el("div", "choke-count mono", plural(cp.pathsCount, "path", "paths")));
+      const cut = el("div", "choke-count mono", `cuts ${plural(cp.pathsCount, "principal", "principals")}`);
+      cut.title = "Measured: principals that lose every route to Tier-0 when this edge is removed";
+      item.appendChild(cut);
       item.addEventListener("click", () => {
         state.graphMode = "chokepoints";
         hooks.syncGraphModeBtns();
@@ -308,12 +328,22 @@ export async function runDiff() {
   const box = qs("diffOutput");
   box.innerHTML = "";
   const sign = diff.scoreDelta >= 0 ? "+" : "";
-  box.appendChild(el("div", "mono", `Score delta: ${sign}${diff.scoreDelta} vs ${diff.oldScanId} (${diff.oldScore} → ${diff.newScore}) · Path delta: ${diff.pathCountDelta}`));
+  const oldS = scoreText(diff.oldScore, diff.oldScoreAvailable);
+  const newS = scoreText(diff.newScore, diff.newScoreAvailable);
+  const delta = diff.oldScoreAvailable === false || diff.newScoreAvailable === false ? "n/a" : `${sign}${diff.scoreDelta}`;
+  box.appendChild(el("div", "mono", `Score delta: ${delta} vs ${diff.oldScanId} (${oldS} → ${newS}) · Path delta: ${diff.pathCountDelta}`));
   box.appendChild(el("div", "", `Newly vulnerable: ${(diff.newlyVulnerable || []).length} · Fixed: ${(diff.fixedChecks || []).length}`));
-  if ((diff.newlyVulnerable || []).length > 0) {
-    box.appendChild(el("div", "", "Regressions: " + diff.newlyVulnerable.map((c) => c.Name).join(", ")));
-  }
-  if ((diff.fixedChecks || []).length > 0) {
-    box.appendChild(el("div", "", "Fixed: " + diff.fixedChecks.map((c) => c.Name).join(", ")));
+  const lines = [
+    ["Regressions", diff.newlyVulnerable],
+    ["Fixed", diff.fixedChecks],
+    ["Now evaluated and failing", diff.nowEvaluatedVulnerable],
+    ["No longer evaluated", diff.noLongerEvaluated],
+    ["New rules in this version", diff.newRules],
+    ["Rules no longer in the catalog", diff.removedRules]
+  ];
+  for (const [label, list] of lines) {
+    if ((list || []).length > 0) {
+      box.appendChild(el("div", "", `${label}: ` + list.map((c) => c.Name).join(", ")));
+    }
   }
 }

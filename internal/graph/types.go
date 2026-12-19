@@ -140,4 +140,6 @@ type NodeDetails struct {
 	InboundCounts  map[string]int `json:"inboundCounts"`
 	OutboundCounts map[string]int `json:"outboundCounts"`
 	PathsToTier0   []AttackPath   `json:"pathsToTier0"`
+	// PathsTruncated is true when more Tier-0 paths exist than the 12 listed.
+	PathsTruncated bool `json:"pathsTruncated,omitempty"`
 }
