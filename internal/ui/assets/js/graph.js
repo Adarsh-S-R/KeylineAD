@@ -1,5 +1,6 @@
 import { state, qs, el, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
 import { getEdgeIntel } from "./edge-intel.js";
+import { EDGE_FAMILIES, EDGE_FAMILY_COLORS, NODE_COLORS, edgeFamily, isDangerEdge, shortEdgeLabel, nodeDisplayKind, propLabel, formatPropValue } from "./ad-meta.js";
 import { syncSelectUI } from "./ui-controls.js";
 
 let drawQueued = false;
@@ -184,7 +185,9 @@ export async function loadGraph() {
     return;
   }
   const wrap = qs("graphCanvasWrap");
-  setContainerLoader(wrap, true, "Mapping attack graph...", `View: ${state.graphMode}`);
+  const scanAtStart = state.activeScanId;
+  graphLoadError = null;
+  setContainerLoader(wrap, true, "Mapping attack graph...", GRAPH_MODE_LABELS[state.graphMode] || state.graphMode);
   try {
     const params = new URLSearchParams({ mode: state.graphMode });
     if (qs("graphFocusInput").value) params.set("node", qs("graphFocusInput").value.trim());
@@ -192,12 +195,34 @@ export async function loadGraph() {
       api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/graph?${params}`),
       loadGraphSummary()
     ]);
-    const shown = `${(view.nodes || []).length} nodes · ${(view.edges || []).length} edges`;
-    applyGraphView(view, view.truncated ? `${shown} (partial view, limit reached)` : shown);
+    if (state.activeScanId !== scanAtStart) return; // a newer scan was selected meanwhile
+    if (view.error) showToast(view.error, true);
+    applyGraphView(view);
+  } catch (err) {
+    if (state.activeScanId !== scanAtStart) return;
+    graphLoadError = err?.message || String(err);
+    state.graphView = null;
+    state.graphLayout = [];
+    state.graphEdges = [];
+    renderPathList([]);
+    drawGraph();
   } finally {
     setContainerLoader(wrap, false);
   }
 }
+
+const GRAPH_MODE_LABELS = {
+  tier0: "Tier-0 paths",
+  owned: "Owned to Tier-0",
+  adcs: "ADCS escalation",
+  chokepoints: "Choke points",
+  all: "Full graph",
+  node: "Node neighbourhood",
+  outbound: "Outbound control",
+  inbound: "Inbound control"
+};
+
+let graphLoadError = null;
 
 export async function runCypher(query) {
   if (!state.activeScanId || !query || !query.trim()) return;
@@ -212,7 +237,7 @@ export async function runCypher(query) {
       });
       const rows = res.rows || [];
       const nodes = res.view?.nodes || [];
-      applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `${res.elapsedMs}ms · ${rows.length} rows`);
+      applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `Cypher ${res.elapsedMs}ms, ${rows.length} rows`);
       renderCypherTable(res.columns || [], rows);
       if (rows.length > 0 && nodes.length === 0) {
         switchGraphSideTab("rows");
@@ -241,8 +266,11 @@ export async function runPathfind(mode) {
       const view = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/pathfind?${params}`);
       if (view.error) showToast(view.error, true);
       const n = (view.paths || []).length;
-      applyGraphView(view, view.truncated ? `${n} path(s), search stopped at its limit` : `${n} path(s)`);
+      applyGraphView(view, view.truncated ? "path search stopped at its limit" : "pathfinder");
       if (n > 0) switchGraphSideTab("paths");
+      else if (!view.error) showToast(`No path from ${from} to ${to} within 6 hops`);
+    } catch (err) {
+      showToast("Pathfinder error: " + err.message, true);
     } finally {
       setContainerLoader(wrap, false);
     }
@@ -250,11 +278,7 @@ export async function runPathfind(mode) {
 }
 
 function classifyEdgeLayer(kind) {
-  if (kind === "MemberOf") return "member";
-  if (kind.startsWith("ESC") || kind === "Enroll") return "adcs";
-  if (kind === "AllowedToDelegate" || kind === "AllowedToAct" || kind === "UnconstrainedDelegation") return "delegation";
-  if (kind === "GPLink" || kind === "WriteGPLink" || kind === "Contains") return "gpo";
-  return "acl";
+  return edgeFamily(kind);
 }
 
 let visibleEdgesCache = { src: null, layer: null, list: [] };
@@ -293,10 +317,17 @@ function updateHud() {
   const hud = qs("graphHudPill");
   if (!hud) return;
   const n = state.graphLayout.length;
+  const allE = state.graphEdges.length;
   const e = visibleEdges().length;
-  const p = (state.graphView?.paths || []).length;
   const z = Math.round(state.cam.zoom * 100);
-  hud.textContent = `${n} nodes · ${e} edges · ${p} paths · ${z}%`;
+  const parts = [`${n} nodes`, state.edgeLayer === "all" ? `${e} edges` : `${e} of ${allE} edges`, viewPathText(state.graphView)];
+  if (state.graphView?.truncated) parts.push("partial view");
+  if (hudExtra) parts.push(hudExtra);
+  parts.push(`${z}%`);
+  hud.textContent = parts.join(" · ");
+  hud.title = state.graphView?.truncated
+    ? "This view hit its size or work limit, so only part of the result is drawn. Narrow it with a node focus, a Cypher query or the Edges filter."
+    : "";
   const chip = qs("graphFocusClearBtn");
   const focused = (qs("graphFocusInput")?.value || "").trim();
   if (chip) {
@@ -309,14 +340,27 @@ function updateHud() {
   }
 }
 
+// viewPathText says how many Tier-0 paths a view holds, and when the backend kept only part of
+// them ("250 of 1204 paths").
+function viewPathText(view) {
+  const listed = (view?.paths || []).length;
+  if (listed === 0 && !["tier0", "owned", "adcs", "chokepoints"].includes(state.graphMode)) return "no paths in this view";
+  const st = view?.stats || {};
+  if (st.pathsTruncated && st.totalPaths > listed) return `${listed} of ${st.totalPaths} paths`;
+  return `${listed} path${listed === 1 ? "" : "s"}`;
+}
+
+let hudExtra = "";
+
 function applyGraphView(view, statusText) {
+  hudExtra = statusText || "";
+  graphLoadError = null;
   state.graphView = view;
   state.selectedPathEdgeIds.clear();
   state.hoveredNodeId = null;
   state.hoveredEdgeId = null;
   populateNodeDatalist(view.nodes || []);
   renderPathList(view.paths || []);
-  if (statusText && qs("graphHudPill")) qs("graphHudPill").textContent = statusText;
   if (!state.selectedNodeId) renderExploreSummary();
 
   const layoutAndFit = (animate) => {
@@ -403,8 +447,10 @@ export function fitGraphToView(animate = false, subsetNodes = null) {
     if (ny > maxY) maxY = ny;
   }
   const padX = 96;
-  const padTop = 52;
-  const padBottom = 88;
+  const padTop = 74;
+  // keep the bottom clear of the legend and the zoom controls
+  const legend = qs("graphCanvasWrap")?.querySelector(".graph-legend");
+  const padBottom = Math.max(70, (legend ? legend.getBoundingClientRect().height : 0) + 30);
   const worldW = Math.max(160, (maxX - minX) + 170);
   const worldH = Math.max(140, (maxY - minY) + 120);
   const availW = Math.max(120, rect.width - padX);
@@ -464,16 +510,26 @@ function renderCypherTable(cols, rows) {
   wrap.appendChild(table);
 }
 
-function renderPathList(paths) {
+const PATH_LIST_STEP = 60;
+
+function renderPathList(paths, shown = PATH_LIST_STEP) {
+  const st = state.graphView?.stats || {};
+  const truncatedTotal = st.pathsTruncated && st.totalPaths > paths.length ? st.totalPaths : 0;
   qs("pathListCount").textContent = String(paths.length);
+  qs("pathListCount").parentElement.title = truncatedTotal ? `${paths.length} of ${truncatedTotal} paths kept` : "";
   const box = qs("pathList");
   box.innerHTML = "";
   if (paths.length === 0) {
-    box.appendChild(el("div", "meta-sub", "No Tier-0 paths in current filter"));
+    box.appendChild(el("div", "meta-sub", state.activeScanId ? "No Tier-0 paths in this view. Paths show in the Tier-0, Owned, ADCS and pathfinder views." : "No scan loaded"));
     return;
   }
-  paths.slice(0, 60).forEach((p) => {
-    const item = el("div", "path-item mono", p.summary);
+  if (truncatedTotal) {
+    box.appendChild(el("div", "path-note", `${truncatedTotal} principals can reach Tier-0. KeylineAD keeps the ${paths.length} shortest paths, so this list and the graph show those only.`));
+  }
+  paths.slice(0, shown).forEach((p) => {
+    const item = el("button", "path-item mono", p.summary);
+    item.type = "button";
+    item.title = `${p.startName} to ${p.endName}, ${p.length} hop(s)`;
     item.addEventListener("click", () => {
       document.querySelectorAll(".path-item").forEach((x) => x.classList.remove("active"));
       item.classList.add("active");
@@ -491,6 +547,12 @@ function renderPathList(paths) {
     });
     box.appendChild(item);
   });
+  if (paths.length > shown) {
+    const more = el("button", "btn btn-sm path-more", `Show ${Math.min(PATH_LIST_STEP, paths.length - shown)} more (${paths.length - shown} not listed)`);
+    more.type = "button";
+    more.addEventListener("click", () => renderPathList(paths, shown + PATH_LIST_STEP));
+    box.appendChild(more);
+  }
 }
 
 function renderPathDetails(p) {
@@ -515,8 +577,16 @@ function renderPathDetails(p) {
     const left = el("div");
     left.appendChild(el("div", "choke-title", `${idx + 1}. ${src} → ${tgt}`));
     row.appendChild(left);
-    row.appendChild(el("span", `bh-rel-edge ${e.isAcl ? "danger" : ""}`, e.kind));
+    row.appendChild(edgeChip(e));
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
     row.addEventListener("click", () => showEdgeAbuseDrawer(e));
+    row.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        showEdgeAbuseDrawer(e);
+      }
+    });
     list.appendChild(row);
   });
   sec.appendChild(list);
@@ -535,6 +605,7 @@ function layoutGraph(view, animateMorph = false) {
   if (nodes.length === 0) {
     state.graphLayout = [];
     state.graphEdges = [];
+    state.graphColumns = [];
     return;
   }
   const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -619,11 +690,16 @@ function layoutGraph(view, animateMorph = false) {
       });
     }
   } else {
-    // Hierarchical Tier-0 Flow (reverse-BFS hop layers)
+    // Tier-0 Flow: columns by hops to Tier-0, read left to right (furthest principals on the
+    // left, Tier-0 on the right). Within a column, nodes are ordered by the average height of the
+    // nodes they point to, which keeps edges short and reduces crossings.
     const revAdj = new Map();
+    const fwdAdj = new Map();
     edges.forEach((e) => {
       if (!revAdj.has(e.target)) revAdj.set(e.target, []);
       revAdj.get(e.target).push(e.source);
+      if (!fwdAdj.has(e.source)) fwdAdj.set(e.source, []);
+      fwdAdj.get(e.source).push(e.target);
     });
     const distFromTier0 = new Map();
     const queue = [];
@@ -643,42 +719,102 @@ function layoutGraph(view, animateMorph = false) {
         }
       }
     }
-    const maxTier = Math.max(1, ...Array.from(distFromTier0.values()), 2);
-    const cols = new Map();
+    const maxTier = Math.max(1, ...Array.from(distFromTier0.values()));
+    const cols = new Map(); // column index (0 = leftmost) -> nodes
+    // Nodes with no path to Tier-0 still get a left-to-right order of their own (layers by edge
+    // direction from their sources), placed to the left of the Tier-0 columns. Without this the
+    // full-graph view collapses into one dense grid.
+    const UNREACHED_BASE = -1000;
+    const unreached = nodes.filter((n) => !distFromTier0.has(n.id));
+    const unreachedIds = new Set(unreached.map((n) => n.id));
+    const uLayer = new Map();
+    if (unreached.length) {
+      const indeg = new Map(unreached.map((n) => [n.id, 0]));
+      edges.forEach((e) => {
+        if (unreachedIds.has(e.source) && unreachedIds.has(e.target) && e.source !== e.target) {
+          indeg.set(e.target, indeg.get(e.target) + 1);
+        }
+      });
+      const uq = [];
+      unreached.forEach((n) => {
+        if (indeg.get(n.id) === 0) {
+          uLayer.set(n.id, 0);
+          uq.push(n.id);
+        }
+      });
+      if (!uq.length) {
+        uLayer.set(unreached[0].id, 0);
+        uq.push(unreached[0].id);
+      }
+      for (let qi = 0; qi < uq.length; qi++) {
+        const cur = uq[qi];
+        const d = uLayer.get(cur);
+        for (const nxt of fwdAdj.get(cur) || []) {
+          if (unreachedIds.has(nxt) && !uLayer.has(nxt) && d < 6) {
+            uLayer.set(nxt, d + 1);
+            uq.push(nxt);
+          }
+        }
+      }
+    }
     nodes.forEach((n) => {
-      const d = distFromTier0.has(n.id) ? distFromTier0.get(n.id) : (n.isOwned ? maxTier : Math.min(maxTier, 1));
-      const colIdx = Math.max(0, maxTier - d);
+      const colIdx = distFromTier0.has(n.id) ? maxTier - distFromTier0.get(n.id) : UNREACHED_BASE + (uLayer.get(n.id) || 0);
       if (!cols.has(colIdx)) cols.set(colIdx, []);
       cols.get(colIdx).push(n);
     });
-    const sortedCols = Array.from(cols.entries()).sort((a, b) => a[0] - b[0]);
-    const subColGap = 188;
-    const layerGap = 100;
-    const colPlans = sortedCols.map(([colIdx, list]) => {
-      list.sort((a, b) => Number(b.isTier0) - Number(a.isTier0) || (a.name || "").localeCompare(b.name || ""));
-      // Scale vertical stack height with sqrt(N) and reserve full sub-column width so wide layers
-      // never collide into adjacent hop columns.
-      const perCol = Math.max(5, Math.round(Math.sqrt(list.length)));
+    const subColGap = 230;
+    const layerGap = 120;
+    const rowSpacing = 104;
+    const plans = Array.from(cols.entries()).sort((a, b) => a[0] - b[0]).map(([colIdx, list]) => {
+      const perCol = Math.max(6, Math.round(Math.sqrt(list.length * 1.6)));
       const subCols = Math.ceil(list.length / perCol);
-      const width = Math.max(180, subCols * subColGap);
-      return { colIdx, list, perCol, subCols, width };
+      return { colIdx, list, perCol, subCols, width: Math.max(200, subCols * subColGap) };
     });
-    const totalW = colPlans.reduce((sum, c) => sum + c.width, 0) + Math.max(0, colPlans.length - 1) * layerGap;
+    const totalW = plans.reduce((sum, c) => sum + c.width, 0) + Math.max(0, plans.length - 1) * layerGap;
     let cursorX = w / 2 - totalW / 2;
-    colPlans.forEach(({ colIdx, list, perCol, subCols, width }) => {
-      const colCenterX = cursorX + width / 2;
-      cursorX += width + layerGap;
-      list.forEach((n, idx) => {
-        const subC = Math.floor(idx / perCol);
-        const rowIdx = idx % perCol;
-        const rowsInSub = Math.min(perCol, list.length - subC * perCol);
-        const rowSpacing = Math.max(96, Math.min(132, (h - 160) / Math.max(1, rowsInSub)));
+    plans.forEach((pl) => {
+      pl.x0 = cursorX - layerGap / 2;
+      pl.cx = cursorX + pl.width / 2;
+      cursorX += pl.width + layerGap;
+      pl.x1 = cursorX - layerGap / 2;
+    });
+    const byName = (a, b) => (a.kind || "").localeCompare(b.kind || "") || (a.name || "").localeCompare(b.name || "");
+    const placed = new Set();
+    // Right to left, so each column can follow the column it points into.
+    for (let pi = plans.length - 1; pi >= 0; pi--) {
+      const pl = plans[pi];
+      const bary = (n) => {
+        let sum = 0;
+        let cnt = 0;
+        for (const t of fwdAdj.get(n.id) || []) {
+          if (placed.has(t)) {
+            sum += byId.get(t).y;
+            cnt++;
+          }
+        }
+        return cnt ? sum / cnt : Infinity;
+      };
+      const keyed = pl.list.map((n) => ({ n, k: bary(n) }));
+      keyed.sort((a, b) => (a.k === b.k ? byName(a.n, b.n) : a.k - b.k));
+      const ordered = keyed.map((x) => x.n);
+      ordered.forEach((n, idx) => {
+        const subC = Math.floor(idx / pl.perCol);
+        const rowIdx = idx % pl.perCol;
+        const rowsInSub = Math.min(pl.perCol, ordered.length - subC * pl.perCol);
         const startY = h / 2 - ((rowsInSub - 1) * rowSpacing) / 2;
-        n.x = colCenterX + (subC - (subCols - 1) / 2) * subColGap;
-        n.y = startY + rowIdx * rowSpacing + ((colIdx % 2) * 16 - 8);
+        n.x = pl.cx + (subC - (pl.subCols - 1) / 2) * subColGap;
+        n.y = startY + rowIdx * rowSpacing;
+        placed.add(n.id);
       });
+    }
+    state.graphColumns = plans.map((pl, i) => {
+      const d = pl.colIdx < 0 ? null : maxTier - pl.colIdx;
+      const firstUnreached = pl.colIdx < 0 && (i === 0 || plans[i - 1].colIdx >= 0);
+      const label = d === null ? (firstUnreached ? "No path to Tier-0" : "") : d === 0 ? "Tier-0" : d === 1 ? "1 hop to Tier-0" : `${d} hops to Tier-0`;
+      return { x0: pl.x0, x1: pl.x1, label, tier0: d === 0 };
     });
   }
+  if (mode !== "tier0") state.graphColumns = [];
 
   // Non-overlapping node separation pass (extra horizontal spacing for node pill labels). This
   // is all-pairs (O(n^2) per iteration): on a large BloodHound import (thousands of nodes) it was
@@ -687,10 +823,11 @@ function layoutGraph(view, animateMorph = false) {
   // per iteration, times 65 iterations. Skip it past a size cap; the grid/column placement above
   // already spaces nodes reasonably, and at this scale the view needs to be filtered or zoomed
   // into to be readable regardless of micro-spacing.
-  const minSepX = 178;
-  const minSepY = 128;
+  const minSepX = 200;
+  const minSepY = 132;
   const sepCap = 700;
-  const sepIterations = nodes.length > sepCap ? 0 : nodes.length > 300 ? 25 : 65;
+  // The Tier-0 Flow grid is already collision-free; nudging it would break the columns.
+  const sepIterations = mode === "tier0" || nodes.length > sepCap ? 0 : nodes.length > 300 ? 25 : 65;
   for (let iter = 0; iter < sepIterations; iter++) {
     for (let i = 0; i < nodes.length; i++) {
       for (let j = i + 1; j < nodes.length; j++) {
@@ -758,42 +895,100 @@ function layoutGraph(view, animateMorph = false) {
 }
 
 // CANVAS VECTOR GLYPHS & BLOODHOUND RENDERER
-function drawPillLabel(ctx, text, x, y, bg, fg, font, borderCol = null) {
+function drawPillLabel(ctx, text, x, y, bg, fg, font, borderCol = null, zoom = 1) {
+  // Padding, height and border are in screen pixels (divided by the camera zoom).
+  const k = 1 / (zoom || 1);
   ctx.font = font;
   const metrics = ctx.measureText(text);
-  const padX = 6;
+  const padX = 6 * k;
   const boxW = metrics.width + padX * 2;
-  const boxH = 16;
+  const boxH = 18 * k;
   const rx = x - boxW / 2;
   const ry = y - boxH / 2;
   ctx.fillStyle = bg;
   ctx.beginPath();
-  ctx.roundRect(rx, ry, boxW, boxH, 4);
+  ctx.roundRect(rx, ry, boxW, boxH, 5 * k);
   ctx.fill();
   if (borderCol) {
     ctx.strokeStyle = borderCol;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 1 * k;
     ctx.stroke();
   }
   ctx.fillStyle = fg;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(text, x, y + 0.5);
+  ctx.fillText(text, x, y + 0.5 * k);
 }
 
-function nodeColor(n, pal) {
-  if (n.isTier0) return pal ? pal.tier0 : themeVar("--tier0", "#f59e0b");
-  switch (n.kind) {
-    case "User": return pal ? pal.user : themeVar("--sev-low", "#4cc38a");
-    case "GMSA": return "#14b8a6"; // group-managed service account (teal, close to users)
-    case "Computer": return pal ? pal.computer : themeVar("--accent", "#189ce0");
-    case "Group": return pal ? pal.group : themeVar("--sev-mod", "#d4a72c");
-    case "EnterpriseCA":
-    case "CertTemplate": return "#8b5cf6";
-    case "GPO":
-    case "OU": return pal ? pal.ou : themeVar("--sev-high", "#e07b39");
-    default: return pal ? pal.muted : themeVar("--text-muted", "#7a8296");
+// Node fill is the kind colour; Tier-0 is drawn as an amber ring and crown on top of it.
+function nodeColor(n) {
+  return NODE_COLORS[nodeDisplayKind(n)] || "#7a8296";
+}
+
+const NODE_R = 20;
+const NODE_R_T0 = 22;
+function nodeRadius(n) {
+  return n.isTier0 ? NODE_R_T0 : NODE_R;
+}
+
+// hitNode returns the node under a world point (radius plus a small margin).
+function hitNode(pt) {
+  let best = null;
+  let bestD = Infinity;
+  for (const n of state.graphLayout) {
+    const d = Math.hypot(n.x - pt.x, n.y - pt.y);
+    if (d < nodeRadius(n) + 5 && d < bestD) {
+      best = n;
+      bestD = d;
+    }
   }
+  return best;
+}
+
+// Edges are cubic curves (e._g = [ax, ay, c1x, c1y, c2x, c2y, bx, by]); hitEdge samples each
+// visible curve and returns the nearest one within a few screen pixels.
+function cubicAt(g, t) {
+  const u = 1 - t;
+  return {
+    x: u * u * u * g[0] + 3 * u * u * t * g[2] + 3 * u * t * t * g[4] + t * t * t * g[6],
+    y: u * u * u * g[1] + 3 * u * u * t * g[3] + 3 * u * t * t * g[5] + t * t * t * g[7]
+  };
+}
+
+function hitEdge(pt) {
+  const tol = Math.max(6, 7 / state.cam.zoom);
+  let best = null;
+  let bestD = tol;
+  for (const e of visibleEdges()) {
+    const g = e._g;
+    if (!g) continue;
+    const minX = Math.min(g[0], g[2], g[4], g[6]) - tol;
+    const maxX = Math.max(g[0], g[2], g[4], g[6]) + tol;
+    const minY = Math.min(g[1], g[3], g[5], g[7]) - tol;
+    const maxY = Math.max(g[1], g[3], g[5], g[7]) + tol;
+    if (pt.x < minX || pt.x > maxX || pt.y < minY || pt.y > maxY) continue;
+    for (let i = 1; i <= 15; i++) {
+      const p = cubicAt(g, i / 16);
+      const d = Math.hypot(p.x - pt.x, p.y - pt.y);
+      if (d < bestD) {
+        bestD = d;
+        best = e;
+      }
+    }
+  }
+  return best;
+}
+
+// displayName drops the scan's own domain suffix ("DOMAIN ADMINS@CORP.LOCAL" -> "DOMAIN ADMINS",
+// "DC01.CORP.LOCAL" -> "DC01") so canvas labels stay short; the inspector shows the full name.
+function displayName(n) {
+  const name = n.name || n.id || "";
+  const dom = (state.scanDetail?.domain || "").toUpperCase();
+  if (!dom) return name;
+  const up = name.toUpperCase();
+  if (up.endsWith("@" + dom)) return name.slice(0, name.length - dom.length - 1);
+  if (up.endsWith("." + dom) && up.length > dom.length + 1) return name.slice(0, name.length - dom.length - 1);
+  return name;
 }
 
 function drawPersonGlyph(ctx, x, y, scale = 1) {
@@ -859,13 +1054,43 @@ function drawOwnedBadge(ctx, bx, by, bg, fg, cPage) {
   ctx.restore();
 }
 
-function drawNodeGlyph(ctx, n, x, y, fg) {
+function drawNodeGlyph(ctx, n, x, y, fg, scale = 1.18) {
   ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.translate(-x, -y);
   ctx.strokeStyle = fg;
   ctx.fillStyle = fg;
   ctx.lineWidth = 1.6;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
+  const dk = nodeDisplayKind(n);
+  if (dk === "Site") {
+    // map pin
+    ctx.beginPath();
+    ctx.arc(x, y - 1.6, 4.6, Math.PI * 0.86, Math.PI * 0.14, false);
+    ctx.lineTo(x, y + 6.2);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y - 1.6, 1.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+  if (dk === "dMSA") {
+    // service account with a hand-off arrow (it inherits a predecessor's rights)
+    drawPersonGlyph(ctx, x - 2, y, 0.92);
+    ctx.beginPath();
+    ctx.moveTo(x + 1.8, y - 4.4);
+    ctx.lineTo(x + 6.6, y - 4.4);
+    ctx.moveTo(x + 4.6, y - 6.6);
+    ctx.lineTo(x + 6.8, y - 4.4);
+    ctx.lineTo(x + 4.6, y - 2.2);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
   switch (n.kind) {
     case "User":
       drawPersonGlyph(ctx, x, y, 1.05);
@@ -937,7 +1162,14 @@ function syncGraphEmptyOverlay() {
     return;
   }
   overlay.innerHTML = "";
-  if (!state.activeScanId) {
+  if (graphLoadError) {
+    overlay.appendChild(buildEmptyNotice({
+      title: "The graph could not be loaded",
+      copy: graphLoadError,
+      actionLabel: "Try again",
+      onAction: () => loadGraph()
+    }));
+  } else if (!state.activeScanId) {
     overlay.appendChild(buildEmptyNotice({
       title: "No active scan selected",
       copy: "Load the sample lab dataset or analyze a snapshot to map Tier-0 attack paths and ACL edges.",
@@ -945,14 +1177,17 @@ function syncGraphEmptyOverlay() {
       onAction: () => qs("loadSampleBtn")?.click()
     }));
   } else {
-    const isOwned = state.graphMode === "owned";
+    const msg = {
+      owned: ["No owned footholds marked", "Switch to Full graph and right-click any principal to mark it as Owned."],
+      tier0: ["No principal reaches Tier-0", "KeylineAD found no attack path to a Tier-0 object in this scan. Full graph shows every object and edge it collected."],
+      adcs: ["No ADCS escalation paths", "No certificate template or CA in this scan gives a non-Tier-0 principal a route to Tier-0."],
+      chokepoints: ["No choke points", "With no Tier-0 paths there is no single edge to cut."]
+    }[state.graphMode] || ["No nodes match this graph view", "Try Tier-0 paths or Full graph, or run a broader Cypher query."];
     overlay.appendChild(buildEmptyNotice({
-      title: isOwned ? "No owned footholds marked" : "No nodes match this graph view",
-      copy: isOwned
-        ? "Switch to Full graph and right-click any principal to mark it as Owned."
-        : "Try switching back to Tier-0 paths or Full graph, or run a broader Cypher query.",
-      actionLabel: "Show Full Graph",
-      onAction: () => qs("bhPresetTabs")?.querySelector('[data-gmode="full"]')?.click()
+      title: msg[0],
+      copy: msg[1],
+      actionLabel: state.graphMode === "all" ? null : "Show full graph",
+      onAction: () => qs("bhPresetTabs")?.querySelector('[data-gmode="all"]')?.click()
     }));
   }
   overlay.classList.remove("hidden");
@@ -977,37 +1212,51 @@ export function drawGraph() {
 
   updateHud();
 
+  const light = state.theme === "light";
   const cPage = themeVar("--bg-page", "#0b0d14");
+  const cCard = themeVar("--bg-card", "#11141c");
   const cText = themeVar("--text-primary", "#eef0f5");
   const cMuted = themeVar("--text-muted", "#7a8296");
-  const cAccent = themeVar("--accent", "#189ce0");
-  const cHigh = themeVar("--sev-high", "#e07b39");
+  const cAccent = themeVar("--accent", "#1c4bd9");
   const cCrit = themeVar("--sev-crit", "#e5484d");
-  const pal = {
-    tier0: themeVar("--tier0", "#f59e0b"),
-    user: themeVar("--sev-low", "#4cc38a"),
-    computer: cAccent,
-    group: themeVar("--sev-mod", "#d4a72c"),
-    ou: cHigh,
-    muted: cMuted
-  };
-  const cEdge = state.theme === "light" ? "rgba(17,24,39,0.22)" : "rgba(238,240,245,0.22)";
-  const pillBg = state.theme === "light" ? "rgba(245,247,250,0.92)" : "rgba(11,13,20,0.88)";
+  const cTier0 = themeVar("--tier0", "#f59e0b");
+  const cNeutralEdge = light ? "rgba(17,24,39,0.28)" : "rgba(238,240,245,0.26)";
+  const pillBg = light ? "rgba(255,255,255,0.94)" : "rgba(17,20,28,0.92)";
   const edges = visibleEdges();
+  const zoom = state.cam.zoom;
+  // Text and strokes are sized in screen pixels, so labels stay readable when zoomed out.
+  const px = (v) => v / zoom;
 
   ctx.save();
   ctx.translate(rect.width / 2 + state.cam.x, rect.height / 2 + state.cam.y);
-  ctx.scale(state.cam.zoom, state.cam.zoom);
+  ctx.scale(zoom, zoom);
   ctx.translate(-rect.width / 2, -rect.height / 2);
 
   const byId = new Map(state.graphLayout.map((n) => [n.id, n]));
-  const wx0 = (0 - (rect.width / 2 + state.cam.x)) / state.cam.zoom + rect.width / 2 - 200;
-  const wx1 = (rect.width - (rect.width / 2 + state.cam.x)) / state.cam.zoom + rect.width / 2 + 200;
-  const wy0 = (0 - (rect.height / 2 + state.cam.y)) / state.cam.zoom + rect.height / 2 - 140;
-  const wy1 = (rect.height - (rect.height / 2 + state.cam.y)) / state.cam.zoom + rect.height / 2 + 140;
-  const showAllEdgeLabels = (edges.length <= 320 && state.cam.zoom >= 0.45) || state.cam.zoom >= 0.65;
-  const showArrowheads = state.cam.zoom >= 0.30 || edges.length <= 450;
-  const showAllNodeLabels = state.cam.zoom >= 0.32 || state.graphLayout.length <= 280;
+  const wx0 = (0 - (rect.width / 2 + state.cam.x)) / zoom + rect.width / 2 - 200;
+  const wx1 = (rect.width - (rect.width / 2 + state.cam.x)) / zoom + rect.width / 2 + 200;
+  const wy0 = (0 - (rect.height / 2 + state.cam.y)) / zoom + rect.height / 2 - 140;
+  const wy1 = (rect.height - (rect.height / 2 + state.cam.y)) / zoom + rect.height / 2 + 140;
+
+  // Tier-0 Flow: faint column bands with "N hops to Tier-0" headers make the left-to-right
+  // direction explicit.
+  if (state.graphLayoutMode === "tier0" && state.graphColumns.length > 1) {
+    const top = (48 - (rect.height / 2 + state.cam.y)) / zoom + rect.height / 2; // just under the HUD
+    state.graphColumns.forEach((col, i) => {
+      if (i % 2 === 0) {
+        ctx.fillStyle = light ? "rgba(17,24,39,0.022)" : "rgba(238,240,245,0.022)";
+        ctx.fillRect(col.x0, wy0, col.x1 - col.x0, wy1 - wy0);
+      }
+      ctx.font = `600 ${px(11)}px "Plus Jakarta Sans", sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      if (!col.label) return;
+      ctx.fillStyle = col.tier0 ? cTier0 : cMuted;
+      ctx.fillText(col.label, (col.x0 + col.x1) / 2, top);
+    });
+  }
+
+  const focusId = state.hoveredNodeId || state.selectedNodeId;
   const hasActivePath = state.selectedPathEdgeIds.size > 0;
   const activeNodeIds = new Set();
   if (hasActivePath) {
@@ -1018,119 +1267,185 @@ export function drawGraph() {
       }
     });
   }
+  const focusEdgeIds = new Set();
+  const focusNodeIds = new Set();
+  if (focusId) {
+    focusNodeIds.add(focusId);
+    edges.forEach((e) => {
+      if (e.source === focusId || e.target === focusId) {
+        focusEdgeIds.add(e.id);
+        focusNodeIds.add(e.source);
+        focusNodeIds.add(e.target);
+      }
+    });
+  }
+  const dimOthers = hasActivePath || (focusId && focusEdgeIds.size > 0);
 
   ensureEdgeCurves(edges);
+  const flow = state.graphLayoutMode === "tier0";
+  const labelQueue = [];
 
   for (const e of edges) {
     const a = byId.get(e.source);
     const b = byId.get(e.target);
     if (!a || !b) continue;
-    const highlight = state.selectedPathEdgeIds.has(e.id) || state.hoveredEdgeId === e.id;
-    if (!highlight && ((a.x < wx0 && b.x < wx0) || (a.x > wx1 && b.x > wx1) || (a.y < wy0 && b.y < wy0) || (a.y > wy1 && b.y > wy1))) {
+    const onPath = state.selectedPathEdgeIds.has(e.id);
+    const hovered = state.hoveredEdgeId === e.id;
+    const touching = focusEdgeIds.has(e.id);
+    const highlight = onPath || hovered;
+    if (!highlight && !touching && ((a.x < wx0 && b.x < wx0) || (a.x > wx1 && b.x > wx1) || (a.y < wy0 && b.y < wy0) || (a.y > wy1 && b.y > wy1))) {
+      e._g = null;
       continue;
     }
-    const curveOffset = e._curveOffset || 0;
-
-    const dangerEdge = e.kind.startsWith("ESC") || e.kind === "DCSync" || e.kind === "GenericAll" || e.kind === "WriteDacl" || e.kind === "BadSuccessor";
-    ctx.globalAlpha = hasActivePath && !highlight ? 0.2 : 1;
-    ctx.strokeStyle = highlight ? cAccent : (dangerEdge ? cHigh : cEdge);
-    ctx.lineWidth = highlight ? 2.5 : 1.4;
-
-    const mx = (a.x + b.x) / 2;
-    const my = (a.y + b.y) / 2;
+    // Geometry: horizontal S-curves in the flow layout, gentle arcs elsewhere; parallel edges
+    // between the same pair fan out.
+    const off = e._curveOffset || 0;
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const dist = Math.hypot(dx, dy) || 1;
-    const nx = -dy / dist;
-    const ny = dx / dist;
-    const cpx = mx + nx * curveOffset;
-    const cpy = my + ny * curveOffset;
-    e._mx = curveOffset === 0 ? mx : 0.25 * a.x + 0.5 * cpx + 0.25 * b.x;
-    e._my = curveOffset === 0 ? my : 0.25 * a.y + 0.5 * cpy + 0.25 * b.y;
-
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    if (curveOffset === 0) {
-      ctx.lineTo(b.x, b.y);
+    let g;
+    if (flow && Math.abs(dx) > 40) {
+      const k = dx * 0.45;
+      g = [a.x, a.y, a.x + k, a.y + off, b.x - k, b.y + off, b.x, b.y];
     } else {
-      ctx.quadraticCurveTo(cpx, cpy, b.x, b.y);
+      const bend = 0.12 * dist + off;
+      const nx = -dy / dist;
+      const ny = dx / dist;
+      g = [a.x, a.y, a.x + dx / 3 + nx * bend, a.y + dy / 3 + ny * bend, a.x + (2 * dx) / 3 + nx * bend, a.y + (2 * dy) / 3 + ny * bend, b.x, b.y];
     }
+    e._g = g;
+    const mid = cubicAt(g, 0.5);
+    e._mx = mid.x;
+    e._my = mid.y;
+
+    const fam = edgeFamily(e.kind);
+    const danger = isDangerEdge(e.kind);
+    const famColor = EDGE_FAMILY_COLORS[fam] || cNeutralEdge;
+    const color = highlight ? cAccent : famColor;
+    ctx.globalAlpha = dimOthers && !highlight && !touching ? 0.12 : (fam === "member" || fam === "gpo" || fam === "trust" ? 0.8 : 0.9);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = px(highlight ? 3 : touching ? 2.2 : danger ? 1.8 : 1.2);
+    ctx.setLineDash(e.inherited && !highlight ? [px(5), px(4)] : []);
+    ctx.beginPath();
+    ctx.moveTo(g[0], g[1]);
+    ctx.bezierCurveTo(g[2], g[3], g[4], g[5], g[6], g[7]);
     ctx.stroke();
+    ctx.setLineDash([]);
 
-    if (highlight || showArrowheads) {
-      const targetRad = (b.isTier0 ? 18 : 15) + 4;
-      const ang = Math.atan2(b.y - cpy, b.x - cpx);
-      const ax = b.x - Math.cos(ang) * targetRad;
-      const ay = b.y - Math.sin(ang) * targetRad;
-      ctx.fillStyle = ctx.strokeStyle;
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      ctx.lineTo(ax - 7.5 * Math.cos(ang - 0.45), ay - 7.5 * Math.sin(ang - 0.45));
-      ctx.lineTo(ax - 7.5 * Math.cos(ang + 0.45), ay - 7.5 * Math.sin(ang + 0.45));
-      ctx.closePath();
-      ctx.fill();
-    }
+    // arrowhead at the target's rim
+    const tail = cubicAt(g, 0.94);
+    const ang = Math.atan2(b.y - tail.y, b.x - tail.x);
+    const rimR = nodeRadius(b) + (b.isTier0 ? 5 : 2);
+    const ax = b.x - Math.cos(ang) * rimR;
+    const ay = b.y - Math.sin(ang) * rimR;
+    const ah = px(highlight || touching ? 9 : 7);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(ax - ah * Math.cos(ang - 0.42), ay - ah * Math.sin(ang - 0.42));
+    ctx.lineTo(ax - ah * Math.cos(ang + 0.42), ay - ah * Math.sin(ang + 0.42));
+    ctx.closePath();
+    ctx.fill();
 
-    if (highlight || showAllEdgeLabels) {
-      drawPillLabel(ctx, e.kind, e._mx, e._my, pillBg, highlight ? cAccent : (dangerEdge ? cHigh : cMuted), "600 10.5px monospace", highlight ? cAccent : null);
+    // Edge labels only for the edge under the pointer, the selected path and the edges of the
+    // hovered or selected node, so the canvas never fills with overlapping names.
+    if (highlight || touching) {
+      labelQueue.push({ text: highlight ? e.kind : shortEdgeLabel(e.kind), x: mid.x, y: mid.y, color: highlight ? cAccent : (EDGE_FAMILY_COLORS[fam] || cMuted) });
     }
   }
+  ctx.globalAlpha = 1;
 
+  // Node labels: everything when zoomed in or the view is small, otherwise only the nodes that
+  // matter (Tier-0, owned, focus, selected path).
+  const showAllNodeLabels = zoom >= 0.6 || state.graphLayout.length <= 45;
+  const nodeLabels = [];
   for (const n of state.graphLayout) {
     const hovered = state.hoveredNodeId === n.id;
     const selected = state.selectedNodeId === n.id;
-    if (!hovered && !selected && (n.x < wx0 || n.x > wx1 || n.y < wy0 || n.y > wy1)) {
-      continue;
-    }
-    ctx.globalAlpha = hasActivePath && !activeNodeIds.has(n.id) && !hovered && !selected ? 0.28 : (n.enabled === false ? 0.58 : 1);
-    const rad = n.isTier0 ? 19 : 16;
+    if (!hovered && !selected && (n.x < wx0 || n.x > wx1 || n.y < wy0 || n.y > wy1)) continue;
+    const inFocus = !dimOthers || activeNodeIds.has(n.id) || focusNodeIds.has(n.id);
+    ctx.globalAlpha = inFocus ? (n.enabled === false ? 0.55 : 1) : 0.22;
+    const rad = nodeRadius(n);
 
-    // Distinct Owned outer danger halo
     if (n.isOwned) {
-      ctx.save();
       ctx.beginPath();
-      ctx.arc(n.x, n.y, rad + 5.5, 0, Math.PI * 2);
+      ctx.arc(n.x, n.y, rad + 7, 0, Math.PI * 2);
       ctx.strokeStyle = cCrit;
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2.4;
       ctx.setLineDash([4, 3]);
       ctx.stroke();
-      ctx.restore();
+      ctx.setLineDash([]);
+    }
+    if (n.isTier0) {
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, rad + 3.5, 0, Math.PI * 2);
+      ctx.strokeStyle = cTier0;
+      ctx.lineWidth = 3.4;
+      ctx.stroke();
+    }
+    if (hovered || selected) {
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, rad + (n.isTier0 ? 8 : 5), 0, Math.PI * 2);
+      ctx.strokeStyle = cAccent;
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
     }
 
     ctx.beginPath();
     ctx.arc(n.x, n.y, rad, 0, Math.PI * 2);
-    ctx.fillStyle = nodeColor(n, pal);
+    ctx.fillStyle = nodeColor(n);
     ctx.fill();
-    ctx.strokeStyle = (hovered || selected) ? cAccent : (n.isOwned ? cCrit : cPage);
-    ctx.lineWidth = (hovered || selected) ? 3 : 2.2;
+    ctx.strokeStyle = cCard;
+    ctx.lineWidth = 1.6;
     ctx.stroke();
 
-    const glyphInk = (!n.isTier0 && (n.kind === "EnterpriseCA" || n.kind === "CertTemplate")) ? "#ffffff" : "#0b0d14";
-    drawNodeGlyph(ctx, n, n.x, n.y, glyphInk);
+    drawNodeGlyph(ctx, n, n.x, n.y, "#ffffff");
 
-    if (n.isTier0) {
-      ctx.beginPath();
-      ctx.arc(n.x, n.y, rad + 3.2, 0, Math.PI * 2);
-      ctx.strokeStyle = pal.tier0;
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-      drawCrownBadge(ctx, n.x + rad * 0.82, n.y - rad * 0.82, pal.tier0, "#0b0d14", cPage);
-    }
+    if (n.isTier0) drawCrownBadge(ctx, n.x + rad * 0.78, n.y - rad * 0.78, cTier0, "#0b0d14", cCard);
+    if (n.isOwned) drawOwnedBadge(ctx, n.x - rad * 0.78, n.y - rad * 0.78, cCrit, "#ffffff", cCard);
 
-    if (n.isOwned) {
-      drawOwnedBadge(ctx, n.x - rad * 0.82, n.y - rad * 0.82, cCrit, "#ffffff", cPage);
-    }
-
-    if (showAllNodeLabels || n.isTier0 || n.isOwned || hovered || selected) {
-      const label = (n.name || n.id).length > 26 ? (n.name || n.id).slice(0, 24) + ".." : (n.name || n.id);
-      const nodeFont = (n.isTier0 || n.isOwned || hovered || selected)
-        ? '600 11.5px "Plus Jakarta Sans", sans-serif'
-        : '500 11.5px "Plus Jakarta Sans", sans-serif';
-      const labelBorder = selected ? cAccent : (n.isOwned ? cCrit : null);
-      drawPillLabel(ctx, label, n.x, n.y + rad + 14, pillBg, (hovered || selected) ? cAccent : cText, nodeFont, labelBorder);
+    const important = n.isTier0 || n.isOwned || hovered || selected || activeNodeIds.has(n.id) || (focusId && focusNodeIds.has(n.id));
+    if (showAllNodeLabels || important) {
+      const rank = (hovered || selected) ? 0 : (focusId && focusNodeIds.has(n.id)) || activeNodeIds.has(n.id) ? 1 : (n.isTier0 || n.isOwned) ? 2 : 3;
+      nodeLabels.push({ n, rad, rank, hovered, selected, important, alpha: ctx.globalAlpha });
     }
   }
+
+  // Node labels after all nodes, highest priority first. A label that would overlap one already
+  // drawn is shortened, then skipped, so neighbouring columns never print over each other.
+  nodeLabels.sort((a, b) => a.rank - b.rank);
+  const placed = [];
+  const k = 1 / (zoom || 1);
+  const overlaps = (r) => placed.some((q) => r.x0 < q.x1 && r.x1 > q.x0 && r.y0 < q.y1 && r.y1 > q.y0);
+  for (const l of nodeLabels) {
+    const { n, rad } = l;
+    const full = displayName(n);
+    const font = `${l.important ? 600 : 500} ${px(12.5)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.font = font;
+    const y = n.y + rad + px(13);
+    const rectFor = (t) => {
+      const w = ctx.measureText(t).width + 12 * k;
+      return { x0: n.x - w / 2, x1: n.x + w / 2, y0: y - 9 * k, y1: y + 9 * k };
+    };
+    const forced = l.hovered || l.selected;
+    const candidates = forced ? [full.length > 40 ? full.slice(0, 38) + "\u2026" : full]
+      : [full.length > 28 ? full.slice(0, 26) + "\u2026" : full, full.length > 16 ? full.slice(0, 14) + "\u2026" : null].filter(Boolean);
+    let label = null;
+    let rect = null;
+    for (const c of candidates) {
+      const r = rectFor(c);
+      if (forced || !overlaps(r)) { label = c; rect = r; break; }
+    }
+    if (!label) continue;
+    placed.push(rect);
+    ctx.globalAlpha = l.alpha;
+    drawPillLabel(ctx, label, n.x, y, pillBg, forced ? cAccent : cText, font, l.selected ? cAccent : null, zoom);
+  }
   ctx.globalAlpha = 1;
+
+  // Edge labels go last so nodes never cover them.
+  ctx.font = `600 ${px(11)}px ${themeVar("--font-mono", "monospace")}`;
+  labelQueue.forEach((l) => drawPillLabel(ctx, l.text, l.x, l.y, pillBg, l.color, `600 ${px(11)}px ${themeVar("--font-mono", "monospace")}`, l.color, zoom));
   ctx.restore();
 }
 
@@ -1173,7 +1488,7 @@ export function setupCanvasEvents() {
   c.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
     const pt = canvasToWorld(ev.clientX, ev.clientY);
-    const hit = state.graphLayout.find((n) => Math.hypot(n.x - pt.x, n.y - pt.y) < 20);
+    const hit = hitNode(pt);
     if (hit) {
       showContextMenu(hit, ev.clientX, ev.clientY);
     } else {
@@ -1224,25 +1539,16 @@ export function setupCanvasEvents() {
     cancelCameraMotions();
     dragVel = { vx: 0, vy: 0, ts: performance.now() };
     const pt = canvasToWorld(ev.clientX, ev.clientY);
-    const hit = state.graphLayout.find((n) => Math.hypot(n.x - pt.x, n.y - pt.y) < 20);
+    const hit = hitNode(pt);
     state.drag = { active: true, moved: false, node: hit || null, pan: !hit, lx: ev.clientX, ly: ev.clientY };
     if (hit) {
       state.selectedNodeId = hit.id;
       loadNodeDetails(hit.id, hit);
       scheduleDraw();
     } else {
-      const edges = visibleEdges();
-      const byId = new Map(state.graphLayout.map((n) => [n.id, n]));
-      const edgeHit = edges.find((e) => {
-        if (e._mx !== undefined && e._my !== undefined) {
-          return Math.hypot(e._mx - pt.x, e._my - pt.y) < 24;
-        }
-        const a = byId.get(e.source);
-        const b = byId.get(e.target);
-        if (!a || !b) return false;
-        return Math.hypot((a.x + b.x) / 2 - pt.x, (a.y + b.y) / 2 - pt.y) < 24;
-      });
+      const edgeHit = hitEdge(pt);
       if (edgeHit) {
+        state.hoveredEdgeId = edgeHit.id;
         state.drag.hitEdge = true;
         showEdgeAbuseDrawer(edgeHit);
       }
@@ -1264,8 +1570,8 @@ export function setupCanvasEvents() {
             hoverPendingEv = null;
             if (!pending || state.drag.active) return;
             const pt = canvasToWorld(pending.clientX, pending.clientY);
-            const hitN = state.graphLayout.find((n) => Math.hypot(n.x - pt.x, n.y - pt.y) < 20);
-            const hitE = hitN ? null : visibleEdges().find((e) => e._mx !== undefined && Math.hypot(e._mx - pt.x, e._my - pt.y) < 22);
+            const hitN = hitNode(pt);
+            const hitE = hitN ? null : hitEdge(pt);
             const newN = hitN ? hitN.id : null;
             const newE = hitE ? hitE.id : null;
             if (newN !== state.hoveredNodeId || newE !== state.hoveredEdgeId) {
@@ -1345,7 +1651,7 @@ export function setupCanvasEvents() {
 
   c.addEventListener("dblclick", (ev) => {
     const pt = canvasToWorld(ev.clientX, ev.clientY);
-    const hit = state.graphLayout.find((n) => Math.hypot(n.x - pt.x, n.y - pt.y) < 20);
+    const hit = hitNode(pt);
     if (hit) {
       qs("graphFocusInput").value = hit.name;
       state.graphMode = "node";
@@ -1415,12 +1721,13 @@ export function setupCanvasEvents() {
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     const editing = tag === "input" || tag === "textarea" || tag === "select";
     if (ev.key === "Escape") {
+      if (!qs("bhSearchResults")?.classList.contains("hidden")) return; // the search list closes first
       const ctxMenu = qs("graphContextMenu");
       if (ctxMenu && !ctxMenu.classList.contains("hidden")) {
         hideContextMenu();
         return;
       }
-      const modalOpen = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal"].some((id) => {
+      const modalOpen = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal", "settingsModal"].some((id) => {
         const m = qs(id);
         return m && !m.classList.contains("hidden");
       });
@@ -1452,26 +1759,47 @@ export function setupCanvasEvents() {
   const searchInput = qs("bhNodeSearch");
   const drop = qs("bhSearchResults");
   if (searchInput && drop) {
+    searchInput.setAttribute("aria-controls", "bhSearchResults");
+    searchInput.setAttribute("aria-expanded", "false");
+    drop.setAttribute("role", "listbox");
+    let searchSeq = 0;
+    const setOpen = (open) => {
+      drop.classList.toggle("hidden", !open);
+      searchInput.setAttribute("aria-expanded", String(open));
+    };
     const runSearch = async () => {
       if (!state.activeScanId) return;
       const q = searchInput.value.trim();
-      const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes?q=${encodeURIComponent(q)}&limit=15`);
+      const seq = ++searchSeq;
+      let res;
+      try {
+        res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes?q=${encodeURIComponent(q)}&limit=15`);
+      } catch (err) {
+        drop.innerHTML = "";
+        drop.appendChild(el("div", "choke-sub", "Search failed: " + err.message));
+        setOpen(true);
+        return;
+      }
+      if (seq !== searchSeq) return; // a newer keystroke's results will replace these
       const items = res.nodes || [];
       drop.innerHTML = "";
       if (items.length === 0) {
-        drop.appendChild(el("div", "choke-sub", "No matching AD entities"));
+        drop.appendChild(el("div", "choke-sub", q ? `No object matches "${q}"` : "No objects in this scan"));
       } else {
         items.forEach((n) => {
           const btn = el("button", "bh-search-item");
           btn.type = "button";
-          btn.appendChild(el("span", "", n.name));
+          btn.setAttribute("role", "option");
+          const nameEl = el("span", "bh-search-item-name", n.name);
+          nameEl.title = n.name;
+          btn.appendChild(nameEl);
           const meta = el("span", "bh-search-item-meta");
-          meta.appendChild(el("span", "mono", n.kind));
+          meta.appendChild(el("span", "", nodeDisplayKind(n)));
           if (n.isTier0) meta.appendChild(el("span", "tag sev-critical", "Tier-0"));
           if (n.isOwned) meta.appendChild(el("span", "tag sev-high", "Owned"));
           btn.appendChild(meta);
           btn.addEventListener("click", () => {
-            drop.classList.add("hidden");
+            setOpen(false);
             searchInput.value = n.name;
             state.selectedNodeId = n.id;
             qs("graphFocusInput").value = n.name;
@@ -1483,18 +1811,80 @@ export function setupCanvasEvents() {
           drop.appendChild(btn);
         });
       }
-      drop.classList.remove("hidden");
+      setOpen(true);
     };
     searchInput.addEventListener("input", () => {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(runSearch, 140);
     });
     searchInput.addEventListener("focus", runSearch);
+    // Arrow keys move through the results, Enter opens one, Escape closes the list.
+    const moveFocus = (dir) => {
+      const opts = Array.from(drop.querySelectorAll(".bh-search-item"));
+      if (opts.length === 0) return;
+      const i = opts.indexOf(document.activeElement);
+      const next = i < 0 ? (dir > 0 ? 0 : opts.length - 1) : (i + dir + opts.length) % opts.length;
+      opts[next].focus();
+    };
+    searchInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        if (drop.classList.contains("hidden")) runSearch();
+        else moveFocus(1);
+      } else if (ev.key === "Enter") {
+        const first = drop.querySelector(".bh-search-item");
+        if (first && !drop.classList.contains("hidden")) {
+          ev.preventDefault();
+          first.click();
+        }
+      } else if (ev.key === "Escape") {
+        setOpen(false);
+      }
+    });
+    drop.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        moveFocus(1);
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        moveFocus(-1);
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        setOpen(false);
+        searchInput.focus();
+      }
+    });
     document.addEventListener("click", (ev) => {
-      if (!ev.target.closest(".bh-search-wrap")) drop.classList.add("hidden");
+      if (!ev.target.closest(".bh-search-wrap")) setOpen(false);
       if (!ev.target.closest(".graph-canvas-wrap")) hideContextMenu();
     });
   }
+}
+
+// edgeChip renders an edge kind as a tag coloured by risk, with the full name as its tooltip.
+function edgeChip(edge) {
+  const kind = typeof edge === "string" ? edge : edge.kind;
+  const chip = el("span", `bh-rel-edge ${isDangerEdge(kind) ? "danger" : ""}`, kind);
+  chip.title = `${kind}${typeof edge === "object" && edge.proof ? ` · ${edge.proof}` : ""}`;
+  return chip;
+}
+
+function relRow(text, edge, onOpen) {
+  const row = el("div", "bh-rel-row");
+  const label = el("span", "bh-rel-name", text);
+  label.title = text;
+  row.appendChild(label);
+  row.appendChild(edgeChip(edge));
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.addEventListener("click", onOpen);
+  row.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      onOpen();
+    }
+  });
+  return row;
 }
 
 // BLOODHOUND EXPLORE DRAWER (SUMMARY / ENTITY INFO / EDGE ABUSE)
@@ -1516,13 +1906,13 @@ export function renderExploreSummary() {
   [
     ["Tier-0 Targets", String(gs.tier0Nodes || 0), () => { state.graphMode = "tier0"; syncGraphModeBtns(); loadGraph(); }],
     ["Owned Footholds", String(gs.ownedNodes || 0), () => { state.graphMode = "owned"; syncGraphModeBtns(); loadGraph(); }],
-    ["Paths to Tier-0", gs.pathsTruncated ? `${gs.pathCount || 0} of ${gs.totalPaths}` : String(gs.totalPaths ?? gs.pathCount ?? 0), () => switchGraphSideTab("paths")],
+    ["Principals with a Tier-0 path", gs.pathsTruncated ? `${gs.totalPaths} (${gs.pathCount || 0} kept)` : String(gs.totalPaths ?? gs.pathCount ?? 0), () => switchGraphSideTab("paths")],
     ["ADCS Paths", String(gs.adcsPaths || 0), () => { state.graphMode = "adcs"; syncGraphModeBtns(); loadGraph(); }]
   ].forEach(([k, v, fn]) => {
     const t = el("button", "bh-metric-tile");
     t.type = "button";
     t.appendChild(el("div", "bh-metric-k", k));
-    t.appendChild(el("div", "bh-metric-v mono", v));
+    t.appendChild(el("div", "bh-metric-v tnum", v));
     t.addEventListener("click", fn);
     metrics.appendChild(t);
   });
@@ -1548,10 +1938,18 @@ export function renderExploreSummary() {
     const list = el("div", "bh-rel-list");
     edgeEntries.forEach(([k, v]) => {
       const row = el("div", "bh-rel-row");
-      row.appendChild(el("span", `bh-rel-edge ${k === "DCSync" || k.startsWith("ESC") || k === "GenericAll" || k === "BadSuccessor" ? "danger" : ""}`, k));
-      row.appendChild(el("span", "mono", `${v} edge(s)`));
-      row.addEventListener("click", () => {
-        runCypher(`MATCH p = (s)-[r:${k}]->(t) RETURN p LIMIT 100`);
+      row.appendChild(edgeChip(k));
+      row.appendChild(el("span", "tnum", `${v} edge${v === 1 ? "" : "s"}`));
+      row.tabIndex = 0;
+      row.setAttribute("role", "button");
+      row.title = `Show every ${k} edge`;
+      const open = () => runCypher(`MATCH p = (s)-[r:${k}]->(t) RETURN p LIMIT 100`);
+      row.addEventListener("click", open);
+      row.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          open();
+        }
       });
       list.appendChild(row);
     });
@@ -1596,7 +1994,7 @@ function renderNodeDetails(details) {
   head.appendChild(titleRow);
 
   const badges = el("div", "bh-entity-badges");
-  badges.appendChild(el("span", "tag out-NotEvaluable mono", n.kind));
+  badges.appendChild(el("span", "tag out-NotEvaluable mono", nodeDisplayKind(n)));
   if (n.isTier0) badges.appendChild(el("span", "tag sev-critical", "Tier-0"));
   if (n.isOwned) badges.appendChild(el("span", "tag sev-high", "Owned"));
   badges.appendChild(el("span", `tag ${n.enabled ? "out-Secure" : "out-NotEvaluable"}`, n.enabled ? "Enabled" : "Disabled"));
@@ -1648,7 +2046,7 @@ function renderNodeDetails(details) {
     const t = el("button", "bh-metric-tile");
     t.type = "button";
     t.appendChild(el("div", "bh-metric-k", k));
-    t.appendChild(el("div", "bh-metric-v mono", v));
+    t.appendChild(el("div", "bh-metric-v tnum", v));
     t.addEventListener("click", fn);
     metrics.appendChild(t);
   });
@@ -1664,12 +2062,13 @@ function renderNodeDetails(details) {
     ["Domain", n.domain || "-"]
   ];
   Object.entries(n.props || {}).forEach(([k, v]) => {
-    const val = Array.isArray(v) ? (v.length ? v.join(", ") : "-") : String(v);
-    baseProps.push([k, val]);
+    baseProps.push([propLabel(k), formatPropValue(v)]);
   });
   baseProps.forEach(([k, v]) => {
     propGrid.appendChild(el("div", "bh-prop-k", k));
-    propGrid.appendChild(el("div", "bh-prop-v mono", v));
+    const val = el("div", "bh-prop-v mono", v);
+    val.title = v;
+    propGrid.appendChild(val);
   });
   propSec.appendChild(propGrid);
   box.appendChild(propSec);
@@ -1679,19 +2078,15 @@ function renderNodeDetails(details) {
   const outSec = el("div", "bh-section");
   const outHead = el("div", "bh-section-head");
   outHead.appendChild(el("span", "", "Outbound Control & Memberships"));
-  outHead.appendChild(el("span", "mono", String(outList.length)));
+  outHead.appendChild(el("span", "tnum", String(outList.length)));
   outSec.appendChild(outHead);
   const outWrap = el("div", "bh-rel-list");
   if (outList.length === 0) {
-    outWrap.appendChild(el("div", "bh-rel-row", "No outbound edges"));
+    outWrap.appendChild(el("div", "bh-rel-empty", "No outbound edges"));
   } else {
     outList.forEach((rel) => {
-      const row = el("div", "bh-rel-row");
-      const targetTxt = `${rel.peerName || rel.edge.target} (${rel.peerKind || "Object"})`;
-      row.appendChild(el("span", "", targetTxt));
-      row.appendChild(el("span", `bh-rel-edge ${rel.edge.isAcl ? "danger" : ""}`, rel.edge.kind));
-      row.addEventListener("click", () => showEdgeAbuseDrawer(rel.edge, details));
-      outWrap.appendChild(row);
+      const targetTxt = `${rel.peerName || rel.edge.target} (${peerKindLabel(rel)})`;
+      outWrap.appendChild(relRow(targetTxt, rel.edge, () => showEdgeAbuseDrawer(rel.edge, details)));
     });
   }
   outSec.appendChild(outWrap);
@@ -1702,23 +2097,26 @@ function renderNodeDetails(details) {
   const inSec = el("div", "bh-section");
   const inHead = el("div", "bh-section-head");
   inHead.appendChild(el("span", "", "Inbound Control & Principals"));
-  inHead.appendChild(el("span", "mono", String(inList.length)));
+  inHead.appendChild(el("span", "tnum", String(inList.length)));
   inSec.appendChild(inHead);
   const inWrap = el("div", "bh-rel-list");
   if (inList.length === 0) {
-    inWrap.appendChild(el("div", "bh-rel-row", "No inbound edges"));
+    inWrap.appendChild(el("div", "bh-rel-empty", "No inbound edges"));
   } else {
     inList.forEach((rel) => {
-      const row = el("div", "bh-rel-row");
-      const srcTxt = `${rel.peerName || rel.edge.source} (${rel.peerKind || "Object"})`;
-      row.appendChild(el("span", "", srcTxt));
-      row.appendChild(el("span", `bh-rel-edge ${rel.edge.isAcl ? "danger" : ""}`, rel.edge.kind));
-      row.addEventListener("click", () => showEdgeAbuseDrawer(rel.edge, details));
-      inWrap.appendChild(row);
+      const srcTxt = `${rel.peerName || rel.edge.source} (${peerKindLabel(rel)})`;
+      inWrap.appendChild(relRow(srcTxt, rel.edge, () => showEdgeAbuseDrawer(rel.edge, details)));
     });
   }
   inSec.appendChild(inWrap);
   box.appendChild(inSec);
+}
+
+function peerKindLabel(rel) {
+  const id = rel.peerId || "";
+  if (rel.peerKind === "Container" && /^SITE:/i.test(id)) return "Site";
+  if (rel.peerKind === "GMSA") return /^DMSA:/i.test(id) ? "dMSA" : "gMSA";
+  return rel.peerKind || "Object";
 }
 
 function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
@@ -1761,9 +2159,18 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
   head.appendChild(el("div", "bh-entity-name", `${srcName} -[${edge.kind}]-> ${tgtName}`));
   const tags = el("div", "bh-entity-badges");
   tags.appendChild(el("span", `tag ${edge.isAcl ? "sev-high" : "out-NotEvaluable"}`, edge.isAcl ? "Explicit ACL" : "Relationship"));
+  tags.appendChild(el("span", `tag ${isDangerEdge(edge.kind) ? "sev-critical" : "out-NotEvaluable"}`, EDGE_FAMILIES[edgeFamily(edge.kind)] || "Edge"));
   if (edge.inherited) tags.appendChild(el("span", "tag out-NotEvaluable", "Inherited"));
+  if (/from GPO /.test(edge.proof || "")) tags.appendChild(el("span", "tag tag-custom", "From GPO setting"));
   head.appendChild(tags);
   box.appendChild(head);
+
+  if (edge.proof) {
+    const ev = el("div", "bh-evidence");
+    ev.appendChild(el("div", "meta-label", "Why KeylineAD drew this edge"));
+    ev.appendChild(el("p", "insp-text", edge.proof));
+    box.appendChild(ev);
+  }
 
   const tabs = el("div", "bh-abuse-tabs");
   tabs.setAttribute("role", "tablist");
@@ -1777,8 +2184,8 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
     });
     body.innerHTML = "";
     if (which === "abuse") {
-      body.appendChild(el("div", "meta-label", "Edge Overview & Evidence"));
-      body.appendChild(el("p", "insp-text", intel.summary));
+      body.appendChild(el("div", "meta-label", "What this edge lets an attacker do"));
+      body.appendChild(el("p", "insp-text", intel.baseSummary || intel.summary));
       body.appendChild(renderCopyCodeBlock("Linux Abuse (NetExec / bloodyAD / Certipy / Impacket)", intel.linuxAbuse));
       body.appendChild(renderCopyCodeBlock("Windows Abuse (PowerView / Rubeus / Certify / SharpGPOAbuse)", intel.windowsAbuse));
     } else if (which === "linux") {
@@ -1795,9 +2202,12 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
     } else {
       body.appendChild(el("div", "meta-label", "Remediation Guidance"));
       body.appendChild(el("p", "insp-text", intel.remediation));
+      if (edge.poc) {
+        body.appendChild(renderCopyCodeBlock("Proof of concept noted by the scan", edge.poc));
+      }
       body.appendChild(el("div", "meta-label", "Technique & BloodHound References"));
       const ul = el("ul", "aff-list");
-      (intel.references || []).forEach((ref) => ul.appendChild(el("li", "mono", ref)));
+      (intel.references || []).forEach((ref) => ul.appendChild(el("li", "", ref)));
       body.appendChild(ul);
     }
   };
@@ -1821,6 +2231,7 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
   box.appendChild(body);
   renderTab("abuse");
 }
+
 
 async function toggleNodeTag(nodeId, body) {
   if (!state.activeScanId) return;

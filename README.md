@@ -22,7 +22,7 @@
 - **Jumpbox and air-gap friendly**: Run headless from a pentest pivot and forward the local UI port over SSH (`ssh -L 8080:127.0.0.1:8080 user@jumpbox`).
 - **Scan history & analyst overrides**: Compare score and Tier-0 path drift across SQLite snapshots, adjust check outcomes/severities, or add custom pentest findings (`POST /api/v1/scans/{id}/findings`).
 - **Built-in attack graph & Cypher engine**: Trace shortest paths to Tier-0, rank remediation choke points, run Cypher queries, toggle full-screen BloodHound-style graph exploration, search any AD entity, and copy per-edge Linux/Windows abuse commands and remediation notes directly inside the UI.
-- **Remediation simulator**: Preview the score and Tier-0 path impact of fixing chosen findings or the top choke-point edges before touching production (`kad scans simulate`, read-only).
+- **Remediation simulator**: Preview the score and Tier-0 path impact of fixing chosen findings or the top choke-point edges before touching production (`kad scans simulate`, or **Preview fixes** on the web UI Overview and in each finding; read-only).
 - **SharpHound & BloodHound CE support**: Import SharpHound `.zip` / `.json` captures (`kad import`), export BloodHound CE `.zip` archives (`kad scans export -f bloodhound`), or upload directly to a running BloodHound CE instance.
 - **Offline HTML & PDF reports**: Export a self-contained interactive HTML dossier or a print-ready A4 vector PDF (cover page, Table of Contents, sequential CRIT-N/HIGH-N/.../LOW-N findings) with zero external requests (`kad scans export -f html|pdf`); PDF rendering needs a Chrome/Chromium binary on `PATH`.
 
@@ -112,7 +112,7 @@ kad scans simulate KL-1234567890 --db keylinead.db --fix <testId> --choke-points
 kad ui --db keylinead.db --listen 127.0.0.1:8080
 ```
 
-No domain to scan yet? On the empty Overview page, **Load sample lab** analyzes a built-in fake `corp.local` dataset so you can explore findings and Tier-0 paths. The same data is in [`examples/corp-local.json`](examples/corp-local.json) for the CLI.
+No domain to scan yet? On the empty Overview page, **Load sample lab** analyzes a built-in fake `corp.local` dataset so you can explore findings and Tier-0 paths. Almost the same data is in [`examples/corp-local.json`](examples/corp-local.json) for the CLI (the web sample also has an AD site and a collection-coverage record, so the site node and the Overview's *What this scan collected* card have something to show).
 
 Open `http://127.0.0.1:8080` locally or forward over SSH:
 

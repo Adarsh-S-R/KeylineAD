@@ -8,7 +8,11 @@ const INV_COLUMNS = {
   cas: ["Name", "DNSName", "ArbitrarySANAllowed", "SIDSecurityExtensionDisabled", "DN"],
   templates: ["Name", "SchemaVersion", "EnrolleeSuppliesSubject", "RequiresManagerApproval", "EKUs", "AuthorizedSignatures"],
   gpos: ["Name", "GUID", "HasCpassword", "LDAPServerIntegrity", "SMBSigningRequired", "FileSysPath"],
-  trusts: ["PartnerDN", "TrustType", "TrustDirection", "TrustAttributes", "IsActive"]
+  trusts: ["PartnerDN", "TrustType", "TrustDirection", "TrustAttributes", "IsActive"],
+  msas: ["SAMAccountName", "Type", "MigrationState", "PasswordReaders", "PrecededBy", "DN"],
+  sites: ["Name", "DCDNs", "DN"],
+  ous: ["Name", "BlocksInheritance", "ProtectedFromDeletion", "LinkedGPOs", "DN"],
+  dns: ["Name", "IsADIntegrated", "AllowsTransfer", "AllowAnyTransfer", "AllowUnsecureUpdate", "DN"]
 };
 
 const COL_LABELS = {
@@ -42,12 +46,25 @@ const COL_LABELS = {
   TrustType: "Trust type",
   TrustDirection: "Direction",
   TrustAttributes: "Attributes",
-  IsActive: "Active"
+  IsActive: "Active",
+  Type: "Type",
+  MigrationState: "dMSA migration",
+  PasswordReaders: "Can read password",
+  PrecededBy: "Supersedes",
+  DCDNs: "Domain controllers",
+  BlocksInheritance: "Blocks inheritance",
+  ProtectedFromDeletion: "Delete-protected",
+  LinkedGPOs: "Linked GPOs",
+  IsADIntegrated: "AD-integrated",
+  AllowsTransfer: "Zone transfer",
+  AllowAnyTransfer: "Transfer to any",
+  AllowUnsecureUpdate: "Unsecure updates",
+  DN: "Distinguished name"
 };
 
 const NUM_COLS = new Set(["AdminCount", "SchemaVersion", "AuthorizedSignatures"]);
-const SANS_COLS = new Set(["DisplayName", "OperatingSystem", "Name", "TrustType", "TrustDirection"]);
-const TRUNCATE_COLS = new Set(["SPNs", "DN", "FileSysPath", "PartnerDN", "EKUs", "SID", "GUID"]);
+const SANS_COLS = new Set(["DisplayName", "OperatingSystem", "Name", "TrustType", "TrustDirection", "Type", "MigrationState"]);
+const TRUNCATE_COLS = new Set(["SPNs", "DN", "FileSysPath", "PartnerDN", "EKUs", "SID", "GUID", "PasswordReaders", "PrecededBy", "DCDNs", "LinkedGPOs"]);
 const BOOL_COLS = new Set([
   "IsEnabled",
   "IsLegacyOS",
@@ -61,7 +78,13 @@ const BOOL_COLS = new Set([
   "HasCpassword",
   "LDAPServerIntegrity",
   "SMBSigningRequired",
-  "IsActive"
+  "IsActive",
+  "BlocksInheritance",
+  "ProtectedFromDeletion",
+  "IsADIntegrated",
+  "AllowsTransfer",
+  "AllowAnyTransfer",
+  "AllowUnsecureUpdate"
 ]);
 
 function renderBoolCell(col, val) {
@@ -72,7 +95,10 @@ function renderBoolCell(col, val) {
   } else if (col === "HasLAPS" || col === "RequiresManagerApproval" || col === "LDAPServerIntegrity" || col === "SMBSigningRequired") {
     pill.classList.add(val ? "ok" : "warn");
     pill.textContent = val ? "Yes" : "No";
-  } else if (col === "IsLegacyOS" || col === "ArbitrarySANAllowed" || col === "SIDSecurityExtensionDisabled" || col === "EnrolleeSuppliesSubject" || col === "HasCpassword") {
+  } else if (col === "ProtectedFromDeletion") {
+    pill.classList.add(val ? "ok" : "neutral");
+    pill.textContent = val ? "Yes" : "No";
+  } else if (col === "IsLegacyOS" || col === "ArbitrarySANAllowed" || col === "SIDSecurityExtensionDisabled" || col === "EnrolleeSuppliesSubject" || col === "HasCpassword" || col === "AllowAnyTransfer" || col === "AllowUnsecureUpdate") {
     pill.classList.add(val ? "crit" : "ok");
     pill.textContent = val ? "Exposed" : "No";
   } else {
@@ -95,6 +121,9 @@ function rowTitle(row) {
 }
 
 function graphFocusTarget(row) {
+  if (state.invType === "trusts" || state.invType === "dns") return "";
+  if (state.invType === "sites") return row.Name ? `Site ${row.Name}` : "";
+  if (state.invType === "msas") return row.SID || row.SAMAccountName || "";
   return row.SID || row.Name || row.SAMAccountName || row.Hostname || row.PartnerDN || "";
 }
 
@@ -106,7 +135,11 @@ const INV_TYPE_LABELS = {
   cas: "Enterprise CA",
   templates: "Certificate Template",
   gpos: "Group Policy Object",
-  trusts: "Domain Trust"
+  trusts: "Domain Trust",
+  msas: "Service account",
+  sites: "AD site",
+  ous: "Organizational unit",
+  dns: "DNS zone"
 };
 
 const HIDDEN_DETAIL_KEYS = new Set([
@@ -121,7 +154,8 @@ const DETAIL_LIST_KEYS = [
   "AllowedToDelegateTo", "AllowedToActPrincipals", "AltSecurityIdentities",
   "GuestReadableShares", "GuestWritableShares", "SupportedEncTypes",
   "EKUs", "PublishedOnCAs", "LinkedGroups",
-  "OrphanedGPPPasswordFiles", "SysvolScriptPasswordFiles", "RevealedList", "NeverReveal", "RevealOnDemand"
+  "OrphanedGPPPasswordFiles", "SysvolScriptPasswordFiles", "RevealedList", "NeverReveal", "RevealOnDemand",
+  "PasswordReaders", "DCDNs", "LinkedGPOs"
 ];
 
 const LIST_KEY_SET = new Set(DETAIL_LIST_KEYS);
@@ -273,7 +307,7 @@ export function openInvInspector(row) {
     meta.appendChild(el("span", `tag ${row.IsEnabled ? "out-Secure" : "out-NotEvaluable"}`, row.IsEnabled ? "Enabled" : "Disabled"));
   }
   if (row.IsPrivileged) meta.appendChild(el("span", "tag sev-high", "Privileged"));
-  if (row.AdminCount > 0) meta.appendChild(el("span", "tag sev-moderate mono", `adminCount=${row.AdminCount}`));
+  if (row.AdminCount > 0) meta.appendChild(el("span", "tag sev-moderate", `adminCount=${row.AdminCount}`));
   if (row.IsRODC) meta.appendChild(el("span", "tag out-NotEvaluable", "RODC"));
   if (row.HasLAPS) meta.appendChild(el("span", "tag out-Secure", "LAPS"));
   if (row.IsLegacyOS) meta.appendChild(el("span", "tag sev-critical", "Legacy OS"));
@@ -282,7 +316,7 @@ export function openInvInspector(row) {
 
   const graphBtn = qs("viewInvInGraphBtn");
   if (graphBtn) {
-    const target = state.invType === "trusts" ? "" : graphFocusTarget(row);
+    const target = graphFocusTarget(row);
     graphBtn.disabled = !target;
     graphBtn.onclick = () => {
       if (!target) return;
@@ -357,6 +391,13 @@ export function openInvInspector(row) {
   }
 }
 
+const INV_EMPTY_COPY = {
+  msas: "No gMSAs or dMSAs in this scan. The search may also not have run (older data or a SharpHound import).",
+  sites: "No AD sites in this scan. Site collection needs a live LDAP scan with read access to the Configuration partition.",
+  dns: "No AD-integrated DNS zones in this scan, or the zone search did not run.",
+  ous: "No OUs in this scan, or the OU search did not run."
+};
+
 function sortValue(col, row) {
   const v = row[col];
   if (Array.isArray(v)) return v.length === 0 ? null : v.length;
@@ -409,7 +450,7 @@ function renderInvPager(total, startIdx, endIdx, totalPages) {
   let last = 0;
   for (const p of sorted) {
     if (last && p - last > 1) {
-      nums.appendChild(el("span", "pager-info mono", "..."));
+      nums.appendChild(el("span", "pager-info", "..."));
     }
     const b = el("button", `pager-num ${p === state.invPage ? "active" : ""}`, String(p));
     b.type = "button";
@@ -447,12 +488,19 @@ export async function loadInventory() {
   }
   const card = qs("invTableCard");
   setContainerLoader(card, true, `Loading ${INV_TYPE_LABELS[state.invType] || state.invType}...`, "Building searchable directory table");
+  const scanAtStart = state.activeScanId;
+  const typeAtStart = state.invType;
   try {
     const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/inventory?type=${encodeURIComponent(state.invType)}`);
+    if (state.activeScanId !== scanAtStart || state.invType !== typeAtStart) return;
     state.invItems = (res.items || []).map((row) => ({ ...row, _q: buildSearchText(row) }));
     invSort = { col: null, dir: 1 };
     state.invPage = 1;
     renderInventory();
+  } catch (err) {
+    state.invItems = [];
+    renderInventory();
+    showToast("Could not load inventory: " + err.message, true);
   } finally {
     setContainerLoader(card, false);
   }
@@ -484,13 +532,13 @@ export function renderInventory() {
     } else {
       wrap.appendChild(buildEmptyNotice({
         title: "No objects collected in this category",
-        copy: "This scan snapshot did not return any records for the selected directory object type."
+        copy: INV_EMPTY_COPY[state.invType] || "This scan snapshot did not return any records for the selected directory object type."
       }));
     }
     return;
   }
 
-  const cols = (INV_COLUMNS[state.invType] || Object.keys(items[0]).filter((k) => k !== "_q").slice(0, 6)).filter((c) => c in items[0]);
+  const cols = (INV_COLUMNS[state.invType] || Object.keys(items[0]).filter((k) => k !== "_q").slice(0, 6)).filter((c) => items.some((it) => c in it));
   if (invSort.col && !cols.includes(invSort.col)) invSort = { col: null, dir: 1 };
   const table = el("table", "inv-table");
   const thead = el("thead");
@@ -556,7 +604,7 @@ export function renderInventory() {
       }
       tr.appendChild(td);
     });
-    tr.addEventListener("click", () => {
+    const toggle = () => {
       if (selectedInvRow && rk === selectedInvKey) {
         closeInvInspector();
         return;
@@ -564,6 +612,18 @@ export function renderInventory() {
       wrap.querySelectorAll("tbody tr.selected").forEach((r) => r.classList.remove("selected"));
       tr.classList.add("selected");
       openInvInspector(row);
+    };
+    tr.tabIndex = 0;
+    tr.addEventListener("click", toggle);
+    tr.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        toggle();
+      } else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        const sib = ev.key === "ArrowDown" ? tr.nextElementSibling : tr.previousElementSibling;
+        if (sib) sib.focus();
+      }
     });
     tbody.appendChild(tr);
   });

@@ -11,158 +11,182 @@
   </div>
 
   <div id="overviewContent">
-    <!-- Row 1: Balanced Posture Hero + Environment Telemetry -->
+    <!-- Row 1: posture (score, severity counts, outcomes) beside the fixes that cut the most paths -->
     <div class="hero-grid">
       <div class="card posture-hero">
         <div class="hero-split">
           <div class="hero-score-rail">
-            <span class="meta-label">Posture score</span>
             <div class="gauge-wrap" id="scoreGaugeWrap"></div>
             <div class="hero-grade">
-              <span class="tag sev-critical mono" id="heroGradePill">Grade --</span>
+              <span class="tag sev-critical" id="heroGradePill">Grade --</span>
               <span class="hero-rail-foot" id="heroAuditMeta">--</span>
             </div>
           </div>
 
           <div class="hero-detail-col">
             <div class="hero-title-block">
-              <div class="meta-label">Domain posture summary</div>
+              <div class="meta-label">Posture score</div>
               <h3 class="hero-domain" id="kpiDomain">--</h3>
               <div class="hero-verdict" id="compSummary">--</div>
+            </div>
+
+            <div class="sev-strip" role="list" aria-label="Vulnerable findings by severity">
+              <button type="button" class="sev-cell" role="listitem" data-sev-jump="critical">
+                <span class="sev-cell-k"><span class="status-dot crit"></span>Critical</span>
+                <span class="sev-cell-v tnum" id="kpiCrit">0</span>
+              </button>
+              <button type="button" class="sev-cell" role="listitem" data-sev-jump="high">
+                <span class="sev-cell-k"><span class="status-dot high"></span>High</span>
+                <span class="sev-cell-v tnum" id="kpiHigh">0</span>
+              </button>
+              <button type="button" class="sev-cell" role="listitem" data-sev-jump="moderate">
+                <span class="sev-cell-k"><span class="status-dot mod"></span>Moderate</span>
+                <span class="sev-cell-v tnum" id="kpiMod">0</span>
+              </button>
+              <button type="button" class="sev-cell" role="listitem" data-sev-jump="easy">
+                <span class="sev-cell-k"><span class="status-dot accent"></span>Easy wins</span>
+                <span class="sev-cell-v tnum" id="kpiEasy">0</span>
+              </button>
             </div>
 
             <div class="hero-bar-block">
               <div class="comp-bar-head">
                 <span>Rule outcomes</span>
-                <span class="mono hero-badge-val" id="passRateBadge">0% pass</span>
+                <span class="tnum hero-badge-val" id="passRateBadge">0% pass</span>
               </div>
               <div class="comp-bar" id="outcomeStackedBar"></div>
               <div class="bar-legend">
-                <span class="lg lg-sec">Secure <b class="mono" id="lgSec">0</b></span>
-                <span class="lg lg-vuln">Vulnerable <b class="mono" id="lgVuln">0</b></span>
-                <span class="lg lg-ne">Not evaluable <b class="mono" id="lgNe">0</b></span>
+                <span class="lg lg-sec">Secure <b class="tnum" id="lgSec">0</b></span>
+                <span class="lg lg-vuln">Vulnerable <b class="tnum" id="lgVuln">0</b></span>
+                <span class="lg lg-ne">Not evaluable <b class="tnum" id="lgNe">0</b></span>
+                <span class="lg lg-cov" title="Share of rules that could be evaluated; the score reflects these only">Coverage <b class="tnum" id="heroCoverage">0%</b></span>
               </div>
+              <span class="hero-foot-sub" id="heroEvaluated">--</span>
+              <div class="cov-track hidden"><div class="cov-fill" id="heroCovFill"></div></div>
             </div>
           </div>
         </div>
-
-        <div class="hero-foot">
-          <div class="hero-foot-cell hero-foot-cov">
-            <div class="hero-foot-top">
-              <span class="hero-stat-k">Audit coverage</span>
-              <span class="hero-inline-v mono" id="heroCoverage">0%</span>
-            </div>
-            <div class="cov-track"><div class="cov-fill" id="heroCovFill"></div></div>
-            <span class="hero-foot-sub" id="heroEvaluated">--</span>
-          </div>
-          <div class="hero-foot-cell">
-            <div class="hero-foot-top">
-              <span class="hero-stat-k">Choke fixes</span>
-              <span class="hero-inline-v mono" id="heroChokes">0</span>
-            </div>
-            <span class="hero-foot-sub">Single fixes that cut the most Tier-0 paths</span>
-          </div>
-        </div>
       </div>
 
-      <div class="card env-facts-card">
-        <div class="card-head">
-          <div>
-            <h3>Environment &amp; graph</h3>
-            <div class="meta-sub">Directory posture telemetry</div>
-          </div>
-          <button class="btn btn-sm" id="jumpAttackGraphBtn">Graph</button>
-        </div>
-        <div class="env-facts-grid" id="envFactsGrid"></div>
-      </div>
-    </div>
-
-    <!-- Row 2: 4 Compact KPI Cards -->
-    <div class="kpi-row">
-      <div class="card kpi-card">
-        <div class="kpi-head"><span class="status-dot crit"></span><span>Critical findings</span></div>
-        <div class="kpi-figure mono" id="kpiCrit">0</div>
-        <div class="meta-sub">Direct Tier-0 compromise</div>
-      </div>
-      <div class="card kpi-card">
-        <div class="kpi-head"><span class="status-dot high"></span><span>High findings</span></div>
-        <div class="kpi-figure mono" id="kpiHigh">0</div>
-        <div class="meta-sub">Escalation and lateral movement</div>
-      </div>
-      <div class="card kpi-card">
-        <div class="kpi-head"><span class="status-dot mod"></span><span>Moderate findings</span></div>
-        <div class="kpi-figure mono" id="kpiMod">0</div>
-        <div class="meta-sub">Protocol and policy hardening</div>
-      </div>
-      <div class="card kpi-card">
-        <div class="kpi-head"><span class="status-dot accent"></span><span>Easy wins</span></div>
-        <div class="kpi-figure mono" id="kpiEasy">0</div>
-        <div class="meta-sub">Low remediation friction</div>
-      </div>
-    </div>
-
-    <!-- Row 3: Rich SVG Visualizations (Category Stacked Bars & Attack Surface / Trend) -->
-    <div class="two-col">
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h3>Control coverage by category</h3>
-            <div class="meta-sub">Evaluated rule pass ratio per security domain</div>
-          </div>
-        </div>
-        <div id="categoryBars" class="cat-viz-list"></div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h3 id="surfaceChartTitle">Attack surface &amp; escalation vectors</h3>
-            <div class="meta-sub" id="surfaceChartSub">Privilege, delegation, ADCS, and ACL edge breakdown</div>
-          </div>
-        </div>
-        <div id="surfaceChartWrap" class="surface-chart-wrap"></div>
-      </div>
-    </div>
-
-    <!-- Row 4: Top Choke Points + Quick Wins Priority List -->
-    <div class="two-col">
       <div class="card choke-card">
         <div class="card-head">
           <div>
             <h3>Top choke points</h3>
-            <div class="meta-sub">Single fixes severing the most Tier-0 paths</div>
+            <div class="meta-sub" id="chokeSub">Single fixes that cut the most Tier-0 paths</div>
           </div>
           <button class="btn btn-sm" id="jumpChokeGraphBtn">Open graph</button>
         </div>
         <div id="chokeList" class="choke-list"></div>
+        <div class="exposure-strip" id="exposureStrip" aria-label="Tier-0 exposure"></div>
       </div>
+    </div>
 
+    <!-- Row 2: top risks and the attack surface behind them -->
+    <div class="two-col">
       <div class="card">
         <div class="card-head">
           <div>
-            <h3>Priority findings &amp; quick wins</h3>
-            <div class="meta-sub">Highest impact vulnerabilities in current scan</div>
+            <h3>Top risks</h3>
+            <div class="meta-sub">Highest-impact vulnerable findings in this scan</div>
           </div>
           <button class="btn btn-sm" id="jumpFindingsBtn">All findings</button>
         </div>
         <div id="quickWinsList" class="choke-list"></div>
       </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 id="surfaceChartTitle">Attack surface</h3>
+            <div class="meta-sub" id="surfaceChartSub">Edges in the attack graph, by kind</div>
+          </div>
+          <button class="btn btn-sm" id="jumpAttackGraphBtn">Graph</button>
+        </div>
+        <div id="surfaceChartWrap" class="surface-chart-wrap"></div>
+      </div>
     </div>
 
-    <!-- Row 5: Scan Drift -->
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <h3>Scan drift comparison</h3>
-          <div class="meta-sub">Compare score, regressions, and resolved attack paths against a prior snapshot</div>
+    <!-- Row 3: details folded into tabs -->
+    <div class="card details-card">
+      <div class="details-tabs seg-group" role="tablist" aria-label="Scan details">
+        <button type="button" class="seg-btn active" role="tab" aria-selected="true" data-otab="env">Environment</button>
+        <button type="button" class="seg-btn" role="tab" aria-selected="false" data-otab="cats">Rules by category</button>
+        <button type="button" class="seg-btn" role="tab" aria-selected="false" data-otab="coverage">What was collected</button>
+        <button type="button" class="seg-btn" role="tab" aria-selected="false" data-otab="sim">Preview fixes</button>
+        <button type="button" class="seg-btn" role="tab" aria-selected="false" data-otab="drift">Compare scans</button>
+        <button type="button" class="seg-btn hidden" role="tab" aria-selected="false" data-otab="trend" id="trendTabBtn">Score trend</button>
+      </div>
+
+      <div class="otab-panel" data-opanel="env">
+        <div class="otab-head">
+          <div class="meta-sub">What the scan saw in the directory and the attack graph</div>
         </div>
-        <div class="drift-picker">
-          <label class="sr-only" for="baselineSelect">Baseline scan</label>
-          <select id="baselineSelect"></select>
-          <button class="btn btn-sm" id="runDiffBtn">Compare baseline</button>
+        <div class="env-facts-grid" id="envFactsGrid"></div>
+      </div>
+
+      <div class="otab-panel hidden" data-opanel="cats">
+        <div class="otab-head">
+          <div class="meta-sub">Pass rate of evaluated rules in each area, weakest first</div>
+        </div>
+        <div id="categoryBars" class="cat-viz-list"></div>
+      </div>
+
+      <div class="otab-panel hidden coverage-card" data-opanel="coverage">
+        <div class="otab-head">
+          <div class="meta-sub" id="coverageSub">Collection steps that ran, so a missing result is not read as "nothing found"</div>
+          <span class="tag out-NotEvaluable" id="coverageSource">--</span>
+        </div>
+        <div id="coverageBody" class="coverage-body"></div>
+      </div>
+
+      <div class="otab-panel hidden sim-card" data-opanel="sim">
+        <div class="otab-head">
+          <div class="meta-sub">What-if: score and Tier-0 paths after the fixes you pick. Nothing is saved.</div>
+        </div>
+        <div class="sim-layout">
+          <div class="sim-controls">
+            <label class="sim-field" for="simChokeCount">
+              <span class="meta-label">Remove top choke points</span>
+              <select id="simChokeCount" aria-label="Number of top choke points to remove">
+                <option value="0">None</option>
+                <option value="1" selected>Top 1</option>
+                <option value="3">Top 3</option>
+                <option value="5">Top 5</option>
+                <option value="10">Top 10</option>
+              </select>
+            </label>
+            <div class="sim-field sim-fixes">
+              <span class="meta-label">Findings marked as fixed</span>
+              <div id="simFixList" class="sim-fix-list"></div>
+            </div>
+            <div class="sim-actions">
+              <button type="button" class="btn btn-sm" id="simAddCriticalBtn">Add critical findings</button>
+              <button type="button" class="btn btn-sm" id="simClearBtn">Clear</button>
+              <button type="button" class="btn btn-primary btn-sm" id="simRunBtn">Preview</button>
+            </div>
+          </div>
+          <div id="simResult" class="sim-result" aria-live="polite"></div>
         </div>
       </div>
-      <div id="diffOutput" class="diff-box">Select a baseline scan to compare score delta and path changes</div>
+
+      <div class="otab-panel hidden" data-opanel="drift">
+        <div class="otab-head">
+          <div class="meta-sub">Score, regressions and Tier-0 path changes against an earlier scan</div>
+          <div class="drift-picker">
+            <label class="sr-only" for="baselineSelect">Baseline scan</label>
+            <select id="baselineSelect"></select>
+            <button class="btn btn-sm" id="runDiffBtn">Compare</button>
+          </div>
+        </div>
+        <div id="diffOutput" class="diff-box">Select a baseline scan to compare score delta and path changes</div>
+      </div>
+
+      <div class="otab-panel hidden" data-opanel="trend">
+        <div class="otab-head">
+          <div class="meta-sub">Score of the most recent scans in this workspace, oldest first</div>
+        </div>
+        <div id="trendChartWrap" class="trend-wrap"></div>
+      </div>
     </div>
   </div>
 </section>

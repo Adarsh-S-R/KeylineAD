@@ -3,9 +3,10 @@ import {
   setScanActionsEnabled, emptyArtSrc, setContainerLoader, withBusy
 } from "./state.js";
 import { buildDemoScanData } from "./sample-data.js";
-import { renderOverview, runDiff } from "./overview.js";
+import { renderOverview, runDiff, bindSimulator, bindOverview } from "./overview.js";
 import {
-  populateCategories, loadFindings, renderFindingsPage, openInspector, closeInspector, saveFindingEdit, deleteCustomFinding, submitCraftFinding
+  populateCategories, loadFindings, renderFindingsPage, openInspector, closeInspector, saveFindingEdit, deleteCustomFinding, submitCraftFinding,
+  previewFindingFix, addSelectedToFixPlan
 } from "./findings.js";
 import {
   syncGraphModeBtns, switchGraphSideTab, loadSavedQueries, loadGraph, runCypher, runPathfind,
@@ -13,7 +14,7 @@ import {
   toggleGraphFullscreen, setGraphFullscreen, toggleGraphDrawer, resetCypherQueryUI
 } from "./graph.js";
 import { loadInventory, renderInventory, closeInvInspector } from "./inventory.js";
-import { loadDocs } from "./docs.js";
+import { loadDocs, renderDocsCatalog } from "./docs.js";
 import { enhanceSelects, syncSelectUI } from "./ui-controls.js";
 
 function applyTheme(theme) {
@@ -54,7 +55,14 @@ async function refreshScans(preferredId) {
   const ws = document.querySelector(".content");
   setContainerLoader(ws, true, "Loading scans...", "Querying SQLite workspace");
   try {
-    const res = await api("/api/v1/scans");
+    let res;
+    try {
+      res = await api("/api/v1/scans");
+    } catch (err) {
+      qs("pageSubtitle").textContent = "Cannot reach the kad server";
+      showToast(err.message, true);
+      return;
+    }
     state.scans = res.scans || [];
     const sel = qs("scanSelect");
     const baseSel = qs("baselineSelect");
@@ -139,13 +147,21 @@ async function loadScan(scanId) {
     if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
     if (qs("bhNodeSearch")) qs("bhNodeSearch").value = "";
 
-    const detail = await api(`/api/v1/scans/${encodeURIComponent(scanId)}`);
+    let detail;
+    try {
+      detail = await api(`/api/v1/scans/${encodeURIComponent(scanId)}`);
+    } catch (err) {
+      showToast(`Could not load scan ${scanId}: ${err.message}`, true);
+      return;
+    }
+    if (state.activeScanId !== scanId) return; // another scan was picked while this one loaded
     state.scanDetail = detail;
     renderOverview(detail);
     populateCategories(detail.checks || []);
     await loadFindings();
     if (qs("tab-graph").classList.contains("active")) await loadGraph();
     if (qs("tab-inventory").classList.contains("active")) await loadInventory();
+    renderDocsCatalog();
   } finally {
     setContainerLoader(ws, false);
   }
@@ -272,6 +288,8 @@ function bindUI() {
   });
   qs("saveFindingEditBtn").addEventListener("click", saveFindingEdit);
   qs("deleteFindingBtn").addEventListener("click", deleteCustomFinding);
+  qs("previewFixBtn")?.addEventListener("click", previewFindingFix);
+  qs("addFixPlanBtn")?.addEventListener("click", addSelectedToFixPlan);
   qs("viewFindingInGraphBtn").addEventListener("click", () => {
     document.querySelector('.nav-item[data-tab="graph"]').click();
   });
@@ -286,10 +304,14 @@ function bindUI() {
   qs("craftForm").addEventListener("submit", submitCraftFinding);
 
   bindConfirmModal();
+  bindSimulator();
+  bindOverview();
+  document.addEventListener("kad:sync-selects", () => syncSelectUI());
 
   qs("deleteScanBtn").addEventListener("click", () => {
     if (!state.activeScanId) return;
-    openConfirm("Delete active scan", `Remove scan ${state.activeScanId} from SQLite?`, async () => {
+    const meta = state.scans.find((x) => x.scanId === state.activeScanId);
+    openConfirm("Delete this scan?", `${meta?.domain || "This scan"} (${state.activeScanId}) and its crafted findings and overrides will be removed from the workspace. This cannot be undone.`, async () => {
       const target = state.activeScanId;
       await api(`/api/v1/scans/${encodeURIComponent(target)}`, { method: "DELETE" });
       showToast(`Deleted scan ${target}`);
@@ -297,14 +319,35 @@ function bindUI() {
     });
   });
 
-  qs("resetDbBtn").addEventListener("click", () => {
-    if (state.scans.length === 0) return;
-    openConfirm("Reset SQLite workspace", "Clear all scans, crafted findings, and graph data to return to a clean empty workspace?", async () => {
-      await api("/api/v1/scans", { method: "DELETE" });
-      showToast("Cleared all scans from SQLite");
-      await refreshScans();
-    });
+  // Deleting every scan lives in Workspace settings, behind a typed confirmation, so it can't be
+  // hit by accident next to Delete scan.
+  const resetInput = qs("resetConfirmInput");
+  const syncResetBtn = () => {
+    qs("resetDbBtn").disabled = state.scans.length === 0 || resetInput.value.trim().toLowerCase() !== "reset";
+  };
+  resetInput.addEventListener("input", syncResetBtn);
+  qs("openSettingsBtn").addEventListener("click", () => {
+    resetInput.value = "";
+    const n = state.scans.length;
+    qs("settingsInfo").textContent = n === 0
+      ? "No scans are stored in this workspace."
+      : `${n} scan${n === 1 ? "" : "s"} stored in the local SQLite file kad ui was started with.`;
+    syncResetBtn();
+    qs("settingsModal").classList.remove("hidden");
+    resetInput.focus();
   });
+  qs("closeSettingsBtn").addEventListener("click", () => qs("settingsModal").classList.add("hidden"));
+  qs("resetDbBtn").addEventListener("click", () => withBusy(qs("resetDbBtn"), "Deleting...", async () => {
+    if (state.scans.length === 0 || resetInput.value.trim().toLowerCase() !== "reset") return;
+    try {
+      await api("/api/v1/scans", { method: "DELETE" });
+      qs("settingsModal").classList.add("hidden");
+      showToast("Deleted all scans from this workspace");
+      await refreshScans();
+    } catch (err) {
+      showToast("Could not delete scans: " + err.message, true);
+    }
+  }));
 
   const openAnalyze = () => qs("analyzeModal").classList.remove("hidden");
   qs("openAnalyzeBtn").addEventListener("click", openAnalyze);
@@ -321,8 +364,12 @@ function bindUI() {
   });
   qs("submitAnalyzeBtn").addEventListener("click", submitAnalyzeJson);
   qs("loadSampleBtn").addEventListener("click", () => withBusy(qs("loadSampleBtn"), "Loading lab...", async () => {
-    await analyzeRawPayload(buildDemoScanData());
-    showToast("Sample AD lab loaded and analyzed");
+    try {
+      await analyzeRawPayload(buildDemoScanData());
+      showToast("Sample AD lab loaded and analyzed");
+    } catch (err) {
+      showToast("Sample lab failed: " + err.message, true);
+    }
   }));
 
   qs("openImportBHBtn").addEventListener("click", () => qs("importBHFileInput").click());
@@ -472,7 +519,7 @@ function bindUI() {
     if (qs("invTableWrap")) qs("invTableWrap").scrollTop = 0;
   });
 
-  const modalIds = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal"];
+  const modalIds = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal", "settingsModal"];
   modalIds.forEach((id) => {
     const el = qs(id);
     if (!el) return;

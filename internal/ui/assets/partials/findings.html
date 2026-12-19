@@ -1,6 +1,6 @@
 <section id="tab-findings" class="panel">
   <div class="card toolbar">
-    <input id="findSearch" type="search" placeholder="Search findings" aria-label="Search findings" />
+    <input id="findSearch" type="search" placeholder="Search name, rule ID or reason" aria-label="Search findings by name, rule ID, description or reason" />
     <select id="findOutcome" aria-label="Outcome filter">
       <option value="">All outcomes</option>
       <option value="Vulnerable" selected>Vulnerable</option>
@@ -28,7 +28,7 @@
           <thead>
             <tr>
               <th>Check</th>
-              <th>Category</th>
+              <th class="find-cat">Category</th>
               <th>Severity</th>
               <th>Outcome</th>
               <th class="num">Affected</th>
@@ -39,7 +39,7 @@
       </div>
       <div class="table-pager" id="findingsPager">
         <div class="pager-left">
-          <span class="pager-info mono" id="findPageInfo">0 findings</span>
+          <span class="pager-info tnum" id="findPageInfo">0 findings</span>
           <label class="pager-size-label" for="findPageSize">Rows</label>
           <select id="findPageSize" aria-label="Findings per page">
             <option value="25" selected>25</option>
@@ -66,6 +66,11 @@
       </div>
       <div class="insp-meta" id="inspMeta"></div>
 
+      <div class="insp-ne hidden" id="inspNotEval" role="note">
+        <div class="meta-label">Why this rule was not evaluated</div>
+        <p class="insp-text" id="inspNotEvalReason"></p>
+      </div>
+
       <div class="insp-section">
         <div class="meta-label">Description</div>
         <p id="inspDesc" class="insp-text"></p>
@@ -79,8 +84,18 @@
         <pre class="code-box mono" id="inspRem"></pre>
       </div>
       <div class="insp-section">
-        <div class="meta-label">Affected objects (<span class="mono" id="inspAffCount">0</span>)</div>
+        <div class="meta-label">Affected objects (<span class="tnum" id="inspAffCount">0</span>)</div>
         <ul class="aff-list" id="inspAffected"></ul>
+      </div>
+      <div class="insp-section" id="inspSimSection">
+        <div class="insp-sim-head">
+          <div class="meta-label">If this were fixed</div>
+          <div class="insp-sim-btns">
+            <button class="btn btn-sm" id="previewFixBtn" type="button" title="What-if: score and Tier-0 paths if this finding were fixed. Nothing is saved.">Preview fix</button>
+            <button class="btn btn-sm" id="addFixPlanBtn" type="button" title="Add to the Preview fixes card on the Overview">Add to fix plan</button>
+          </div>
+        </div>
+        <div id="inspSimResult" class="insp-sim" aria-live="polite"></div>
       </div>
       <div class="insp-section">
         <div class="meta-label">Analyst override and notes</div>
