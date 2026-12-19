@@ -2133,6 +2133,86 @@
     ]
   },
   {
+    "id": "kad-pam-041",
+    "name": "BadSuccessor: Non-Tier-0 Principals Can Create or Take Over dMSAs",
+    "description": "Non-Tier-0 principals can create delegated managed service accounts (dMSAs) in an OU (CreateChild for the msDS-DelegatedManagedServiceAccount class or all classes, full control, WriteDacl, WriteOwner or ownership of the OU), or can rewrite an existing dMSA's msDS-ManagedAccountPrecededByLink / msDS-DelegatedMSAState, while at least one Windows Server 2025 DC is not confirmed to carry the CVE-2025-53779 fix (August 2025, build 26100.4946) and a KDS root key exists. kad reads DC builds over MS-RRP with --profile full; without it the patch level is reported as unknown.",
+    "hacker_insight": "BadSuccessor: create a dMSA in any OU you can write, point msDS-ManagedAccountPrecededByLink at Domain Admin (or krbtgt), set msDS-DelegatedMSAState to 2 and request a ticket for the dMSA. An unpatched KDC puts the target's SIDs (and keys) in the dMSA's PAC, so delegated OU admins and helpdesk groups become Domain Admin. After the patch the KDC also requires the target to link back, which needs control of the target itself.",
+    "verification_cmd": "Get-ADDomainController -Filter * | Select Name,OperatingSystem,OperatingSystemVersion ; Get-KdsRootKey ; (Get-Acl 'AD:OU=<ou>,DC=<domain>').Access | ? { $_.ActiveDirectoryRights -match 'CreateChild|GenericAll|WriteDacl|WriteOwner' }",
+    "remediation_summary": "Install the August 2025 or later cumulative update on every Windows Server 2025 DC (CVE-2025-53779), then remove CreateChild (all classes or dMSA), full control, WriteDacl and WriteOwner on OUs from non-Tier-0 principals, and restrict who can write dMSA link attributes.",
+    "remediation_cli": "dsacls \"OU=<ou>,DC=<domain>\" /R \"<DOMAIN>\\<principal>\" ; dsacls \"OU=<ou>,DC=<domain>\" /D \"<DOMAIN>\\<principal>:CC;msDS-DelegatedManagedServiceAccount\"",
+    "remediation_gui": "1. Patch all Windows Server 2025 DCs (Settings > Windows Update or WSUS). 2. In Active Directory Users and Computers (Advanced Features), open each listed OU > Properties > Security > Advanced. 3. Remove or narrow entries that grant Create all child objects, Create msDS-DelegatedManagedServiceAccount objects, Full control, Modify permissions or Modify owner to non-Tier-0 principals. 4. Review the owner of each OU.",
+    "validation_cmd": "Rescan with kad --profile full and confirm kad-pam-041 is Secure",
+    "references": [
+      "Akamai: Abusing dMSA for privilege escalation in Active Directory (BadSuccessor), May 2025",
+      "Akamai: BadSuccessor is dead, analysing the CVE-2025-53779 patch",
+      "SpecterOps: Understanding and mitigating BadSuccessor",
+      "Microsoft CVE-2025-53779 (fixed build 10.0.26100.4946, KB5063878)",
+      "PingCastle healthcheck: A-BadSuccessor (idea only)"
+    ]
+  },
+  {
+    "id": "kad-pam-042",
+    "name": "dMSA Linked to a Privileged Account (msDS-ManagedAccountPrecededByLink)",
+    "description": "A dMSA's msDS-ManagedAccountPrecededByLink points at a privileged account or DC, so the dMSA receives that account's privileges in its Kerberos PAC. kad flags the link when it is one-sided (the privileged account does not link back through msDS-SupersededManagedAccountLink: the BadSuccessor pattern, honoured by Windows Server 2025 DCs without the CVE-2025-53779 fix), or when non-Tier-0 principals can read the dMSA's password (msDS-GroupMSAMembership) or rewrite the dMSA. A completed migration of a Tier-0 account that only Tier-0 can use is not flagged.",
+    "hacker_insight": "A one-sided link with msDS-DelegatedMSAState 2 on a dMSA nobody migrated is the footprint of a BadSuccessor attack. A legitimate migrated dMSA of a privileged account is itself Tier-0: anyone in its PrincipalsAllowedToRetrieveManagedPassword list can read its password and act with the original account's rights.",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(objectClass=msDS-DelegatedManagedServiceAccount)' -Properties msDS-ManagedAccountPrecededByLink,msDS-DelegatedMSAState,msDS-GroupMSAMembership | fl Name,msDS-*",
+    "remediation_summary": "Investigate one-sided links (who created the dMSA, when, from where), delete rogue dMSAs, and limit password retrieval and write access on migrated dMSAs of privileged accounts to Tier-0.",
+    "remediation_cli": "Remove-ADServiceAccount -Identity <dmsa>   (rogue) ; Set-ADServiceAccount -Identity <dmsa> -PrincipalsAllowedToRetrieveManagedPassword <tier0-hosts>   (legitimate)",
+    "remediation_gui": "1. In ADSI Edit or Active Directory Users and Computers (Advanced Features), open the listed dMSA. 2. Check msDS-ManagedAccountPrecededByLink and msDS-DelegatedMSAState against your migration records. 3. Delete dMSAs that no administrator created, and reset the password of the account they pointed at. 4. For legitimate ones, narrow who may retrieve the password and who has write access.",
+    "validation_cmd": "Rescan and confirm kad-pam-042 is Secure",
+    "references": [
+      "Akamai: Abusing dMSA for privilege escalation in Active Directory (BadSuccessor)",
+      "Akamai: BadSuccessor is dead, analysing the CVE-2025-53779 patch",
+      "Microsoft [MS-ADA2] msDS-ManagedAccountPrecededByLink and Windows Server 2025 schema update (Sch89.ldf)"
+    ]
+  },
+  {
+    "id": "kad-pam-043",
+    "name": "Non-Tier-0 Principals Can Read KDS Root Keys (Golden gMSA / Golden dMSA)",
+    "description": "A KDS root key object (msKds-ProvRootKey under CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services in the configuration partition) grants a non-Tier-0 principal read access to its attributes, full control, WriteDacl, WriteOwner or ownership. The default DACL gives access only to Domain Admins and Enterprise Admins of the forest root and SYSTEM. kad reads only the object's DACL, never the key data. Non-admin scans usually cannot see these objects at all, so the rule is Not evaluable unless a key is visible.",
+    "hacker_insight": "With msKds-RootKeyData an attacker computes the password of every gMSA and dMSA in the forest offline (Golden gMSA, Golden dMSA; the dMSA password ID has only 1,024 possible values), at any time and without touching the accounts. Microsoft does not treat it as a vulnerability, so the only control is who can read the key.",
+    "verification_cmd": "Get-ADObject -SearchBase \"CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Filter * | % { (Get-Acl \"AD:$($_.DistinguishedName)\").Access }",
+    "remediation_summary": "Restore the default DACL on every KDS root key (Domain Admins and Enterprise Admins of the forest root and SYSTEM only) and add a SACL auditing reads so access raises event 4662.",
+    "remediation_cli": "dsacls \"CN=<key-guid>,CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services,CN=Configuration,DC=<forest>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. Open ADSI Edit, connect to the Configuration naming context. 2. Go to CN=Services > CN=Group Key Distribution Service > CN=Master Root Keys. 3. For each key, Properties > Security > Advanced: remove non-Tier-0 entries and fix the owner. 4. Add an auditing entry for read access.",
+    "validation_cmd": "Rescan as a forest-root Domain Admin and confirm kad-pam-043 is Secure",
+    "references": [
+      "Semperis: Golden dMSA, authentication bypass for delegated managed service accounts",
+      "Semperis: Golden gMSA attack",
+      "Microsoft [MS-ADSC] msKds-ProvRootKey class (default security descriptor)"
+    ]
+  },
+  {
+    "id": "kad-pam-044",
+    "name": "Credential Roaming Data Stored in Active Directory",
+    "description": "Accounts hold credential roaming data: msPKIAccountCredentials (roaming tokens with encrypted certificates, private keys and possibly credentials), msPKIDPAPIMasterKeys (the user's DPAPI master keys) or msPKIRoamingTimeStamp. These attributes sit in the Private-Information property set, readable by the account itself and administrators, so a non-admin scan usually sees none; kad then reports Not evaluable. kad only tests whether the attributes are present and never reads their values.",
+    "hacker_insight": "Anyone who can read msPKIDPAPIMasterKeys can crack the user's password offline from the master key; a Domain Admin with the DPAPI backup key decrypts every roamed key. Mandiant saw APT29 query these attributes and found CVE-2022-30170: unpatched clients wrote attacker-controlled roaming tokens to arbitrary paths (for example the Startup folder) when the attacker could write the victim's AD object.",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(|(msPKIAccountCredentials=*)(msPKIDPAPIMasterKeys=*)(msPKIRoamingTimeStamp=*))' | Select SamAccountName",
+    "remediation_summary": "If credential roaming is no longer used, decommission it as Microsoft documents and clear msPKIAccountCredentials, msPKIDPAPIMasterKeys and msPKIRoamingTimeStamp. If it is used, make sure every client has the September 2022 update (CVE-2022-30170) and limit who can read or write user objects.",
+    "remediation_cli": "Get-ADUser <user> | Set-ADUser -Clear msPKIAccountCredentials,msPKIDPAPIMasterKeys,msPKIRoamingTimeStamp",
+    "remediation_gui": "1. Check whether the Certificate Services Client - Credential Roaming policy is enabled in any GPO. 2. If not needed, disable it and clear the three attributes on the listed accounts (ADSI Edit or PowerShell). 3. Patch clients for CVE-2022-30170.",
+    "validation_cmd": "Rescan with a Domain Admin account and confirm kad-pam-044 is Secure",
+    "references": [
+      "Mandiant: APT29 abuses Windows Credential Roaming (CVE-2022-30170)",
+      "Microsoft: Credential roaming whitepaper (2012)"
+    ]
+  },
+  {
+    "id": "kad-pam-045",
+    "name": "Logon Scripts Run from Shares Outside SYSVOL/NETLOGON",
+    "description": "Enabled accounts have a logon script (scriptPath) that is a UNC path to a server or share other than the domain's SYSVOL or NETLOGON. Normally scriptPath is a path relative to NETLOGON. kad does not check the share or file permissions.",
+    "hacker_insight": "Other file servers rarely get SYSVOL's tight permissions: if any non-admin can write the script, its folder or the share (or if the server or share no longer exists and the name can be claimed), the attacker's code runs as every user that logs on, including administrators. ScriptSentry finds this pattern.",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(scriptPath=\\5c\\5c*)' -Properties scriptPath | Select SamAccountName,scriptPath ; icacls \\\\<server>\\<share>\\<script>",
+    "remediation_summary": "Move logon scripts into NETLOGON (or deploy them by GPO), and make sure only Tier-0 or the script owners can write the script, its folder and the share.",
+    "remediation_cli": "Set-ADUser <user> -ScriptPath '<script>.bat'   (relative to NETLOGON) ; icacls \\\\<server>\\<share>\\<script> /remove \"Domain Users\"",
+    "remediation_gui": "1. For each listed account, open Active Directory Users and Computers > Properties > Profile and review the Logon script field. 2. Move the script to \\\\<domain>\\NETLOGON or a GPO logon script. 3. Lock down NTFS and share permissions on any remaining script location.",
+    "validation_cmd": "Rescan and confirm kad-pam-045 is Secure",
+    "references": [
+      "ScriptSentry (idea): logon script misconfiguration finder",
+      "MITRE ATT&CK T1037.001: Boot or Logon Initialization Scripts: Logon Script (Windows)"
+    ]
+  },
+  {
     "id": "kad-cfg-037",
     "name": "Anonymous SAMR / Null-Session Enumeration Allowed",
     "description": "A domain controller (or a GPO when the DC registry was not probed) allows anonymous enumeration: RestrictAnonymousSAM=0, or RestrictAnonymous=0 combined with anonymous sessions getting Everyone access (EveryoneIncludesAnonymous=1, or Anonymous Logon in Pre-Windows 2000 Compatible Access). RestrictAnonymous=0 alone is the Windows default and is not reported, since RestrictAnonymousSAM=1 still blocks anonymous SAM enumeration.",
@@ -2281,6 +2361,79 @@
     ]
   },
   {
+    "id": "kad-dir-033",
+    "name": "UPN Collides with Another Account's Name (sAMAccountName, Implicit UPN or UPN)",
+    "description": "An account's userPrincipalName equals another account's sAMAccountName, another account's implicit UPN (sAMAccountName@domain) or another account's UPN once invisible characters are removed. Kerberos and other name lookups can then resolve the name to the wrong account.",
+    "hacker_insight": "Name confusion is a building block of several Kerberos attacks. ResetNightmare (CVE-2026-27912, patched April 2026) set a controlled account's UPN to the target's sAMAccountName, requested an NT-ENTERPRISE ticket and used kadmin/changepw to reset the target's password. Duplicate UPNs created with hidden characters (KerberLoss) bypass uniqueness checks the same way.",
+    "verification_cmd": "Get-ADUser -Filter * -Properties userPrincipalName | Group-Object { $_.UserPrincipalName.Split('@')[0].ToLower() } | ? Count -gt 1",
+    "remediation_summary": "Give every account a UPN that does not match any other account's sAMAccountName or UPN, install the April 2026 DC update (CVE-2026-27912), and restrict who can write userPrincipalName.",
+    "remediation_cli": "Set-ADUser <user> -UserPrincipalName '<unique>@<domain>'",
+    "remediation_gui": "1. In Active Directory Users and Computers open the listed account > Account tab. 2. Change the User logon name (UPN) so it matches no other account's logon names. 3. Check the change log of the account to see who set the colliding UPN.",
+    "validation_cmd": "Rescan and confirm kad-dir-033 is Secure",
+    "references": [
+      "Semperis: Identity crisis, novel vulnerabilities leading to Kerberos downgrade, DoS and full domain takeover (ResetNightmare CVE-2026-27912, KerberLoss CVE-2026-25177)"
+    ]
+  },
+  {
+    "id": "kad-dir-034",
+    "name": "SPNs or Account Names Contain Invisible or Bidirectional Unicode Characters",
+    "description": "servicePrincipalName, sAMAccountName, userPrincipalName or dNSHostName values contain invisible characters: Unicode format characters (zero-width space U+200B, zero-width non-joiner U+200C, joiners, bidirectional overrides, BOM, soft hyphen), control characters, non-ASCII spaces or invisible fillers. The name looks identical to another one in every console.",
+    "hacker_insight": "KerberLoss (CVE-2026-25177, patched March 2026): characters the DC ignores let an attacker with WriteSPN on any account add an SPN or UPN that duplicates another account's, bypassing the uniqueness check. Tickets for the real service are then encrypted with the attacker's key (DoS, NTLM fallback) or the duplicate is used for SPN-jacking through S4U.",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(servicePrincipalName=*)' -Properties servicePrincipalName | % { $_.servicePrincipalName | ? { $_ -match '[\\p{Cf}\\p{Cc}]' } }",
+    "remediation_summary": "Install the March 2026 DC update (CVE-2026-25177), remove the hidden characters (or the whole value if it is a duplicate), and find out who wrote it.",
+    "remediation_cli": "Set-ADObject <dn> -Remove @{servicePrincipalName='<value with hidden character>'}",
+    "remediation_gui": "1. Open the listed object in ADSI Edit and inspect the attribute (paste values into a hex-aware editor to see hidden characters). 2. Remove or correct the value. 3. Review who holds WriteSPN or write access on the account.",
+    "validation_cmd": "Rescan and confirm kad-dir-034 is Secure",
+    "references": [
+      "Semperis: Identity crisis, novel vulnerabilities leading to Kerberos downgrade, DoS and full domain takeover (KerberLoss CVE-2026-25177)",
+      "PingCastle healthcheck: SPN Unicode rule (idea only)"
+    ]
+  },
+  {
+    "id": "kad-dir-035",
+    "name": "Accounts Can Change Their Own userPrincipalName (SELF Write)",
+    "description": "An ACE for SELF (S-1-5-10) grants write access to userPrincipalName (or all attributes, GenericWrite, full control, WriteDacl or WriteOwner) on accounts, either on an OU as an inheritable grant or on individual accounts. Every such account can then change its own UPN. Per-account ACEs are only read with --all-acls.",
+    "hacker_insight": "An account that can set its own UPN can impersonate another account's name: ResetNightmare (CVE-2026-27912) needed exactly that, write access to one account's UPN, to reset a target's password. It also enables KerberLoss-style duplicate UPNs.",
+    "verification_cmd": "dsacls \"OU=<ou>,DC=<domain>\" | findstr /i \"SELF\"",
+    "remediation_summary": "Remove SELF write grants on userPrincipalName (and broader SELF write grants) from OUs and accounts; the default user DACL does not grant them.",
+    "remediation_cli": "dsacls \"OU=<ou>,DC=<domain>\" /R \"NT AUTHORITY\\SELF\"   (then re-add only the default SELF grants if needed)",
+    "remediation_gui": "1. Active Directory Users and Computers (Advanced Features) > listed OU or account > Properties > Security > Advanced. 2. Find entries for SELF that allow Write userPrincipalName, Write all properties or Full control. 3. Remove them.",
+    "validation_cmd": "Rescan with --all-acls and confirm kad-dir-035 is Secure",
+    "references": [
+      "Semperis: Identity crisis (ResetNightmare CVE-2026-27912)",
+      "Microsoft: Schema attribute userPrincipalName (schemaIDGUID 28630ebb-41d5-11d1-a9c1-0000f80367c1)"
+    ]
+  },
+  {
+    "id": "kad-dir-036",
+    "name": "Possible Ghost SPNs (HOST/CIFS SPN Hosts Matching No Computer)",
+    "description": "HOST/ or CIFS/ SPNs on computer accounts name a host in the domain's DNS namespace (or a short name) that matches no computer or DC in the domain. kad does not read DNS records, and aliases set through msDS-AdditionalDnsHostName or DNS CNAMEs are not checked, so these are candidates that may have no DNS record.",
+    "hacker_insight": "Ghost SPN (CVE-2025-58726): any domain user can usually register the missing name in AD-integrated DNS, coerce the host to authenticate to it, and reflect the Kerberos authentication back to the host's SMB server, gaining SYSTEM where SMB signing is not required. Microsoft fixed SRV2.SYS in October 2025; SMB signing blocks it everywhere.",
+    "verification_cmd": "setspn -L <computer> ; Resolve-DnsName <spn-host>",
+    "remediation_summary": "Remove SPNs for decommissioned or never-used host names, require SMB signing on all hosts, install the October 2025 updates, and restrict who can create DNS records.",
+    "remediation_cli": "setspn -D HOST/<ghost-name> <computer>",
+    "remediation_gui": "1. For each listed SPN, check whether the name resolves in DNS and is still needed. 2. Remove unused SPNs (setspn -D or ADSI Edit). 3. Require SMB signing by GPO on every domain-joined host.",
+    "validation_cmd": "Rescan and confirm kad-dir-036 is Secure",
+    "references": [
+      "Semperis: Exploiting ghost SPNs and Kerberos reflection for SMB server privilege elevation (CVE-2025-58726)"
+    ]
+  },
+  {
+    "id": "kad-dir-037",
+    "name": "Deleted Objects Container Readable by Non-Tier-0 Principals",
+    "description": "The DACL of CN=Deleted Objects grants a non-Tier-0 principal list or read access (or full control, WriteDacl, WriteOwner or ownership). By default only SYSTEM and Administrators can read it. Non-admin scans cannot read this DACL, so the rule is then Not evaluable.",
+    "hacker_insight": "Deleted objects keep many attributes (with the Recycle Bin almost all), so readers can enumerate removed admins, service accounts, sIDHistory and descriptions that held passwords, and track what defenders cleaned up.",
+    "verification_cmd": "dsacls \"CN=Deleted Objects,DC=<domain>\"",
+    "remediation_summary": "Restore the default DACL on Deleted Objects (SYSTEM and Administrators) and remove delegated read grants.",
+    "remediation_cli": "dsacls \"CN=Deleted Objects,DC=<domain>\" /takeownership ; dsacls \"CN=Deleted Objects,DC=<domain>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. As a Domain Admin, run dsacls on CN=Deleted Objects to list grants (the container is not shown in the GUI). 2. Remove grants to non-Tier-0 principals with dsacls /R.",
+    "validation_cmd": "Rescan as a Domain Admin and confirm kad-dir-037 is Secure",
+    "references": [
+      "Microsoft: How to let non-administrators view the Active Directory Deleted Objects container (dsacls)",
+      "adPEAS (idea): readable deleted objects check"
+    ]
+  },
+  {
     "id": "kad-cfg-046",
     "name": "Owner Implicit Rights on Computer Objects Not Blocked (BlockOwnerImplicitRights)",
     "description": "The owner of an AD object implicitly holds READ_CONTROL and WRITE_DAC, so owning an object means being able to grant yourself full control of it. Computer accounts are usually owned by whoever created them, including ordinary users through MachineAccountQuota. kad flags computer-derived objects owned by non-Tier-0 principals unless BlockOwnerImplicitRights is on or OWNER RIGHTS ACEs replace the implicit rights with grants that give no write, DACL, owner or extended-right access back.",
@@ -2325,6 +2478,37 @@
       "BloodHound CE documentation: CoerceAndRelayNTLMToSMB, ToLDAP, ToLDAPS, ToADCS edges",
       "Microsoft KB5005413: Mitigating NTLM relay attacks on AD CS",
       "Microsoft ADV190023: LDAP channel binding and signing"
+    ]
+  },
+  {
+    "id": "kad-cfg-059",
+    "name": "CA Chases Client DC (EDITF_ENABLECHASECLIENTDC, Certighost CVE-2026-54121)",
+    "description": "The CA's policy module EditFlags include EDITF_ENABLECHASECLIENTDC (0x00100000), so the CA follows the client DC (cdc) a request names to look up the requester. kad reads EditFlags over MS-RRP with --profile full. kad cannot read the CA's patch level, so a CA with the July 2026 update is flagged too; removing the flag is the researchers' workaround and costs nothing for most CAs.",
+    "hacker_insight": "Certighost (CVE-2026-54121): with any computer identity (MachineAccountQuota above 0 lets any user create one), an attacker sends a request whose cdc points at a host they control and whose rmd names a DC; an unpatched CA trusts that host's answers and issues a certificate for the DC, giving PKINIT as the DC and DCSync. A public exploit exists.",
+    "verification_cmd": "certutil -config \"<ca-host>\\<ca-name>\" -getreg policy\\EditFlags",
+    "remediation_summary": "Install the July 2026 update on every CA host and remove EDITF_ENABLECHASECLIENTDC; also set MachineAccountQuota to 0.",
+    "remediation_cli": "certutil -config \"<ca-host>\\<ca-name>\" -setreg policy\\EditFlags -EDITF_ENABLECHASECLIENTDC ; Restart-Service CertSvc -Force ; Set-ADDomain <domain> -Replace @{'ms-DS-MachineAccountQuota'='0'}",
+    "remediation_gui": "1. Patch the CA host (July 2026 cumulative update). 2. On the CA, run certutil -setreg policy\\EditFlags -EDITF_ENABLECHASECLIENTDC from an elevated prompt and restart Certificate Services. 3. Set ms-DS-MachineAccountQuota to 0 in ADSI Edit on the domain object.",
+    "validation_cmd": "certutil -getreg policy\\EditFlags   (EDITF_ENABLECHASECLIENTDC no longer listed) ; rescan with --profile full",
+    "references": [
+      "Help Net Security: Certighost (CVE-2026-54121) PoC exploit released, July 2026",
+      "Forestall: CVE-2026-54121 Certighost detection and mitigation guide",
+      "Nextron Systems: Detecting Certighost (CVE-2026-54121)"
+    ]
+  },
+  {
+    "id": "kad-cfg-060",
+    "name": "Certificate Authority Auditing Not Fully Enabled (AuditFilter)",
+    "description": "The CA's AuditFilter (CertSvc\\Configuration\\<CA>\\AuditFilter, read over MS-RRP with --profile full) is not 127, so some of the seven CA audit categories are off: start/stop, backup/restore, certificate requests, revocation and CRLs, CA security changes, key archival, and CA configuration changes. An absent value means no CA auditing at all. The Audit Certification Services subcategory must also be enabled on the CA host for events to be written.",
+    "hacker_insight": "Without CA auditing, ESC4/ESC7 changes, rogue issuance (ESC1, ESC8, Certighost) and template or CA security changes leave no CA-side events (4886, 4887, 4882, 4885, 4890 and others), so certificate abuse goes unseen.",
+    "verification_cmd": "certutil -config \"<ca-host>\\<ca-name>\" -getreg CA\\AuditFilter ; auditpol /get /subcategory:\"Certification Services\"",
+    "remediation_summary": "Set AuditFilter to 127 on every CA, enable the Audit Certification Services subcategory on CA hosts, and forward the Security log to your SIEM.",
+    "remediation_cli": "certutil -setreg CA\\AuditFilter 127 ; Restart-Service CertSvc ; auditpol /set /subcategory:\"Certification Services\" /success:enable /failure:enable",
+    "remediation_gui": "1. Open the Certification Authority console > CA > Properties > Auditing and tick every event category. 2. Enable Advanced Audit Policy > Object Access > Audit Certification Services (Success and Failure) by GPO on CA hosts. 3. Restart Certificate Services.",
+    "validation_cmd": "certutil -getreg CA\\AuditFilter   (127) ; rescan with --profile full",
+    "references": [
+      "Microsoft: Securing PKI, Appendix B: Certification Authority audit filter",
+      "Locksmith Find-AuditingIssue (idea only)"
     ]
   }
 ]
