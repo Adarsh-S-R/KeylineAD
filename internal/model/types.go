@@ -238,6 +238,9 @@ type OU struct {
 	// that predates link-option collection (e.g. older JSON, BloodHound imports).
 	GPLinks []GPLink
 	ACEs    []ACE
+	// InheritableACEs flow to objects inside the OU (delegations such as "reset password on
+	// descendant users" are usually inherit-only and so never appear in ACEs).
+	InheritableACEs []ACE `json:"inheritableACEs,omitempty"`
 }
 
 // GPLink is one entry of a container's gPLink attribute ([LDAP://cn={GUID},...;N]).
@@ -400,6 +403,16 @@ type ACE struct {
 	ObjectType    string   // GUID → name (e.g. DS-Replication-Get-Changes)
 	InheritedFrom string
 	IsInherited   bool
+	// InheritOnly is set for an ACE carrying INHERIT_ONLY_ACE (0x08): it grants nothing on the
+	// object it sits on and only flows to descendants. Effective-ACE lists drop these; they are
+	// kept in ObjectACL/OU InheritableACEs for delegation analysis.
+	InheritOnly bool `json:"inheritOnly,omitempty"`
+	// Inheritable is set when the ACE flows to child objects (CONTAINER_INHERIT 0x02 or
+	// OBJECT_INHERIT 0x01) and NO_PROPAGATE_INHERIT is not limiting it to the object itself.
+	Inheritable bool `json:"inheritable,omitempty"`
+	// InheritedObjectType names the child object class an inheritable object ACE applies to
+	// ("user", "computer", "group", ... or the schema GUID if unknown). Empty = all classes.
+	InheritedObjectType string `json:"inheritedObjectType,omitempty"`
 }
 
 type ObjectACL struct {
@@ -408,6 +421,9 @@ type ObjectACL struct {
 	OwnerSID   string
 	OwnerName  string
 	ACEs       []ACE
+	// InheritableACEs are the ACEs on this object that flow to descendants (including
+	// inherit-only ones that grant nothing on the object itself).
+	InheritableACEs []ACE `json:"inheritableACEs,omitempty"`
 }
 
 // gMSA / MSA

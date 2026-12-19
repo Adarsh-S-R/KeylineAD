@@ -137,8 +137,15 @@ func (c *Client) searchControls(baseDN, filter string, attrs []string, extra []l
 }
 
 func parseSDRaw(raw []byte) (string, []model.ACE) {
+	owner, effective, _ := parseSDRawFull(raw)
+	return owner, effective
+}
+
+// parseSDRawFull also returns the ACEs that flow to descendants (inherit-only included), for
+// containers whose delegations matter for the objects inside them (domain root, OUs).
+func parseSDRawFull(raw []byte) (string, []model.ACE, []model.ACE) {
 	if len(raw) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 	owner, _, aces, err := acl.ParseSecurityDescriptor(raw)
 	if err != nil {
@@ -146,14 +153,14 @@ func parseSDRaw(raw []byte) (string, []model.ACE) {
 		// would make an object look dangerous; don't let checks draw a false-safe conclusion from
 		// an incomplete DACL, so the whole thing is discarded rather than kept partially.
 		fmt.Fprintf(os.Stderr, "[!] malformed security descriptor, ACL discarded: %v\n", err)
-		return "", nil
+		return "", nil, nil
 	}
 	for i := range aces {
 		if aces[i].PrincipalName == "" {
 			aces[i].PrincipalName = acl.WellKnownSIDName(aces[i].PrincipalSID)
 		}
 	}
-	return owner, acl.FilterEffectiveACEs(aces)
+	return owner, acl.FilterEffectiveACEs(aces), acl.InheritableACEs(aces)
 }
 
 func parseAllowedPrincipalsSD(raw []byte) []string {
@@ -517,16 +524,6 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 }
 
 // Groups
-var privilegedGroupSIDs = map[string]bool{
-	"S-1-5-32-544": true, // Administrators
-	"S-1-5-32-548": true, // Account Operators
-	"S-1-5-32-549": true, // Server Operators
-	"S-1-5-32-550": true, // Print Operators
-	"S-1-5-32-551": true, // Backup Operators
-	"S-1-5-32-552": true, // Replicator
-	"S-1-5-32-557": true, // Incoming Forest Trust Builders
-	"S-1-5-32-562": true, // Distributed COM Users
-}
 
 func (c *Client) CollectGroups() ([]model.Group, error) {
 	entries, err := c.search(
@@ -550,9 +547,9 @@ func (c *Client) CollectGroups() ([]model.Group, error) {
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
 			g.SID = formatSID(sidBytes)
 		}
-		g.IsPrivileged = privilegedGroupSIDs[g.SID] ||
-			g.AdminCount > 0 ||
-			isDA_EA_SA(g.SID, domSID)
+		// Privilege comes from the group's SID (acl.MarkPrivileged), not adminCount: SDProp
+		// stamps adminCount=1 on every group nested in a protected group and never clears it.
+		g.IsPrivileged = acl.IsProtectedGroupSID(g.SID) || isDA_EA_SA(g.SID, domSID)
 		groups = append(groups, g)
 	}
 	return groups, nil
@@ -588,7 +585,7 @@ func (c *Client) CollectOUs() ([]model.OU, error) {
 			e.GetAttributeValue("isCriticalSystemObject"), "TRUE",
 		)
 		if sdBytes := e.GetRawAttributeValue("nTSecurityDescriptor"); len(sdBytes) > 0 {
-			_, ou.ACEs = parseSDRaw(sdBytes)
+			_, ou.ACEs, ou.InheritableACEs = parseSDRawFull(sdBytes)
 			for _, ace := range ou.ACEs {
 				if !ace.IsAllow && ace.PrincipalSID == "S-1-1-0" && (ace.AccessMask&0x10040 != 0) {
 					ou.ProtectedFromDeletion = true
@@ -915,13 +912,14 @@ func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 		if err != nil || len(entry.Entries) == 0 {
 			continue
 		}
-		ownerSID, aces := parseSDRaw(entry.Entries[0].GetRawAttributeValue("nTSecurityDescriptor"))
+		ownerSID, aces, inheritable := parseSDRawFull(entry.Entries[0].GetRawAttributeValue("nTSecurityDescriptor"))
 		acls = append(acls, model.ObjectACL{
-			ObjectDN:   t.dn,
-			ObjectType: t.objType,
-			OwnerSID:   ownerSID,
-			OwnerName:  acl.WellKnownSIDName(ownerSID),
-			ACEs:       aces,
+			ObjectDN:        t.dn,
+			ObjectType:      t.objType,
+			OwnerSID:        ownerSID,
+			OwnerName:       acl.WellKnownSIDName(ownerSID),
+			ACEs:            aces,
+			InheritableACEs: inheritable,
 		})
 	}
 

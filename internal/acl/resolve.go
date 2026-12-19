@@ -11,6 +11,7 @@ func ResolveScanPrincipals(data *model.ScanData) {
 	if data == nil {
 		return
 	}
+	MarkPrivileged(data)
 	sidName := map[string]string{}
 	sidType := map[string]string{}
 
@@ -84,6 +85,7 @@ func ResolveScanPrincipals(data *model.ScanData) {
 
 	for i := range data.ACLs {
 		resolveList(data.ACLs[i].ACEs)
+		resolveList(data.ACLs[i].InheritableACEs)
 		if data.ACLs[i].OwnerSID != "" {
 			if n, ok := sidName[data.ACLs[i].OwnerSID]; ok && n != "" {
 				data.ACLs[i].OwnerName = n
@@ -95,6 +97,7 @@ func ResolveScanPrincipals(data *model.ScanData) {
 	}
 	for i := range data.OUs {
 		resolveList(data.OUs[i].ACEs)
+		resolveList(data.OUs[i].InheritableACEs)
 	}
 	for i := range data.GPOs {
 		resolveList(data.GPOs[i].ACEs)
