@@ -4,185 +4,312 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
-// Analyze computes shortest Tier-0 attack paths and ranks top choke points in-place.
-func Analyze(g *Graph) {
-	if g == nil || len(g.Nodes) == 0 {
-		return
-	}
+const (
+	goMaxPaths        = 250 // attack paths kept in Graph.Paths (Stats.TotalPaths has the real count)
+	goMaxDepth        = 6   // hop limit for a Tier-0 path
+	goChokeCandidates = 40  // edges whose real removal impact is measured
+	goMaxChokes       = 20  // choke points kept
+	goMaxHitStarts    = 200000
+)
 
-	nodeMap := map[string]Node{}
+// goStartKind reports whether a node kind can start an attack path.
+func goStartKind(kind string) bool {
+	switch kind {
+	case "User", "Computer", "Group", "GMSA":
+		return true
+	}
+	return false
+}
+
+// goTraversable reports whether a path may pass through n. Disabled accounts cannot log on, so
+// they are neither starts nor intermediate hops; a disabled Tier-0 object is still a target.
+func goTraversable(n Node) bool {
+	if n.IsTier0 {
+		return true
+	}
+	switch n.Kind {
+	case "User", "Computer", "GMSA":
+		return n.Enabled
+	}
+	return true
+}
+
+// goSolver holds the adjacency lists of one graph.
+type goSolver struct {
+	g     *Graph
+	nodes map[string]Node
+	adj   map[string][]Edge
+	rev   map[string][]Edge
+}
+
+func goNewSolver(g *Graph) *goSolver {
+	s := &goSolver{g: g, nodes: make(map[string]Node, len(g.Nodes)), adj: map[string][]Edge{}, rev: map[string][]Edge{}}
 	for _, n := range g.Nodes {
-		nodeMap[n.ID] = n
+		s.nodes[n.ID] = n
 	}
-
-	adj := make(map[string][]Edge, len(g.Nodes))
-	revAdj := make(map[string][]string, len(g.Nodes))
 	for _, e := range g.Edges {
-		adj[e.Source] = append(adj[e.Source], e)
-		revAdj[e.Target] = append(revAdj[e.Target], e.Source)
+		s.adj[e.Source] = append(s.adj[e.Source], e)
+		s.rev[e.Target] = append(s.rev[e.Target], e)
 	}
+	return s
+}
 
-	const maxPaths = 250
-	const maxDepth = 6
-
-	// Single reverse BFS from Tier-0 nodes within maxDepth hops: eliminates tens of thousands
-	// of unreachable start principals on large directories before running forward BFS.
-	canReachTier0 := make(map[string]bool)
-	type revStep struct {
-		id    string
-		depth int
-	}
-	revQueue := make([]revStep, 0, 64)
-	for _, n := range g.Nodes {
+// tier0Dist runs one reverse BFS from every Tier-0 node and returns each node's hop distance to
+// the nearest one (within goMaxDepth), ignoring removed edges and never passing through a node
+// a path may not use.
+func (s *goSolver) tier0Dist(removed map[string]bool) map[string]int {
+	dist := map[string]int{}
+	queue := make([]string, 0, 64)
+	for _, n := range s.g.Nodes {
 		if n.IsTier0 {
-			canReachTier0[n.ID] = true
-			revQueue = append(revQueue, revStep{id: n.ID, depth: 0})
+			dist[n.ID] = 0
+			queue = append(queue, n.ID)
 		}
 	}
-	for head := 0; head < len(revQueue); head++ {
-		cur := revQueue[head]
-		if cur.depth >= maxDepth {
+	for head := 0; head < len(queue); head++ {
+		cur := queue[head]
+		d := dist[cur]
+		if d >= goMaxDepth {
 			continue
 		}
-		for _, prevID := range revAdj[cur.id] {
-			if !canReachTier0[prevID] {
-				canReachTier0[prevID] = true
-				revQueue = append(revQueue, revStep{id: prevID, depth: cur.depth + 1})
-			}
-		}
-	}
-
-	var paths []AttackPath
-	edgeHitCount := map[string]int{}
-	adcsPaths := 0
-
-	// Start BFS from enabled non-Tier-0 principals that can reach Tier-0 within maxDepth hops.
-	for _, start := range g.Nodes {
-		if start.IsTier0 || !start.Enabled || !canReachTier0[start.ID] {
-			continue
-		}
-		if start.Kind != "User" && start.Kind != "Computer" && start.Kind != "Group" {
-			continue
-		}
-		if len(paths) >= maxPaths {
-			break
-		}
-
-		// BFS to nearest Tier-0 node(s)
-		type step struct {
-			nodeID  string
-			nodeSeq []string
-			edgeSeq []Edge
-		}
-		queue := []step{{nodeID: start.ID, nodeSeq: []string{start.ID}}}
-		visited := map[string]bool{start.ID: true}
-		foundForStart := false
-
-		for head := 0; head < len(queue) && !foundForStart; head++ {
-			cur := queue[head]
-			if len(cur.edgeSeq) >= maxDepth {
+		for _, e := range s.rev[cur] {
+			if removed[e.ID] {
 				continue
 			}
-
-			for _, e := range adj[cur.nodeID] {
-				if !canReachTier0[e.Target] {
-					continue
-				}
-				nextNode, ok := nodeMap[e.Target]
-				if !ok {
-					continue
-				}
-				nextEdges := append(append([]Edge(nil), cur.edgeSeq...), e)
-				nextNodes := append(append([]string(nil), cur.nodeSeq...), e.Target)
-
-				if nextNode.IsTier0 {
-					// Record attack path only if at least one non-MemberOf or privilege edge exists (or direct membership into Tier0)
-					edgeIDs := make([]string, len(nextEdges))
-					parts := make([]string, len(nextEdges))
-					hasADCS := false
-					for i, pe := range nextEdges {
-						edgeIDs[i] = pe.ID
-						parts[i] = pe.Kind
-						if strings.HasPrefix(pe.Kind, "ESC") || pe.Kind == "Enroll" {
-							hasADCS = true
-						}
-						// Count choke-point significance (prioritize actionable ACL/ADCS/delegation edges, or all non-trivial edges)
-						if pe.Kind != "MemberOf" || len(nextEdges) > 1 {
-							edgeHitCount[pe.ID]++
-						}
-					}
-					if hasADCS {
-						adcsPaths++
-					}
-					paths = append(paths, AttackPath{
-						ID:        fmt.Sprintf("path-%d", len(paths)+1),
-						StartID:   start.ID,
-						StartName: start.Name,
-						EndID:     nextNode.ID,
-						EndName:   nextNode.Name,
-						Length:    len(nextEdges),
-						NodeIDs:   nextNodes,
-						EdgeIDs:   edgeIDs,
-						Summary:   fmt.Sprintf("%s -[%s]-> %s", start.Name, strings.Join(parts, " -> "), nextNode.Name),
-					})
-					foundForStart = true
-					break
-				}
-
-				if !visited[e.Target] {
-					visited[e.Target] = true
-					queue = append(queue, step{
-						nodeID:  e.Target,
-						nodeSeq: nextNodes,
-						edgeSeq: nextEdges,
-					})
-				}
+			if _, seen := dist[e.Source]; seen {
+				continue
 			}
+			pn, ok := s.nodes[e.Source]
+			if !ok || !goTraversable(pn) {
+				continue
+			}
+			dist[e.Source] = d + 1
+			queue = append(queue, e.Source)
 		}
 	}
+	return dist
+}
 
-	edgeMap := map[string]Edge{}
-	for _, e := range g.Edges {
-		edgeMap[e.ID] = e
-	}
-
-	var chokes []ChokePoint
-	for eid, cnt := range edgeHitCount {
-		e, ok := edgeMap[eid]
-		if !ok {
+// starts returns the nodes that can start a path and reach Tier-0, in a stable order.
+func (s *goSolver) starts(dist map[string]int) []Node {
+	var out []Node
+	for _, n := range s.g.Nodes {
+		if n.IsTier0 || !n.Enabled || !goStartKind(n.Kind) {
 			continue
 		}
-		chokes = append(chokes, ChokePoint{
-			EdgeID:      e.ID,
-			SourceID:    e.Source,
-			SourceName:  nodeMap[e.Source].Name,
-			EdgeKind:    e.Kind,
-			TargetID:    e.Target,
-			TargetName:  nodeMap[e.Target].Name,
-			PathsCount:  cnt,
-			Proof:       e.Proof,
-			Remediation: e.Remediation,
+		if d, ok := dist[n.ID]; ok && d > 0 {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func (s *goSolver) countStarts(dist map[string]int) int {
+	n := 0
+	for _, node := range s.g.Nodes {
+		if node.IsTier0 || !node.Enabled || !goStartKind(node.Kind) {
+			continue
+		}
+		if d, ok := dist[node.ID]; ok && d > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// shortestPath walks down the distance map from start, taking the first edge (in graph order)
+// that gets one hop closer to Tier-0.
+func (s *goSolver) shortestPath(start string, dist map[string]int, removed map[string]bool) []Edge {
+	var out []Edge
+	cur := start
+	for dist[cur] > 0 {
+		want := dist[cur] - 1
+		found := false
+		for _, e := range s.adj[cur] {
+			if removed[e.ID] {
+				continue
+			}
+			if d, ok := dist[e.Target]; ok && d == want {
+				out = append(out, e)
+				cur = e.Target
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
+	return out
+}
+
+func goStartRank(kind string) int {
+	switch kind {
+	case "User", "GMSA":
+		return 0
+	case "Computer":
+		return 1
+	}
+	return 2
+}
+
+func goPathSummary(startName string, edges []Edge, endName string) string {
+	parts := make([]string, len(edges))
+	for i, e := range edges {
+		parts[i] = e.Kind
+	}
+	return fmt.Sprintf("%s -[%s]-> %s", startName, strings.Join(parts, " -> "), endName)
+}
+
+// Analyze computes shortest Tier-0 attack paths and ranks top choke points in-place.
+//
+// Every enabled, non-Tier-0 user, computer, group or gMSA that can reach a Tier-0 object within
+// six hops counts once (Stats.TotalPaths); the first 250 of them, in a stable order, keep their
+// shortest path in g.Paths. A choke point's PathsCount is measured, not estimated: the edge is
+// removed and the number of starts that can no longer reach Tier-0 is counted.
+func Analyze(g *Graph) {
+	if g == nil {
+		return
+	}
+	g.Paths = nil
+	g.ChokePoints = nil
+	g.Stats.PathCount, g.Stats.TotalPaths, g.Stats.ADCSPaths = 0, 0, 0
+	g.Stats.PathsTruncated = false
+	if len(g.Nodes) == 0 {
+		RecalculateStats(g)
+		return
+	}
+	s := goNewSolver(g)
+	dist := s.tier0Dist(nil)
+	starts := s.starts(dist)
+	sort.SliceStable(starts, func(i, j int) bool {
+		ri, rj := goStartRank(starts[i].Kind), goStartRank(starts[j].Kind)
+		if ri != rj {
+			return ri < rj
+		}
+		if starts[i].Name != starts[j].Name {
+			return starts[i].Name < starts[j].Name
+		}
+		return starts[i].ID < starts[j].ID
+	})
+
+	var paths []AttackPath
+	hits := map[string]int{}
+	adcsPaths := 0
+	for idx, start := range starts {
+		edges := s.shortestPath(start.ID, dist, nil)
+		if len(edges) == 0 {
+			continue
+		}
+		hasADCS := false
+		for _, pe := range edges {
+			if strings.HasPrefix(pe.Kind, "ESC") || pe.Kind == "Enroll" {
+				hasADCS = true
+			}
+			if idx < goMaxHitStarts && (pe.Kind != "MemberOf" || len(edges) > 1) {
+				hits[pe.ID]++
+			}
+		}
+		if hasADCS {
+			adcsPaths++
+		}
+		if len(paths) >= goMaxPaths {
+			continue
+		}
+		end := s.nodes[edges[len(edges)-1].Target]
+		nodeIDs := make([]string, 0, len(edges)+1)
+		nodeIDs = append(nodeIDs, start.ID)
+		edgeIDs := make([]string, len(edges))
+		for i, pe := range edges {
+			edgeIDs[i] = pe.ID
+			nodeIDs = append(nodeIDs, pe.Target)
+		}
+		paths = append(paths, AttackPath{
+			ID:        fmt.Sprintf("path-%d", len(paths)+1),
+			StartID:   start.ID,
+			StartName: start.Name,
+			EndID:     end.ID,
+			EndName:   end.Name,
+			Length:    len(edges),
+			NodeIDs:   nodeIDs,
+			EdgeIDs:   edgeIDs,
+			Summary:   goPathSummary(start.Name, edges, end.Name),
 		})
 	}
-	sort.Slice(chokes, func(i, j int) bool {
+	total := len(starts)
+
+	// Choke points: measure the real impact of the most-used edges.
+	edgeByID := make(map[string]Edge, len(g.Edges))
+	for _, e := range g.Edges {
+		edgeByID[e.ID] = e
+	}
+	cands := make([]string, 0, len(hits))
+	for id := range hits {
+		cands = append(cands, id)
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if hits[cands[i]] != hits[cands[j]] {
+			return hits[cands[i]] > hits[cands[j]]
+		}
+		return goEdgeNum(cands[i]) < goEdgeNum(cands[j])
+	})
+	if len(cands) > goChokeCandidates {
+		cands = cands[:goChokeCandidates]
+	}
+	var chokes []ChokePoint
+	for _, id := range cands {
+		after := s.countStarts(s.tier0Dist(map[string]bool{id: true}))
+		broken := total - after
+		if broken <= 0 {
+			continue
+		}
+		e := edgeByID[id]
+		chokes = append(chokes, ChokePoint{
+			EdgeID:       e.ID,
+			SourceID:     e.Source,
+			SourceName:   s.nodes[e.Source].Name,
+			EdgeKind:     e.Kind,
+			TargetID:     e.Target,
+			TargetName:   s.nodes[e.Target].Name,
+			PathsCount:   broken,
+			PathsThrough: hits[id],
+			Proof:        e.Proof,
+			Remediation:  e.Remediation,
+		})
+	}
+	sort.SliceStable(chokes, func(i, j int) bool {
 		if chokes[i].PathsCount != chokes[j].PathsCount {
 			return chokes[i].PathsCount > chokes[j].PathsCount
 		}
-		return chokes[i].EdgeID < chokes[j].EdgeID
+		if chokes[i].PathsThrough != chokes[j].PathsThrough {
+			return chokes[i].PathsThrough > chokes[j].PathsThrough
+		}
+		return goEdgeNum(chokes[i].EdgeID) < goEdgeNum(chokes[j].EdgeID)
 	})
-	if len(chokes) > 20 {
-		chokes = chokes[:20]
+	if len(chokes) > goMaxChokes {
+		chokes = chokes[:goMaxChokes]
 	}
 
 	g.Paths = paths
 	g.ChokePoints = chokes
-	g.Stats.TotalNodes = len(g.Nodes)
-	g.Stats.TotalEdges = len(g.Edges)
 	g.Stats.PathCount = len(paths)
+	g.Stats.TotalPaths = total
+	g.Stats.PathsTruncated = total > len(paths)
 	g.Stats.ADCSPaths = adcsPaths
 	RecalculateStats(g)
+}
+
+// ReachableStarts counts the principals that can reach Tier-0 once the given edges are removed
+// (the same count as Stats.TotalPaths). It is cheap: one reverse breadth-first search.
+func ReachableStarts(g *Graph, removedEdgeIDs map[string]bool) int {
+	if g == nil || len(g.Nodes) == 0 {
+		return 0
+	}
+	s := goNewSolver(g)
+	return s.countStarts(s.tier0Dist(removedEdgeIDs))
 }
 
 // RecalculateStats refreshes Tier0Nodes and OwnedNodes counters after node tag edits.
@@ -271,6 +398,7 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 		// Return connected subgraph first, capped at 300 edges to keep browser canvas fast
 		for _, e := range g.Edges {
 			if len(keepEdges) >= 300 {
+				view.Truncated = true
 				break
 			}
 			keepEdges[e.ID] = true
@@ -287,6 +415,7 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 		}
 	default: // "tier0"
 		view.Mode = "tier0"
+		view.Truncated = g.Stats.PathsTruncated
 		view.Paths = g.Paths
 		view.ChokePoints = g.ChokePoints
 		for _, p := range g.Paths {
@@ -319,6 +448,7 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 				keepNodes[e.Target] = true
 				extra++
 				if extra >= 250 {
+					view.Truncated = true
 					break
 				}
 			}
@@ -348,7 +478,17 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 	return view
 }
 
+// Work limits for FindPath, so a dense graph cannot exhaust memory or CPU.
+const (
+	goFindMaxFound  = 40
+	goFindMaxStates = 200000
+	goFindBudget    = 2 * time.Second
+)
+
 // FindPath resolves shortest or all paths between two arbitrary nodes (by ID, name, or SAM prefix).
+// mode "all" enumerates simple paths up to maxDepth hops with a depth-first search pruned by the
+// distance to the target; it stops after 40 paths, 200k expanded states or two seconds and then
+// sets view.Truncated.
 func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView {
 	view := GraphView{
 		Mode:      "pathfind",
@@ -362,96 +502,148 @@ func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView
 		maxDepth = 6
 	}
 
-	srcNode, ok1 := ResolveNode(g, fromQuery)
-	tgtNode, ok2 := ResolveNode(g, toQuery)
-	if !ok1 || !ok2 {
+	srcNode, err1 := ResolveNodeQuery(g, fromQuery)
+	tgtNode, err2 := ResolveNodeQuery(g, toQuery)
+	if err1 != nil || err2 != nil {
+		if err1 != nil {
+			view.Error = err1.Error()
+		} else {
+			view.Error = err2.Error()
+		}
 		return view
 	}
 
-	nodeMap := map[string]Node{}
-	for _, n := range g.Nodes {
-		nodeMap[n.ID] = n
-	}
 	adj := map[string][]Edge{}
+	rev := map[string][]Edge{}
 	for _, e := range g.Edges {
 		adj[e.Source] = append(adj[e.Source], e)
+		rev[e.Target] = append(rev[e.Target], e)
+	}
+	// Hops from every node to the target, so the search never walks a branch that cannot
+	// arrive within maxDepth.
+	toTarget := map[string]int{tgtNode.ID: 0}
+	queue := []string{tgtNode.ID}
+	for head := 0; head < len(queue); head++ {
+		cur := queue[head]
+		if toTarget[cur] >= maxDepth {
+			continue
+		}
+		for _, e := range rev[cur] {
+			if _, ok := toTarget[e.Source]; !ok {
+				toTarget[e.Source] = toTarget[cur] + 1
+				queue = append(queue, e.Source)
+			}
+		}
 	}
 
 	keepNodes := map[string]bool{srcNode.ID: true, tgtNode.ID: true}
 	keepEdges := map[string]bool{}
 	var paths []AttackPath
-
-	type state struct {
-		nid   string
-		nodes []string
-		edges []Edge
+	record := func(edges []Edge) {
+		nodes := []string{srcNode.ID}
+		edgeIDs := make([]string, len(edges))
+		for i, pe := range edges {
+			edgeIDs[i] = pe.ID
+			keepEdges[pe.ID] = true
+			nodes = append(nodes, pe.Target)
+			keepNodes[pe.Target] = true
+		}
+		paths = append(paths, AttackPath{
+			ID:        fmt.Sprintf("pf-%d", len(paths)+1),
+			StartID:   srcNode.ID,
+			StartName: srcNode.Name,
+			EndID:     tgtNode.ID,
+			EndName:   tgtNode.Name,
+			Length:    len(edges),
+			NodeIDs:   nodes,
+			EdgeIDs:   edgeIDs,
+			Summary:   goPathSummary(srcNode.Name, edges, tgtNode.Name),
+		})
 	}
-	queue := []state{{nid: srcNode.ID, nodes: []string{srcNode.ID}}}
-	bestDist := map[string]int{srcNode.ID: 0}
-	shortestLen := -1
-	const maxFound = 40
 
-	for head := 0; head < len(queue) && len(paths) < maxFound; head++ {
-		cur := queue[head]
-		depth := len(cur.edges)
-		if mode != "all" && shortestLen > 0 && depth >= shortestLen {
-			continue
-		}
-		if depth >= maxDepth {
-			continue
-		}
-
-		for _, e := range adj[cur.nid] {
-			if containsStr(cur.nodes, e.Target) {
-				continue
-			}
-			nextDepth := depth + 1
-			nextNodes := append(append([]string(nil), cur.nodes...), e.Target)
-			nextEdges := append(append([]Edge(nil), cur.edges...), e)
-
-			if e.Target == tgtNode.ID {
-				if shortestLen == -1 {
-					shortestLen = nextDepth
+	_, reachable := toTarget[srcNode.ID]
+	states := 0
+	switch {
+	case !reachable || srcNode.ID == tgtNode.ID:
+		// no path within maxDepth
+	case mode == "all":
+		deadline := time.Now().Add(goFindBudget)
+		onPath := map[string]bool{srcNode.ID: true}
+		var stack []Edge
+		var walk func(cur string) bool
+		walk = func(cur string) bool {
+			for _, e := range adj[cur] {
+				if len(paths) >= goFindMaxFound {
+					view.Truncated = true
+					return false
 				}
-				if mode != "all" && nextDepth > shortestLen {
+				states++
+				if states > goFindMaxStates || (states%1024 == 0 && time.Now().After(deadline)) {
+					view.Truncated = true
+					return false
+				}
+				if onPath[e.Target] {
 					continue
 				}
-				edgeIDs := make([]string, len(nextEdges))
-				parts := make([]string, len(nextEdges))
-				for i, pe := range nextEdges {
-					edgeIDs[i] = pe.ID
-					parts[i] = pe.Kind
-					keepEdges[pe.ID] = true
+				d, ok := toTarget[e.Target]
+				if !ok || len(stack)+1+d > maxDepth {
+					continue
 				}
-				for _, nid := range nextNodes {
-					keepNodes[nid] = true
+				stack = append(stack, e)
+				if e.Target == tgtNode.ID {
+					record(stack)
+				} else {
+					onPath[e.Target] = true
+					cont := walk(e.Target)
+					delete(onPath, e.Target)
+					if !cont {
+						stack = stack[:len(stack)-1]
+						return false
+					}
 				}
-				paths = append(paths, AttackPath{
-					ID:        fmt.Sprintf("pf-%d", len(paths)+1),
-					StartID:   srcNode.ID,
-					StartName: srcNode.Name,
-					EndID:     tgtNode.ID,
-					EndName:   tgtNode.Name,
-					Length:    nextDepth,
-					NodeIDs:   nextNodes,
-					EdgeIDs:   edgeIDs,
-					Summary:   fmt.Sprintf("%s -[%s]-> %s", srcNode.Name, strings.Join(parts, " -> "), tgtNode.Name),
-				})
-				if mode == "shortest" {
-					queue = nil
-					break
-				}
-				continue
+				stack = stack[:len(stack)-1]
 			}
-
-			prevBest, seen := bestDist[e.Target]
-			if !seen || (mode == "all" && nextDepth <= prevBest+1) {
-				if !seen || nextDepth < prevBest {
-					bestDist[e.Target] = nextDepth
-				}
-				queue = append(queue, state{nid: e.Target, nodes: nextNodes, edges: nextEdges})
-			}
+			return true
 		}
+		walk(srcNode.ID)
+		sort.SliceStable(paths, func(i, j int) bool { return paths[i].Length < paths[j].Length })
+		for i := range paths {
+			paths[i].ID = fmt.Sprintf("pf-%d", i+1)
+		}
+	default:
+		// Shortest paths: walk only edges that step exactly one hop closer to the target. In
+		// "shortest" mode keep the first; otherwise every shortest path, up to the cap.
+		var stack []Edge
+		var walk func(cur string) bool
+		walk = func(cur string) bool {
+			for _, e := range adj[cur] {
+				if d, ok := toTarget[e.Target]; !ok || d != toTarget[cur]-1 {
+					continue
+				}
+				states++
+				if states > goFindMaxStates {
+					view.Truncated = true
+					return false
+				}
+				stack = append(stack, e)
+				if e.Target == tgtNode.ID {
+					record(stack)
+				} else if !walk(e.Target) {
+					stack = stack[:len(stack)-1]
+					return false
+				}
+				stack = stack[:len(stack)-1]
+				if mode == "shortest" && len(paths) > 0 {
+					return false
+				}
+				if len(paths) >= goFindMaxFound {
+					view.Truncated = true
+					return false
+				}
+			}
+			return true
+		}
+		walk(srcNode.ID)
 	}
 
 	for _, n := range g.Nodes {
@@ -468,23 +660,54 @@ func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView
 	return view
 }
 
-// ResolveNode resolves a node by exact ID, Name, or SAM prefix (case-insensitive).
+// ResolveNode resolves a node by exact ID or name, then by unique account name (the part before
+// "@"), then by a unique name prefix or substring (case-insensitive). An ambiguous query
+// resolves to nothing; ResolveNodeQuery says why.
 func ResolveNode(g *Graph, query string) (Node, bool) {
+	n, err := ResolveNodeQuery(g, query)
+	return n, err == nil
+}
+
+// ResolveNodeQuery is ResolveNode with an error that explains a miss or an ambiguous match.
+func ResolveNodeQuery(g *Graph, query string) (Node, error) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" || g == nil {
-		return Node{}, false
+		return Node{}, fmt.Errorf("empty node query")
 	}
 	for _, n := range g.Nodes {
 		if strings.ToLower(n.ID) == q || strings.ToLower(n.Name) == q {
-			return n, true
+			return n, nil
 		}
 	}
-	for _, n := range g.Nodes {
-		if strings.HasPrefix(strings.ToLower(n.Name), q+"@") || strings.Contains(strings.ToLower(n.Name), q) {
-			return n, true
+	tiers := []func(name string) bool{
+		func(name string) bool { return strings.SplitN(name, "@", 2)[0] == q },
+		func(name string) bool { return strings.HasPrefix(name, q) },
+		func(name string) bool { return strings.Contains(name, q) },
+	}
+	for _, match := range tiers {
+		var hits []Node
+		for _, n := range g.Nodes {
+			if match(strings.ToLower(n.Name)) {
+				hits = append(hits, n)
+			}
+		}
+		switch len(hits) {
+		case 0:
+			continue
+		case 1:
+			return hits[0], nil
+		default:
+			names := make([]string, 0, 3)
+			for i, h := range hits {
+				if i >= 3 {
+					break
+				}
+				names = append(names, h.Name)
+			}
+			return Node{}, fmt.Errorf("%q matches %d nodes (%s...); use the full name or node ID", query, len(hits), strings.Join(names, ", "))
 		}
 	}
-	return Node{}, false
+	return Node{}, fmt.Errorf("no node matches %q", query)
 }
 
 func containsStr(list []string, target string) bool {

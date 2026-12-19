@@ -2,6 +2,8 @@ package graph
 
 import (
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
@@ -163,42 +165,74 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
-	// Users
+	// gMSAs get their own node kind; an Accounts entry is a gMSA when data.GMSAs lists it.
+	gmsaDN := map[string]bool{}
+	gmsaSAM := map[string]bool{}
+	for _, gm := range data.GMSAs {
+		if gm.DN != "" {
+			gmsaDN[strings.ToLower(gm.DN)] = true
+		}
+		if gm.SAMAccountName != "" {
+			gmsaSAM[strings.ToLower(gm.SAMAccountName)] = true
+		}
+	}
+	// protectedIDs are objects that AdminSDHolder protects: they do not inherit ACEs from their
+	// OU, so OU control (Contains, inheritable delegations) never reaches them.
+	protectedIDs := map[string]bool{}
+
+	// Users. Tier-0 is effective membership of a protected group (Account.IsPrivileged, set by
+	// acl.MarkPrivileged) or a privileged RID; a stale adminCount alone is not Tier-0.
 	samToAccountID := map[string]string{}
 	for _, a := range data.Accounts {
-		id := a.SID
-		if id == "" {
-			id = "USER:" + strings.ToUpper(a.SAMAccountName)
-		}
+		id := goAccountID(a)
 		if a.SAMAccountName != "" {
 			samToAccountID[strings.ToLower(a.SAMAccountName)] = id
 		}
-		tier0 := isPrivPrincipalSID(id, domainSID) || a.AdminCount > 0
+		if a.IsPrivileged || a.AdminCount > 0 {
+			protectedIDs[id] = true
+		}
+		kind := "User"
+		props := map[string]any{
+			"hasspn":         len(a.SPNs) > 0,
+			"dontreqpreauth": a.UAC&0x400000 != 0,
+			"admincount":     a.AdminCount > 0,
+			"delegation":     a.DelegationType,
+		}
+		if gmsaDN[strings.ToLower(a.DN)] || (a.SAMAccountName != "" && gmsaSAM[strings.ToLower(a.SAMAccountName)]) {
+			kind = "GMSA"
+			props["isGmsa"] = true
+		}
+		if a.DelegationType == "unconstrained" {
+			props["unconstrainedDelegation"] = true
+			props["highValue"] = true
+		}
 		addNode(Node{
 			ID:      id,
-			Kind:    "User",
+			Kind:    kind,
 			Name:    qualifyName(a.SAMAccountName, domainFQDN),
 			DN:      a.DN,
 			Domain:  domainFQDN,
-			IsTier0: tier0,
+			IsTier0: a.IsPrivileged || isPrivPrincipalSID(id, domainSID),
 			Enabled: a.IsEnabled,
-			Props: map[string]any{
-				"hasspn":         len(a.SPNs) > 0,
-				"dontreqpreauth": a.UAC&0x400000 != 0,
-				"admincount":     a.AdminCount > 0,
-				"delegation":     a.DelegationType,
-			},
+			Props:   props,
 		})
 	}
 
-	// Computers
+	// Computers. Unconstrained delegation makes a host high value (a coerced DC TGT lands there)
+	// but not Tier-0: a path that merely reaches it is not a domain compromise.
 	for _, c := range data.Computers {
 		if dcDNs[strings.ToLower(c.DN)] {
 			continue
 		}
-		id := c.SID
-		if id == "" {
-			id = "COMP:" + strings.ToUpper(c.Name)
+		id := goComputerID(c)
+		props := map[string]any{
+			"os":         c.OperatingSystem,
+			"hasLaps":    c.HasLAPS,
+			"delegation": c.DelegationType,
+		}
+		if c.DelegationType == "unconstrained" {
+			props["unconstrainedDelegation"] = true
+			props["highValue"] = true
 		}
 		addNode(Node{
 			ID:      id,
@@ -206,13 +240,9 @@ func Build(data *model.ScanData) *Graph {
 			Name:    strings.ToUpper(c.Name + "." + domainFQDN),
 			DN:      c.DN,
 			Domain:  domainFQDN,
-			IsTier0: c.DelegationType == "unconstrained",
+			IsTier0: false,
 			Enabled: c.IsEnabled,
-			Props: map[string]any{
-				"os":         c.OperatingSystem,
-				"hasLaps":    c.HasLAPS,
-				"delegation": c.DelegationType,
-			},
+			Props:   props,
 		})
 		short := strings.ToLower(strings.TrimSuffix(c.Name, "$"))
 		hostToID[short] = id
@@ -221,9 +251,9 @@ func Build(data *model.ScanData) *Graph {
 
 	// Groups
 	for _, grp := range data.Groups {
-		id := grp.SID
-		if id == "" {
-			id = "GROUP:" + strings.ToUpper(grp.SAMAccountName)
+		id := goGroupID(grp)
+		if grp.IsPrivileged || grp.AdminCount > 0 {
+			protectedIDs[id] = true
 		}
 		tier0 := grp.IsPrivileged || isPrivPrincipalSID(id, domainSID) ||
 			strings.EqualFold(grp.SAMAccountName, "DnsAdmins") ||
@@ -327,12 +357,15 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
-	// OU Contains edges (OU -> child OU / User / Computer / Group)
-	for _, n := range nodeMap {
-		if n.DN == "" {
+	// OU Contains edges (OU -> child OU / User / Computer / Group). Iterate in sorted ID order so
+	// edge IDs are stable from one build to the next. AdminSDHolder-protected objects do not
+	// inherit their OU's ACEs, so control of the OU does not reach them.
+	for _, nid := range goSortedNodeIDs(nodeMap) {
+		n := nodeMap[nid]
+		if n.DN == "" || protectedIDs[n.ID] {
 			continue
 		}
-		if n.Kind != "OU" && n.Kind != "User" && n.Kind != "Computer" && n.Kind != "Group" {
+		if n.Kind != "OU" && n.Kind != "User" && n.Kind != "Computer" && n.Kind != "Group" && n.Kind != "GMSA" {
 			continue
 		}
 		parentDN := parentDNOf(n.DN)
@@ -376,10 +409,7 @@ func Build(data *model.ScanData) *Graph {
 	}
 
 	for _, a := range data.Accounts {
-		src := a.SID
-		if src == "" {
-			src = "USER:" + strings.ToUpper(a.SAMAccountName)
-		}
+		src := goAccountID(a)
 		if a.PrimaryGroupID > 0 && domainSID != "" {
 			pgSID := fmt.Sprintf("%s-%d", domainSID, a.PrimaryGroupID)
 			ensurePrincipalNode(pgSID, "", "Group")
@@ -392,10 +422,7 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 	for _, c := range data.Computers {
-		src := c.SID
-		if src == "" {
-			src = "COMP:" + strings.ToUpper(c.Name)
-		}
+		src := goComputerID(c)
 		if c.PrimaryGroupID > 0 && domainSID != "" {
 			pgSID := fmt.Sprintf("%s-%d", domainSID, c.PrimaryGroupID)
 			ensurePrincipalNode(pgSID, "", "Group")
@@ -408,10 +435,7 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 	for _, grp := range data.Groups {
-		tgt := grp.SID
-		if tgt == "" {
-			tgt = "GROUP:" + strings.ToUpper(grp.SAMAccountName)
-		}
+		tgt := goGroupID(grp)
 		for _, memDN := range grp.Members {
 			if src, ok := dnToID[strings.ToLower(memDN)]; ok {
 				addMemberEdge(src, tgt, "Group member attribute")
@@ -421,6 +445,13 @@ func Build(data *model.ScanData) *Graph {
 
 	// Delegation edges (Constrained + RBCD)
 	resolveSPNTarget := func(spn string) string {
+		// BloodHound-style data may carry the target computer's SID instead of an SPN.
+		if strings.HasPrefix(strings.ToUpper(spn), "S-1-") {
+			if nodeMap[spn] != nil {
+				return spn
+			}
+			return ""
+		}
 		parts := strings.Split(spn, "/")
 		if len(parts) < 2 {
 			return ""
@@ -434,7 +465,7 @@ func Build(data *model.ScanData) *Graph {
 	}
 
 	for _, a := range data.Accounts {
-		src := a.SID
+		src := goAccountID(a)
 		t2a4d := "Constrained without T2A4D"
 		if a.UAC&0x1000000 != 0 {
 			t2a4d = "Protocol Transition T2A4D"
@@ -456,7 +487,10 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 	for _, c := range data.Computers {
-		src := c.SID
+		src := goComputerID(c)
+		if dcDNs[strings.ToLower(c.DN)] {
+			src = goDCIDForDN(data.DCs, c.DN, src)
+		}
 		t2a4d := "Constrained without T2A4D"
 		if c.UAC&0x1000000 != 0 {
 			t2a4d = "Protocol Transition T2A4D"
@@ -488,7 +522,7 @@ func Build(data *model.ScanData) *Graph {
 			tgt = "GMSA:" + strings.ToUpper(gmsa.SAMAccountName)
 			addNode(Node{
 				ID:      tgt,
-				Kind:    "User",
+				Kind:    "GMSA",
 				Name:    qualifyName(gmsa.SAMAccountName, domainFQDN),
 				DN:      gmsa.DN,
 				Domain:  domainFQDN,
@@ -501,6 +535,9 @@ func Build(data *model.ScanData) *Graph {
 				existing.Props = map[string]any{}
 			}
 			existing.Props["isGmsa"] = true
+			if existing.Kind == "User" {
+				existing.Kind = "GMSA"
+			}
 		}
 		for _, sid := range gmsa.PrincipalsAllowedToRetrieve {
 			srcID := ensurePrincipalNode(sid, "", "")
@@ -563,6 +600,11 @@ func Build(data *model.ScanData) *Graph {
 			if kind == "" {
 				continue
 			}
+			// Template enrollment only matters together with CA enroll rights and NTAuth; the
+			// ADCS block below emits those Enroll edges, so a bare template ACE must not.
+			if kind == "Enroll" && targetKind == "template" {
+				continue
+			}
 			proof := fmt.Sprintf("%s ACE (%s) on %s", strings.Join(ace.Rights, "|"), ace.ObjectType, targetName)
 			if kind == "WriteOwner" {
 				ok, limited := acl.WriteOwnerLeadsToControl(objKind, aces, blockOwnerImplicit)
@@ -604,6 +646,15 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
+	// Owners recorded in ObjectACLs also apply to OU, GPO and DC objects whose ACEs come from
+	// their own collection step.
+	ownerByDN := map[string]string{}
+	for _, objACL := range data.ACLs {
+		if objACL.OwnerSID != "" {
+			ownerByDN[strings.ToLower(objACL.ObjectDN)] = objACL.OwnerSID
+		}
+	}
+
 	// ObjectACLs (Domain root, AdminSDHolder, PKI containers, privileged users/groups)
 	for _, objACL := range data.ACLs {
 		tgtID := dnToID[strings.ToLower(objACL.ObjectDN)]
@@ -636,7 +687,7 @@ func Build(data *model.ScanData) *Graph {
 		if id == "" {
 			id = "DC:" + strings.ToUpper(dc.Hostname)
 		}
-		emitACLAttackEdges(id, dc.Hostname, "computer", dc.ACEs, "")
+		emitACLAttackEdges(id, dc.Hostname, "computer", dc.ACEs, ownerByDN[strings.ToLower(dc.DN)])
 	}
 
 	// Host-level access & active session edges (AdminTo, CanRDP, CanPSRemote, ExecuteDCOM, HasSession)
@@ -718,11 +769,72 @@ func Build(data *model.ScanData) *Graph {
 	}
 	for _, ou := range data.OUs {
 		id := "OU:" + strings.ToUpper(ou.DN)
-		emitACLAttackEdges(id, ou.Name, "ou", ou.ACEs, "")
+		emitACLAttackEdges(id, ou.Name, "ou", ou.ACEs, ownerByDN[strings.ToLower(ou.DN)])
 	}
 	for _, gpo := range data.GPOs {
 		id := "GPO:" + strings.Trim(strings.ToUpper(gpo.GUID), "{}")
-		emitACLAttackEdges(id, gpo.Name, "gpo", gpo.ACEs, "")
+		emitACLAttackEdges(id, gpo.Name, "gpo", gpo.ACEs, ownerByDN[strings.ToLower(gpo.DN)])
+	}
+
+	// Inheritable OU delegations (often inherit-only, so absent from ou.ACEs). An unscoped
+	// GenericAll/GenericWrite/WriteDacl/WriteOwner flows to every descendant: model it as
+	// BloodHound does, an edge to the OU marked as applying to descendants, with the OU's
+	// Contains edges carrying it down. Scoped (InheritedObjectType) or attribute/extended-right
+	// grants become direct edges to the matching descendants. Protected objects never inherit.
+	for _, ou := range data.OUs {
+		if len(ou.InheritableACEs) == 0 {
+			continue
+		}
+		ouID := "OU:" + strings.ToUpper(ou.DN)
+		suffix := "," + strings.ToLower(ou.DN)
+		var descendants []*Node
+		descLoaded := false
+		for _, ace := range ou.InheritableACEs {
+			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) {
+				continue
+			}
+			srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
+			srcName := nodeMap[srcID].Name
+			scope := strings.TrimSpace(ace.InheritedObjectType)
+			if scope == "" {
+				if kind := goGenericControlKind(ace); kind != "" {
+					_, poc, rem := classifyACE("ou", ou.Name, srcName, ace)
+					addEdge(srcID, ouID, kind, true, true,
+						fmt.Sprintf("Inheritable %s ACE on OU %s applies to every descendant object", kind, ou.Name),
+						poc, rem)
+					continue
+				}
+			}
+			if !descLoaded {
+				descLoaded = true
+				for _, nid := range goSortedNodeIDs(nodeMap) {
+					n := nodeMap[nid]
+					if n.DN == "" || protectedIDs[n.ID] || !strings.HasSuffix(strings.ToLower(n.DN), suffix) {
+						continue
+					}
+					switch n.Kind {
+					case "User", "Computer", "Group", "GMSA", "OU":
+						descendants = append(descendants, n)
+					}
+				}
+			}
+			for _, child := range descendants {
+				if !goClassMatches(scope, child.Kind) {
+					continue
+				}
+				childKind := strings.ToLower(child.Kind)
+				if childKind == "gmsa" {
+					childKind = "user"
+				}
+				kind, poc, rem := classifyACE(childKind, child.Name, srcName, ace)
+				if kind == "" || kind == "Enroll" {
+					continue
+				}
+				addEdge(srcID, child.ID, kind, true, true,
+					fmt.Sprintf("%s ACE inherited from OU %s (%s)", strings.Join(ace.Rights, "|"), ou.Name, goScopeLabel(scope)),
+					poc, rem)
+			}
+		}
 	}
 
 	// BitLocker recovery password exposure edges (msFVE-RecoveryInformation -> owning Computer)
@@ -764,57 +876,84 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
-	// Trust relationships (SameForestTrust & CrossForestTrust / SID filtering exposure)
+	// Trust relationships. Access flows opposite to the trust: when this domain trusts the
+	// partner (outbound, bit 2) the partner's principals can reach us, so the edge runs
+	// partner -> us; inbound (bit 1) gives us -> partner. A disabled trust (direction 0) gives no
+	// edge. Inside a forest (WITHIN_FOREST 0x20) there is no SID filtering boundary at all. Across
+	// forests or for external trusts, SID-history injection only works when filtering is off: an
+	// external trust without QUARANTINED_DOMAIN (0x4), or a forest trust (0x8) with
+	// TREAT_AS_EXTERNAL (0x40, SID history enabled). Our trusted-domain object only says how we
+	// filter SIDs coming from the partner, so a CrossForestTrust edge is only ever partner -> us.
 	if domTargetID := domainSID; domTargetID != "" || data.Domain != nil {
 		if domTargetID == "" {
 			domTargetID = "DOMAIN:" + domainFQDN
 		}
 		for _, tr := range data.Trusts {
-			if tr.PartnerDN == "" || !tr.IsActive {
+			if tr.TrustDirection == 0 {
 				continue
 			}
-			partnerID := "DOMAIN:" + strings.ToUpper(tr.PartnerDN)
+			partnerFQDN := goTrustPartnerName(tr)
+			if partnerFQDN == "" {
+				continue
+			}
+			partnerID := tr.PartnerSID
+			if partnerID == "" {
+				partnerID = "DOMAIN:" + strings.ToUpper(partnerFQDN)
+			}
+			if partnerID == domTargetID {
+				continue
+			}
 			addNode(Node{
 				ID:      partnerID,
 				Kind:    "Domain",
-				Name:    strings.ToLower(tr.PartnerDN),
-				DN:      dnFromFQDN(tr.PartnerDN),
-				Domain:  strings.ToLower(tr.PartnerDN),
+				Name:    strings.ToUpper(partnerFQDN),
+				DN:      dnFromFQDN(partnerFQDN),
+				Domain:  strings.ToUpper(partnerFQDN),
 				IsTier0: false,
 				Enabled: true,
 				Props: map[string]any{
 					"trustDirection":  tr.TrustDirection,
 					"trustAttributes": tr.TrustAttributes,
+					"trustType":       tr.TrustType,
+					"flatName":        tr.FlatName,
 				},
 			})
-			withinForest := tr.TrustAttributes&0x20 != 0
-			noSIDFilter := tr.TrustType == 2 && !withinForest && tr.TrustAttributes&0x4 == 0
-			if withinForest {
-				if tr.TrustDirection&2 != 0 || tr.TrustDirection == 0 {
-					addEdge(domTargetID, partnerID, "SameForestTrust", false, false,
-						"Intra-forest bidirectional/outbound trust (ExtraSids / raiseChild escalation)",
-						fmt.Sprintf("raiseChild.py '%s/Administrator:<pass>'", domainFQDN),
-						"Treat child and parent domains within the same AD forest as a single security boundary")
-				}
-				if tr.TrustDirection&1 != 0 {
+			inbound := tr.TrustDirection&1 != 0  // partner trusts us: we can reach the partner
+			outbound := tr.TrustDirection&2 != 0 // we trust the partner: the partner can reach us
+			attrs := fmt.Sprintf("0x%x", tr.TrustAttributes)
+			if tr.TrustAttributes&0x20 != 0 {
+				if outbound {
 					addEdge(partnerID, domTargetID, "SameForestTrust", false, false,
-						"Intra-forest inbound trust (child DC compromise compromises forest root via Enterprise Admins SID 519)",
-						fmt.Sprintf("raiseChild.py '%s/Administrator:<pass>'", tr.PartnerDN),
-						"Enforce Tier-0 isolation across all child DCs in the forest")
+						"Intra-forest trust (trustAttributes="+attrs+"): "+domainFQDN+" trusts "+strings.ToUpper(partnerFQDN)+"; the forest is the security boundary, so ExtraSids (Enterprise Admins RID 519) crosses it",
+						fmt.Sprintf("raiseChild.py '%s/Administrator:<pass>'", strings.ToLower(partnerFQDN)),
+						"Treat every domain in the forest as Tier-0: a compromise of any DC compromises the forest")
 				}
-			} else if noSIDFilter {
-				if tr.TrustDirection&1 != 0 {
-					addEdge(partnerID, domTargetID, "CrossForestTrust", false, false,
-						"Trust lacks SID filtering (QUARANTINED_DOMAIN disabled or TREAT_AS_EXTERNAL); RID >= 1000 SIDHistory injection possible",
-						fmt.Sprintf("ticketer.py -domain %s -aesKey <krbtgt_aes> -extra-sid <target_domain_sid>-<rid_ge_1000> <user>", tr.PartnerDN),
-						"Enable SID filtering (netdom trust /quarantine:yes) and remove TREAT_AS_EXTERNAL")
+				if inbound {
+					addEdge(domTargetID, partnerID, "SameForestTrust", false, false,
+						"Intra-forest trust (trustAttributes="+attrs+"): "+strings.ToUpper(partnerFQDN)+" trusts "+domainFQDN+"; ExtraSids crosses domains inside a forest",
+						fmt.Sprintf("raiseChild.py '%s/Administrator:<pass>'", strings.ToLower(domainFQDN)),
+						"Treat every domain in the forest as Tier-0: a compromise of any DC compromises the forest")
 				}
-				if tr.TrustDirection&2 != 0 {
-					addEdge(domTargetID, partnerID, "CrossForestTrust", false, false,
-						"Outbound trust without SID filtering (trustAttributes="+fmt.Sprintf("0x%x", tr.TrustAttributes)+")",
-						fmt.Sprintf("ticketer.py -domain %s -aesKey <krbtgt_aes> -extra-sid <partner_sid>-<rid_ge_1000> <user>", domainFQDN),
-						"Enable SID filtering (Set-ADTrust -SIDFilteringQuarantined Enabled)")
-				}
+				continue
+			}
+			if tr.TrustType == 3 || tr.TrustType == 4 {
+				continue // MIT Kerberos / DCE realms carry no AD authorization data
+			}
+			forest := tr.TrustAttributes&0x8 != 0
+			var noFilter bool
+			var why string
+			if forest {
+				noFilter = tr.TrustAttributes&0x40 != 0
+				why = "forest trust with TREAT_AS_EXTERNAL (0x40): SID history is honoured, so SIDs with RID >= 1000 cross the trust"
+			} else {
+				noFilter = tr.TrustAttributes&0x4 == 0
+				why = "external trust without QUARANTINED_DOMAIN (0x4): SID filtering is off"
+			}
+			if noFilter && outbound {
+				addEdge(partnerID, domTargetID, "CrossForestTrust", false, false,
+					domainFQDN+" trusts "+strings.ToUpper(partnerFQDN)+" (trustAttributes="+attrs+"); "+why,
+					fmt.Sprintf("ticketer.py -domain %s -aesKey <krbtgt_aes> -extra-sid %s-<rid_ge_1000> <user>", strings.ToLower(partnerFQDN), domTargetID),
+					"Enable SID filtering (netdom trust /quarantine:yes for external trusts) and clear TREAT_AS_EXTERNAL / SID history on forest trusts (netdom trust /enablesidhistory:no)")
 			}
 		}
 	}
@@ -824,52 +963,6 @@ func Build(data *model.ScanData) *Graph {
 	if domTargetID == "" && data.Domain != nil {
 		domTargetID = "DOMAIN:" + domainFQDN
 	}
-	var caIDs []string
-	for _, ca := range data.CAs {
-		caID := "CA:" + strings.ToUpper(ca.Name)
-		addNode(Node{
-			ID:      caID,
-			Kind:    "EnterpriseCA",
-			Name:    ca.Name,
-			DN:      ca.DN,
-			Domain:  domainFQDN,
-			IsTier0: true,
-			Enabled: true,
-			Props: map[string]any{
-				"dnsName": ca.DNSName,
-				"esc6":    ca.ArbitrarySANAllowed,
-				"esc16":   ca.SIDSecurityExtensionDisabled,
-			},
-		})
-		caIDs = append(caIDs, caID)
-		emitACLAttackEdges(caID, ca.Name, "ca", ca.ACEs, "")
-
-		// CA-level ESCs end in domain logon with the issued certificate, which
-		// DCs only accept from CAs in the NTAuth store.
-		ntauth := adcs.NTAuthTrusted(data, ca)
-		if ca.ArbitrarySANAllowed && ntauth && domTargetID != "" {
-			lowPriv := firstLowPrivGroup(domainSID)
-			addEdge(lowPriv, caID, "ESC6", true, false,
-				"CA sets EDITF_ATTRIBUTESUBJECTALTNAME2 allowing arbitrary SAN",
-				fmt.Sprintf("certipy req -u user@%s -p pass -ca '%s' -template User -upn Administrator@%s", domainFQDN, ca.Name, domainFQDN),
-				"Disable EDITF_ATTRIBUTESUBJECTALTNAME2 on CA policy EditFlags")
-		}
-		if ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding && ntauth && domTargetID != "" {
-			lowPriv := firstLowPrivGroup(domainSID)
-			addEdge(lowPriv, caID, "ESC8", false, false,
-				"HTTP/HTTPS /certsrv/ allows NTLM without EPA",
-				fmt.Sprintf("impacket-ntlmrelayx -t http://%s/certsrv/certfnsh.asp -smb2support --adcs", ca.DNSName),
-				"Disable Web Enrollment or enforce HTTPS + EPA")
-		}
-		if ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted && ntauth && domTargetID != "" {
-			lowPriv := firstLowPrivGroup(domainSID)
-			addEdge(lowPriv, caID, "ESC11", false, false,
-				"CA ICPR RPC interface allows unencrypted requests (IF_ENFORCEENCRYPTICERTREQUEST disabled)",
-				fmt.Sprintf("certipy relay -target 'rpc://%s' -ca '%s' -template DomainController", ca.DNSName, ca.Name),
-				"Enable IF_ENFORCEENCRYPTICERTREQUEST on CA InterfaceFlags and restart certsvc")
-		}
-	}
-
 	groupsOf := adcs.GroupClosure(data)
 	// lowPrivEnrollers: non-Tier-0 principals holding an enrollment right on the template.
 	lowPrivEnrollers := func(tmpl model.CertTemplate) (map[string]string, map[string]model.ACE) {
@@ -889,8 +982,132 @@ func Build(data *model.ScanData) *Graph {
 		}
 		return names, aces
 	}
+	// templateControllers: non-Tier-0 principals that can rewrite the template (ESC4).
+	templateControllers := func(tmpl model.CertTemplate) map[string]string {
+		out := map[string]string{}
+		for _, ace := range tmpl.ACEs {
+			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPrivPrincipalSID(ace.PrincipalSID, domainSID) {
+				continue
+			}
+			kind, _, _ := classifyACE("template", tmpl.Name, ace.PrincipalName, ace)
+			switch kind {
+			case "GenericAll", "GenericWrite", "WriteDacl", "WriteOwner", "WriteProperty":
+				out[ace.PrincipalSID] = ace.PrincipalName
+			}
+		}
+		if tmpl.OwnerSID != "" && !skipPrincipal(tmpl.OwnerSID) {
+			out[tmpl.OwnerSID] = ""
+		}
+		return out
+	}
+	// clientAuthTemplate reports whether low-privileged users can enroll in a template that is
+	// good for domain logon at this CA, which ESC6 (arbitrary SAN on any request) needs.
+	esc6Enrollers := func(ca model.CertificateAuthority) []string {
+		seen := map[string]bool{}
+		for _, tmpl := range data.CertTemplates {
+			if tmpl.RequiresManagerApproval || tmpl.AuthorizedSignatures > 0 || !hasAuthEKU(goEffectiveEKUs(tmpl)) {
+				continue
+			}
+			published := false
+			for _, tc := range adcs.TemplateCAs(data, tmpl) {
+				if strings.EqualFold(tc.Name, ca.Name) {
+					published = true
+					break
+				}
+			}
+			if !published {
+				continue
+			}
+			names, _ := lowPrivEnrollers(tmpl)
+			only := model.ScanData{CAs: []model.CertificateAuthority{ca}, NTAuthCollected: data.NTAuthCollected, NTAuthThumbprints: data.NTAuthThumbprints}
+			one := tmpl
+			one.PublishedOnCAs = []string{ca.Name}
+			allowed, _ := adcs.Enrollment(&only, one, true, names, groupsOf)
+			for sid := range allowed {
+				seen[sid] = true
+			}
+		}
+		return goSortedKeys(seen)
+	}
+
+	var caIDs []string
+	for _, ca := range data.CAs {
+		caID := "CA:" + strings.ToUpper(ca.Name)
+		addNode(Node{
+			ID:      caID,
+			Kind:    "EnterpriseCA",
+			Name:    ca.Name,
+			DN:      ca.DN,
+			Domain:  domainFQDN,
+			IsTier0: true,
+			Enabled: true,
+			Props: map[string]any{
+				"dnsName": ca.DNSName,
+				"esc6":    ca.ArbitrarySANAllowed,
+				"esc16":   ca.SIDSecurityExtensionDisabled,
+			},
+		})
+		caIDs = append(caIDs, caID)
+		emitACLAttackEdges(caID, ca.Name, "ca", ca.ACEs, ownerByDN[strings.ToLower(ca.DN)])
+
+		// ESC7: ManageCA (CA_ACCESS_ADMIN 0x1) / ManageCertificates (CA_ACCESS_OFFICER 0x2) live
+		// in the CA's own security descriptor, not in the AD object's DACL.
+		caDenied := map[string]uint32{}
+		for _, ace := range ca.CASecurityACEs {
+			if !ace.IsAllow {
+				caDenied[ace.PrincipalSID] |= ace.AccessMask
+			}
+		}
+		for _, ace := range ca.CASecurityACEs {
+			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) || ace.PrincipalType == "Computer" {
+				continue
+			}
+			m := ace.AccessMask &^ caDenied[ace.PrincipalSID]
+			if m&0x3 == 0 {
+				continue
+			}
+			right := "ManageCA"
+			if m&0x1 == 0 {
+				right = "ManageCertificates"
+			}
+			srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
+			addEdge(srcID, caID, "ESC7", true, false,
+				right+" right in the security descriptor of CA "+ca.Name,
+				fmt.Sprintf("certipy ca -u '%s' -p <pass> -ca '%s' -add-officer '%s' && certipy ca -ca '%s' -issue-request <id>", nodeMap[srcID].Name, ca.Name, nodeMap[srcID].Name, ca.Name),
+				"Remove ManageCA/ManageCertificates rights for non-Tier0 principals on CA "+ca.Name)
+		}
+
+		// CA-level ESCs end in domain logon with the issued certificate, which
+		// DCs only accept from CAs in the NTAuth store.
+		ntauth := adcs.NTAuthTrusted(data, ca)
+		if ca.ArbitrarySANAllowed && ntauth && domTargetID != "" {
+			for _, sid := range esc6Enrollers(ca) {
+				srcID := ensurePrincipalNode(sid, "", "")
+				addEdge(srcID, caID, "ESC6", true, false,
+					"CA sets EDITF_ATTRIBUTESUBJECTALTNAME2 (any request may carry a SAN) and this principal can enroll in a client-authentication template it publishes",
+					fmt.Sprintf("certipy req -u user@%s -p pass -ca '%s' -template User -upn Administrator@%s", domainFQDN, ca.Name, domainFQDN),
+					"Disable EDITF_ATTRIBUTESUBJECTALTNAME2 on CA policy EditFlags")
+			}
+		}
+		if ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding && ntauth && domTargetID != "" {
+			lowPriv := firstLowPrivGroup(domainSID)
+			addEdge(lowPriv, caID, "ESC8", false, false,
+				"HTTP/HTTPS /certsrv/ allows NTLM without EPA",
+				fmt.Sprintf("impacket-ntlmrelayx -t http://%s/certsrv/certfnsh.asp -smb2support --adcs", ca.DNSName),
+				"Disable Web Enrollment or enforce HTTPS + EPA")
+		}
+		if ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted && ntauth && domTargetID != "" {
+			lowPriv := firstLowPrivGroup(domainSID)
+			addEdge(lowPriv, caID, "ESC11", false, false,
+				"CA ICPR RPC interface allows unencrypted requests (IF_ENFORCEENCRYPTICERTREQUEST disabled)",
+				fmt.Sprintf("certipy relay -target 'rpc://%s' -ca '%s' -template DomainController", ca.DNSName, ca.Name),
+				"Enable IF_ENFORCEENCRYPTICERTREQUEST on CA InterfaceFlags and restart certsvc")
+		}
+	}
+
 	for _, tmpl := range data.CertTemplates {
 		tmplID := "TMPL:" + strings.ToUpper(tmpl.Name)
+		ekus := goEffectiveEKUs(tmpl)
 		addNode(Node{
 			ID:      tmplID,
 			Kind:    "CertTemplate",
@@ -902,7 +1119,7 @@ func Build(data *model.ScanData) *Graph {
 			Props: map[string]any{
 				"enrolleeSuppliesSubject": tmpl.EnrolleeSuppliesSubject,
 				"requiresManagerApproval": tmpl.RequiresManagerApproval,
-				"ekus":                    tmpl.EKUs,
+				"ekus":                    ekus,
 				"minKeySize":              tmpl.MinKeySize,
 				"publishedOnCAs":          tmpl.PublishedOnCAs,
 			},
@@ -927,35 +1144,25 @@ func Build(data *model.ScanData) *Graph {
 			keySizeFlag = fmt.Sprintf(" -key-size %d", tmpl.MinKeySize)
 		}
 
-		// Detect ESC4 - non-privileged principal can modify this published template to allow ESC1
-		hasESC4Control := false
-		for _, ace := range tmpl.ACEs {
-			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPrivPrincipalSID(ace.PrincipalSID, domainSID) {
-				continue
-			}
-			kind, _, _ := classifyACE("template", tmpl.Name, ace.PrincipalName, ace)
-			switch kind {
-			case "GenericAll", "GenericWrite", "WriteDacl", "WriteOwner", "WriteProperty":
-				hasESC4Control = true
-			}
-			if hasESC4Control {
-				break
-			}
-		}
-		if hasESC4Control {
-			for _, caID := range targetCAIDs {
-				addEdge(tmplID, caID, "ESC4", false, false,
-					fmt.Sprintf("ESC4: modifiable template %s published on CA can be reconfigured into ESC1", tmpl.Name),
-					fmt.Sprintf("certipy template -u user@%s -p pass -template '%s' -save-old && certipy req -u user@%s -p pass -ca %s -template '%s'%s -upn Administrator@%s", domainFQDN, tmpl.Name, domainFQDN, caNameArg, tmpl.Name, keySizeFlag, domainFQDN),
-					"Restrict WriteDacl/WriteOwner/WriteProperty/GenericAll on template "+tmpl.Name+" to Tier-0")
+		// ESC4: a non-privileged principal can rewrite this published template into ESC1. It
+		// still has to enroll at a publishing CA that is in NTAuth, so gate it like ESC1.
+		if controllers := templateControllers(tmpl); len(controllers) > 0 {
+			allowed, cas := adcs.Enrollment(data, tmpl, true, controllers, groupsOf)
+			if len(allowed) > 0 {
+				for _, caID := range caIDsFor(cas, targetCAIDs) {
+					addEdge(tmplID, caID, "ESC4", false, false,
+						fmt.Sprintf("ESC4: modifiable template %s published on an NTAuth CA can be reconfigured into ESC1", tmpl.Name),
+						fmt.Sprintf("certipy template -u user@%s -p pass -template '%s' -save-old && certipy req -u user@%s -p pass -ca %s -template '%s'%s -upn Administrator@%s", domainFQDN, tmpl.Name, domainFQDN, caNameArg, tmpl.Name, keySizeFlag, domainFQDN),
+						"Restrict WriteDacl/WriteOwner/WriteProperty/GenericAll on template "+tmpl.Name+" to Tier-0")
+				}
 			}
 		}
 
 		// Detect ESC1 / ESC2 / ESC3 enrollment edges from non-priv enrollees
 		if !tmpl.RequiresManagerApproval && tmpl.AuthorizedSignatures == 0 {
-			isESC1 := tmpl.EnrolleeSuppliesSubject && hasAuthEKU(tmpl.EKUs)
-			isESC2 := len(tmpl.EKUs) == 0 || hasOID(tmpl.EKUs, "2.5.29.37.0")
-			isESC3 := hasOID(tmpl.EKUs, "1.3.6.1.4.1.311.20.2.1")
+			isESC1 := tmpl.EnrolleeSuppliesSubject && hasAuthEKU(ekus)
+			isESC2 := len(ekus) == 0 || hasOID(ekus, "2.5.29.37.0")
+			isESC3 := hasOID(ekus, "1.3.6.1.4.1.311.20.2.1")
 			if isESC1 || isESC2 || isESC3 {
 				escKind := "ESC1"
 				if !isESC1 && isESC2 {
@@ -968,7 +1175,7 @@ func Build(data *model.ScanData) *Graph {
 				names, aces := lowPrivEnrollers(tmpl)
 				allowed, cas := adcs.Enrollment(data, tmpl, true, names, groupsOf)
 				escCAIDs := caIDsFor(cas, targetCAIDs)
-				for sid := range allowed {
+				for _, sid := range goSortedKeys(allowed) {
 					ace := aces[sid]
 					srcID := ensurePrincipalNode(sid, ace.PrincipalName, ace.PrincipalType)
 					addEdge(srcID, tmplID, "Enroll", true, ace.IsInherited,
@@ -986,10 +1193,10 @@ func Build(data *model.ScanData) *Graph {
 		}
 
 		// Detect ESC13 - issuance policy linked to AD group (msDS-OIDToGroupLink)
-		if len(tmpl.LinkedGroups) > 0 && !tmpl.RequiresManagerApproval && hasAuthEKU(tmpl.EKUs) {
+		if len(tmpl.LinkedGroups) > 0 && !tmpl.RequiresManagerApproval && tmpl.AuthorizedSignatures == 0 && hasAuthEKU(ekus) {
 			names, aces := lowPrivEnrollers(tmpl)
 			allowed, _ := adcs.Enrollment(data, tmpl, true, names, groupsOf)
-			for sid := range allowed {
+			for _, sid := range goSortedKeys(allowed) {
 				ace := aces[sid]
 				srcID := ensurePrincipalNode(sid, ace.PrincipalName, ace.PrincipalType)
 				addEdge(srcID, tmplID, "Enroll", true, ace.IsInherited,
@@ -1031,7 +1238,8 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
-	for _, n := range nodeMap {
+	for _, id := range goSortedNodeIDs(nodeMap) {
+		n := nodeMap[id]
 		g.Nodes = append(g.Nodes, *n)
 		if n.IsTier0 {
 			g.Stats.Tier0Nodes++
@@ -1052,11 +1260,6 @@ func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, p
 		return "GenericAll",
 			fmt.Sprintf("bloodyAD -u '%s' -p <pass> add genericAll '%s' ...", srcName, targetName),
 			"Remove non-Tier0 GenericAll ACE from " + targetName
-	}
-	if targetKind == "ca" && (ace.AccessMask&0x1 != 0 || ace.AccessMask&0x2 != 0) {
-		return "ESC7",
-			fmt.Sprintf("certipy ca -u '%s' -p <pass> -ca '%s' -add-officer '%s'", srcName, targetName, srcName),
-			"Remove ManageCA/ManageCertificates rights for non-Tier0 principals on CA " + targetName
 	}
 	if ace.AccessMask&0x40000 != 0 {
 		return "WriteDacl",
@@ -1179,8 +1382,25 @@ func hasOID(list []string, oid string) bool {
 	return false
 }
 
+// isPrivPrincipalSID reports whether sid is a Tier-0 principal of this domain. Domain-relative
+// RIDs (Administrator 500, Domain Admins 512, Domain Controllers 516, Enterprise Read-only DCs
+// 498, Key Admins 526) only count under this domain's SID: the same RID in a trusted domain is
+// an ordinary foreign principal whose rights here must stay visible. Forest-wide groups
+// (Schema Admins 518, Enterprise Admins 519, Enterprise Key Admins 527) live in the forest root,
+// whose SID is not collected, so they count under any domain SID.
 func isPrivPrincipalSID(sid, domainSID string) bool {
 	if sid == "" {
+		return false
+	}
+	if strings.HasPrefix(sid, "S-1-5-21-") && domainSID != "" {
+		idx := strings.LastIndex(sid, "-")
+		prefix, rid := sid[:idx], sid[idx+1:]
+		switch rid {
+		case "518", "519", "527":
+			return true
+		case "500", "512", "516", "498", "526":
+			return strings.EqualFold(prefix, domainSID)
+		}
 		return false
 	}
 	if acl.IsPrivilegedSID(sid) {
@@ -1200,6 +1420,141 @@ func isPrivPrincipalSID(sid, domainSID string) bool {
 		}
 	}
 	return false
+}
+
+// goAccountID, goComputerID and goGroupID give the node ID used for an object everywhere in
+// the builder, so edges from SID-less objects land on the same node.
+func goAccountID(a model.Account) string {
+	if a.SID != "" {
+		return a.SID
+	}
+	return "USER:" + strings.ToUpper(a.SAMAccountName)
+}
+
+func goComputerID(c model.Computer) string {
+	if c.SID != "" {
+		return c.SID
+	}
+	return "COMP:" + strings.ToUpper(c.Name)
+}
+
+func goGroupID(g model.Group) string {
+	if g.SID != "" {
+		return g.SID
+	}
+	return "GROUP:" + strings.ToUpper(g.SAMAccountName)
+}
+
+// goDCIDForDN returns the DC node ID for a computer object that is a DC.
+func goDCIDForDN(dcs []model.DomainController, dn, fallback string) string {
+	for _, dc := range dcs {
+		if strings.EqualFold(dc.DN, dn) {
+			if dc.SID != "" {
+				return dc.SID
+			}
+			return "DC:" + strings.ToUpper(dc.Hostname)
+		}
+	}
+	return fallback
+}
+
+// goSortedNodeIDs returns the node map's keys in sorted order for deterministic iteration.
+func goSortedNodeIDs(m map[string]*Node) []string {
+	ids := make([]string, 0, len(m))
+	for id := range m {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// goSortedKeys returns a bool map's keys in sorted order.
+func goSortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// goEffectiveEKUs returns the EKUs a template's certificates really carry: for schema version 2+
+// templates the CA uses msPKI-Certificate-Application-Policy when it is set, else pKIExtendedKeyUsage.
+func goEffectiveEKUs(t model.CertTemplate) []string {
+	if t.SchemaVersion >= 2 && len(t.ApplicationPolicies) > 0 {
+		return t.ApplicationPolicies
+	}
+	return t.EKUs
+}
+
+// goGenericControlKind names the object-wide control an ACE grants (GenericAll, GenericWrite or
+// write-all-properties, WriteDacl, WriteOwner), or "" when it is narrower than that.
+func goGenericControlKind(ace model.ACE) string {
+	m := ace.AccessMask
+	switch {
+	case m&0x10000000 != 0 || m&0xF01FF == 0xF01FF:
+		return "GenericAll"
+	case m&0x40000 != 0:
+		return "WriteDacl"
+	case m&0x80000 != 0:
+		return "WriteOwner"
+	case m&0x40000000 != 0 || (m&0x20 != 0 && ace.ObjectType == ""):
+		return "GenericWrite"
+	}
+	return ""
+}
+
+// goClassMatches reports whether an inheritable ACE scoped to class (InheritedObjectType, ""
+// for all classes) applies to a node of the given kind.
+func goClassMatches(class, kind string) bool {
+	if class == "" {
+		return true
+	}
+	c := strings.ToLower(class)
+	switch kind {
+	case "User":
+		return c == "user" || c == "inetorgperson"
+	case "GMSA":
+		return c == "msds-groupmanagedserviceaccount" || c == "7b8b558a-93a5-4af7-adca-c017e67f1057"
+	case "Computer":
+		return c == "computer"
+	case "Group":
+		return c == "group"
+	case "OU":
+		return c == "organizationalunit"
+	}
+	return false
+}
+
+func goScopeLabel(class string) string {
+	if class == "" {
+		return "all descendant objects"
+	}
+	return "descendant " + class + " objects"
+}
+
+// goTrustPartnerName returns the partner's DNS name: trustPartner when collected, else the CN of
+// the trusted-domain object's DN (which is named after the partner).
+func goTrustPartnerName(tr model.Trust) string {
+	if tr.TrustPartner != "" {
+		return strings.TrimSuffix(tr.TrustPartner, ".")
+	}
+	if tr.PartnerDN == "" {
+		return ""
+	}
+	if !strings.Contains(tr.PartnerDN, "=") {
+		return tr.PartnerDN
+	}
+	return shortDNName(tr.PartnerDN)
+}
+
+// goEdgeNum parses the numeric part of an "e-N" edge ID for stable ordering.
+func goEdgeNum(id string) int {
+	n, err := strconv.Atoi(strings.TrimPrefix(id, "e-"))
+	if err != nil {
+		return 1 << 30
+	}
+	return n
 }
 
 func firstLowPrivGroup(domainSID string) string {
