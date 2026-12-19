@@ -70,6 +70,10 @@ type Account struct {
 	AltSecurityIdentities  []string
 	AllowedToActPrincipals []string
 	PrimaryGroupID         int
+	// SupportedEncTypes is msDS-SupportedEncryptionTypes; EncTypesSet is false when the
+	// attribute is absent (the KDC then uses its default, RC4 on pre-2026 defaults).
+	SupportedEncTypes int  `json:"supportedEncTypes,omitempty"`
+	EncTypesSet       bool `json:"encTypesSet,omitempty"`
 }
 
 type Computer struct {
@@ -125,6 +129,9 @@ type Computer struct {
 	// pre-7.4 OpenSSH version or the legacy SSH-1.x protocol; nil = not probed.
 	SSHBanner         string
 	SSHOutdatedOrWeak *bool
+	WhenCreated       *time.Time `json:"whenCreated,omitempty"`
+	SupportedEncTypes int        `json:"supportedEncTypes,omitempty"`
+	EncTypesSet       bool       `json:"encTypesSet,omitempty"`
 }
 
 type DomainController struct {
@@ -200,6 +207,10 @@ type DomainController struct {
 	MongoDBUnauthAccess *bool
 	SSHBanner           string
 	SSHOutdatedOrWeak   *bool
+	// AllowedToActPrincipals is msDS-AllowedToActOnBehalfOfOtherIdentity on the DC account
+	// (an RBCD backdoor on a DC is a domain takeover).
+	AllowedToActPrincipals []string `json:"allowedToActPrincipals,omitempty"`
+	UAC                    int64    `json:"uac,omitempty"`
 }
 
 // CoercionSurface records which authentication-coercion RPC interfaces a host
@@ -259,10 +270,16 @@ type SiteGPLinks struct {
 
 type Trust struct {
 	PartnerDN       string
-	TrustType       int
-	TrustDirection  int
+	TrustType       int // 1 downlevel (NT4/external by NetBIOS), 2 uplevel (AD), 3 MIT, 4 DCE
+	TrustDirection  int // 0 disabled, 1 inbound, 2 outbound, 3 bidirectional
 	TrustAttributes int
-	IsActive        bool
+	// IsActive is TrustDirection != 0 (a trust object with direction 0 is disabled).
+	IsActive bool
+	// TrustPartner is the partner's DNS (or NetBIOS for downlevel) name; FlatName its NetBIOS
+	// name; PartnerSID the partner domain SID (securityIdentifier). Empty on older data.
+	TrustPartner string `json:"trustPartner,omitempty"`
+	FlatName     string `json:"flatName,omitempty"`
+	PartnerSID   string `json:"partnerSID,omitempty"`
 }
 
 // ADCS
@@ -279,7 +296,13 @@ type CertificateAuthority struct {
 	RequestDisposition int
 	ACEs               []ACE
 	EnabledTemplates   []string
-	RegistryCollected  bool // true when CA policy EditFlags / DisableExtensionList were read
+	RegistryCollected  bool // true when any CA policy registry value was read (legacy, see below)
+	// EditFlagsCollected / DisableExtCollected / InterfaceFlagsCollected say which CA registry
+	// values were actually read; ESC6, ESC16 and ESC11 each need their own value.
+	EditFlagsCollected          bool `json:"editFlagsCollected,omitempty"`
+	DisableExtCollected         bool `json:"disableExtCollected,omitempty"`
+	InterfaceFlagsCollected     bool `json:"interfaceFlagsCollected,omitempty"`
+	RequestDispositionCollected bool `json:"requestDispositionCollected,omitempty"`
 	// From registry
 	SIDSecurityExtensionDisabled bool // ESC16
 	ArbitrarySANAllowed          bool // ESC6
@@ -320,9 +343,13 @@ type CertTemplate struct {
 	MinKeySize              int // msPKI-Minimal-Key-Size; 0 when unset
 	AuthorizedSignatures    int
 	IssuanceOIDs            []string
-	LinkedGroups            []string // DNs from msDS-OIDToGroupLink (ESC13)
-	PublishedOnCAs          []string // Enterprise CA names publishing this template
-	ACEs                    []ACE
+	// RAApplicationPolicies is msPKI-RA-Application-Policies (the EKU an enrollment agent's
+	// signing certificate must carry when AuthorizedSignatures > 0; ESC3 target templates).
+	RAApplicationPolicies []string `json:"raApplicationPolicies,omitempty"`
+	// MaxPasswordInterval etc. are not template fields; see ManagedServiceAccount.
+	LinkedGroups   []string // DNs from msDS-OIDToGroupLink (ESC13)
+	PublishedOnCAs []string // Enterprise CA names publishing this template
+	ACEs           []ACE
 }
 
 // GPO
@@ -435,6 +462,8 @@ type ManagedServiceAccount struct {
 	PasswordLastSet             *time.Time
 	PrincipalsAllowedToRetrieve []string
 	SPNs                        []string
+	// PasswordIntervalDays is msDS-ManagedPasswordInterval (default 30).
+	PasswordIntervalDays int `json:"passwordIntervalDays,omitempty"`
 }
 
 // Domain environment
@@ -456,15 +485,19 @@ type DomainInfo struct {
 	MachineAccountQuota            int
 	PreAuth2kGroup                 string // "Pre-Windows 2000 Compatible Access" members
 	Pre2kGroupPermissive           bool
-	OUCount                        int
-	PasswordPolicy                 *PasswordPolicy // effective domain policy from domain root attrs
-	LockoutPolicy                  *LockoutPolicy
-	TombstoneLifetime              int  // days; 60 when the attribute is unset (AD default)
-	SitesCollected                 bool // SiteCount/SubnetCount are valid
-	SiteCount                      int
-	SubnetCount                    int
-	WSUSTLSProbed                  bool
-	WSUSWeakTLS                    []string
+	// Pre2kCollected is true when the Pre-Windows 2000 Compatible Access group (S-1-5-32-554)
+	// was read; Pre2kMembers lists its member SIDs/DNs.
+	Pre2kCollected    bool     `json:"pre2kCollected,omitempty"`
+	Pre2kMembers      []string `json:"pre2kMembers,omitempty"`
+	OUCount           int
+	PasswordPolicy    *PasswordPolicy // effective domain policy from domain root attrs
+	LockoutPolicy     *LockoutPolicy
+	TombstoneLifetime int  // days; 60 when the attribute is unset (AD default)
+	SitesCollected    bool // SiteCount/SubnetCount are valid
+	SiteCount         int
+	SubnetCount       int
+	WSUSTLSProbed     bool
+	WSUSWeakTLS       []string
 }
 
 // DisplaySpecifier holds the extension entries of one displaySpecifier object.
@@ -512,6 +545,26 @@ type ScanData struct {
 	// BitLockerRecoveryACLs holds the DACL of each msFVE-RecoveryInformation object found
 	// under a computer account. nil = not collected; empty = collected, none found.
 	BitLockerRecoveryACLs []ObjectACL
+	// Coverage records what this scan actually collected, so rules can answer NotEvaluable
+	// instead of Secure when their input was never gathered. nil on data that predates it.
+	Coverage *Coverage `json:"coverage,omitempty"`
+}
+
+// Coverage says which collection steps ran and succeeded. Rules must treat a false field as
+// "not collected", never as "collected and nothing found".
+type Coverage struct {
+	Source          string `json:"source,omitempty"`          // "ldap" | "bloodhound" | "json"
+	Sysvol          bool   `json:"sysvol,omitempty"`          // GPO files parsed from SYSVOL
+	LogonTimestamps bool   `json:"logonTimestamps,omitempty"` // lastLogonTimestamp/pwdLastSet/whenCreated read
+	Trusts          bool   `json:"trusts,omitempty"`
+	OUs             bool   `json:"ous,omitempty"`
+	AllACLs         bool   `json:"allAcls,omitempty"`  // --all-acls: DACL of every user/group/computer
+	DCProbes        bool   `json:"dcProbes,omitempty"` // --profile full DC wire/registry probes ran
+	CAProbes        bool   `json:"caProbes,omitempty"`
+	HostSweep       bool   `json:"hostSweep,omitempty"` // --sweep-hosts ran
+	TemplateACLs    bool   `json:"templateAcls,omitempty"`
+	// Notes lists steps that failed, in plain words, for the report's scope section.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // Check result types
