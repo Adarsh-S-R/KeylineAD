@@ -153,6 +153,19 @@ func fetchSYSVOLFrom(fs remoteFS, domain string, gpos []model.GPO, dest string) 
 			files++
 		}
 	}
+	// Mirror the names of {GUID} folders that belong to no GPO in AD (no files), so the walker
+	// can report them as orphaned.
+	known := map[string]bool{}
+	for _, g := range gpos {
+		known[strings.ToLower(strings.Trim(g.GUID, "{}"))] = true
+	}
+	if infos, err := fs.ReadDir(path.Join(base, "Policies")); err == nil {
+		for _, fi := range infos {
+			if fi.IsDir() && guidDirRe.MatchString(fi.Name()) && !known[strings.ToLower(strings.Trim(fi.Name(), "{}"))] {
+				_ = os.MkdirAll(filepath.Join(dest, "Policies", fi.Name()), 0o700)
+			}
+		}
+	}
 	for _, g := range gpos {
 		guid := "{" + strings.Trim(g.GUID, "{}") + "}"
 		if !guidDirRe.MatchString(guid) {

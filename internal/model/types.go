@@ -284,6 +284,10 @@ type GPLink struct {
 	Disabled bool   // option bit 0: link disabled, the GPO does not apply here
 	Enforced bool   // option bit 1: link enforced (No Override), survives Block Inheritance
 	Order    int    // link order within the container; 1 = highest precedence
+
+	// Path is the raw LDAP path of the entry ("LDAP://cn={GUID},cn=policies,cn=system,DC=...",
+	// possibly with a server name). Empty on data collected before it was kept.
+	Path string `json:"path,omitempty"`
 }
 
 // SiteGPLinks holds the gPLink entries of one AD site.
@@ -409,6 +413,53 @@ type GPO struct {
 	// GptTmpl [Event Audit] (0=off 1=success 2=failure 3=both) and audit.csv subcategory settings
 	AuditPolicy   map[string]int
 	AdvancedAudit map[string]int
+
+	// LocalGroups holds the local-group membership this GPO sets on computers, from Restricted
+	// Groups (GptTmpl.inf [Group Membership]) and Group Policy Preferences Local Users and Groups
+	// (Machine\Preferences\Groups\Groups.xml), for the BUILTIN groups that grant host access.
+	// LocalGroupsCollected is true when the GPO's SYSVOL folder was read (LocalGroups may then be
+	// empty: the GPO sets none).
+	LocalGroups          []GPOLocalGroup `json:"localGroups,omitempty"`
+	LocalGroupsCollected bool            `json:"localGroupsCollected,omitempty"`
+	// SysvolFolderFound is nil when SYSVOL was not read, else whether the GPO's
+	// Policies\{GUID} folder exists in SYSVOL.
+	SysvolFolderFound *bool `json:"sysvolFolderFound,omitempty"`
+}
+
+// GPOLocalGroup is one local-group setting of a GPO.
+type GPOLocalGroup struct {
+	// GroupSID is the BUILTIN group's SID: S-1-5-32-544 Administrators, -555 Remote Desktop
+	// Users, -562 Distributed COM Users, -580 Remote Management Users.
+	GroupSID string `json:"groupSid"`
+	// Source is "RestrictedGroups" (GptTmpl.inf) or "GPP" (Groups.xml).
+	Source string `json:"source"`
+	// Replace is true when the setting sets the whole membership (Restricted Groups
+	// <group>__Members, or a GPP item with both deleteAllUsers and deleteAllGroups): members
+	// added by lower-precedence settings are removed. DeleteAllUsers / DeleteAllGroups record a
+	// GPP item that clears only one kind of member before adding its own.
+	Replace         bool `json:"replace,omitempty"`
+	DeleteAllUsers  bool `json:"deleteAllUsers,omitempty"`
+	DeleteAllGroups bool `json:"deleteAllGroups,omitempty"`
+	// Filtered is true when a GPP item uses item-level targeting, so it may not apply to every
+	// computer the GPO applies to.
+	Filtered bool             `json:"filtered,omitempty"`
+	Add      []GPOLocalMember `json:"add,omitempty"`
+	Remove   []GPOLocalMember `json:"remove,omitempty"`
+}
+
+// GPOLocalMember is a member named in a GPO local-group setting: a SID, a DOMAIN\name, or both.
+type GPOLocalMember struct {
+	SID  string `json:"sid,omitempty"`
+	Name string `json:"name,omitempty"`
+}
+
+// ADSite is an AD site object (CN=<site>,CN=Sites,<config NC>) with its DACL and the domain
+// controllers whose server objects sit under it.
+type ADSite struct {
+	DN    string
+	Name  string
+	ACEs  []ACE
+	DCDNs []string // serverReference of each server object in the site (DC computer DNs)
 }
 
 type PasswordPolicy struct {
@@ -451,6 +502,10 @@ type DNSZone struct {
 	DN                  string
 	ACEs                []ACE // DACL of the zone container object; who can CreateChild (add DNS records)
 	AllowUnsecureUpdate *bool // DSPROPERTY_ZONE_ALLOW_UPDATE == ZONE_UPDATE_UNSECURE (1)
+
+	// TransferProbed is true when --profile full sent an unauthenticated AXFR request for this
+	// zone to a DC and got an answer; AXFRSucceeded then says whether the DC returned zone data.
+	TransferProbed bool `json:"transferProbed,omitempty"`
 }
 
 // ACL / ACE
@@ -611,6 +666,15 @@ type ScanData struct {
 	// BitLockerRecoveryACLs holds the DACL of each msFVE-RecoveryInformation object found
 	// under a computer account. nil = not collected; empty = collected, none found.
 	BitLockerRecoveryACLs []ObjectACL
+
+	// ADSites holds every AD site with its DACL and DCs (who can link GPOs to a site, and which
+	// sites hold DCs). ADSitesCollected is false when the site search failed or did not run.
+	ADSites          []ADSite `json:"adSites,omitempty"`
+	ADSitesCollected bool     `json:"adSitesCollected,omitempty"`
+	// SysvolOrphanFolders lists Policies\{GUID} folders found in SYSVOL with no matching GPO in
+	// AD; SysvolListed is true when SYSVOL's Policies folder was listed.
+	SysvolOrphanFolders []string `json:"sysvolOrphanFolders,omitempty"`
+	SysvolListed        bool     `json:"sysvolListed,omitempty"`
 	// Coverage records what this scan actually collected, so rules can answer NotEvaluable
 	// instead of Secure when their input was never gathered. nil on data that predates it.
 	Coverage *Coverage `json:"coverage,omitempty"`

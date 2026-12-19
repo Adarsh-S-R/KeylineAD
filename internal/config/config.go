@@ -49,7 +49,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-auth-026", "Accounts with Cleartext Passwords or Credential Hints in AD Attributes", "Authentication and Authorization", model.SeverityHigh, 5, 1, true},
 	{"kad-auth-027", "Domain Controllers Allow RC4 by Default for Accounts Without Encryption Types", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
 	{"kad-auth-028", "Kerberos Armoring (FAST) Not Enabled on Domain Controllers", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
-	// Directory Services Issues (32)
+	// Directory Services Issues (38)
 	{"kad-dir-001", "AD Recycle Bin Not Enabled", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-002", "Accidental Deletion Protection Not on OUs", "Directory Services Issues", model.SeverityLow, 1, 2, true},
 	{"kad-dir-003", "Legacy Domain Functional Level Detected", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
@@ -87,7 +87,8 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-035", "Accounts Can Change Their Own userPrincipalName (SELF Write)", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
 	{"kad-dir-036", "Possible Ghost SPNs (HOST/CIFS SPN Hosts Matching No Computer)", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-037", "Deleted Objects Container Readable by Non-Tier-0 Principals", "Directory Services Issues", model.SeverityLow, 1, 1, true},
-	// Policy and Configuration Management (67)
+	{"kad-dir-039", "GPO and SYSVOL Folder Mismatch (Orphaned GPO Containers or Policy Folders)", "Directory Services Issues", model.SeverityLow, 1, 1, true},
+	// Policy and Configuration Management (72)
 	{"kad-adcs-esc1", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc2", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc3", "Misconfigured Enrollment Agent Templates in ADCS (ESC3)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
@@ -135,6 +136,9 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-029", "Weak Hashing Algorithm in Use", "Policy and Configuration Management", model.SeverityLow, 1, 3, false},
 	{"kad-cfg-030", "Weak PowerShell Logging", "Policy and Configuration Management", model.SeverityLow, 1, 1, true},
 	{"kad-cfg-031", "Unprivileged Control over OUs and GPO Links", "Policy and Configuration Management", model.SeverityModerate, 4, 3, false},
+	{"kad-cfg-063", "Non-Tier-0 Principal Can Link GPOs to the Domain Root, a DC Site or a Tier-0 OU", "Policy and Configuration Management", model.SeverityHigh, 5, 2, false},
+	{"kad-cfg-064", "gPLink Points to a GPO Outside the Domain or to a Missing GPO", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-cfg-065", "GPO File Path Redirected Outside the Domain SYSVOL (gPCFileSysPath)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
 	{"kad-cfg-032", "Enrollable Certificate Templates with Weak Key Size", "Policy and Configuration Management", model.SeverityModerate, 2, 2, false},
 	{"kad-cfg-033", "Non-Default SMB Share Readable Without Credentials", "Policy and Configuration Management", model.SeverityCritical, 10, 1, true},
 	{"kad-cfg-034", "BitLocker Recovery Passwords Readable by Non-Tier0 Principal", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
@@ -157,7 +161,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-049", "Domain Controllers Missing AD Security Updates", "Policy and Configuration Management", model.SeverityCritical, 10, 2, true},
 	{"kad-cfg-050", "Certificate Authority Servers Missing AD CS Security Updates", "Policy and Configuration Management", model.SeverityCritical, 10, 2, true},
 	{"kad-cfg-051", "Domain Controllers or CA Servers on End-of-Support Windows Server", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
-	// Privileged Access Management (40)
+	// Privileged Access Management (45)
 	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
 	{"kad-pam-003", "High Number of Privileged Users", "Privileged Access Management", model.SeverityHigh, 5, 3, false},

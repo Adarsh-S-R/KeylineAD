@@ -527,12 +527,28 @@ func registerRemainingChecks() {
 		var affected []model.AffectedObject
 		applies := gpoAppliesFn(data)
 		for _, g := range data.GPOs {
-			if g.RestrictedGroups == nil {
+			if g.RestrictedGroups == nil && !g.LocalGroupsCollected {
 				continue
 			}
 			collected = true
 			if !applies(g) {
 				continue
+			}
+			// Group Policy Preferences Local Users and Groups items (Groups.xml) adding a broad
+			// principal to an admin-class local group.
+			for _, lg := range g.LocalGroups {
+				if lg.Source != "GPP" || !r2AdminClassLocalGroup(lg.GroupSID) {
+					continue
+				}
+				for _, m := range lg.Add {
+					if broadSID(m.SID) || (m.SID == "" && r2BroadName(m.Name)) {
+						who := m.Name
+						if who == "" {
+							who = acl.WellKnownSIDName(m.SID)
+						}
+						affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + who + " added to " + acl.WellKnownSIDName(lg.GroupSID) + " (Group Policy Preferences)", DN: g.DN})
+					}
+				}
 			}
 			for key, members := range g.RestrictedGroups {
 				k := strings.ToLower(strings.TrimSpace(key))

@@ -468,15 +468,16 @@
   {
     "id": "kad-dir-009",
     "name": "Unsecured DNS Zone Configuration",
-    "description": "DNS zones that allow dynamic updates without secure authentication are vulnerable to spoofing and man-in-the-middle attacks.",
-    "hacker_insight": "Attackers use DNS spoofing to redirect traffic to malicious servers. The blast radius is widespread interception of network traffic.",
-    "verification_cmd": "Get-DnsServerZone -Name 'domain.com' | Select-Object DynamicUpdate",
-    "remediation_summary": "Configure DNS zones to allow only secure dynamic updates.",
-    "remediation_cli": "Set-DnsServerZone -Name 'domain.com' -DynamicUpdate Secure",
-    "remediation_gui": "1. Open DNS Manager. 2. Right-click the zone. 3. Select Properties > General > Dynamic updates: Secure only.",
-    "validation_cmd": "Get-DnsServerZone -Name 'domain.com' | Select-Object DynamicUpdate",
+    "description": "A domain controller answered an unauthenticated zone transfer (AXFR) request for an AD-integrated zone with the zone's records. Anyone on the network can then download every host name and address in the zone. kad tests this only with --profile full, by sending one AXFR request per zone to a DC and reading the first reply; without it the rule is not evaluated.",
+    "hacker_insight": "A zone transfer hands an attacker a full map of the network in one request: every server, workstation, service alias and IP address, which speeds up target selection for relay, coercion and lateral movement. AD-integrated zones replicate through Active Directory, so they rarely need zone transfers at all; an open transfer is usually a leftover from a secondary DNS setup.",
+    "verification_cmd": "dig axfr <zone> @<dc>   (or: nslookup, then server <dc>, then ls -d <zone>)",
+    "remediation_summary": "Disable zone transfers on AD-integrated zones, or allow them only to the named secondary servers that need them.",
+    "remediation_cli": "Set-DnsServerPrimaryZone -Name '<zone>' -SecureSecondaries NoTransfer   (or -SecureSecondaries TransferToSecureServers -SecondaryServers <ip>)",
+    "remediation_gui": "1. Open DNS Manager. 2. Right-click the zone > Properties > Zone Transfers. 3. Clear 'Allow zone transfers', or choose 'Only to the following servers' and list the secondaries.",
+    "validation_cmd": "Get-DnsServerZone -Name '<zone>' | Select-Object ZoneName,SecureSecondaries",
     "references": [
-      "Microsoft Learn: Securing DNS"
+      "RFC 5936: DNS Zone Transfer Protocol (AXFR)",
+      "Microsoft Learn: Set-DnsServerPrimaryZone"
     ]
   },
   {
@@ -1441,6 +1442,52 @@
     "references": [
       "MITRE ATT&CK T1098",
       "Microsoft Learn: AD DS Security Best Practices"
+    ]
+  },
+  {
+    "id": "kad-cfg-063",
+    "name": "Non-Tier-0 Principal Can Link GPOs to the Domain Root, a DC Site or a Tier-0 OU",
+    "description": "A principal outside Tier-0 can write the gPLink attribute (Manage Group Policy links, GenericWrite, GenericAll, WriteDacl or WriteOwner) of the domain root, an AD site that holds a domain controller, or an OU that holds a domain controller or a Tier-0 account. Whoever can change gPLink there can link a GPO they control, and that GPO then runs on the domain controllers or Tier-0 accounts. A write to gPOptions alone lets them block GPO inheritance there, switching off domain-wide hardening GPOs.",
+    "hacker_insight": "With gPLink write and no GPO of their own, attackers use OUned (Synacktiv, 2024): they add a gPLink entry that points to a fake GPO on a machine they control (a computer account they create plus a DNS record), and the computers or users in scope fetch and run its immediate scheduled task. With a GPO they can already edit, bloodyAD or New-GPLink is enough. On a DC site or the Domain Controllers OU this is code execution as SYSTEM on a DC.",
+    "verification_cmd": "$dn = 'OU=Domain Controllers,DC=corp,DC=local'; (Get-Acl \"AD:$dn\").Access | Where-Object { $_.AccessControlType -eq 'Allow' -and ($_.ObjectType -in 'f30e3bbe-9ff0-11d1-b603-0000f80367c1','f30e3bbf-9ff0-11d1-b603-0000f80367c1' -or $_.ActiveDirectoryRights -match 'GenericAll|GenericWrite|WriteDacl|WriteOwner') } | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
+    "remediation_summary": "Remove gPLink and gPOptions write, and generic write or permission-change rights, on the domain root, DC sites and Tier-0 OUs from every principal outside Tier-0. Delegate link management on these containers only to Tier-0 administrators.",
+    "remediation_cli": "$dn = '<container DN>'; $acl = Get-Acl \"AD:$dn\"; $acl.Access | Where-Object { $_.IdentityReference -eq 'CORP\\<principal>' -and -not $_.IsInherited } | ForEach-Object { [void]$acl.RemoveAccessRule($_) }; Set-Acl \"AD:$dn\" $acl",
+    "remediation_gui": "1. For OUs and the domain root open Active Directory Users and Computers (View > Advanced Features); for sites open Active Directory Sites and Services. 2. Right-click the container > Properties > Security > Advanced. 3. Remove or narrow the entries for the listed principal (look for 'Write gPLink', 'Write gPOptions', Full control, Write all properties, Modify permissions, Modify owner). 4. If the grant is inherited, fix it on the parent shown in the Inherited From column.",
+    "validation_cmd": "(Get-Acl 'AD:<container DN>').Access | Where-Object { $_.ObjectType -eq 'f30e3bbe-9ff0-11d1-b603-0000f80367c1' } | Select-Object IdentityReference",
+    "references": [
+      "Synacktiv: OUned.py, exploiting hidden Organizational Units ACL attack vectors in Active Directory",
+      "BloodHound CE Edge: WriteGPLink",
+      "MS-ADA1: gPLink (f30e3bbe-9ff0-11d1-b603-0000f80367c1) and gPOptions attributes"
+    ]
+  },
+  {
+    "id": "kad-cfg-064",
+    "name": "gPLink Points to a GPO Outside the Domain or to a Missing GPO",
+    "description": "A gPLink entry on the domain root, an OU or a site points to a GPO that is not in this domain or forest (another DC= path, or an LDAP server named in the link), or to a GPO GUID that does not exist. Computers and users in scope will try to fetch and apply whatever answers at that path.",
+    "hacker_insight": "A gPLink entry with an unknown domain such as DC=ouned,DC=corp,DC=com is the footprint of OUned: the attacker points the link at a fake domain controller they run and serves a GPO with an immediate scheduled task. A link to a GPO GUID that no longer exists is a takeover in waiting: anyone allowed to create GPO containers (Group Policy Creator Owners, or a delegated CreateChild on CN=Policies) can create one with that GUID.",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(gPLink=*)' -SearchBase (Get-ADDomain).DistinguishedName -Properties gPLink | Select-Object DistinguishedName,gPLink; Get-ADObject -LDAPFilter '(gPLink=*)' -SearchBase ('CN=Sites,' + (Get-ADRootDSE).configurationNamingContext) -Properties gPLink | Select-Object DistinguishedName,gPLink",
+    "remediation_summary": "Remove the listed gPLink entries. Treat a link to an unknown domain or server as a sign of compromise: find who changed gPLink (Event ID 5136 on the container) and investigate the accounts and DNS records involved.",
+    "remediation_cli": "Set-ADObject '<container DN>' -Replace @{gPLink='<the gPLink value without the bad [LDAP://...;N] entry>'}  ; for a link to a deleted GPO: Remove-GPLink -Guid <GUID> -Target '<container DN>'",
+    "remediation_gui": "1. Open ADSI Edit and connect to the default naming context (or Configuration for sites). 2. Open the container's properties and edit gPLink. 3. Remove the [LDAP://...;N] entry that points outside the domain or to the missing GPO and save. 4. Check the security log for Event ID 5136 on the container to see who made the change.",
+    "validation_cmd": "Get-ADObject '<container DN>' -Properties gPLink | Select-Object -ExpandProperty gPLink",
+    "references": [
+      "Synacktiv: OUned.py, exploiting hidden Organizational Units ACL attack vectors in Active Directory",
+      "MS-GPOL: Group Policy: Core Protocol (gPLink attribute)"
+    ]
+  },
+  {
+    "id": "kad-cfg-065",
+    "name": "GPO File Path Redirected Outside the Domain SYSVOL (gPCFileSysPath)",
+    "description": "A GPO's gPCFileSysPath does not point to \\\\<domain>\\SysVol\\<domain>\\Policies\\{GUID}. Clients read the GPO's files (GPT.INI, scripts, scheduled tasks, Registry.pol) from whatever share this attribute names, so a redirected path lets whoever controls that share decide what the GPO does.",
+    "hacker_insight": "GPOddity (Synacktiv, 2024) shows the abuse: with write access to a GPO object (often gained through NTLM relay to LDAP), the attacker changes gPCFileSysPath to an SMB share they run and serves a malicious GPT with an immediate scheduled task. The GPO keeps its name and links, so administrators see nothing unusual in Group Policy Management.",
+    "verification_cmd": "Get-ADObject -SearchBase ('CN=Policies,CN=System,' + (Get-ADDomain).DistinguishedName) -LDAPFilter '(objectClass=groupPolicyContainer)' -Properties displayName,gPCFileSysPath | Select-Object displayName,gPCFileSysPath",
+    "remediation_summary": "Reset gPCFileSysPath on the listed GPOs to \\\\<domain>\\SysVol\\<domain>\\Policies\\{GUID}, then find out who changed it and remove their write access to the GPO.",
+    "remediation_cli": "Set-ADObject '<GPO DN>' -Replace @{gPCFileSysPath='\\\\<domain>\\SysVol\\<domain>\\Policies\\{<GUID>}'}",
+    "remediation_gui": "1. Open ADSI Edit and go to CN=Policies,CN=System,<domain DN>. 2. Open the listed GPO's properties and set gPCFileSysPath back to \\\\<domain>\\SysVol\\<domain>\\Policies\\{GUID}. 3. Check its Security tab and remove write rights held outside Tier-0.",
+    "validation_cmd": "Get-ADObject '<GPO DN>' -Properties gPCFileSysPath | Select-Object gPCFileSysPath",
+    "references": [
+      "Synacktiv: GPOddity, exploiting Active Directory GPOs through NTLM relaying, and more",
+      "MS-GPOL: Group Policy: Core Protocol (gPCFileSysPath)"
     ]
   },
   {
@@ -2464,6 +2511,21 @@
     "references": [
       "Microsoft: How to let non-administrators view the Active Directory Deleted Objects container (dsacls)",
       "adPEAS (idea): readable deleted objects check"
+    ]
+  },
+  {
+    "id": "kad-dir-039",
+    "name": "GPO and SYSVOL Folder Mismatch (Orphaned GPO Containers or Policy Folders)",
+    "description": "Every GPO is two halves: a groupPolicyContainer object in AD (CN=Policies,CN=System) and a Policies\\{GUID} folder in SYSVOL. This rule lists GPOs whose SYSVOL folder is missing, and SYSVOL policy folders whose GPO no longer exists in AD. A GPO without its folder fails to apply on every computer in scope, and leftover folders are clutter that can still hold old scripts or Group Policy Preferences passwords.",
+    "hacker_insight": "Attackers read SYSVOL folders that belong to deleted GPOs: they often keep old logon scripts and Groups.xml files with cpassword values nobody reviews any more. A GPO container whose folder is missing means the settings administrators believe are enforced (for example LDAP signing or local admin restrictions) never reach the machines.",
+    "verification_cmd": "$ad = (Get-GPO -All).Id | ForEach-Object { '{' + $_.ToString().ToUpper() + '}' }; $fs = (Get-ChildItem \"\\\\$env:USERDNSDOMAIN\\SYSVOL\\$env:USERDNSDOMAIN\\Policies\" -Directory).Name | Where-Object { $_ -match '^\\{[0-9A-F-]{36}\\}$' }; Compare-Object $ad $fs",
+    "remediation_summary": "For a GPO with no SYSVOL folder, restore the GPO from a Group Policy backup or delete it. For a SYSVOL folder with no GPO, check it for passwords and scripts, copy it somewhere safe if it is needed for an investigation, then delete it from SYSVOL.",
+    "remediation_cli": "Restore-GPO -Guid <GPO-GUID> -Path <backup folder>  ; or Remove-GPO -Guid <GPO-GUID> ; for an orphaned folder: Remove-Item \"\\\\<domain>\\SYSVOL\\<domain>\\Policies\\{<GUID>}\" -Recurse (after reviewing it)",
+    "remediation_gui": "1. Open Group Policy Management. 2. For a GPO reported without a folder, right-click Group Policy Objects > Manage Backups and restore it, or delete the GPO. 3. For an orphaned folder, open \\\\<domain>\\SYSVOL\\<domain>\\Policies, review the folder's files, then delete it.",
+    "validation_cmd": "Re-run kad with SYSVOL collection and confirm kad-dir-039 is Secure",
+    "references": [
+      "MS-GPOL: Group Policy: Core Protocol (Group Policy container and template)",
+      "Microsoft Learn: Back up, restore, import, and copy GPOs"
     ]
   },
   {
