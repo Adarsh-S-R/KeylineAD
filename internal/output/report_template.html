@@ -1663,10 +1663,10 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
       {{if .Graph.ChokePoints}}
       <div class="card kl-card-pad" style="margin-bottom:14px">
         <h3 class="kl-card-title">Top Remediation Choke Points</h3>
-        <p class="kl-card-sub">Measured by removing each edge: the count is how many principals lose every route to Tier-0.</p>
+        <p class="kl-card-sub">Measured by removing each edge: "Cut off" is how many principals lose every route to Tier-0, "Weakened" how many keep only less likely routes.</p>
         <div class="kl-table-scroll">
           <table class="tbl choke-tbl">
-            <thead><tr><th style="width:23%">Source</th><th style="width:13%">Edge</th><th style="width:23%">Target</th><th style="width:7%;text-align:center">Cut off</th><th style="width:34%">Recommended Fix</th></tr></thead>
+            <thead><tr><th style="width:21%">Source</th><th style="width:13%">Edge</th><th style="width:21%">Target</th><th style="width:7%;text-align:center">Cut off</th><th style="width:7%;text-align:center">Weakened</th><th style="width:31%">Recommended Fix</th></tr></thead>
             <tbody>
               {{range .Graph.ChokePoints}}
               <tr>
@@ -1674,6 +1674,7 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
                 <td><span class="badge accent mono">{{.EdgeKind}}</span></td>
                 <td class="mono">{{.TargetName}}</td>
                 <td class="mono" style="font-weight:700;text-align:center">{{.PathsCount}}</td>
+                <td class="mono" style="text-align:center">{{.PathsWeakened}}</td>
                 <td>{{.Remediation}}</td>
               </tr>
               {{end}}
@@ -1695,6 +1696,8 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
           </div>
           <div class="kl-disclosure-meta">
             <span class="badge critical mono">{{.Length}} hops</span>
+            {{if .LikelihoodPct}}<span class="badge accent mono" title="Estimated likelihood of the whole route (product of edge estimates)">~{{.LikelihoodPct}}% likely</span>{{end}}
+            {{if .Alternatives}}<span class="badge mono" title="Other routes from the same start">+{{.Alternatives}} alt</span>{{end}}
             <svg class="kl-disclosure-chevron" width="15" height="15"><use href="#i-chev"/></svg>
           </div>
         </summary>

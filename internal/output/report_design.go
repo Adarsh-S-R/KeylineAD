@@ -55,6 +55,10 @@ type reportAttackPath struct {
 	Length      int
 	Hops        []reportAttackHop
 	DefaultOpen bool
+	// LikelihoodPct is the route's estimated likelihood as a whole percent (0 when unknown, for
+	// graphs saved before ranking), and Alternatives the number of other routes found.
+	LikelihoodPct int
+	Alternatives  int
 }
 
 type reportRoadmapPhase struct {
@@ -181,7 +185,14 @@ func buildDeterministicTakeaway(sr *model.ScanResult, g *graph.Graph, vuln []rep
 		}
 		chokeNote := "no single edge cuts many of them off, so fix the shared group memberships and rights first"
 		if len(g.ChokePoints) > 0 {
-			chokeNote = fmt.Sprintf("removing the top choke edge alone cuts %d of them off", g.ChokePoints[0].PathsCount)
+			if cp := g.ChokePoints[0]; cp.PathsCount > 0 {
+				chokeNote = fmt.Sprintf("removing the top choke edge alone cuts %d of them off", cp.PathsCount)
+			} else if cp.PathsWeakened > 0 {
+				chokeNote = fmt.Sprintf("no single edge cuts them off, but removing the top choke edge leaves %d of them only less likely routes", cp.PathsWeakened)
+			}
+		}
+		if g.Stats.LikelyPaths > 0 {
+			chokeNote += fmt.Sprintf("; %d of them have a route estimated at %d%% likely or better", g.Stats.LikelyPaths, int(graph.LikelyThreshold*100))
 		}
 		parts = append(parts, fmt.Sprintf(
 			"Graph analysis found %d principal(s) with a path to Tier-0 assets; %s.",
@@ -385,15 +396,26 @@ func resolveAttackPaths(g *graph.Graph) []reportAttackPath {
 		edgeMap[e.ID] = e
 	}
 
-	out := make([]reportAttackPath, 0, len(g.Paths))
-	for idx, p := range g.Paths {
+	// Most likely routes first; graphs saved before ranking have no RiskRank and keep their order.
+	ordered := append([]graph.AttackPath(nil), g.Paths...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		ri, rj := ordered[i].RiskRank, ordered[j].RiskRank
+		if ri == 0 || rj == 0 {
+			return false
+		}
+		return ri < rj
+	})
+	out := make([]reportAttackPath, 0, len(ordered))
+	for idx, p := range ordered {
 		rp := reportAttackPath{
-			ID:          p.ID,
-			Summary:     p.Summary,
-			StartName:   p.StartName,
-			EndName:     p.EndName,
-			Length:      p.Length,
-			DefaultOpen: idx < 2,
+			ID:            p.ID,
+			Summary:       p.Summary,
+			StartName:     p.StartName,
+			EndName:       p.EndName,
+			Length:        p.Length,
+			DefaultOpen:   idx < 2,
+			LikelihoodPct: int(math.Round(p.Likelihood * 100)),
+			Alternatives:  len(p.Alternatives),
 		}
 		for _, eid := range p.EdgeIDs {
 			e, ok := edgeMap[eid]
