@@ -31,7 +31,30 @@ func registerPolicyChecks() {
 			}
 			return secure()
 		}
-		for _, gpo := range data.GPOs {
+		// GPO fallback: with link scope known, read the winning GPO per DC.
+		if perDC, ok := dcEffectiveGPOs(data); ok {
+			decided := false
+			for i, dc := range data.DCs {
+				for _, gpo := range perDC[i] {
+					if gpo.LDAPServerIntegrity == 0 {
+						continue
+					}
+					decided = true
+					if gpo.LDAPServerIntegrity < 2 {
+						affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (" + gpo.Name + ")", DN: dc.DN})
+					}
+					break
+				}
+			}
+			if len(affected) > 0 {
+				return vulnerable(len(affected), affected...)
+			}
+			if decided {
+				return secure()
+			}
+			return notEvaluable("LDAP signing requires DC probe, or a GPO linked to the DCs that sets LDAPServerIntegrity")
+		}
+		for _, gpo := range appliedGPOs(data) {
 			if gpo.LDAPServerIntegrity != 0 {
 				if gpo.LDAPServerIntegrity >= 2 {
 					return secure()
@@ -81,7 +104,24 @@ func registerPolicyChecks() {
 			}
 			return secure()
 		}
-		for _, gpo := range data.GPOs {
+		if perDC, ok := dcEffectiveGPOs(data); ok {
+			all := len(data.DCs) > 0
+			for i := range data.DCs {
+				dcHas := false
+				for _, gpo := range perDC[i] {
+					if gpo.SMBSigningRequired {
+						dcHas = true
+						break
+					}
+				}
+				all = all && dcHas
+			}
+			if all {
+				return secure()
+			}
+			return notEvaluable("SMB signing requires DC probe, or a GPO linked to every DC that requires it")
+		}
+		for _, gpo := range appliedGPOs(data) {
 			if gpo.SMBSigningRequired {
 				return secure()
 			}
@@ -178,7 +218,7 @@ func registerPolicyChecks() {
 
 	// Password Policy Set for Less than 14 Characters
 	Registry["kad-cfg-003"] = func(data *model.ScanData) model.CheckResult {
-		for _, gpo := range data.GPOs {
+		for _, gpo := range domainPolicyGPOs(data) {
 			if gpo.PasswordPolicy != nil {
 				if gpo.PasswordPolicy.MinLength < 14 {
 					return vulnerable(1, model.AffectedObject{Type: "gpo", DisplayName: gpo.Name, DN: gpo.DN})
@@ -191,7 +231,7 @@ func registerPolicyChecks() {
 
 	// Password Policy Enables Reversible Encryption
 	Registry["kad-cfg-012"] = func(data *model.ScanData) model.CheckResult {
-		for _, gpo := range data.GPOs {
+		for _, gpo := range domainPolicyGPOs(data) {
 			if gpo.PasswordPolicy != nil {
 				if gpo.PasswordPolicy.ReversibleEncryption {
 					return vulnerable(1, model.AffectedObject{Type: "gpo", DisplayName: gpo.Name, DN: gpo.DN})

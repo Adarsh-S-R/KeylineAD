@@ -574,6 +574,10 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	if data.OUs, err = c.CollectOUs(); err != nil {
 		return nil, fmt.Errorf("OUs: %w", err)
 	}
+	domLinks, siteLinks, linkErr := c.CollectGPLinkScope()
+	logWarn("GPO link scope (domain/site gPLink)", linkErr)
+	data.DomainGPLinks, data.SiteGPLinks = domLinks, siteLinks
+	data.GPLinkScopeCollected = linkErr == nil
 	if data.Trusts, err = c.CollectTrusts(); err != nil {
 		return nil, fmt.Errorf("trusts: %w", err)
 	}

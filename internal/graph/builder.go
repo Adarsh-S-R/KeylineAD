@@ -253,7 +253,12 @@ func Build(data *model.ScanData) *Graph {
 	gpoByGUID := map[string]string{}
 	for _, gpo := range data.GPOs {
 		id := "GPO:" + strings.Trim(strings.ToUpper(gpo.GUID), "{}")
-		gpoByGUID[strings.Trim(strings.ToLower(gpo.GUID), "{}")] = id
+		// A GPO with both user and computer settings disabled (flags=3) applies
+		// nowhere, so its links give no control: it gets a node but no GPLink edges.
+		allDisabled := gpo.Flags&3 == 3
+		if !allDisabled {
+			gpoByGUID[strings.Trim(strings.ToLower(gpo.GUID), "{}")] = id
+		}
 		addNode(Node{
 			ID:      id,
 			Kind:    "GPO",
@@ -261,7 +266,8 @@ func Build(data *model.ScanData) *Graph {
 			DN:      gpo.DN,
 			Domain:  domainFQDN,
 			IsTier0: false,
-			Enabled: true,
+			Enabled: !allDisabled,
+			Props:   map[string]any{"flags": gpo.Flags},
 		})
 	}
 	for _, ou := range data.OUs {
@@ -276,13 +282,45 @@ func Build(data *model.ScanData) *Graph {
 			IsTier0: isDCs,
 			Enabled: true,
 		})
+		enforced := map[string]bool{}
+		for _, l := range ou.GPLinks {
+			if l.Enforced && !l.Disabled {
+				enforced[strings.Trim(strings.ToLower(l.GUID), "{}")] = true
+			}
+		}
 		for _, rawGUID := range ou.LinkedGPOs {
 			clean := strings.Trim(strings.ToLower(rawGUID), "{}")
 			if gpoID, ok := gpoByGUID[clean]; ok {
-				addEdge(gpoID, id, "GPLink", false, false,
-					"GPO linked to OU "+ou.Name,
+				proof := "GPO linked to OU " + ou.Name
+				if enforced[clean] {
+					proof += " (enforced: applies even below OUs that block inheritance)"
+				}
+				addEdge(gpoID, id, "GPLink", false, false, proof,
 					"SharpGPOAbuse / pyGPOAbuse if principal controls GPO",
 					"Restrict Edit/Write rights on linked GPO and OU")
+			}
+		}
+	}
+	// Domain-root links: a GPO linked here applies to every computer and user in
+	// the domain (unless an OU blocks inheritance and the link is not enforced).
+	if data.Domain != nil {
+		domID := domainSID
+		if domID == "" {
+			domID = "DOMAIN:" + domainFQDN
+		}
+		for _, l := range data.DomainGPLinks {
+			if l.Disabled {
+				continue
+			}
+			clean := strings.Trim(strings.ToLower(l.GUID), "{}")
+			if gpoID, ok := gpoByGUID[clean]; ok {
+				proof := "GPO linked to the domain root " + domainFQDN
+				if l.Enforced {
+					proof += " (enforced)"
+				}
+				addEdge(gpoID, domID, "GPLink", false, false, proof,
+					"SharpGPOAbuse --AddComputerTask / pyGPOAbuse if principal controls GPO (runs on every domain computer, DCs included)",
+					"Restrict Edit/Write rights on domain-linked GPOs to Tier-0 admins")
 			}
 		}
 	}
