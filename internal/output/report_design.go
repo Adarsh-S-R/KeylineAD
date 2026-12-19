@@ -9,6 +9,7 @@ import (
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
 	"github.com/Adarsh-S-R/KeylineAD/internal/simulate"
 )
 
@@ -102,8 +103,8 @@ type reportHotObject struct {
 func computeRecoveryForecast(sr *model.ScanResult, g *graph.Graph, vuln []reportFindingItem) reportRecoveryForecast {
 	out := reportRecoveryForecast{
 		SimScore:    sr.Score,
-		PathsBefore: len(g.Paths),
-		PathsAfter:  len(g.Paths),
+		PathsBefore: g.Stats.TotalPaths,
+		PathsAfter:  g.Stats.TotalPaths,
 	}
 	if len(vuln) == 0 && len(g.ChokePoints) == 0 {
 		out.SimGrade, _, out.SimGradeClass = gradeForScore(out.SimScore)
@@ -149,7 +150,7 @@ func computeRecoveryForecast(sr *model.ScanResult, g *graph.Graph, vuln []report
 		return out
 	}
 
-	out.Available = len(res.FixedChecks) > 0 || len(res.RemovedEdges) > 0
+	out.Available = (len(res.FixedChecks) > 0 || len(res.RemovedEdges) > 0) && res.Before.ScoreAvailable && res.After.ScoreAvailable
 	out.SimScore = res.After.Score
 	out.ScoreDelta = res.After.Score - res.Before.Score
 	out.FixedChecks = len(res.FixedChecks)
@@ -162,25 +163,36 @@ func computeRecoveryForecast(sr *model.ScanResult, g *graph.Graph, vuln []report
 
 func buildDeterministicTakeaway(sr *model.ScanResult, g *graph.Graph, vuln []reportFindingItem, easy []reportFindingItem, rec reportRecoveryForecast) string {
 	var parts []string
-	if len(vuln) == 0 {
-		parts = append(parts, fmt.Sprintf("No vulnerable posture exposures were flagged in %s across the evaluated rule set (Score %d/100).", sr.Domain, sr.Score))
-	} else {
+	scoreText := scoring.Label(sr.Score, scoring.Available(sr))
+	switch {
+	case !scoring.Available(sr):
+		parts = append(parts, fmt.Sprintf("No rule could be evaluated for %s from the collected data, so there is no posture score; see Checks Not Assessed for what to collect.", sr.Domain))
+	case len(vuln) == 0:
+		parts = append(parts, fmt.Sprintf("No vulnerable posture exposures were flagged in %s across the evaluated rule set (Score %s).", sr.Domain, scoreText))
+	default:
 		parts = append(parts, fmt.Sprintf(
-			"Evaluated checks flagged %d vulnerable rule(s) (%d Critical, %d High, %d Moderate, %d Low), yielding a posture score of %d/100.",
-			len(vuln), sr.Summary.Critical, sr.Summary.High, sr.Summary.Moderate, sr.Summary.Low, sr.Score,
+			"Evaluated checks flagged %d vulnerable rule(s) (%d Critical, %d High, %d Moderate, %d Low), yielding a posture score of %s.",
+			len(vuln), sr.Summary.Critical, sr.Summary.High, sr.Summary.Moderate, sr.Summary.Low, scoreText,
 		))
 	}
-	if len(g.Paths) > 0 {
+	if total := g.Stats.TotalPaths; total > 0 || len(g.Paths) > 0 {
+		if total == 0 {
+			total = len(g.Paths)
+		}
+		chokeNote := "no single edge cuts many of them off, so fix the shared group memberships and rights first"
+		if len(g.ChokePoints) > 0 {
+			chokeNote = fmt.Sprintf("removing the top choke edge alone cuts %d of them off", g.ChokePoints[0].PathsCount)
+		}
 		parts = append(parts, fmt.Sprintf(
-			"Graph analysis mapped %d shortest attack path(s) reaching Tier-0 assets; remediating %d high-leverage choke edge(s) disrupts these escalation routes.",
-			len(g.Paths), len(g.ChokePoints),
+			"Graph analysis found %d principal(s) with a path to Tier-0 assets; %s.",
+			total, chokeNote,
 		))
 	} else {
 		parts = append(parts, "No multi-hop attack paths reaching Tier-0 targets were constructed from collected edges.")
 	}
 	if rec.Available && (rec.ScoreDelta > 0 || rec.PathsAfter < rec.PathsBefore) {
 		parts = append(parts, fmt.Sprintf(
-			"Simulated remediation of the top %d quick-win/critical checks and %d choke edge(s) projects a score recovery to %d/100 (+%d pts) with %d Tier-0 path(s) remaining.",
+			"Simulated remediation of the top %d quick-win/critical checks and %d choke edge(s) projects a score recovery to %d/100 (+%d pts) with %d principal(s) still reaching Tier-0.",
 			rec.FixedChecks, rec.EdgesRemoved, rec.SimScore, rec.ScoreDelta, rec.PathsAfter,
 		))
 	} else if len(easy) > 0 {
@@ -437,22 +449,29 @@ func buildRoadmap(vuln []reportFindingItem, g *graph.Graph) []reportRoadmapPhase
 	if len(vuln) == 0 {
 		return nil
 	}
-	chokeByRule := map[string]int{}
-	if g != nil {
-		for _, cp := range g.ChokePoints {
-			if strings.HasPrefix(strings.ToUpper(cp.EdgeKind), "ESC") {
-				id := "kad-adcs-" + strings.ToLower(cp.EdgeKind)
-				chokeByRule[id] += cp.PathsCount
-			}
+	// pathsBroken measures, per finding, how many principals lose every route to Tier-0 once
+	// the graph edges that the finding produces are removed (the simulator's mapping).
+	pathsBroken := func(c model.CheckResult) int {
+		if g == nil || g.Stats.TotalPaths == 0 {
+			return 0
 		}
+		ids := simulate.EdgesForFinding(c, g)
+		if len(ids) == 0 {
+			return 0
+		}
+		removed := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			removed[id] = true
+		}
+		return g.Stats.TotalPaths - graph.ReachableStarts(g, removed)
 	}
 
 	var p1, p2, p3 []reportRoadmapItem
 	for _, f := range vuln {
-		chokes := chokeByRule[f.TestID]
+		chokes := pathsBroken(f.CheckResult)
 		impact := fmt.Sprintf("%d affected", f.AffectedCount)
 		if chokes > 0 {
-			impact = fmt.Sprintf("Breaks %d Tier-0 path(s)", chokes)
+			impact = fmt.Sprintf("Cuts %d principal(s) off from Tier-0", chokes)
 		} else if f.IsEasyWin {
 			impact = fmt.Sprintf("Quick win · %d affected", f.AffectedCount)
 		}

@@ -11,11 +11,7 @@ type ScanConfig struct {
 	PasswordSet   bool   // explicit --password (including empty -p '')
 	NTHash        string // Pass-the-Hash
 	CCachePath    string // Kerberos .ccache
-	CurrentUser   bool   // Windows SSPI
 	Profile       Profile
-	RateLimit     int // ms between LDAP requests; 0 = no limit
-	Socks5        string
-	DNSTCP        string
 	TLSVerify     bool
 	InsecureLDAP  bool   // opt-in: allow a bind credential to cross the network over plaintext LDAP:389 (connect fallback and the --profile full signing probe) when LDAPS is unreachable
 	AllACLs       bool   // collect DACLs for all users/groups/computers
