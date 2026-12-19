@@ -41,6 +41,12 @@ var sysvolFiles = []string{
 	"Machine/Preferences/DataSources/DataSources.xml",
 	"Machine/Preferences/Drives/Drives.xml",
 	"Machine/Preferences/Printers/Printers.xml",
+	"User/Preferences/Groups/Groups.xml",
+	"User/Preferences/Services/Services.xml",
+	"User/Preferences/ScheduledTasks/ScheduledTasks.xml",
+	"User/Preferences/DataSources/DataSources.xml",
+	"User/Preferences/Drives/Drives.xml",
+	"User/Preferences/Printers/Printers.xml",
 }
 
 var sysvolScriptDirs = []string{"Machine/Scripts", "User/Scripts"}
@@ -63,10 +69,13 @@ func FetchSYSVOL(cfg *model.ScanConfig, host string, gpos []model.GPO) (root str
 		init.Hash = hexDecode(h)
 		init.Password = ""
 	}
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), 10*time.Second)
+	raw, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), 10*time.Second)
 	if err != nil {
 		return "", nil, fmt.Errorf("SMB connect: %w", err)
 	}
+	// Each read/write must finish within 60s and the whole fetch within 20 minutes, so a DC
+	// that stalls mid-transfer cannot hang the scan.
+	conn := colWrapDeadline(raw, 60*time.Second, 20*time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	sess, err := (&smb2.Dialer{Initiator: init}).DialConn(ctx, conn, net.JoinHostPort(host, "445"))
@@ -144,6 +153,19 @@ func fetchSYSVOLFrom(fs remoteFS, domain string, gpos []model.GPO, dest string) 
 			files++
 		}
 	}
+	// Mirror the names of {GUID} folders that belong to no GPO in AD (no files), so the walker
+	// can report them as orphaned.
+	known := map[string]bool{}
+	for _, g := range gpos {
+		known[strings.ToLower(strings.Trim(g.GUID, "{}"))] = true
+	}
+	if infos, err := fs.ReadDir(path.Join(base, "Policies")); err == nil {
+		for _, fi := range infos {
+			if fi.IsDir() && guidDirRe.MatchString(fi.Name()) && !known[strings.ToLower(strings.Trim(fi.Name(), "{}"))] {
+				_ = os.MkdirAll(filepath.Join(dest, "Policies", fi.Name()), 0o700)
+			}
+		}
+	}
 	for _, g := range gpos {
 		guid := "{" + strings.Trim(g.GUID, "{}") + "}"
 		if !guidDirRe.MatchString(guid) {
@@ -151,6 +173,11 @@ func fetchSYSVOLFrom(fs remoteFS, domain string, gpos []model.GPO, dest string) 
 		}
 		rBase := path.Join(base, "Policies", guid)
 		lBase := filepath.Join(dest, "Policies", guid)
+		// Record that the GPO folder exists even when it holds none of the wanted files, so the
+		// walker can tell "GPO sets nothing we parse" from "GPO folder missing".
+		if infos, err := fs.ReadDir(rBase); err == nil && len(infos) > 0 {
+			_ = os.MkdirAll(lBase, 0o700)
+		}
 		for _, rel := range sysvolFiles {
 			save(path.Join(rBase, rel), filepath.Join(lBase, filepath.FromSlash(rel)))
 		}

@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
@@ -22,7 +23,8 @@ func protectedGroup(sid string) bool {
 	case "S-1-5-32-544", "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551", "S-1-5-32-552":
 		return true
 	}
-	for _, rid := range []string{"-512", "-516", "-518", "-519", "-521"} {
+	// Key Admins (526) and Enterprise Key Admins (527) are AdminSDHolder-protected since 2016.
+	for _, rid := range []string{"-512", "-516", "-518", "-519", "-521", "-526", "-527"} {
 		if strings.HasSuffix(sid, rid) && strings.HasPrefix(sid, "S-1-5-21-") {
 			return true
 		}
@@ -63,14 +65,17 @@ func protectedMembers(groups []model.Group) map[string]bool {
 
 func registerAdditionalChecks() {
 
+	// Orphaned adminCount: adminCount=1 on an account that is no longer protected by
+	// AdminSDHolder (not a transitive or primary-group member of a protected group, honouring the
+	// dSHeuristics dwAdminSDExMask exclusions of the operator groups).
 	Registry["kad-pam-034"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Groups) == 0 {
 			return notEvaluable("group membership not collected")
 		}
-		members := protectedMembers(data.Groups)
+		protected := r2AdminSDProtected(data)
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if a.AdminCount == 1 && !members[strings.ToLower(a.DN)] && !strings.EqualFold(a.SAMAccountName, "krbtgt") {
+			if a.AdminCount == 1 && !protected(a) && !strings.EqualFold(a.SAMAccountName, "krbtgt") {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -126,27 +131,60 @@ func registerAdditionalChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
+	// Unprivileged Control over OUs and GPO Links: explicit grants on an OU (or grants that flow to
+	// its child OUs) that let a non-Tier-0 principal take over the OU, link a GPO or block
+	// inheritance; plus delegations on an OU that flow to computer objects when domain controllers
+	// sit beneath it. Grants inherited from a parent are reported on that parent.
 	Registry["kad-cfg-031"] = func(data *model.ScanData) model.CheckResult {
 		withACL := false
 		priv := privilegedSIDs(data)
+		var dcDNs []string
+		for _, dc := range data.DCs {
+			if dc.DN != "" {
+				dcDNs = append(dcDNs, strings.ToLower(dc.DN))
+			}
+		}
 		var affected []model.AffectedObject
 		for _, ou := range data.OUs {
-			if len(ou.ACEs) == 0 {
+			if len(ou.ACEs) == 0 && len(ou.InheritableACEs) == 0 {
 				continue
 			}
 			withACL = true
+			ouDN := strings.ToLower(ou.DN)
+			holdsDC := false
+			for _, d := range dcDNs {
+				if ouDN != "" && strings.HasSuffix(d, ","+ouDN) {
+					holdsDC = true
+					break
+				}
+			}
+			report := func(a model.ACE, what string) {
+				affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: r2PrincipalName(a) + " -> " + ou.Name + what, DN: ou.DN})
+			}
+			found := false
 			for _, a := range ou.ACEs {
+				if a.IsAllow && !a.IsInherited && untrustedPrincipal(a.PrincipalSID, priv) && r2OUControl(a) {
+					report(a, "")
+					found = true
+					break
+				}
+			}
+			if found {
+				continue
+			}
+			for _, a := range ou.InheritableACEs {
 				if !a.IsAllow || a.IsInherited || !untrustedPrincipal(a.PrincipalSID, priv) {
 					continue
 				}
-				m := a.AccessMask
-				linkRight := m&aceWriteProp != 0 && (a.ObjectType == "" || strings.Contains(a.ObjectType, gpLinkGUID))
-				if m&(aceGenericAll|aceGenericWrit|aceWriteDacl|aceWriteOwner) != 0 || linkRight {
-					name := a.PrincipalName
-					if name == "" {
-						name = acl.WellKnownSIDName(a.PrincipalSID)
-					}
-					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: name + " -> " + ou.Name, DN: ou.DN})
+				iot := strings.ToLower(a.InheritedObjectType)
+				if (iot == "" || iot == "organizationalunit") && r2OUControl(a) {
+					report(a, " (child OUs)")
+					break
+				}
+				// AdminSDHolder blocks inheritance on protected users and groups, but not on DC
+				// computer objects.
+				if holdsDC && (iot == "" || iot == "computer") && r2DangerousControl(a) {
+					report(a, " (domain controller objects)")
 					break
 				}
 			}
@@ -174,6 +212,8 @@ func registerAdditionalChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
+	// Enrollable Certificate Templates with Weak Key Size: RSA templates below 2048 bits, or ECC
+	// templates below 256 bits (msPKI-Minimal-Key-Size is the curve size for ECDSA/ECDH).
 	Registry["kad-cfg-032"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
@@ -181,11 +221,23 @@ func registerAdditionalChecks() {
 		if !templateACLsCollected(data) {
 			return notEvaluable(templateACLsReason)
 		}
+		if fromBloodHound(data) {
+			return notEvaluable("msPKI-Minimal-Key-Size is not in BloodHound data")
+		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
-			if t.MinKeySize > 0 && t.MinKeySize < 2048 && !t.RequiresManagerApproval &&
-				templateHasAuthEKU(t) && templateEnrollableByLowPriv(data, t, false) {
-				affected = append(affected, escTemplateObj(data, t, false))
+			if t.MinKeySize <= 0 || !templatePublished(data, t) || t.RequiresManagerApproval {
+				continue
+			}
+			alg := r2TemplateKeyAlg(t)
+			min := 2048
+			if alg == "ECC" {
+				min = 256
+			}
+			if t.MinKeySize < min && templateHasAuthEKU(t) && templateEnrollableByLowPriv(data, t, false) {
+				o := escTemplateObj(data, t, false)
+				o.DisplayName += fmt.Sprintf(" [%s %d-bit]", alg, t.MinKeySize)
+				affected = append(affected, o)
 			}
 		}
 		if len(affected) == 0 {
@@ -249,7 +301,9 @@ func registerAdditionalChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// BitLocker Recovery Passwords Readable by Non-Tier0 Principal
+	// BitLocker Recovery Passwords Readable by Non-Tier0 Principal. msFVE-RecoveryPassword is a
+	// confidential attribute: reading it needs ReadProperty and Control Access on it (or on all
+	// properties / all extended rights), or full control. GenericRead alone is not enough.
 	Registry["kad-cfg-034"] = func(data *model.ScanData) model.CheckResult {
 		if data.BitLockerRecoveryACLs == nil {
 			return notEvaluable("BitLocker recovery (msFVE-RecoveryInformation) ACLs not collected")
@@ -257,16 +311,36 @@ func registerAdditionalChecks() {
 		priv := privilegedSIDs(data)
 		var affected []model.AffectedObject
 		for _, o := range data.BitLockerRecoveryACLs {
+			read := map[string]bool{}
+			ctrl := map[string]bool{}
+			full := map[string]bool{}
+			var order []string
 			for _, a := range o.ACEs {
 				if !a.IsAllow || !untrustedPrincipal(a.PrincipalSID, priv) {
 					continue
 				}
 				m := a.AccessMask
-				readRecovery := m&aceReadProp != 0 && (a.ObjectType == "" || strings.Contains(strings.ToLower(a.ObjectType), bitlockerGUID))
-				if m&(aceGenericAll|aceGenericRead) != 0 || readRecovery || (m&aceExtRight != 0 && a.ObjectType == "") {
+				ot := strings.ToLower(a.ObjectType)
+				onAttr := ot == "" || strings.Contains(ot, bitlockerGUID)
+				sid := a.PrincipalSID
+				if !read[sid] && !ctrl[sid] && !full[sid] {
+					order = append(order, sid)
+				}
+				if m&aceGenericAll != 0 || m&0xF01FF == 0xF01FF {
+					full[sid] = true
+				}
+				if onAttr && (m&aceReadProp != 0 || m&aceGenericRead != 0) {
+					read[sid] = true
+				}
+				if onAttr && m&aceExtRight != 0 {
+					ctrl[sid] = true
+				}
+			}
+			for _, sid := range order {
+				if full[sid] || (read[sid] && ctrl[sid]) {
 					affected = append(affected, model.AffectedObject{
-						ID: a.PrincipalSID, Type: "bitlocker",
-						DisplayName: acl.WellKnownSIDName(a.PrincipalSID) + " can read " + o.ObjectDN,
+						ID: sid, Type: "bitlocker",
+						DisplayName: acl.WellKnownSIDName(sid) + " can read " + o.ObjectDN,
 						DN:          o.ObjectDN,
 					})
 					break
@@ -297,7 +371,7 @@ var additionalGuidance = map[string]guidanceEntry{
 		Remediation:   "Disable the Guest account and null-session access (RestrictAnonymous=1 or higher), and set the share ACL to require authentication and deny Everyone/Guest write access.",
 	},
 	"BitLocker Recovery Passwords Readable by Non-Tier0 Principal": {
-		Description:   "A non-Tier-0 principal holds ReadProperty, ExtendedRight, or GenericAll on an msFVE-RecoveryInformation object, letting it read the BitLocker recovery password stored for that computer.",
+		Description:   "A non-Tier-0 principal holds ReadProperty plus Control Access (or full control) on an msFVE-RecoveryInformation object, letting it read the BitLocker recovery password stored for that computer. msFVE-RecoveryPassword is confidential, so ReadProperty or GenericRead alone is not enough.",
 		HackerInsight: "bloodyAD ... get search --filter '(objectClass=msFVE-RecoveryInformation)' --attr msFVE-RecoveryPassword lets an attacker who compromises that principal unlock the drive without ever touching the machine's TPM or local admin credentials.",
 		Remediation:   "Restrict delegation of 'Read msFVE-RecoveryInformation' / ReadProperty on these objects to Tier-0 admin groups only; review OU-level delegation that may have granted it more broadly (e.g. Help Desk).",
 	},
@@ -307,7 +381,7 @@ var additionalGuidance = map[string]guidanceEntry{
 		Remediation:   "Remove the gMSA from the operator group, or shrink PrincipalsAllowedToRetrievePassword to Tier-0-only principals.",
 	},
 	"Orphaned adminCount Accounts": {
-		Description:   "Accounts keep adminCount=1 and a locked-down ACL after leaving every AdminSDHolder-protected group. They look privileged to attackers and tooling, have inheritance disabled, and are often skipped by delegation and cleanup.",
+		Description:   "Accounts keep adminCount=1 and a locked-down ACL after leaving every AdminSDHolder-protected group (nested and primary-group membership count; Key Admins and Enterprise Key Admins are protected; operator groups excluded by dSHeuristics dwAdminSDExMask are not). They look privileged to attackers and tooling, have inheritance disabled, and are often skipped by delegation and cleanup.",
 		HackerInsight: "Get-ADUser -LDAPFilter '(adminCount=1)' | where not a member of protected groups; orphaned accounts often retain old SPNs or weak passwords.",
 		Remediation:   "Confirm the account is no longer privileged, set adminCount to 0, and re-enable ACL inheritance (dsacls <dn> /resetDefaultDACL or the Security tab).",
 	},
@@ -322,7 +396,7 @@ var additionalGuidance = map[string]guidanceEntry{
 		Remediation:   "Clear the attribute (Set-ADComputer <dc> -Clear msDS-AllowedToActOnBehalfOfOtherIdentity) and mark privileged accounts 'sensitive and cannot be delegated'.",
 	},
 	"Unprivileged Control over OUs and GPO Links": {
-		Description:   "Non-admin principals with write rights on an OU, its gPLink, or its DACL can link a malicious GPO or grant themselves control of every object beneath it.",
+		Description:   "Non-admin principals with write rights on an OU (or on its child OUs through an inheritable grant), its gPLink or gPOptions, or its DACL can link a malicious GPO, block inheritance or grant themselves control of every object beneath it. Delegations that flow to computer objects under an OU holding domain controllers are reported too.",
 		HackerInsight: "Check for WriteProperty on gPLink or GenericAll/WriteDacl on OUs, then link an attacker-controlled GPO or take over child objects.",
 		Remediation:   "Remove direct ACEs for non-admin principals on OUs; use scoped delegation groups limited to the intended object classes.",
 	},
@@ -347,7 +421,7 @@ var additionalGuidance = map[string]guidanceEntry{
 		Remediation:   "Join or delete unused pre-staged accounts, reset their passwords, and clear PASSWD_NOTREQD (Set-ADAccountControl -PasswordNotRequired $false).",
 	},
 	"Enrollable Certificate Templates with Weak Key Size": {
-		Description:   "Templates that let low-privileged users request authentication certificates with keys under 2048 bits weaken the trust placed in issued certificates.",
+		Description:   "Published templates that let low-privileged users request authentication certificates with RSA keys under 2048 bits (or ECC keys under 256 bits) weaken the trust placed in issued certificates.",
 		HackerInsight: "certipy find -u user -p pass -dc-ip <dc> and review minimum key size on enrollable templates.",
 		Remediation:   "Raise the template minimum key size to 2048 bits or higher (preferably 3072/ECDSA P-256+) and re-issue affected certificates.",
 	},

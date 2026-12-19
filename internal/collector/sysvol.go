@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -19,10 +22,26 @@ type SysvolResult struct {
 	GPOSettings     map[string]*GPOSettings // GUID → settings
 	Cpasswords      []CpasswordFinding
 	ScriptPasswords []ScriptPasswordFinding
+	// PoliciesFound is true when the root held a Policies folder; GPOsFound counts GPO folders
+	// that exist; FilesParsed counts policy files read. Errors lists files that failed to parse.
+	PoliciesFound bool
+	GPOsFound     int
+	FilesParsed   int
+	Errors        []string
+	// OrphanFolders lists Policies\{GUID} folders with no GPO in AD; Listed is true when the
+	// Policies folder could be listed.
+	OrphanFolders []string
+	Listed        bool
 }
 
 type GPOSettings struct {
-	GUID             string
+	GUID string
+	// Found is true when the GPO's folder exists under Policies. GptTmplRead / RegistryPolRead
+	// say which files were read; RegistryPolErr is set when Registry.pol was present but malformed.
+	Found            bool
+	GptTmplRead      bool
+	RegistryPolRead  bool
+	RegistryPolErr   string
 	PasswordPolicy   *model.PasswordPolicy
 	LockoutPolicy    *model.LockoutPolicy
 	SecurityOptions  map[string]string // key → value from [Registry Values]
@@ -31,6 +50,8 @@ type GPOSettings struct {
 	RegistryPol      map[string]RegistryPolEntry
 	AuditPolicy      map[string]int
 	AdvancedAudit    map[string]int
+	// GPPLocalGroups are the host-access local-group items of Machine\Preferences\Groups\Groups.xml.
+	GPPLocalGroups []model.GPOLocalGroup
 }
 
 type CpasswordFinding struct {
@@ -53,17 +74,41 @@ type RegistryPolEntry struct {
 }
 
 // WalkSYSVOL reads policy data from a local SYSVOL path (already mounted/copied).
-// sysvolRoot is e.g. /mnt/sysvol/DOMAIN or a temp directory.
+// sysvolRoot is the SYSVOL\<domain> folder, the one that holds Policies (e.g. /mnt/sysvol/corp.local
+// or the temp directory FetchSYSVOL wrote). Every path component is matched case-insensitively:
+// Windows writes MACHINE/USER for the default policies and a Linux copy keeps that case.
+// It fails when sysvolRoot has no Policies folder, so a wrong --sysvol path is never read as
+// "SYSVOL collected, nothing configured".
 func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 	result := &SysvolResult{
 		GPOSettings: map[string]*GPOSettings{},
 	}
+	policiesDir, ok := colResolveCI(sysvolRoot, "Policies")
+	if !ok {
+		return nil, fmt.Errorf("%s has no Policies folder (point --sysvol at SYSVOL\\<domain>, the folder that holds Policies)", sysvolRoot)
+	}
+	result.PoliciesFound = true
 
 	pwdPatterns := []*regexp.Regexp{
 		regexp.MustCompile(`(?i)(password|passwd|pwd)\s*=\s*\S+`),
 		regexp.MustCompile(`(?i)net\s+use\s+.*\s+/[Pp]:`),
 		regexp.MustCompile(`(?i)-[Pp]assword\s+\S+`),
 		regexp.MustCompile(`(?i)ConvertTo-SecureString\s+['"][^'"]+['"]`),
+	}
+
+	if entries, err := os.ReadDir(policiesDir); err == nil {
+		known := map[string]bool{}
+		for _, g := range gpos {
+			known[strings.ToLower(strings.Trim(g.GUID, "{}"))] = true
+		}
+		var names []string
+		for _, e := range entries {
+			if e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+		result.OrphanFolders = fgListOrphanFolders(names, known)
+		result.Listed = true
 	}
 
 	for _, gpo := range gpos {
@@ -77,49 +122,84 @@ func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 			AuditPolicy:      map[string]int{},
 			AdvancedAudit:    map[string]int{},
 		}
+		result.GPOSettings["{"+guid+"}"] = settings
+		gpoDir, found := colResolveCI(policiesDir, "{"+guid+"}")
+		if !found {
+			continue // GPO folder missing from SYSVOL: leave its file-based settings uncollected
+		}
+		settings.Found = true
+		result.GPOsFound++
 
 		// Machine GPT template: GptTmpl.inf
-		gptPath := filepath.Join(sysvolRoot, "Policies", "{"+guid+"}", "Machine", "Microsoft", "Windows NT", "SecEdit", "GptTmpl.inf")
-		if data, err := readFileUTF16(gptPath); err == nil {
-			parseGptTmpl(data, settings)
+		if p, ok := colResolveCI(gpoDir, "Machine", "Microsoft", "Windows NT", "SecEdit", "GptTmpl.inf"); ok {
+			if data, err := readFileUTF16(p); err == nil {
+				parseGptTmpl(data, settings)
+				settings.GptTmplRead = true
+				result.FilesParsed++
+			} else {
+				result.Errors = append(result.Errors, err.Error())
+			}
 		}
 
 		// Advanced audit policy
-		auditPath := filepath.Join(sysvolRoot, "Policies", "{"+guid+"}", "Machine", "Microsoft", "Windows NT", "Audit", "audit.csv")
-		if data, err := readFilePath(auditPath); err == nil {
-			parseAuditCSV(data, settings)
+		if p, ok := colResolveCI(gpoDir, "Machine", "Microsoft", "Windows NT", "Audit", "audit.csv"); ok {
+			if data, err := readFilePath(p); err == nil {
+				parseAuditCSV(data, settings)
+				result.FilesParsed++
+			} else {
+				result.Errors = append(result.Errors, err.Error())
+			}
 		}
 
-		// Machine registry.pol
-		regPolPath := filepath.Join(sysvolRoot, "Policies", "{"+guid+"}", "Machine", "Registry.pol")
-		if data, err := readFilePath(regPolPath); err == nil {
-			parseRegistryPol(data, settings)
+		// Machine Registry.pol
+		if p, ok := colResolveCI(gpoDir, "Machine", "Registry.pol"); ok {
+			data, err := readFilePath(p)
+			if err == nil {
+				err = parseRegistryPol(data, settings)
+			}
+			if err != nil {
+				settings.RegistryPolErr = fmt.Sprintf("%s: %v", p, err)
+				settings.RegistryPol = map[string]RegistryPolEntry{}
+				result.Errors = append(result.Errors, settings.RegistryPolErr)
+			} else {
+				settings.RegistryPolRead = true
+				result.FilesParsed++
+			}
 		}
 
-		// GPP XML files for cpassword
-		gppBase := filepath.Join(sysvolRoot, "Policies", "{"+guid+"}", "Machine", "Preferences")
-		gppFiles := []string{
-			filepath.Join(gppBase, "Groups", "Groups.xml"),
-			filepath.Join(gppBase, "Services", "Services.xml"),
-			filepath.Join(gppBase, "ScheduledTasks", "ScheduledTasks.xml"),
-			filepath.Join(gppBase, "DataSources", "DataSources.xml"),
-			filepath.Join(gppBase, "Drives", "Drives.xml"),
-			filepath.Join(gppBase, "Printers", "Printers.xml"),
+		// GPP XML files for cpassword, in both the computer and the user half of the GPO.
+		for _, half := range []string{"Machine", "User"} {
+			for _, f := range gppPasswordFiles {
+				p, ok := colResolveCI(gpoDir, half, "Preferences", f[0], f[1])
+				if !ok {
+					continue
+				}
+				if data, err := readFilePath(p); err == nil {
+					result.Cpasswords = append(result.Cpasswords, scanCpassword(p, data)...)
+					result.FilesParsed++
+				}
+			}
 		}
-		for _, f := range gppFiles {
-			if data, err := readFilePath(f); err == nil {
-				findings := scanCpassword(f, data)
-				result.Cpasswords = append(result.Cpasswords, findings...)
+
+		// GPP local groups (computer side only: Local Users and Groups items in the user half
+		// apply where the user logs on and are not modelled).
+		if p, ok := colResolveCI(gpoDir, "Machine", "Preferences", "Groups", "Groups.xml"); ok {
+			data, err := readFilePath(p)
+			if err == nil {
+				settings.GPPLocalGroups, err = fgParseGroupsXML(data)
+			}
+			if err != nil {
+				result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", p, err))
 			}
 		}
 
 		// Scripts for embedded passwords
-		scriptDirs := []string{
-			filepath.Join(sysvolRoot, "Policies", "{"+guid+"}", "Machine", "Scripts"),
-			filepath.Join(sysvolRoot, "Policies", "{"+guid+"}", "User", "Scripts"),
-		}
-		for _, dir := range scriptDirs {
-			filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		for _, half := range []string{"Machine", "User"} {
+			dir, ok := colResolveCI(gpoDir, half, "Scripts")
+			if !ok {
+				continue
+			}
+			_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 				if err != nil || d.IsDir() {
 					return nil
 				}
@@ -133,20 +213,102 @@ func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 				return nil
 			})
 		}
-
-		result.GPOSettings["{"+guid+"}"] = settings
 	}
 
 	return result, nil
 }
 
-// ApplyToGPOs updates GPO structs with parsed SYSVOL settings.
+// gppPasswordFiles are the Group Policy Preferences files that can carry a cpassword
+// (folder, file), present under both Machine\Preferences and User\Preferences.
+var gppPasswordFiles = [][2]string{
+	{"Groups", "Groups.xml"},
+	{"Services", "Services.xml"},
+	{"ScheduledTasks", "ScheduledTasks.xml"},
+	{"DataSources", "DataSources.xml"},
+	{"Drives", "Drives.xml"},
+	{"Printers", "Printers.xml"},
+}
+
+// colResolveCI joins parts under root, matching each component case-insensitively when the
+// exact name does not exist. It returns false when any component is missing.
+func colResolveCI(root string, parts ...string) (string, bool) {
+	cur := root
+	if _, err := os.Stat(cur); err != nil {
+		return "", false
+	}
+	for _, part := range parts {
+		exact := filepath.Join(cur, part)
+		if _, err := os.Lstat(exact); err == nil {
+			cur = exact
+			continue
+		}
+		entries, err := os.ReadDir(cur)
+		if err != nil {
+			return "", false
+		}
+		found := ""
+		for _, e := range entries {
+			if strings.EqualFold(e.Name(), part) {
+				found = e.Name()
+				break
+			}
+		}
+		if found == "" {
+			return "", false
+		}
+		cur = filepath.Join(cur, found)
+	}
+	return cur, true
+}
+
+// ResolveSysvolRoot validates a --sysvol path. It accepts SYSVOL\<domain> (the folder that holds
+// Policies) and, for convenience, the SYSVOL share root or a parent holding a <domain> folder.
+func ResolveSysvolRoot(path, domain string) (string, error) {
+	if _, ok := colResolveCI(path, "Policies"); ok {
+		return path, nil
+	}
+	if domain != "" {
+		if d, ok := colResolveCI(path, domain); ok {
+			if _, ok := colResolveCI(d, "Policies"); ok {
+				return d, nil
+			}
+		}
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return "", fmt.Errorf("--sysvol %s: %w", path, err)
+	}
+	var cands []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if _, ok := colResolveCI(filepath.Join(path, e.Name()), "Policies"); ok {
+			cands = append(cands, filepath.Join(path, e.Name()))
+		}
+	}
+	if len(cands) == 1 {
+		return cands[0], nil
+	}
+	return "", fmt.Errorf("--sysvol %s has no Policies folder; point it at SYSVOL\\<domain>", path)
+}
+
+// ApplyToGPOs updates GPO structs with parsed SYSVOL settings. A GPO whose folder was not
+// found in SYSVOL keeps nil file-based settings (not collected). RegistrySettings is a non-nil
+// map (possibly empty: the GPO sets no registry policy) only when the GPO folder was read and
+// Registry.pol, if present, parsed cleanly; a malformed Registry.pol leaves it nil.
 func ApplyToGPOs(gpos []model.GPO, result *SysvolResult) []model.GPO {
 	for i, gpo := range gpos {
 		settings, ok := result.GPOSettings["{"+strings.Trim(gpo.GUID, "{}")+"}"]
-		if !ok {
+		if ok {
+			found := settings.Found
+			gpos[i].SysvolFolderFound = &found
+		}
+		if !ok || !settings.Found {
 			continue
 		}
+		gpos[i].LocalGroups = append(fgRestrictedLocalGroups(settings.RestrictedGroups), settings.GPPLocalGroups...)
+		gpos[i].LocalGroupsCollected = true
 		gpos[i].PasswordPolicy = settings.PasswordPolicy
 		gpos[i].LockoutPolicy = settings.LockoutPolicy
 		gpos[i].SecurityOptions = settings.SecurityOptions
@@ -169,7 +331,7 @@ func ApplyToGPOs(gpos []model.GPO, result *SysvolResult) []model.GPO {
 		}
 
 		// LDAP signing from [Registry Values]
-		if v, ok := settings.SecurityOptions["MACHINE\\System\\CurrentControlSet\\Services\\NTDS\\Parameters\\LDAPServerIntegrity"]; ok {
+		if v, ok := colSecOption(settings.SecurityOptions, `MACHINE\System\CurrentControlSet\Services\NTDS\Parameters\LDAPServerIntegrity`); ok {
 			switch v {
 			case "4,2":
 				gpos[i].LDAPServerIntegrity = 2
@@ -177,17 +339,21 @@ func ApplyToGPOs(gpos []model.GPO, result *SysvolResult) []model.GPO {
 				gpos[i].LDAPServerIntegrity = 1
 			}
 		}
+		if v, ok := colSecOption(settings.SecurityOptions, `MACHINE\System\CurrentControlSet\Services\LanmanServer\Parameters\RequireSecuritySignature`); ok && v == "4,1" {
+			gpos[i].SMBSigningRequired = true
+		}
 
+		if settings.RegistryPolErr != "" {
+			continue // malformed Registry.pol: leave RegistrySettings nil (not collected)
+		}
 		// registry.pol entries, keyed "keypath\\valuename" lowercased (no hive prefix)
 		gpos[i].RegistrySettings = map[string]interface{}{}
 		for k, e := range settings.RegistryPol {
-			var val interface{}
-			switch {
-			case e.ValueType == 4 && len(e.Data) >= 4:
-				val = binary.LittleEndian.Uint32(e.Data)
-			case e.ValueType == 1 || e.ValueType == 2:
-				val = strings.TrimRight(utf16LEToString(e.Data), "\x00")
-			default:
+			if strings.HasPrefix(e.ValueName, "**") {
+				continue // **del.X / **delvals. / **DeleteKeys markers, not values
+			}
+			val, ok := colRegValue(e)
+			if !ok {
 				continue
 			}
 			gpos[i].RegistrySettings[strings.ToLower(k)] = val
@@ -197,6 +363,51 @@ func ApplyToGPOs(gpos []model.GPO, result *SysvolResult) []model.GPO {
 		}
 	}
 	return gpos
+}
+
+// colSecOption looks up a GptTmpl.inf [Registry Values] key case-insensitively.
+func colSecOption(m map[string]string, key string) (string, bool) {
+	if v, ok := m[key]; ok {
+		return v, true
+	}
+	for k, v := range m {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// colRegValue converts a Registry.pol value to the Go type checks read: uint32 for DWORD,
+// uint64 for QWORD, string for SZ/EXPAND_SZ, []string for MULTI_SZ, []byte for BINARY.
+func colRegValue(e RegistryPolEntry) (interface{}, bool) {
+	switch e.ValueType {
+	case regPolDword:
+		if len(e.Data) >= 4 {
+			return binary.LittleEndian.Uint32(e.Data), true
+		}
+	case regPolDwordBE:
+		if len(e.Data) >= 4 {
+			return binary.BigEndian.Uint32(e.Data), true
+		}
+	case regPolQword:
+		if len(e.Data) >= 8 {
+			return binary.LittleEndian.Uint64(e.Data), true
+		}
+	case regPolSZ, regPolExpandSZ:
+		return strings.TrimRight(utf16LEToString(e.Data[:len(e.Data)&^1]), "\x00"), true
+	case regPolMultiSZ:
+		var out []string
+		for _, part := range strings.Split(utf16LEToString(e.Data[:len(e.Data)&^1]), "\x00") {
+			if part != "" {
+				out = append(out, part)
+			}
+		}
+		return out, true
+	case regPolBinary:
+		return append([]byte(nil), e.Data...), true
+	}
+	return nil, false
 }
 
 // GptTmpl.inf parser
@@ -230,23 +441,39 @@ func parseGptTmpl(data []byte, s *GPOSettings) {
 			case "minimumpasswordlength":
 				pp.MinLength = parseInt(val)
 				hasPP = true
+			case "minimumpasswordage":
+				pp.MinAge = parseInt(val)
+				hasPP = true
 			case "passwordhistorysize":
 				pp.HistoryCount = parseInt(val)
 				hasPP = true
 			case "passwordcomplexity":
 				pp.ComplexityEnabled = val == "1"
 				hasPP = true
-			case "clearTextPassword":
+			case "cleartextpassword":
 				pp.ReversibleEncryption = val == "1"
 				hasPP = true
 			case "maximumpasswordage":
-				pp.MaxAge = parseInt(val)
+				// -1 (and 0) mean passwords never expire.
+				if n := colParseSignedInt(val); n > 0 {
+					pp.MaxAge = n
+				} else {
+					pp.MaxAge, pp.NeverExpires = 0, true
+				}
 				hasPP = true
 			case "lockoutbadcount":
 				lp.Threshold = parseInt(val)
 				hasLP = true
 			case "lockoutduration":
-				lp.Duration = parseInt(val)
+				// -1 means locked until an administrator unlocks the account.
+				if n := colParseSignedInt(val); n >= 0 {
+					lp.Duration = n
+				} else {
+					lp.Duration, lp.UntilAdminUnlock = 0, true
+				}
+				hasLP = true
+			case "resetlockoutcount":
+				lp.ObservationWindow = parseInt(val)
 				hasLP = true
 			}
 		case "event audit":
@@ -257,7 +484,13 @@ func parseGptTmpl(data []byte, s *GPOSettings) {
 			members := strings.Split(val, ",")
 			s.PrivilegeRights[key] = members
 		case "group membership":
-			members := strings.Split(val, ",")
+			// "X__Members =" (empty) means "no members", so empty items are dropped.
+			members := []string{}
+			for _, m := range strings.Split(val, ",") {
+				if m = strings.TrimSpace(m); m != "" {
+					members = append(members, m)
+				}
+			}
 			s.RestrictedGroups[key] = members
 		}
 	}
@@ -269,61 +502,125 @@ func parseGptTmpl(data []byte, s *GPOSettings) {
 	}
 }
 
-// Registry.pol parser
+// Registry.pol parser (PReg format, see "Registry Policy File Format" in the Group Policy docs):
+// an 8-byte header "PReg" + version 1, then records
+//
+//	[key;valuename;type;size;data]
+//
+// where every delimiter and both strings are UTF-16LE (strings NUL-terminated), type and size are
+// little-endian DWORDs and data is size raw bytes.
 var regPolMagic = []byte{0x50, 0x52, 0x65, 0x67, 0x01, 0x00, 0x00, 0x00}
 
-func parseRegistryPol(data []byte, s *GPOSettings) {
+const (
+	regPolSZ       = 1
+	regPolExpandSZ = 2
+	regPolBinary   = 3
+	regPolDword    = 4
+	regPolDwordBE  = 5
+	regPolMultiSZ  = 7
+	regPolQword    = 11
+)
+
+// parseRegistryPol parses a Registry.pol file into s.RegistryPol. It returns an error on a bad
+// header or a truncated/malformed record; the caller then treats the file as not collected.
+func parseRegistryPol(data []byte, s *GPOSettings) error {
 	if len(data) < 8 || !bytes.Equal(data[:8], regPolMagic) {
-		return
+		return errors.New("not a PReg file (bad header)")
 	}
 	pos := 8
-	for pos < len(data)-4 {
-		if data[pos] != '[' {
-			pos++
-			continue
+	expect := func(ch byte) error {
+		if pos+2 > len(data) || data[pos] != ch || data[pos+1] != 0 {
+			return fmt.Errorf("expected %q at offset %d", ch, pos)
 		}
-		pos++ // skip '['
-		end := bytes.IndexByte(data[pos:], ']')
-		if end < 0 {
-			break
-		}
-		record := data[pos : pos+end]
-		pos += end + 1
-
-		// Record: keyPath\0valueName\0type(4)\0size(4)\0data
-		parts := bytes.Split(record, []byte{0x00, 0x00, 0x3B, 0x00}) // \0;\0 separator in UTF-16
-		if len(parts) < 5 {
-			// Try simple null separation
-			fields := bytes.SplitN(record, []byte{0x00, 0x00}, 5)
-			if len(fields) < 2 {
-				continue
-			}
-			keyPath := utf16LEToString(fields[0])
-			valueName := utf16LEToString(fields[1])
-			if keyPath != "" && valueName != "" {
-				s.RegistryPol[keyPath+"\\"+valueName] = RegistryPolEntry{
-					KeyPath:   keyPath,
-					ValueName: valueName,
-				}
-			}
-			continue
-		}
-		_ = parts
+		pos += 2
+		return nil
 	}
+	readStr := func() (string, error) {
+		start := pos
+		for {
+			if pos+2 > len(data) {
+				return "", fmt.Errorf("unterminated string at offset %d", start)
+			}
+			if data[pos] == 0 && data[pos+1] == 0 {
+				str := utf16LEToString(data[start:pos])
+				pos += 2
+				return str, nil
+			}
+			pos += 2
+		}
+	}
+	readU32 := func() (uint32, error) {
+		if pos+4 > len(data) {
+			return 0, fmt.Errorf("truncated DWORD at offset %d", pos)
+		}
+		v := binary.LittleEndian.Uint32(data[pos:])
+		pos += 4
+		return v, nil
+	}
+	parsed := map[string]RegistryPolEntry{}
+	for pos < len(data) {
+		if err := expect('['); err != nil {
+			return err
+		}
+		key, err := readStr()
+		if err != nil {
+			return err
+		}
+		if err := expect(';'); err != nil {
+			return err
+		}
+		name, err := readStr()
+		if err != nil {
+			return err
+		}
+		if err := expect(';'); err != nil {
+			return err
+		}
+		typ, err := readU32()
+		if err != nil {
+			return err
+		}
+		if err := expect(';'); err != nil {
+			return err
+		}
+		size, err := readU32()
+		if err != nil {
+			return err
+		}
+		if err := expect(';'); err != nil {
+			return err
+		}
+		if uint64(size) > uint64(len(data)-pos) {
+			return fmt.Errorf("value %s\\%s: size %d past end of file", key, name, size)
+		}
+		val := append([]byte(nil), data[pos:pos+int(size)]...)
+		pos += int(size)
+		if err := expect(']'); err != nil {
+			return err
+		}
+		parsed[key+"\\"+name] = RegistryPolEntry{KeyPath: key, ValueName: name, ValueType: typ, Data: val}
+	}
+	for k, v := range parsed {
+		s.RegistryPol[k] = v
+	}
+	return nil
 }
 
-// GPP cpassword scanner
-var cpassRe = regexp.MustCompile(`cpassword="([^"]+)"`)
-var userNameRe = regexp.MustCompile(`userName="([^"]+)"`)
+// GPP cpassword scanner. Each cpassword is paired with the account named on the same element
+// (userName for users/drives/data sources, runAs for scheduled tasks, accountName for services).
+var cpassTagRe = regexp.MustCompile(`(?is)<[A-Za-z][^<>]*?\bcpassword\s*=\s*"([^"]+)"[^<>]*>`)
+var gppUserAttrRe = regexp.MustCompile(`(?i)\b(?:userName|runAs|accountName|username)\s*=\s*"([^"]*)"`)
 
 func scanCpassword(file string, data []byte) []CpasswordFinding {
 	var findings []CpasswordFinding
-	content := string(data)
-	matches := cpassRe.FindAllStringSubmatch(content, -1)
-	for _, m := range matches {
+	content := string(decodeUTF16(data))
+	for _, m := range cpassTagRe.FindAllStringSubmatch(content, -1) {
 		user := ""
-		if um := userNameRe.FindStringSubmatch(content); len(um) > 1 {
-			user = um[1]
+		for _, um := range gppUserAttrRe.FindAllStringSubmatch(m[0], -1) {
+			if um[1] != "" {
+				user = um[1]
+				break
+			}
 		}
 		findings = append(findings, CpasswordFinding{
 			File:      file,
@@ -354,21 +651,23 @@ func scanScriptPasswords(file, content string, patterns []*regexp.Regexp) []Scri
 }
 
 // File helpers
-func readFilePath(path string) ([]byte, error) {
-	return io.ReadAll(func() io.Reader {
-		// lazy open
-		f, err := openFile(path)
-		if err != nil {
-			return strings.NewReader("")
-		}
-		return f
-	}())
-}
 
-func openFile(path string) (io.ReadCloser, error) {
-	// os.Open via standard library - avoids import cycle
-	// Using a var to allow test injection
-	return defaultOpen(path)
+// readFilePath reads a whole SYSVOL file (at most maxSysvolFile bytes) and closes it. A missing
+// or unreadable file is an error, never an empty file.
+func readFilePath(path string) ([]byte, error) {
+	f, err := defaultOpen(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxSysvolFile+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(data) > maxSysvolFile {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxSysvolFile)
+	}
+	return data, nil
 }
 
 var defaultOpen = sysvolOpenFile
@@ -428,4 +727,13 @@ func parseAuditCSV(data []byte, s *GPOSettings) {
 		}
 		s.AdvancedAudit[strings.TrimSpace(f[2])] = parseInt(strings.TrimSpace(f[6]))
 	}
+}
+
+// colParseSignedInt parses a GptTmpl integer that may be negative (-1 = never/forever).
+func colParseSignedInt(s string) int {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "-") {
+		return -parseInt(s[1:])
+	}
+	return parseInt(s)
 }

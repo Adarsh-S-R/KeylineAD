@@ -80,10 +80,11 @@ func TestLockoutCheck(t *testing.T) {
 		{"nothing collected", &model.ScanData{Domain: &model.DomainInfo{}}, model.OutcomeNotEvaluable},
 		{"domain threshold 0", &model.ScanData{Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{}}}, model.OutcomeVulnerable},
 		{"domain threshold 5", &model.ScanData{Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{Threshold: 5}}}, model.OutcomeSecure},
+		// A PSO only covers its targets; the domain policy (threshold 0) still applies to everyone else.
 		{"fgpp threshold only", &model.ScanData{
 			Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{}},
 			FGPPs:  []model.FineGrainedPasswordPolicy{{LockoutPolicy: model.LockoutPolicy{Threshold: 3}}},
-		}, model.OutcomeSecure},
+		}, model.OutcomeVulnerable},
 		{"gpo fallback secure", &model.ScanData{GPOs: []model.GPO{{LockoutPolicy: &model.LockoutPolicy{Threshold: 10}}}}, model.OutcomeSecure},
 	}
 	for _, c := range cases {
@@ -147,15 +148,20 @@ func TestESC6AndESC16RequireRegistryCollected(t *testing.T) {
 		}
 	}
 
+	// ESC6/ESC16 also need a logon template a low-privileged user can enroll in at that CA.
+	userTmpl := []model.CertTemplate{{Name: "User", SchemaVersion: 1, EKUs: []string{ekuClientAuth},
+		ACEs: []model.ACE{{PrincipalSID: "S-1-5-21-1-2-3-513", IsAllow: true, AccessMask: 0x100}}}}
 	vulnESC6 := &model.ScanData{
-		CAs: []model.CertificateAuthority{{Name: "CA", ArbitrarySANAllowed: true}},
+		CAs:           []model.CertificateAuthority{{Name: "CA", ArbitrarySANAllowed: true, RegistryCollected: true}},
+		CertTemplates: userTmpl,
 	}
 	if got := Registry["kad-adcs-esc6"](vulnESC6); got.Outcome != model.OutcomeVulnerable {
 		t.Errorf("kad-adcs-esc6 with ArbitrarySANAllowed=true: want Vulnerable, got %s", got.Outcome)
 	}
 
 	vulnESC16 := &model.ScanData{
-		CAs: []model.CertificateAuthority{{Name: "CA", SIDSecurityExtensionDisabled: true}},
+		CAs:           []model.CertificateAuthority{{Name: "CA", SIDSecurityExtensionDisabled: true, RegistryCollected: true}},
+		CertTemplates: userTmpl,
 	}
 	if got := Registry["kad-adcs-esc16"](vulnESC16); got.Outcome != model.OutcomeVulnerable {
 		t.Errorf("kad-adcs-esc16 with SIDSecurityExtensionDisabled=true: want Vulnerable, got %s", got.Outcome)
@@ -304,30 +310,39 @@ func TestBitLockerRecoveryReadableByNonTier0(t *testing.T) {
 	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeNotEvaluable {
 		t.Fatalf("expected NotEvaluable with no BitLocker ACLs collected: %v", got.Outcome)
 	}
+	// msFVE-RecoveryPassword is confidential: ReadProperty alone does not reveal it, ReadProperty
+	// plus Control Access does.
 	data.BitLockerRecoveryACLs = []model.ObjectACL{{
 		ObjectDN: "CN=2026...{guid},CN=WKS01,CN=Computers,DC=kitsune,DC=local",
 		ACEs:     []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp}},
 	}}
-	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeVulnerable {
-		t.Fatalf("Authenticated Users ReadProperty on msFVE-RecoveryInformation not flagged: %v", got.Outcome)
+	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("ReadProperty without Control Access cannot read a confidential attribute: %v", got.Outcome)
 	}
-	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-21-1-2-3-512", IsAllow: true, AccessMask: aceReadProp}}
+	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp | aceExtRight}}
+	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("Authenticated Users ReadProperty+ControlAccess on msFVE-RecoveryInformation not flagged: %v", got.Outcome)
+	}
+	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-21-1-2-3-512", IsAllow: true, AccessMask: aceReadProp | aceExtRight}}
 	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeSecure {
 		t.Fatalf("Domain Admins read access flagged as vulnerable: %v", got.Outcome)
 	}
-	// ReadProperty scoped to an unrelated attribute GUID must not flag.
-	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp, ObjectType: "12345678-1111-2222-3333-444455556666"}}
+	// Rights scoped to an unrelated attribute GUID must not flag.
+	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp | aceExtRight, ObjectType: "12345678-1111-2222-3333-444455556666"}}
 	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeSecure {
 		t.Fatalf("unrelated attribute ReadProperty flagged as vulnerable: %v", got.Outcome)
 	}
-	// Unmapped GENERIC_READ or msFVE-RecoveryPassword GUID should flag.
+	// GENERIC_READ alone carries no Control Access.
 	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceGenericRead}}
-	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeVulnerable {
-		t.Fatalf("GENERIC_READ on msFVE-RecoveryInformation not flagged: %v", got.Outcome)
+	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("GENERIC_READ alone flagged: %v", got.Outcome)
 	}
-	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp, ObjectType: bitlockerGUID}}
+	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{
+		{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp, ObjectType: bitlockerGUID},
+		{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceExtRight, ObjectType: bitlockerGUID},
+	}
 	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeVulnerable {
-		t.Fatalf("msFVE-RecoveryPassword scoped ReadProperty not flagged: %v", got.Outcome)
+		t.Fatalf("msFVE-RecoveryPassword scoped ReadProperty+ControlAccess not flagged: %v", got.Outcome)
 	}
 }
 
@@ -338,8 +353,9 @@ func TestTrustSIDFilteringExcludesIntraForest(t *testing.T) {
 	if got := Registry["kad-dir-016"](intra); got.Outcome != model.OutcomeSecure {
 		t.Fatalf("intra-forest trust (0x20) falsely flagged by kad-dir-016: %v", got.Outcome)
 	}
+	// Forest trust (0x8) with TREAT_AS_EXTERNAL / SID history enabled (0x40).
 	cross := &model.ScanData{
-		Trusts: []model.Trust{{PartnerDN: "finance.avenford.hsm", TrustType: 2, TrustDirection: 3, TrustAttributes: 0x40, IsActive: true}},
+		Trusts: []model.Trust{{PartnerDN: "finance.avenford.hsm", TrustType: 2, TrustDirection: 3, TrustAttributes: 0x48, IsActive: true}},
 	}
 	if got := Registry["kad-dir-016"](cross); got.Outcome != model.OutcomeVulnerable {
 		t.Fatalf("cross-forest TREAT_AS_EXTERNAL without FILTER_SIDS not flagged: %v", got.Outcome)

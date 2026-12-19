@@ -111,14 +111,15 @@ const INV_TYPE_LABELS = {
 
 const HIDDEN_DETAIL_KEYS = new Set([
   "_q", "ACEs", "PasswordPolicy", "LockoutPolicy", "SecurityOptions",
-  "PrivilegeRights", "RestrictedGroups", "RegistrySettings"
+  "PrivilegeRights", "RestrictedGroups", "RegistrySettings",
+  "KDCEncTypesCollected", "RC4PhaseCollected"
 ]);
 
 const DETAIL_LIST_KEYS = [
   "MemberOf", "Members", "SPNs", "SIDHistory",
   "LocalAdmins", "ActiveSessions", "CanRDP", "CanPSRemote", "ExecuteDCOM",
   "AllowedToDelegateTo", "AllowedToActPrincipals", "AltSecurityIdentities",
-  "GuestReadableShares", "GuestWritableShares", "SupportedEncTypes", "KDCEncTypes",
+  "GuestReadableShares", "GuestWritableShares", "SupportedEncTypes",
   "EKUs", "PublishedOnCAs", "LinkedGroups",
   "OrphanedGPPPasswordFiles", "SysvolScriptPasswordFiles", "RevealedList", "NeverReveal", "RevealOnDemand"
 ];
@@ -133,6 +134,10 @@ const DETAIL_LABELS = {
   OperatingSystem: "Operating System",
   OperatingSystemVer: "OS Version",
   OSBuild: "OS Build",
+  KDCEncTypes: "KDC Default Enc Types",
+  RC4DefaultDisablementPhase: "RC4 Disablement Phase",
+  KDCArmoringEnabled: "KDC Armoring Policy",
+  KDCArmoringLevel: "KDC Armoring Level",
   PasswordLastSet: "Password Last Set",
   LastLogon: "Last Logon",
   WhenCreated: "Created",
@@ -189,6 +194,7 @@ const DETAIL_LABELS = {
 function formatDetailValue(key, val) {
   if (val === null || val === undefined || val === "") return null;
   if (typeof val === "boolean") return val ? "Yes" : "No";
+  if (key === "KDCEncTypes" && typeof val === "number") return "0x" + val.toString(16).toUpperCase();
   if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(val)) {
     const d = new Date(val);
     if (!Number.isNaN(d.getTime())) return d.toISOString().replace("T", " ").slice(0, 19) + " UTC";

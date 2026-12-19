@@ -38,8 +38,9 @@ func init() {
 	// NTLM Coerce-and-Relay Paths to Computer Takeover: one affected object per
 	// computer that any authenticated user can take over, naming each relay.
 	Registry["kad-cfg-048"] = func(data *model.ScanData) model.CheckResult {
-		paths, evaluated := relay.Paths(data)
-		if !evaluated {
+		res := relay.Analyze(data)
+		paths := res.Paths
+		if !res.Evaluated && len(res.Gaps) == 0 {
 			return notEvaluable("relay signals not collected (SMB/LDAP signing, LDAPS channel binding or CA enrollment probes need --profile full; member hosts need --sweep-hosts)")
 		}
 		byTarget := map[string][]string{}
@@ -55,6 +56,10 @@ func init() {
 			obj[key] = model.AffectedObject{ID: p.TargetSID, Type: typ, DN: p.TargetDN, DisplayName: p.TargetName}
 		}
 		if len(obj) == 0 {
+			if len(res.Gaps) > 0 {
+				// A path may exist where a needed signal is missing: not Secure.
+				return notEvaluable(strings.Join(res.Gaps, "; "))
+			}
 			return secure()
 		}
 		keys := make([]string, 0, len(obj))

@@ -1,6 +1,8 @@
 package checks
 
 import (
+	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
@@ -74,4 +76,117 @@ func init() {
 		}
 		return vulnerable(len(affected), affected...)
 	}
+}
+
+// GPO setting scope for rules that read computer-side GPO settings.
+//
+// With link scope collected, a setting counts for a computer only when the
+// winning GPO (highest precedence among the GPOs that apply to it, enabled
+// links, computer settings on, security filtering honoured) sets it. A GPO
+// linked to one OU no longer makes a domain-wide rule Secure. Without link
+// scope (older data, BloodHound) the rules fall back to "any applied GPO".
+
+// r2RegDWORD reads a Registry.pol DWORD (lower-case "key\value" as stored by the collector).
+func r2RegDWORD(key string) func(model.GPO) (uint32, bool) {
+	return func(g model.GPO) (uint32, bool) { return gpoRegDWORD(g, key) }
+}
+
+// r2SecOpt reads a GptTmpl.inf [Registry Values] security option and returns its data part
+// ("4,1" -> "1").
+func r2SecOpt(key string) func(model.GPO) (string, bool) {
+	return func(g model.GPO) (string, bool) {
+		v, ok := g.SecurityOptions[key]
+		if !ok {
+			return "", false
+		}
+		v = strings.TrimSpace(v)
+		if i := strings.IndexByte(v, ','); i >= 0 {
+			v = strings.TrimSpace(v[i+1:])
+		}
+		return strings.Trim(v, `"`), true
+	}
+}
+
+// r2ParentDN returns the DN of the container holding dn.
+func r2ParentDN(dn string) string {
+	for i := 0; i < len(dn); i++ {
+		switch dn[i] {
+		case '\\':
+			i++
+		case ',':
+			return dn[i+1:]
+		}
+	}
+	return ""
+}
+
+// r2ScopeCheck evaluates good() on the GPOs that apply to each enabled computer
+// (and each DC). ok=false when GPO link scope was not collected. Computers that
+// fail are reported per container; DCs individually. With no computers or DCs
+// collected the domain root's GPOs are judged.
+func r2ScopeCheck(data *model.ScanData, good func([]model.GPO) bool) (affected []model.AffectedObject, ok bool) {
+	if !data.GPLinkScopeCollected {
+		return nil, false
+	}
+	scope := gposcope.NewScope(data)
+	dcDN := map[string]bool{}
+	checked := 0
+	for _, dc := range data.DCs {
+		if dc.DN == "" {
+			continue
+		}
+		dcDN[strings.ToLower(dc.DN)] = true
+		gpos, _ := scope.Effective(dc.DN, dc.SID, true)
+		checked++
+		if !good(gpos) {
+			affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+		}
+	}
+	type tally struct{ bad, total int }
+	byOU := map[string]*tally{}
+	var order []string
+	for _, c := range data.Computers {
+		if !c.IsEnabled || c.DN == "" || dcDN[strings.ToLower(c.DN)] || c.PrimaryGroupID == 516 || c.PrimaryGroupID == 521 {
+			continue
+		}
+		parent := r2ParentDN(c.DN)
+		t := byOU[parent]
+		if t == nil {
+			t = &tally{}
+			byOU[parent] = t
+			order = append(order, parent)
+		}
+		t.total++
+		checked++
+		gpos, _ := scope.Effective(c.DN, c.SID, false)
+		if !good(gpos) {
+			t.bad++
+		}
+	}
+	sort.Strings(order)
+	for _, ou := range order {
+		if t := byOU[ou]; t.bad > 0 {
+			affected = append(affected, model.AffectedObject{Type: "ou", DN: ou,
+				DisplayName: fmt.Sprintf("%s (%d of %d computers)", ou, t.bad, t.total)})
+		}
+	}
+	if checked == 0 && !good(domainPolicyGPOs(data)) {
+		affected = append(affected, model.AffectedObject{Type: "domain", DisplayName: "domain root (no computers collected)"})
+	}
+	return affected, true
+}
+
+// r2DCScopeCheck evaluates good() on the GPOs that apply to each DC. ok=false
+// when link scope or DC DNs are unknown.
+func r2DCScopeCheck(data *model.ScanData, good func([]model.GPO) bool) (affected []model.AffectedObject, ok bool) {
+	perDC, ok := dcEffectiveGPOs(data)
+	if !ok {
+		return nil, false
+	}
+	for i, dc := range data.DCs {
+		if !good(perDC[i]) {
+			affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+		}
+	}
+	return affected, true
 }

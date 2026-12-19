@@ -11,11 +11,7 @@ type ScanConfig struct {
 	PasswordSet   bool   // explicit --password (including empty -p '')
 	NTHash        string // Pass-the-Hash
 	CCachePath    string // Kerberos .ccache
-	CurrentUser   bool   // Windows SSPI
 	Profile       Profile
-	RateLimit     int // ms between LDAP requests; 0 = no limit
-	Socks5        string
-	DNSTCP        string
 	TLSVerify     bool
 	InsecureLDAP  bool   // opt-in: allow a bind credential to cross the network over plaintext LDAP:389 (connect fallback and the --profile full signing probe) when LDAPS is unreachable
 	AllACLs       bool   // collect DACLs for all users/groups/computers
@@ -70,6 +66,20 @@ type Account struct {
 	AltSecurityIdentities  []string
 	AllowedToActPrincipals []string
 	PrimaryGroupID         int
+	// SupportedEncTypes is msDS-SupportedEncryptionTypes; EncTypesSet is false when the
+	// attribute is absent (the KDC then uses its default, RC4 on pre-2026 defaults).
+	SupportedEncTypes int  `json:"supportedEncTypes,omitempty"`
+	EncTypesSet       bool `json:"encTypesSet,omitempty"`
+	// ScriptPath is the account's logon script (scriptPath); normally a path relative to
+	// NETLOGON, a UNC path points the logon at another share.
+	ScriptPath string `json:"scriptPath,omitempty"`
+	// CredentialRoaming is true when credential roaming data (msPKIAccountCredentials,
+	// msPKIDPAPIMasterKeys or msPKIRoamingTimeStamp) was visible on the account.
+	CredentialRoaming bool `json:"credentialRoaming,omitempty"`
+	// SupersededManagedAccountLink is msDS-SupersededManagedAccountLink (Windows Server 2025):
+	// the DN of the dMSA that replaced this account in a dMSA migration. With the dMSA's own
+	// msDS-ManagedAccountPrecededByLink it forms the two-sided link patched KDCs require.
+	SupersededManagedAccountLink string `json:"supersededManagedAccountLink,omitempty"`
 }
 
 type Computer struct {
@@ -125,6 +135,9 @@ type Computer struct {
 	// pre-7.4 OpenSSH version or the legacy SSH-1.x protocol; nil = not probed.
 	SSHBanner         string
 	SSHOutdatedOrWeak *bool
+	WhenCreated       *time.Time `json:"whenCreated,omitempty"`
+	SupportedEncTypes int        `json:"supportedEncTypes,omitempty"`
+	EncTypesSet       bool       `json:"encTypesSet,omitempty"`
 }
 
 type DomainController struct {
@@ -159,9 +172,25 @@ type DomainController struct {
 	RestrictAnonymous    *int
 	RestrictAnonymousSAM *int
 	SCHANNELFlags        map[string]interface{}
+	// KDCEncTypes is the KDC's DefaultDomainSupportedEncTypes (HKLM\SYSTEM\CurrentControlSet\
+	// Services\Kdc), the encryption types assumed for accounts without msDS-SupportedEncryptionTypes.
+	// nil = not set or not read; KDCEncTypesCollected says the value was queried (nil then means
+	// the KDC uses its build's default: 0x27 with RC4 before the April 2026 updates, 0x18 after).
 	KDCEncTypes          *int64
-	StrongCertBinding    *int
-	CertMappingMethods   *int
+	KDCEncTypesCollected bool `json:"kdcEncTypesCollected,omitempty"`
+	// RC4DefaultDisablementPhase (KB5073381, HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\
+	// Policies\System\Kerberos\Parameters): 0 no audit, 1 audit, 2 assume RC4 is not enabled by
+	// default. nil = not set or not read; RC4PhaseCollected says the value was queried.
+	RC4DefaultDisablementPhase *int `json:"rc4DefaultDisablementPhase,omitempty"`
+	RC4PhaseCollected          bool `json:"rc4PhaseCollected,omitempty"`
+	// KDCArmoringEnabled: "KDC support for claims, compound authentication and Kerberos armoring"
+	// is enabled in the DC's applied policy (HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\
+	// Policies\System\KDC\Parameters EnableCbacAndArmor = 1). false = absent or 0 (the default,
+	// armoring not supported); nil = not read. KDCArmoringLevel is CbacAndArmorLevel when set.
+	KDCArmoringEnabled *bool `json:"kdcArmoringEnabled,omitempty"`
+	KDCArmoringLevel   *int  `json:"kdcArmoringLevel,omitempty"`
+	StrongCertBinding  *int
+	CertMappingMethods *int
 	// FullSecureChannelProtection (Netlogon\Parameters): 0 vulnerable to Zerologon (CVE-2020-1472)
 	// unless the DC enforces it via the August 2020 patch's enforcement mode regardless of this
 	// value; nil means not probed. KB4598838 (Feb 2021) always enforces secure RPC, making this
@@ -200,6 +229,10 @@ type DomainController struct {
 	MongoDBUnauthAccess *bool
 	SSHBanner           string
 	SSHOutdatedOrWeak   *bool
+	// AllowedToActPrincipals is msDS-AllowedToActOnBehalfOfOtherIdentity on the DC account
+	// (an RBCD backdoor on a DC is a domain takeover).
+	AllowedToActPrincipals []string `json:"allowedToActPrincipals,omitempty"`
+	UAC                    int64    `json:"uac,omitempty"`
 }
 
 // CoercionSurface records which authentication-coercion RPC interfaces a host
@@ -238,6 +271,11 @@ type OU struct {
 	// that predates link-option collection (e.g. older JSON, BloodHound imports).
 	GPLinks []GPLink
 	ACEs    []ACE
+	// InheritableACEs flow to objects inside the OU (delegations such as "reset password on
+	// descendant users" are usually inherit-only and so never appear in ACEs).
+	InheritableACEs []ACE `json:"inheritableACEs,omitempty"`
+	// OwnerSID is the owner of the OU object (empty when not collected).
+	OwnerSID string `json:"ownerSID,omitempty"`
 }
 
 // GPLink is one entry of a container's gPLink attribute ([LDAP://cn={GUID},...;N]).
@@ -246,6 +284,10 @@ type GPLink struct {
 	Disabled bool   // option bit 0: link disabled, the GPO does not apply here
 	Enforced bool   // option bit 1: link enforced (No Override), survives Block Inheritance
 	Order    int    // link order within the container; 1 = highest precedence
+
+	// Path is the raw LDAP path of the entry ("LDAP://cn={GUID},cn=policies,cn=system,DC=...",
+	// possibly with a server name). Empty on data collected before it was kept.
+	Path string `json:"path,omitempty"`
 }
 
 // SiteGPLinks holds the gPLink entries of one AD site.
@@ -256,10 +298,16 @@ type SiteGPLinks struct {
 
 type Trust struct {
 	PartnerDN       string
-	TrustType       int
-	TrustDirection  int
+	TrustType       int // 1 downlevel (NT4/external by NetBIOS), 2 uplevel (AD), 3 MIT, 4 DCE
+	TrustDirection  int // 0 disabled, 1 inbound, 2 outbound, 3 bidirectional
 	TrustAttributes int
-	IsActive        bool
+	// IsActive is TrustDirection != 0 (a trust object with direction 0 is disabled).
+	IsActive bool
+	// TrustPartner is the partner's DNS (or NetBIOS for downlevel) name; FlatName its NetBIOS
+	// name; PartnerSID the partner domain SID (securityIdentifier). Empty on older data.
+	TrustPartner string `json:"trustPartner,omitempty"`
+	FlatName     string `json:"flatName,omitempty"`
+	PartnerSID   string `json:"partnerSID,omitempty"`
 }
 
 // ADCS
@@ -276,7 +324,13 @@ type CertificateAuthority struct {
 	RequestDisposition int
 	ACEs               []ACE
 	EnabledTemplates   []string
-	RegistryCollected  bool // true when CA policy EditFlags / DisableExtensionList were read
+	RegistryCollected  bool // true when any CA policy registry value was read (legacy, see below)
+	// EditFlagsCollected / DisableExtCollected / InterfaceFlagsCollected say which CA registry
+	// values were actually read; ESC6, ESC16 and ESC11 each need their own value.
+	EditFlagsCollected          bool `json:"editFlagsCollected,omitempty"`
+	DisableExtCollected         bool `json:"disableExtCollected,omitempty"`
+	InterfaceFlagsCollected     bool `json:"interfaceFlagsCollected,omitempty"`
+	RequestDispositionCollected bool `json:"requestDispositionCollected,omitempty"`
 	// From registry
 	SIDSecurityExtensionDisabled bool // ESC16
 	ArbitrarySANAllowed          bool // ESC6
@@ -295,6 +349,12 @@ type CertificateAuthority struct {
 	// 0x1 ManageCA, 0x2 ManageCertificates, 0x100 Read, 0x200 Enroll.
 	CASecurityACEs      []ACE
 	CASecurityCollected bool
+	// OSBuild is the CA server's "CurrentBuildNumber.UBR" (e.g. "17763.9487"), read over MS-RRP
+	// with the CA registry in --profile full; "" when not read.
+	OSBuild string `json:"osBuild,omitempty"`
+	// AuditFilter is CertSvc\Configuration\<CA>\AuditFilter read over MS-RRP (127 = every CA
+	// audit category on; an absent value reads as 0). nil = not read.
+	AuditFilter *int `json:"auditFilter,omitempty"`
 }
 
 type CertTemplate struct {
@@ -317,9 +377,12 @@ type CertTemplate struct {
 	MinKeySize              int // msPKI-Minimal-Key-Size; 0 when unset
 	AuthorizedSignatures    int
 	IssuanceOIDs            []string
-	LinkedGroups            []string // DNs from msDS-OIDToGroupLink (ESC13)
-	PublishedOnCAs          []string // Enterprise CA names publishing this template
-	ACEs                    []ACE
+	// RAApplicationPolicies is msPKI-RA-Application-Policies (the EKU an enrollment agent's
+	// signing certificate must carry when AuthorizedSignatures > 0; ESC3 target templates).
+	RAApplicationPolicies []string `json:"raApplicationPolicies,omitempty"`
+	LinkedGroups          []string // DNs from msDS-OIDToGroupLink (ESC13)
+	PublishedOnCAs        []string // Enterprise CA names publishing this template
+	ACEs                  []ACE
 }
 
 // GPO
@@ -350,6 +413,53 @@ type GPO struct {
 	// GptTmpl [Event Audit] (0=off 1=success 2=failure 3=both) and audit.csv subcategory settings
 	AuditPolicy   map[string]int
 	AdvancedAudit map[string]int
+
+	// LocalGroups holds the local-group membership this GPO sets on computers, from Restricted
+	// Groups (GptTmpl.inf [Group Membership]) and Group Policy Preferences Local Users and Groups
+	// (Machine\Preferences\Groups\Groups.xml), for the BUILTIN groups that grant host access.
+	// LocalGroupsCollected is true when the GPO's SYSVOL folder was read (LocalGroups may then be
+	// empty: the GPO sets none).
+	LocalGroups          []GPOLocalGroup `json:"localGroups,omitempty"`
+	LocalGroupsCollected bool            `json:"localGroupsCollected,omitempty"`
+	// SysvolFolderFound is nil when SYSVOL was not read, else whether the GPO's
+	// Policies\{GUID} folder exists in SYSVOL.
+	SysvolFolderFound *bool `json:"sysvolFolderFound,omitempty"`
+}
+
+// GPOLocalGroup is one local-group setting of a GPO.
+type GPOLocalGroup struct {
+	// GroupSID is the BUILTIN group's SID: S-1-5-32-544 Administrators, -555 Remote Desktop
+	// Users, -562 Distributed COM Users, -580 Remote Management Users.
+	GroupSID string `json:"groupSid"`
+	// Source is "RestrictedGroups" (GptTmpl.inf) or "GPP" (Groups.xml).
+	Source string `json:"source"`
+	// Replace is true when the setting sets the whole membership (Restricted Groups
+	// <group>__Members, or a GPP item with both deleteAllUsers and deleteAllGroups): members
+	// added by lower-precedence settings are removed. DeleteAllUsers / DeleteAllGroups record a
+	// GPP item that clears only one kind of member before adding its own.
+	Replace         bool `json:"replace,omitempty"`
+	DeleteAllUsers  bool `json:"deleteAllUsers,omitempty"`
+	DeleteAllGroups bool `json:"deleteAllGroups,omitempty"`
+	// Filtered is true when a GPP item uses item-level targeting, so it may not apply to every
+	// computer the GPO applies to.
+	Filtered bool             `json:"filtered,omitempty"`
+	Add      []GPOLocalMember `json:"add,omitempty"`
+	Remove   []GPOLocalMember `json:"remove,omitempty"`
+}
+
+// GPOLocalMember is a member named in a GPO local-group setting: a SID, a DOMAIN\name, or both.
+type GPOLocalMember struct {
+	SID  string `json:"sid,omitempty"`
+	Name string `json:"name,omitempty"`
+}
+
+// ADSite is an AD site object (CN=<site>,CN=Sites,<config NC>) with its DACL and the domain
+// controllers whose server objects sit under it.
+type ADSite struct {
+	DN    string
+	Name  string
+	ACEs  []ACE
+	DCDNs []string // serverReference of each server object in the site (DC computer DNs)
 }
 
 type PasswordPolicy struct {
@@ -359,12 +469,18 @@ type PasswordPolicy struct {
 	HistoryCount         int
 	ComplexityEnabled    bool
 	ReversibleEncryption bool
+	// NeverExpires is true when the policy says passwords never expire (maxPwdAge "never",
+	// GptTmpl MaximumPasswordAge -1 or 0); MaxAge is then 0.
+	NeverExpires bool `json:"neverExpires,omitempty"`
 }
 
 type LockoutPolicy struct {
 	Threshold         int
 	Duration          int // minutes
 	ObservationWindow int
+	// UntilAdminUnlock is true when locked accounts stay locked until an administrator
+	// unlocks them (lockoutDuration "forever", GptTmpl LockoutDuration -1); Duration is then 0.
+	UntilAdminUnlock bool `json:"untilAdminUnlock,omitempty"`
 }
 
 type FineGrainedPasswordPolicy struct {
@@ -386,6 +502,10 @@ type DNSZone struct {
 	DN                  string
 	ACEs                []ACE // DACL of the zone container object; who can CreateChild (add DNS records)
 	AllowUnsecureUpdate *bool // DSPROPERTY_ZONE_ALLOW_UPDATE == ZONE_UPDATE_UNSECURE (1)
+
+	// TransferProbed is true when --profile full sent an unauthenticated AXFR request for this
+	// zone to a DC and got an answer; AXFRSucceeded then says whether the DC returned zone data.
+	TransferProbed bool `json:"transferProbed,omitempty"`
 }
 
 // ACL / ACE
@@ -400,6 +520,16 @@ type ACE struct {
 	ObjectType    string   // GUID → name (e.g. DS-Replication-Get-Changes)
 	InheritedFrom string
 	IsInherited   bool
+	// InheritOnly is set for an ACE carrying INHERIT_ONLY_ACE (0x08): it grants nothing on the
+	// object it sits on and only flows to descendants. Effective-ACE lists drop these; they are
+	// kept in ObjectACL/OU InheritableACEs for delegation analysis.
+	InheritOnly bool `json:"inheritOnly,omitempty"`
+	// Inheritable is set when the ACE flows to child objects (CONTAINER_INHERIT 0x02 or
+	// OBJECT_INHERIT 0x01) and NO_PROPAGATE_INHERIT is not limiting it to the object itself.
+	Inheritable bool `json:"inheritable,omitempty"`
+	// InheritedObjectType names the child object class an inheritable object ACE applies to
+	// ("user", "computer", "group", ... or the schema GUID if unknown). Empty = all classes.
+	InheritedObjectType string `json:"inheritedObjectType,omitempty"`
 }
 
 type ObjectACL struct {
@@ -408,6 +538,9 @@ type ObjectACL struct {
 	OwnerSID   string
 	OwnerName  string
 	ACEs       []ACE
+	// InheritableACEs are the ACEs on this object that flow to descendants (including
+	// inherit-only ones that grant nothing on the object itself).
+	InheritableACEs []ACE `json:"inheritableACEs,omitempty"`
 }
 
 // gMSA / MSA
@@ -419,6 +552,36 @@ type ManagedServiceAccount struct {
 	PasswordLastSet             *time.Time
 	PrincipalsAllowedToRetrieve []string
 	SPNs                        []string
+	// PasswordIntervalDays is msDS-ManagedPasswordInterval (default 30).
+	PasswordIntervalDays int `json:"passwordIntervalDays,omitempty"`
+}
+
+// DelegatedMSA is a Windows Server 2025 delegated managed service account (objectClass
+// msDS-DelegatedManagedServiceAccount).
+type DelegatedMSA struct {
+	SAMAccountName string
+	DN             string
+	SID            string
+	// State is msDS-DelegatedMSAState; 2 marks a completed migration (the value BadSuccessor sets).
+	State int
+	// PrecededBy is msDS-ManagedAccountPrecededByLink: the DN of the account this dMSA
+	// supersedes and whose privileges it receives in its Kerberos PAC.
+	PrecededBy string `json:"precededBy,omitempty"`
+	// PrincipalsAllowedToRetrieve is from msDS-GroupMSAMembership (who may read its password).
+	PrincipalsAllowedToRetrieve []string `json:"principalsAllowedToRetrieve,omitempty"`
+	OwnerSID                    string   `json:"ownerSID,omitempty"`
+	ACEs                        []ACE    `json:"aces,omitempty"`
+}
+
+// KDSRootKey is one msKds-ProvRootKey object (CN=Master Root Keys,CN=Group Key Distribution
+// Service,CN=Services,<config NC>). Its msKds-RootKeyData lets the holder compute every gMSA
+// and dMSA password in the forest offline (Golden gMSA / Golden dMSA). The key data itself is
+// never read; only the object's name, creation time and DACL.
+type KDSRootKey struct {
+	DN         string
+	CreateTime *time.Time `json:"createTime,omitempty"`
+	OwnerSID   string     `json:"ownerSID,omitempty"`
+	ACEs       []ACE      `json:"aces,omitempty"`
 }
 
 // Domain environment
@@ -440,15 +603,22 @@ type DomainInfo struct {
 	MachineAccountQuota            int
 	PreAuth2kGroup                 string // "Pre-Windows 2000 Compatible Access" members
 	Pre2kGroupPermissive           bool
-	OUCount                        int
-	PasswordPolicy                 *PasswordPolicy // effective domain policy from domain root attrs
-	LockoutPolicy                  *LockoutPolicy
-	TombstoneLifetime              int  // days; 60 when the attribute is unset (AD default)
-	SitesCollected                 bool // SiteCount/SubnetCount are valid
-	SiteCount                      int
-	SubnetCount                    int
-	WSUSTLSProbed                  bool
-	WSUSWeakTLS                    []string
+	// Pre2kCollected is true when the Pre-Windows 2000 Compatible Access group (S-1-5-32-554)
+	// was read; Pre2kMembers lists its member SIDs/DNs.
+	Pre2kCollected    bool     `json:"pre2kCollected,omitempty"`
+	Pre2kMembers      []string `json:"pre2kMembers,omitempty"`
+	OUCount           int
+	PasswordPolicy    *PasswordPolicy // effective domain policy from domain root attrs
+	LockoutPolicy     *LockoutPolicy
+	TombstoneLifetime int  // days; 60 when the attribute is unset (AD default)
+	SitesCollected    bool // SiteCount/SubnetCount are valid
+	SiteCount         int
+	SubnetCount       int
+	WSUSTLSProbed     bool
+	WSUSWeakTLS       []string
+	// AzureADKerberosDetected is true when the Entra Kerberos server objects (AzureADKerberos$
+	// computer or krbtgt_AzureAD account) exist in the domain.
+	AzureADKerberosDetected bool `json:"azureADKerberosDetected,omitempty"`
 }
 
 // DisplaySpecifier holds the extension entries of one displaySpecifier object.
@@ -496,6 +666,57 @@ type ScanData struct {
 	// BitLockerRecoveryACLs holds the DACL of each msFVE-RecoveryInformation object found
 	// under a computer account. nil = not collected; empty = collected, none found.
 	BitLockerRecoveryACLs []ObjectACL
+
+	// ADSites holds every AD site with its DACL and DCs (who can link GPOs to a site, and which
+	// sites hold DCs). ADSitesCollected is false when the site search failed or did not run.
+	ADSites          []ADSite `json:"adSites,omitempty"`
+	ADSitesCollected bool     `json:"adSitesCollected,omitempty"`
+	// SysvolOrphanFolders lists Policies\{GUID} folders found in SYSVOL with no matching GPO in
+	// AD; SysvolListed is true when SYSVOL's Policies folder was listed.
+	SysvolOrphanFolders []string `json:"sysvolOrphanFolders,omitempty"`
+	SysvolListed        bool     `json:"sysvolListed,omitempty"`
+	// Coverage records what this scan actually collected, so rules can answer NotEvaluable
+	// instead of Secure when their input was never gathered. nil on data that predates it.
+	Coverage *Coverage `json:"coverage,omitempty"`
+	// DMSAs are the delegated managed service accounts (Windows Server 2025 schema);
+	// DMSAsCollected is false when the search failed or was not run.
+	DMSAs          []DelegatedMSA `json:"dmsas,omitempty"`
+	DMSAsCollected bool           `json:"dmsasCollected,omitempty"`
+	// KDSRootKeys are the KDS root keys visible to the scanning account (by default only
+	// forest-root Domain Admins, Enterprise Admins and SYSTEM can see them, so an empty list
+	// from a non-admin scan does not mean there is no key).
+	KDSRootKeys          []KDSRootKey `json:"kdsRootKeys,omitempty"`
+	KDSRootKeysCollected bool         `json:"kdsRootKeysCollected,omitempty"`
+	// DeletedObjectsACL is the DACL of CN=Deleted Objects; nil when it could not be read.
+	DeletedObjectsACL *ObjectACL `json:"deletedObjectsACL,omitempty"`
+}
+
+// Coverage says which collection steps ran and succeeded. Rules must treat a false field as
+// "not collected", never as "collected and nothing found".
+type Coverage struct {
+	Source          string `json:"source,omitempty"`          // "ldap" | "bloodhound" | "json"
+	Sysvol          bool   `json:"sysvol,omitempty"`          // GPO files parsed from SYSVOL
+	LogonTimestamps bool   `json:"logonTimestamps,omitempty"` // lastLogonTimestamp/pwdLastSet/whenCreated read
+	Trusts          bool   `json:"trusts,omitempty"`
+	OUs             bool   `json:"ous,omitempty"`
+	AllACLs         bool   `json:"allAcls,omitempty"`  // --all-acls: DACL of every user/group/computer
+	DCProbes        bool   `json:"dcProbes,omitempty"` // --profile full DC wire/registry probes ran
+	CAProbes        bool   `json:"caProbes,omitempty"`
+	HostSweep       bool   `json:"hostSweep,omitempty"` // --sweep-hosts ran
+	TemplateACLs    bool   `json:"templateAcls,omitempty"`
+	// DNSZones is true when the AD-integrated DNS zone searches succeeded (zones may be empty).
+	DNSZones bool `json:"dnsZones,omitempty"`
+	// GroupMembers is false when some large group's member list could not be fully read.
+	GroupMembers bool `json:"groupMembers,omitempty"`
+	// Notes lists steps that failed, in plain words, for the report's scope section.
+	Notes []string `json:"notes,omitempty"`
+	// ScanAccount is the sAMAccountName the scan bound as (used to tell whether attributes that
+	// only administrators can read were visible to the scan).
+	ScanAccount string `json:"scanAccount,omitempty"`
+	// LogonScripts is true when scriptPath was read with every account.
+	LogonScripts bool `json:"logonScripts,omitempty"`
+	// CredentialRoaming is true when the credential roaming attribute search ran.
+	CredentialRoaming bool `json:"credentialRoaming,omitempty"`
 }
 
 // Check result types
@@ -562,4 +783,7 @@ type ScanResult struct {
 	Summary   ScanSummary
 	Checks    []CheckResult
 	ScanData  *ScanData
+	// ScoreAvailable is false when no rule could be evaluated: Score is then meaningless and is
+	// shown as "N/A" (results saved before this field existed: see scoring.Available).
+	ScoreAvailable bool `json:"ScoreAvailable,omitempty"`
 }
