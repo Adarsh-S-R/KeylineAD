@@ -46,8 +46,9 @@ var SchemaAttrNames = map[string]string{
 	"5b47d60f-6090-40b2-9f37-2a4de88f3063": "msDS-KeyCredentialLink",
 	"00fbf30c-91fe-11d1-aebc-0000f80367c1": "altSecurityIdentities",
 	"4c164200-20c0-11d0-a768-00aa006e0529": "userAccountControl",
-	"28630ebb-41d5-11d1-a9c1-0000f80367c1": "userPassword",
-	"bf967a7f-0de6-11d0-a285-00aa003049e2": "userPrincipalName",
+	// Schema-ID-GUIDs from the Microsoft AD schema reference (a-userpassword, a-userprincipalname).
+	"bf967a6e-0de6-11d0-a285-00aa003049e2": "userPassword",
+	"28630ebb-41d5-11d1-a9c1-0000f80367c1": "userPrincipalName",
 }
 
 // Access right bit names (AccessMask)

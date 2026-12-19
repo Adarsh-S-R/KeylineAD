@@ -397,6 +397,9 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			"msDS-AllowedToDelegateTo", "msDS-AllowedToActOnBehalfOfOtherIdentity",
 			"altSecurityIdentities", "unixUserPassword", "userPassword",
 			"msDS-SupportedEncryptionTypes", "msDS-GroupMSAMembership", "primaryGroupID",
+			// Logon script and the Windows Server 2025 dMSA migration back-link (ignored by
+			// older schemas, which simply return nothing for it).
+			"scriptPath", "msDS-SupersededManagedAccountLink",
 		},
 	)
 	if err != nil {
@@ -429,6 +432,9 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			HasUserPassword:       len(e.GetRawAttributeValue("userPassword")) > 0,
 			HasUnixUserPassword:   len(e.GetRawAttributeValue("unixUserPassword")) > 0,
 			WhenCreated:           colGeneralizedTime(e.GetAttributeValue("whenCreated")),
+
+			ScriptPath:                   e.GetAttributeValue("scriptPath"),
+			SupersededManagedAccountLink: e.GetAttributeValue("msDS-SupersededManagedAccountLink"),
 		}
 		acc.SupportedEncTypes, acc.EncTypesSet = colEncTypes(e)
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
@@ -614,7 +620,7 @@ func (c *Client) CollectOUs() ([]model.OU, error) {
 		// "Protect from accidental deletion" is an explicit DENY Delete/DeleteTree for Everyone
 		// (S-1-1-0). isCriticalSystemObject only marks system objects and protects nothing.
 		if sdBytes := e.GetRawAttributeValue("nTSecurityDescriptor"); len(sdBytes) > 0 {
-			_, ou.ACEs, ou.InheritableACEs = parseSDRawFull(sdBytes)
+			ou.OwnerSID, ou.ACEs, ou.InheritableACEs = parseSDRawFull(sdBytes)
 			for _, ace := range ou.ACEs {
 				if !ace.IsAllow && ace.PrincipalSID == "S-1-1-0" && (ace.AccessMask&0x10040 != 0) {
 					ou.ProtectedFromDeletion = true

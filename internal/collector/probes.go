@@ -774,6 +774,7 @@ func probeCAWinReg(host string, cfg model.ScanConfig, pcfg ProbeConfig, ca *mode
 				ca.CASecurityACEs, ca.CASecurityCollected = aces, true
 			}
 		}
+		fdReadCAAudit(cli, caKey, ca)
 		cli.closeKey(caKey)
 	}
 
@@ -809,6 +810,7 @@ func colReadCAPolicy(cli colCAPolicyReader, polKey [20]byte, ca *model.Certifica
 	if editFlags, rc, qerr := cli.queryDword(polKey, "EditFlags"); qerr == nil && rc == 0 {
 		const editfAttributeSAN2 = 0x00040000
 		ca.ArbitrarySANAllowed = (editFlags & editfAttributeSAN2) != 0
+		ca.EditFlags = int64(editFlags) // whole value: other bits (e.g. EDITF_ENABLECHASECLIENTDC) matter too
 		ca.EditFlagsCollected = true
 		ca.RegistryCollected = true
 	}
@@ -1156,4 +1158,22 @@ func parseCASecurity(raw []byte) ([]model.ACE, bool) {
 		}
 	}
 	return aces, true
+}
+
+// fdReadCAAudit reads CertSvc\Configuration\<CA>\AuditFilter (the "CA\AuditFilter" value
+// certutil sets). A missing value is collected as 0: the CA then audits nothing. A failed
+// read leaves AuditFilter nil (not collected).
+func fdReadCAAudit(cli colCAPolicyReader, caKey [20]byte, ca *model.CertificateAuthority) {
+	v, rc, err := cli.queryDword(caKey, "AuditFilter")
+	if err != nil {
+		return
+	}
+	switch rc {
+	case 0:
+		n := int(v)
+		ca.AuditFilter = &n
+	case errFileFound:
+		n := 0
+		ca.AuditFilter = &n
+	}
 }
