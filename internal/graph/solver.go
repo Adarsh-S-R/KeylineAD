@@ -186,6 +186,10 @@ func Analyze(g *Graph) {
 	dist := s.tier0Dist(nil)
 	starts := s.starts(dist)
 	sort.SliceStable(starts, func(i, j int) bool {
+		// Owned footholds first, so their paths are always kept when the list is capped.
+		if starts[i].IsOwned != starts[j].IsOwned {
+			return starts[i].IsOwned
+		}
 		ri, rj := goStartRank(starts[i].Kind), goStartRank(starts[j].Kind)
 		if ri != rj {
 			return ri < rj
