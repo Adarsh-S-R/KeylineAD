@@ -98,7 +98,8 @@ func privilegedObjectACLs(data *model.ScanData) []model.ObjectACL {
 		switch o.ObjectType {
 		case "adminsdholder", "domain":
 			out = append(out, o)
-		case "group", "user":
+		case "group", "user", "computer", "dc":
+			// computer/dc: domain controller accounts (privilegedTargetDNs holds every DC).
 			if targets[strings.ToLower(o.ObjectDN)] {
 				out = append(out, o)
 			}

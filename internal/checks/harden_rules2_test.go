@@ -591,3 +591,12 @@ func TestR2RODCKeyAdminsNotRequired(t *testing.T) {
 	d.Groups[len(d.Groups)-1].Members = d.Groups[len(d.Groups)-1].Members[:1] // Domain Admins only
 	r2Run(t, "kad-pam-022", d, model.OutcomeSecure, "Key Admins are not on the default deny lists")
 }
+
+func TestR2PAM001CoversDCObjects(t *testing.T) {
+	d := r2PrivLab()
+	dcDN := "CN=DC01,OU=Domain Controllers,DC=corp,DC=local"
+	d.DCs = []model.DomainController{{Hostname: "DC01", DN: dcDN, SID: r2Dom + "-1000"}}
+	d.ACLs = []model.ObjectACL{{ObjectDN: dcDN, ObjectType: "computer", ACEs: []model.ACE{
+		{PrincipalSID: r2Dom + "-1104", IsAllow: true, AccessMask: 0x20, ObjectType: "3f78c3e5-f79a-46bd-a0b8-9d18116ddc79"}}}} // RBCD attribute
+	r2Run(t, "kad-pam-001", d, model.OutcomeVulnerable, "RBCD write on a DC")
+}
