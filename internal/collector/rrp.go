@@ -89,9 +89,54 @@ func (c *rpcPipeClient) bind(ifaceUUID [16]byte, major, minor uint32) error {
 		return fmt.Errorf("dcerpc bind read: %w", err)
 	}
 	if len(pdu) < 24 || pdu[2] != dcerpcPTypeBindAck {
-		return fmt.Errorf("dcerpc unexpected bind response type %d", pdu[2])
+		return &rpcBindRejectedError{PType: pdu[2]}
+	}
+	if result, ok := bindAckResult(pdu); ok && result != 0 {
+		return &rpcBindRejectedError{PType: pdu[2], Result: result}
 	}
 	return nil
+}
+
+// rpcBindRejectedError: the server answered the bind with bind_nak, or with a
+// bind_ack whose first context result is not "acceptance" (the interface is
+// not registered on that pipe, or an RPC filter refused it).
+type rpcBindRejectedError struct {
+	PType  byte
+	Result uint16
+}
+
+func (e *rpcBindRejectedError) Error() string {
+	return fmt.Sprintf("dcerpc bind rejected (ptype %d, result %d)", e.PType, e.Result)
+}
+
+// rpcFaultError is a DCE/RPC fault PDU: Status is the fault code, such as
+// 0x6F7 (RPC_X_BAD_STUB_DATA) or 0x5 (access denied).
+type rpcFaultError struct {
+	Opnum  uint16
+	Status uint32
+}
+
+func (e *rpcFaultError) Error() string {
+	return fmt.Sprintf("dcerpc fault on opnum %d: status 0x%x", e.Opnum, e.Status)
+}
+
+// bindAckResult reads the first presentation-context result of a bind_ack:
+// header (16) + max_xmit/max_recv (4) + assoc_group (4) + secondary address
+// (2-byte length + string, padded to 4) + result list (n_results, 3 reserved
+// bytes, then result/reason/transfer syntax per context).
+func bindAckResult(pdu []byte) (uint16, bool) {
+	if len(pdu) < 26 {
+		return 0, false
+	}
+	secLen := int(binary.LittleEndian.Uint16(pdu[24:26]))
+	off := 26 + secLen
+	if pad := off % 4; pad != 0 {
+		off += 4 - pad
+	}
+	if len(pdu) < off+6 || pdu[off] == 0 {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint16(pdu[off+4 : off+6]), true
 }
 
 func (c *rpcPipeClient) nextCallID() uint32 {
@@ -160,7 +205,12 @@ func (c *rpcPipeClient) call(opnum uint16, stub []byte) ([]byte, error) {
 			return nil, errors.New("short dcerpc response")
 		}
 		if pdu[2] == dcerpcPTypeFault {
-			return nil, fmt.Errorf("dcerpc fault on opnum %d", opnum)
+			// fault PDU: alloc_hint(4) p_cont_id(2) cancel_count(1) reserved(1) status(4)
+			var status uint32
+			if len(pdu) >= 28 {
+				status = binary.LittleEndian.Uint32(pdu[24:28])
+			}
+			return nil, &rpcFaultError{Opnum: opnum, Status: status}
 		}
 		if pdu[2] != dcerpcPTypeResponse {
 			return nil, fmt.Errorf("unexpected dcerpc ptype %d", pdu[2])

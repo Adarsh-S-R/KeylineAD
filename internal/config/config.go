@@ -80,7 +80,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-030", "Replication Failure Detected", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
 	{"kad-dir-031", "Non-Privileged Principal Can Create DNS Records in an AD-Integrated Zone", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-032", "GPOs That Apply Nowhere (Unlinked, Disabled Links, or All Settings Disabled)", "Directory Services Issues", model.SeverityLow, 1, 1, true},
-	// Policy and Configuration Management (62)
+	// Policy and Configuration Management (64)
 	{"kad-adcs-esc1", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc2", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc3", "Misconfigured Enrollment Agent Templates in ADCS (ESC3)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
@@ -143,6 +143,8 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-044", "Redis Unauthenticated Access", "Policy and Configuration Management", model.SeverityCritical, 8, 1, true},
 	{"kad-cfg-045", "MongoDB Unauthenticated Access", "Policy and Configuration Management", model.SeverityCritical, 8, 1, true},
 	{"kad-cfg-046", "Owner Implicit Rights on Computer Objects Not Blocked (BlockOwnerImplicitRights)", "Policy and Configuration Management", model.SeverityLow, 2, 2, true},
+	{"kad-cfg-047", "Authentication Coercion RPC Interfaces Reachable on Domain Controllers", "Policy and Configuration Management", model.SeverityHigh, 5, 2, false},
+	{"kad-cfg-048", "NTLM Coerce-and-Relay Paths to Computer Takeover", "Policy and Configuration Management", model.SeverityHigh, 8, 3, false},
 	// Privileged Access Management (40)
 	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},

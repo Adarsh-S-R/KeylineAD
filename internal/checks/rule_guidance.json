@@ -2293,5 +2293,37 @@
       "Microsoft KB5008383: Active Directory permissions updates (CVE-2021-42291)",
       "BloodHound CE documentation: Owns and WriteOwner edges, BlockOwnerImplicitRights"
     ]
+  },
+  {
+    "id": "kad-cfg-047",
+    "name": "Authentication Coercion RPC Interfaces Reachable on Domain Controllers",
+    "description": "These DCs answer on RPC methods that can be abused to make the DC authenticate to an arbitrary host: MS-EFSR (PetitPotam), MS-RPRN (PrinterBug), MS-DFSNM (DFSCoerce), MS-FSRVP (ShadowCoerce) or MS-EVEN (CheeseOunce). kad finds this with deliberately malformed requests that the RPC runtime rejects before the method runs, so no authentication is triggered during the scan.",
+    "hacker_insight": "Any domain user can call these methods with a UNC path to their own host, capture the DC machine account's NTLM authentication and relay it to AD CS web enrollment (ESC8), LDAP without signing or another server without SMB signing. Coercion is the first step of most 2021 to 2026 domain takeovers.",
+    "verification_cmd": "coercer scan -t <dc> -u '<user>' -p '<pass>' -d <domain>   (or: rpcdump.py <dc> | findstr /i \"MS-EFSR MS-RPRN MS-DFSNM MS-FSRVP MS-EVEN\")",
+    "remediation_summary": "Block the coercion methods on DCs with RPC filters (netsh rpc filter) for MS-EFSR, MS-DFSNM, MS-FSRVP and MS-EVEN, disable the Print Spooler service on DCs, and make relaying useless by enforcing SMB signing, LDAP signing, LDAPS channel binding and EPA on AD CS.",
+    "remediation_cli": "netsh rpc filter add rule layer=um actiontype=block ; netsh rpc filter add condition field=if_uuid matchtype=equal data=c681d488-d850-11d0-8c52-00c04fd90f7e ; netsh rpc filter add filter   (repeat for df1941c5-fe89-4e79-bf10-463657acf44d, 4fc742e0-4a10-11cf-8273-00aa004ae673, a8e0653c-2744-4389-a61d-7373df8b2292, 82273fdc-e32a-18c3-3f78-827929dc23ea) ; Stop-Service Spooler; Set-Service Spooler -StartupType Disabled",
+    "remediation_gui": "1. On each DC, stop and disable the Print Spooler service. 2. Deploy RPC filters for the listed interface UUIDs (by script or GPO startup script). 3. Make sure the matching hardening is in place: SMB signing required, LDAP signing and channel binding enforced, EPA on Certificate Services web enrollment.",
+    "validation_cmd": "netsh rpc filter show filter ; Get-Service Spooler -ComputerName <dc>",
+    "references": [
+      "MITRE ATT&CK T1187: Forced Authentication",
+      "Microsoft KB5005413: Mitigating NTLM relay attacks on Active Directory Certificate Services",
+      "PingCastle healthcheck: DC coercion (RPC firewall) check"
+    ]
+  },
+  {
+    "id": "kad-cfg-048",
+    "name": "NTLM Coerce-and-Relay Paths to Computer Takeover",
+    "description": "Any authenticated user can take over these computers by coercing a machine account into NTLM authentication and relaying it: to a host that does not require SMB signing where the coerced computer is local admin (SMB), to a DC without LDAP signing or LDAPS channel binding when the victim runs WebClient (LDAP/LDAPS), or to an AD CS CA that accepts NTLM web or unencrypted RPC enrollment (ADCS). Each affected computer lists the relay type and where it relays. DCs in the list mean a direct path to domain compromise.",
+    "hacker_insight": "The usual chain is: coerce with PetitPotam or PrinterBug, run ntlmrelayx against the listed target, then use the result: a machine certificate (PKINIT as the victim), resource-based constrained delegation or shadow credentials written over LDAP, or a local admin SMB session. BloodHound CE shows the same paths as CoerceAndRelayNTLMTo* edges.",
+    "verification_cmd": "nxc smb <subnet> --gen-relay-list nosigning.txt ; nxc ldap <dc> -u '<user>' -p '<pass>' -M ldap-checker ; certipy find -u '<user>' -p '<pass>' -dc-ip <dc> -vulnerable ; nxc smb <host> -u '<user>' -p '<pass>' -M webdav",
+    "remediation_summary": "Break each path at its relay target: require SMB signing everywhere, enforce LDAP signing and LDAPS channel binding on every DC, require EPA (or disable NTLM) on AD CS web enrollment and enable IF_ENFORCEENCRYPTICERTREQUEST on CAs. Then reduce coercion: stop WebClient where it is not needed, block coercion RPC methods on DCs, remove computer accounts from local Administrators groups, and add sensitive servers to Protected Users where supported.",
+    "remediation_cli": "Set-SmbServerConfiguration -RequireSecuritySignature $true -Force ; reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters /v LDAPServerIntegrity /t REG_DWORD /d 2 /f ; reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters /v LdapEnforceChannelBinding /t REG_DWORD /d 2 /f ; certutil -setreg CA\\InterfaceFlags +IF_ENFORCEENCRYPTICERTREQUEST ; Stop-Service WebClient; Set-Service WebClient -StartupType Disabled",
+    "remediation_gui": "1. In Group Policy, set 'Microsoft network server: Digitally sign communications (always)' to Enabled for all computers. 2. For DCs, set 'Domain controller: LDAP server signing requirements' to Require signing and 'LDAP server channel binding token requirements' to Always. 3. In IIS on the CA, enable Extended Protection on CertSrv and require SSL, or remove Web Enrollment. 4. Disable the WebClient service by GPO on servers.",
+    "validation_cmd": "Re-run kad with --profile full --sweep-hosts and confirm kad-cfg-048 is Secure",
+    "references": [
+      "BloodHound CE documentation: CoerceAndRelayNTLMToSMB, ToLDAP, ToLDAPS, ToADCS edges",
+      "Microsoft KB5005413: Mitigating NTLM relay attacks on AD CS",
+      "Microsoft ADV190023: LDAP channel binding and signing"
+    ]
   }
 ]

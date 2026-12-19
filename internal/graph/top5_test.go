@@ -149,3 +149,34 @@ func (g *Graph) nodeByID(id string) bool {
 	}
 	return false
 }
+
+func TestCoerceAndRelayEdgesReachTier0(t *testing.T) {
+	const dom = "S-1-5-21-4-4-4"
+	f, tr := false, true
+	data := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "corp.local", SID: dom, DomainFunctionalLevel: 7},
+		DCs: []model.DomainController{
+			{Hostname: "dc01.corp.local", SID: dom + "-1000", DN: "CN=DC01,OU=Domain Controllers,DC=corp,DC=local", LDAPSigningEnforced: &f, WebClientRunning: &tr},
+			{Hostname: "dc02.corp.local", SID: dom + "-1001", DN: "CN=DC02,OU=Domain Controllers,DC=corp,DC=local", LDAPSigningEnforced: &f},
+		},
+	}
+	g := Build(data)
+	if !hasEdge(g, "S-1-5-11", "CoerceAndRelayNTLMToLDAP", dom+"-1000") {
+		t.Fatal("Authenticated Users should reach DC01 through a LDAP relay to DC02")
+	}
+	relayEdgeIDs := map[string]bool{}
+	for _, e := range edgesOfKind(g, "CoerceAndRelayNTLMToLDAP") {
+		relayEdgeIDs[e.ID] = true
+	}
+	found := false
+	for _, p := range g.Paths {
+		for _, id := range p.EdgeIDs {
+			if relayEdgeIDs[id] {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the relay edge should appear in a Tier-0 path")
+	}
+}
