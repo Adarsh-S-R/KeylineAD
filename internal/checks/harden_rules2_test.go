@@ -585,3 +585,9 @@ func TestR2OwnerRightsGrantingControl(t *testing.T) {
 	d.ACLs[0].ACEs[0].AccessMask = 0x40000
 	r2Run(t, "kad-cfg-046", d, model.OutcomeVulnerable, "OWNER RIGHTS grants WriteDacl back")
 }
+
+func TestR2RODCKeyAdminsNotRequired(t *testing.T) {
+	d := r2RODCLab()
+	d.Groups[len(d.Groups)-1].Members = d.Groups[len(d.Groups)-1].Members[:1] // Domain Admins only
+	r2Run(t, "kad-pam-022", d, model.OutcomeSecure, "Key Admins are not on the default deny lists")
+}
