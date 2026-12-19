@@ -1,9 +1,12 @@
 package checks
 
 import (
+	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -31,10 +34,12 @@ func registerPolicyChecks() {
 			}
 			return secure()
 		}
-		// GPO fallback: with link scope known, read the winning GPO per DC.
+		// GPO fallback: with link scope known, read the winning GPO per DC. Every DC must be
+		// decided by a GPO before the rule can say Secure.
 		if perDC, ok := dcEffectiveGPOs(data); ok {
-			decided := false
+			undecided := 0
 			for i, dc := range data.DCs {
+				decided := false
 				for _, gpo := range perDC[i] {
 					if gpo.LDAPServerIntegrity == 0 {
 						continue
@@ -45,24 +50,33 @@ func registerPolicyChecks() {
 					}
 					break
 				}
+				if !decided {
+					undecided++
+				}
 			}
 			if len(affected) > 0 {
 				return vulnerable(len(affected), affected...)
 			}
-			if decided {
+			if undecided == 0 && len(data.DCs) > 0 {
 				return secure()
 			}
-			return notEvaluable("LDAP signing requires DC probe, or a GPO linked to the DCs that sets LDAPServerIntegrity")
+			return notEvaluable("LDAP signing requires DC probe, or a GPO linked to every DC that sets LDAPServerIntegrity")
 		}
-		for _, gpo := range appliedGPOs(data) {
+		// No link options: only GPOs linked to the Domain Controllers OU (then the domain
+		// root) can set this for DCs; a GPO linked to some other OU says nothing about them.
+		gpos, known := r1DCLinkedGPOs(data)
+		if !known {
+			return notEvaluable("LDAP signing requires DC probe, or GPO link data for the Domain Controllers OU")
+		}
+		for _, gpo := range gpos {
 			if gpo.LDAPServerIntegrity != 0 {
 				if gpo.LDAPServerIntegrity >= 2 {
 					return secure()
 				}
-				return vulnerable(1, model.AffectedObject{Type: "gpo", DisplayName: gpo.Name, DN: gpo.DN})
+				return vulnerable(1, model.AffectedObject{Type: "gpo", DisplayName: gpo.Name + " (LDAPServerIntegrity=1)", DN: gpo.DN})
 			}
 		}
-		return notEvaluable("LDAP signing requires DC probe or GPO/SYSVOL data")
+		return notEvaluable("LDAP signing requires DC probe or a DC-linked GPO that sets LDAPServerIntegrity")
 	}
 
 	// LDAPS Channel Binding Not Required
@@ -198,10 +212,11 @@ func registerPolicyChecks() {
 			return notEvaluable("GPOs not collected")
 		}
 		var affected []model.AffectedObject
-		hasSysvol := false
+		parsed := false
 		for _, gpo := range data.GPOs {
-			if gpo.PasswordPolicy != nil || len(gpo.SecurityOptions) > 0 || gpo.HasCpassword || len(gpo.OrphanedGPPPasswordFiles) > 0 || len(gpo.SysvolScriptPasswordFiles) > 0 {
-				hasSysvol = true
+			if gpo.PasswordPolicy != nil || gpo.LockoutPolicy != nil || len(gpo.SecurityOptions) > 0 || len(gpo.RegistrySettings) > 0 ||
+				len(gpo.PrivilegeRights) > 0 || gpo.HasCpassword || len(gpo.OrphanedGPPPasswordFiles) > 0 || len(gpo.SysvolScriptPasswordFiles) > 0 {
+				parsed = true
 			}
 			if gpo.HasCpassword || len(gpo.OrphanedGPPPasswordFiles) > 0 || len(gpo.SysvolScriptPasswordFiles) > 0 {
 				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: gpo.Name, DN: gpo.DN})
@@ -210,56 +225,149 @@ func registerPolicyChecks() {
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
-		if !hasSysvol {
+		// With a Coverage record, SYSVOL having been read is enough (a SYSVOL with no
+		// GptTmpl.inf files is still a clean SYSVOL); older data falls back to "something parsed".
+		if covKnown(data) {
+			if !data.Coverage.Sysvol {
+				return notEvaluable(sysvolReason)
+			}
+			return secure()
+		}
+		if !parsed {
 			return notEvaluable("SYSVOL GPO files not collected")
 		}
 		return secure()
 	}
 
-	// Password Policy Set for Less than 14 Characters
+	// Password Policy Set for Less than 14 Characters. The domain root's minPwdLength is the
+	// policy in force (always collected over LDAP); GPOs are only a fallback for SYSVOL-only
+	// data. PSOs with a shorter minimum weaken the policy for their targets and are listed too.
 	Registry["kad-cfg-003"] = func(data *model.ScanData) model.CheckResult {
-		for _, gpo := range domainPolicyGPOs(data) {
-			if gpo.PasswordPolicy != nil {
-				if gpo.PasswordPolicy.MinLength < 14 {
-					return vulnerable(1, model.AffectedObject{Type: "gpo", DisplayName: gpo.Name, DN: gpo.DN})
+		var affected []model.AffectedObject
+		decided := false
+		if data.Domain != nil && data.Domain.PasswordPolicy != nil {
+			decided = true
+			if n := data.Domain.PasswordPolicy.MinLength; n < 14 {
+				obj := r1DomainObj(data)
+				obj.DisplayName += fmt.Sprintf(" (minPwdLength = %d)", n)
+				affected = append(affected, obj)
+			}
+		} else {
+			// Highest-precedence domain-linked GPO that sets MinimumPasswordLength wins; a GPO
+			// that sets only other [System Access] keys carries MinLength 0 and must not decide.
+			var first, winner *model.GPO
+			gpos := domainPolicyGPOs(data)
+			for i := range gpos {
+				if gpos[i].PasswordPolicy == nil {
+					continue
 				}
-				return secure()
+				if first == nil {
+					first = &gpos[i]
+				}
+				if gpos[i].PasswordPolicy.MinLength > 0 {
+					winner = &gpos[i]
+					break
+				}
+			}
+			switch {
+			case winner != nil:
+				decided = true
+				if winner.PasswordPolicy.MinLength < 14 {
+					affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: fmt.Sprintf("%s (MinimumPasswordLength = %d)", winner.Name, winner.PasswordPolicy.MinLength), DN: winner.DN})
+				}
+			case first != nil:
+				decided = true
+				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: first.Name + " (MinimumPasswordLength 0 or not set)", DN: first.DN})
 			}
 		}
-		return notEvaluable("password policy requires SYSVOL GptTmpl.inf collection")
+		for _, f := range data.FGPPs {
+			if len(f.AppliesTo) > 0 && f.MinLength < 14 {
+				affected = append(affected, model.AffectedObject{Type: "fgpp", DisplayName: fmt.Sprintf("%s (PSO minimum length %d)", f.Name, f.MinLength), DN: f.DN})
+			}
+		}
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if !decided {
+			return notEvaluable("domain password policy not collected")
+		}
+		return secure()
 	}
 
-	// Password Policy Enables Reversible Encryption
+	// Password Policy Enables Reversible Encryption: domain root pwdProperties bit 0x10
+	// (DOMAIN_PASSWORD_STORE_CLEARTEXT), PSOs with msDS-PasswordReversibleEncryptionEnabled,
+	// and (SYSVOL-only data) a domain-linked GPO with ClearTextPassword = 1.
 	Registry["kad-cfg-012"] = func(data *model.ScanData) model.CheckResult {
-		for _, gpo := range domainPolicyGPOs(data) {
-			if gpo.PasswordPolicy != nil {
-				if gpo.PasswordPolicy.ReversibleEncryption {
-					return vulnerable(1, model.AffectedObject{Type: "gpo", DisplayName: gpo.Name, DN: gpo.DN})
+		var affected []model.AffectedObject
+		decided := false
+		if data.Domain != nil && data.Domain.PasswordPolicy != nil {
+			decided = true
+			if data.Domain.PasswordPolicy.ReversibleEncryption {
+				obj := r1DomainObj(data)
+				obj.DisplayName += " (pwdProperties: store passwords using reversible encryption)"
+				affected = append(affected, obj)
+			}
+		} else {
+			for _, gpo := range domainPolicyGPOs(data) {
+				if gpo.PasswordPolicy == nil {
+					continue
 				}
-				return secure()
+				decided = true
+				if gpo.PasswordPolicy.ReversibleEncryption {
+					affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: gpo.Name + " (ClearTextPassword = 1)", DN: gpo.DN})
+					break
+				}
 			}
 		}
-		return notEvaluable("password policy requires SYSVOL GptTmpl.inf collection")
+		for _, f := range data.FGPPs {
+			if f.ReversibleEncryption && len(f.AppliesTo) > 0 {
+				affected = append(affected, model.AffectedObject{Type: "fgpp", DisplayName: f.Name + " (PSO enables reversible encryption)", DN: f.DN})
+			}
+		}
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if !decided {
+			return notEvaluable("domain password policy not collected")
+		}
+		return secure()
 	}
 
-	// Risky GPO Control Permissions
+	// Risky GPO Control Permissions: a non-Tier-0 principal that can edit a GPO (GenericAll,
+	// GenericWrite, write-all-properties - GPMC's "Edit settings" -, WriteDacl/WriteOwner, or a
+	// write to gPCFileSysPath) can run code on everything the GPO applies to.
 	Registry["kad-cfg-014"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GPOs) == 0 {
 			return notEvaluable("GPOs not collected")
 		}
+		priv := privilegedSIDs(data)
 		var affected []model.AffectedObject
 		anyACL := false
 		for _, gpo := range data.GPOs {
 			if len(gpo.ACEs) > 0 {
 				anyACL = true
 			}
+			var who []string
+			seen := map[string]bool{}
 			for _, ace := range gpo.ACEs {
-				if ace.IsAllow && !acl.IsPrivilegedSID(ace.PrincipalSID) &&
-					!strings.HasSuffix(ace.PrincipalSID, "-520") && // Group Policy Creator Owners
-					acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) {
-					affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: gpo.Name + " <- " + ace.PrincipalName, DN: gpo.DN})
-					break
+				if !ace.IsAllow || ace.InheritOnly || seen[ace.PrincipalSID] {
+					continue
 				}
+				if !untrustedPrincipal(ace.PrincipalSID, priv) || strings.HasSuffix(ace.PrincipalSID, "-520") { // Group Policy Creator Owners
+					continue
+				}
+				if !acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) {
+					continue
+				}
+				seen[ace.PrincipalSID] = true
+				name := ace.PrincipalName
+				if name == "" {
+					name = r1MemberName(data, ace.PrincipalSID)
+				}
+				who = append(who, name)
+			}
+			if len(who) > 0 {
+				affected = append(affected, model.AffectedObject{ID: gpo.GUID, Type: "gpo", DisplayName: gpo.Name + " <- " + strings.Join(who, ", "), DN: gpo.DN})
 			}
 		}
 		if !anyACL {
@@ -271,12 +379,84 @@ func registerPolicyChecks() {
 		return secure()
 	}
 
-	// Insecure dSHeuristics Configuration (char 7 == '2' enables anonymous NSPI/LDAP)
+	// Insecure dSHeuristics Configuration, read position by position (1-based):
+	//   7  fLDAPBlockAnonOps: '2' lets anonymous users run LDAP operations beyond rootDSE;
+	//   8  fAllowAnonNSPI: '1' allows anonymous NSPI (address book) enumeration;
+	//   16 dwAdminSDExMask: non-'0' removes operator groups from AdminSDHolder protection;
+	//   21 DoNotVerifyUPNAndOrSPNUniqueness: non-'0' allows duplicate UPNs/SPNs.
 	Registry["kad-cfg-009"] = func(data *model.ScanData) model.CheckResult {
 		dsh := strings.TrimSpace(data.DSHeuristics)
-		if len(dsh) >= 7 && dsh[6] != '0' {
-			return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: "dSHeuristics=" + dsh})
+		if !data.DSHeuristicsCollected && dsh == "" {
+			return notEvaluable("dSHeuristics not collected")
 		}
-		return secure()
+		var reasons []string
+		at := func(pos int) byte {
+			if len(dsh) >= pos {
+				return dsh[pos-1]
+			}
+			return '0'
+		}
+		if at(7) == '2' {
+			reasons = append(reasons, "anonymous LDAP operations allowed (char 7 = 2)")
+		}
+		if at(8) == '1' {
+			reasons = append(reasons, "anonymous NSPI allowed (char 8 = 1)")
+		}
+		if c := at(16); c != '0' {
+			reasons = append(reasons, "operator groups excluded from AdminSDHolder (char 16 = "+string(c)+")")
+		}
+		if c := at(21); c != '0' {
+			reasons = append(reasons, "UPN/SPN uniqueness checks disabled (char 21 = "+string(c)+")")
+		}
+		if len(reasons) == 0 {
+			return secure()
+		}
+		return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: "dSHeuristics=" + dsh + ": " + strings.Join(reasons, "; ")})
 	}
+}
+
+// r1DCLinkedGPOs returns, without link options, the GPOs linked to OU=Domain Controllers
+// (in link order) followed by those linked to the domain root. known=false when neither link
+// list was collected.
+func r1DCLinkedGPOs(data *model.ScanData) (gpos []model.GPO, known bool) {
+	byGUID := map[string]model.GPO{}
+	for _, g := range data.GPOs {
+		byGUID[normGUID(g.GUID)] = g
+	}
+	seen := map[string]bool{}
+	add := func(guid string) {
+		k := normGUID(guid)
+		if g, ok := byGUID[k]; ok && !seen[k] && gposcope.ComputerEnabled(g) {
+			seen[k] = true
+			gpos = append(gpos, g)
+		}
+	}
+	for _, ou := range data.OUs {
+		if !strings.HasPrefix(strings.ToLower(ou.DN), "ou=domain controllers,") {
+			continue
+		}
+		known = true
+		if ou.GPLinks != nil {
+			links := append([]model.GPLink(nil), ou.GPLinks...)
+			sort.SliceStable(links, func(i, j int) bool { return links[i].Order < links[j].Order })
+			for _, l := range links {
+				if !l.Disabled {
+					add(l.GUID)
+				}
+			}
+			continue
+		}
+		for _, g := range ou.LinkedGPOs {
+			add(g)
+		}
+	}
+	if len(data.DomainGPLinks) > 0 {
+		known = true
+		for _, l := range data.DomainGPLinks {
+			if !l.Disabled {
+				add(l.GUID)
+			}
+		}
+	}
+	return gpos, known
 }
