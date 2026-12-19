@@ -110,6 +110,9 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 		if dc.DN != "" {
 			dcDNs[strings.ToLower(dc.DN)] = true
 		}
+		if dc.AzureADKerberos {
+			continue // Entra Kerberos server object, not a host
+		}
 		host := resolveSweepHost(dc.Hostname, "", cfg.Server, cfg.Domain)
 		if host != "" {
 			targets = append(targets, target{isDC: true, idx: i, host: host})
@@ -260,7 +263,9 @@ func resolveSweepHost(dnsName, shortName, fallbackServer, domain string) string 
 		}
 		return s
 	}
-	return strings.TrimSpace(fallbackServer)
+	// No name at all: never sweep --server in this host's place (its answers would be
+	// recorded against the wrong object).
+	return ""
 }
 
 func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration, haveSMBCred bool) (hostAccessData, bool) {
