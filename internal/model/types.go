@@ -346,7 +346,6 @@ type CertTemplate struct {
 	// RAApplicationPolicies is msPKI-RA-Application-Policies (the EKU an enrollment agent's
 	// signing certificate must carry when AuthorizedSignatures > 0; ESC3 target templates).
 	RAApplicationPolicies []string `json:"raApplicationPolicies,omitempty"`
-	// MaxPasswordInterval etc. are not template fields; see ManagedServiceAccount.
 	LinkedGroups   []string // DNs from msDS-OIDToGroupLink (ESC13)
 	PublishedOnCAs []string // Enterprise CA names publishing this template
 	ACEs           []ACE
