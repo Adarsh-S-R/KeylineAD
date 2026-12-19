@@ -431,6 +431,35 @@ type GPO struct {
 	// SysvolFolderFound is nil when SYSVOL was not read, else whether the GPO's
 	// Policies\{GUID} folder exists in SYSVOL.
 	SysvolFolderFound *bool `json:"sysvolFolderFound,omitempty"`
+	// WMIFilter is the ID (GUID, lower case, no braces) of the WMI filter linked to the GPO
+	// (gPCWQLFilter); empty when none.
+	WMIFilter string `json:"wmiFilter,omitempty"`
+}
+
+// WMIFilter is an msWMI-Som object (a Group Policy WMI filter).
+type WMIFilter struct {
+	ID      string   `json:"id"` // msWMI-ID, lower case, no braces
+	Name    string   `json:"name,omitempty"`
+	DN      string   `json:"dn,omitempty"`
+	Queries []string `json:"queries,omitempty"` // WQL queries from msWMI-Parm2; all must match
+	// Namespaces are the WMI namespaces of Queries, index for index.
+	Namespaces []string `json:"namespaces,omitempty"`
+	OwnerSID   string   `json:"ownerSid,omitempty"`
+	ACEs       []ACE    `json:"aces,omitempty"`
+}
+
+// SysvolACL is the NTFS owner and DACL of one SYSVOL folder or file, read over SMB.
+type SysvolACL struct {
+	// Path is relative to the domain's SYSVOL folder, with forward slashes ("Policies/{GUID}",
+	// "scripts/logon.bat").
+	Path  string `json:"path"`
+	IsDir bool   `json:"isDir,omitempty"`
+	// Kind is domain-root, policies, gpo-folder, gpo-file, gpo-script or netlogon-script
+	// (netlogon is the scripts folder itself, also published as the NETLOGON share).
+	Kind     string `json:"kind"`
+	GPOGUID  string `json:"gpoGuid,omitempty"`
+	OwnerSID string `json:"ownerSid,omitempty"`
+	ACEs     []ACE  `json:"aces,omitempty"`
 }
 
 // GPOLocalGroup is one local-group setting of a GPO.
@@ -707,6 +736,16 @@ type ScanData struct {
 	// management points) plus WDS PXE servers. nil = not collected. The container's DACL is in
 	// ACLs with ObjectType "sccm".
 	SCCM *SCCMInfo `json:"sccm,omitempty"`
+
+	// WMIFilters are the domain's Group Policy WMI filters; WMIFiltersCollected is false when
+	// the search failed or did not run.
+	WMIFilters          []WMIFilter `json:"wmiFilters,omitempty"`
+	WMIFiltersCollected bool        `json:"wmiFiltersCollected,omitempty"`
+	// SysvolACLs are NTFS permissions of SYSVOL folders, GPO files and logon scripts, read over
+	// SMB with the SYSVOL fetch. SysvolACLsCollected is false for a local --sysvol copy (copies
+	// do not keep the DC's permissions) or when the reads failed.
+	SysvolACLs          []SysvolACL `json:"sysvolAcls,omitempty"`
+	SysvolACLsCollected bool        `json:"sysvolAclsCollected,omitempty"`
 }
 
 // SCCMInfo is Configuration Manager's footprint in Active Directory.

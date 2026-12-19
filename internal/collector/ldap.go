@@ -823,7 +823,7 @@ func (c *Client) CollectGPOs() ([]model.GPO, error) {
 	entries, err := c.searchWithSDFlags(
 		"CN=Policies,CN=System,"+c.baseDN,
 		"(objectClass=groupPolicyContainer)",
-		[]string{"cn", "distinguishedName", "displayName", "gPCFileSysPath", "flags", "nTSecurityDescriptor"},
+		[]string{"cn", "distinguishedName", "displayName", "gPCFileSysPath", "flags", "gPCWQLFilter", "nTSecurityDescriptor"},
 	)
 	if err != nil {
 		return nil, err
@@ -839,6 +839,7 @@ func (c *Client) CollectGPOs() ([]model.GPO, error) {
 			FileSysPath: e.GetAttributeValue("gPCFileSysPath"),
 			Flags:       attrInt(e, "flags"),
 			ACEs:        gpoACEs,
+			WMIFilter:   ParseGPCWQLFilter(e.GetAttributeValue("gPCWQLFilter")),
 		}
 		gpos = append(gpos, gpo)
 	}

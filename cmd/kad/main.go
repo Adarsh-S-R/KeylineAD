@@ -782,6 +782,10 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		cov.AllACLs = moreErr == nil
 	}
 
+	wmiFilters, wmiErr := c.CollectWMIFilters()
+	failed("WMI filters", "Group Policy WMI filters could not be read; WMI filter rules were not evaluated and filtered GPOs were treated as applying.", wmiErr)
+	data.WMIFilters, data.WMIFiltersCollected = wmiFilters, wmiErr == nil
+
 	// SCCM footprint (System Management container, sites, management points, WDS PXE servers).
 	sccm, sccmACL, sccmErr := c.CollectSCCM()
 	failed("SCCM discovery", "Configuration Manager objects (System Management container) could not be read; SCCM rules were not evaluated.", sccmErr)

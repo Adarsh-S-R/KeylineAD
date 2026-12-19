@@ -2783,5 +2783,35 @@
       "SpecterOps Misconfiguration Manager: CRED-1",
       "Microsoft Learn: Use PXE to deploy Windows over the network with Configuration Manager"
     ]
+  },
+  {
+    "id": "kad-cfg-069",
+    "name": "WMI Filters on Applied GPOs Writable by Non-Tier-0 Principals",
+    "description": "A GPO linked to a WMI filter applies only where the filter's queries match. KeylineAD reads the WMI filters (msWMI-Som objects) and lists non-Tier-0 principals that own, or can rewrite, a filter used by a GPO that applies somewhere (GenericAll, GenericWrite, WriteDacl, WriteOwner, or WriteProperty on all properties; a property-specific grant is reported when the ACL names msWMI-Parm2, which holds the queries).",
+    "hacker_insight": "Changing a filter's query to something that never matches silently switches the GPO off everywhere, such as an audit policy, LAPS or a hardening baseline, without editing the GPO, so GPO change monitoring sees nothing. A query that always matches can push a GPO onto computers it was never meant for.",
+    "verification_cmd": "Get-ADObject -SearchBase 'CN=SOM,CN=WMIPolicy,CN=System,<domain DN>' -Filter * -Properties msWMI-Name,nTSecurityDescriptor | ForEach-Object { $_.'msWMI-Name'; $_.nTSecurityDescriptor.Access }",
+    "remediation_summary": "Make Domain Admins the owner of every WMI filter that a GPO uses and remove write rights for everyone except Tier-0 GPO administrators.",
+    "remediation_cli": "dsacls \"<WMI filter DN>\" /R \"<DOMAIN>\\<principal>\" ; dsacls \"<WMI filter DN>\" /takeownership",
+    "remediation_gui": "1. Open ADSI Edit > CN=System > CN=WMIPolicy > CN=SOM. 2. For each filter in use, open Security > Advanced. 3. Set the owner to Domain Admins and remove write permissions from non-Tier-0 principals.",
+    "validation_cmd": "Rescan; nothing listed",
+    "references": [
+      "Microsoft Learn: WMI filtering in Group Policy",
+      "MITRE ATT&CK T1484.001 Group Policy Modification"
+    ]
+  },
+  {
+    "id": "kad-cfg-070",
+    "name": "GPOs Linked for Domain Controllers but Excluded by a WMI Filter",
+    "description": "KeylineAD works out which GPOs are linked where each domain controller would receive them (the domain root, the OUs above the DC, and the DC's AD site) and evaluates WMI filters that only test Win32_OperatingSystem.ProductType. It lists GPOs whose filter can never match a domain controller (ProductType 2). Filters that test anything else are not evaluated and never listed.",
+    "hacker_insight": "A DC security baseline with a workstation or member-server filter copied onto it does nothing on the DCs: the settings administrators believe are enforced (LDAP signing, NTLM restrictions, auditing) are not there.",
+    "verification_cmd": "Get-GPO -All | Where-Object WmiFilter | Select DisplayName,@{n='Filter';e={$_.WmiFilter.Name}} ; gpresult /h dc.html   # on a DC, look for 'Denied (WMI Filter)'",
+    "remediation_summary": "Remove the WMI filter from GPOs meant for DCs, or change it to match ProductType 2, and confirm with gpresult on a DC.",
+    "remediation_cli": "(Get-GPO -Name '<GPO>').WmiFilter = $null   # or edit the filter query in GPMC",
+    "remediation_gui": "1. In GPMC select the GPO. 2. Under Scope > WMI Filtering choose <none> or a filter that matches DCs. 3. Run gpupdate /force and gpresult on a DC.",
+    "validation_cmd": "gpresult /r on a DC lists the GPO as applied ; rescan",
+    "references": [
+      "Microsoft Learn: Win32_OperatingSystem ProductType",
+      "Microsoft Learn: WMI filtering in Group Policy"
+    ]
   }
 ]
