@@ -152,6 +152,16 @@ func scCheckTakeoverRelay(data *model.ScanData) model.CheckResult {
 			gaps = append(gaps, g)
 		}
 	}
+	swept := false
+	for _, c := range data.Computers {
+		if c.SMBSigningRequired != nil && c.LocalAdmins != nil {
+			swept = true
+			break
+		}
+	}
+	if !swept {
+		return notEvaluable("SMB signing and local administrators of site systems not collected (use --sweep-hosts)")
+	}
 	if !res.Evaluated || len(gaps) > 0 {
 		reason := "SMB signing and local administrators of site systems not collected (use --sweep-hosts)"
 		if len(gaps) > 0 {
