@@ -483,13 +483,16 @@ type DomainInfo struct {
 	IsRecycleBinEnabled            bool
 	RecycleBinCollected            bool // false = the Partitions msDS-EnabledFeature query failed, not "confirmed disabled"
 	EntraIDSyncDetected            bool
-	EntraIDSSOAccount              string // AZUREADSSOACC$
-	MSOnlineAccount                string // MSOL_* account
-	KRBTGTPasswordLastSet          *time.Time
-	KRBTGTPasswordAge              int // days
-	MachineAccountQuota            int
-	PreAuth2kGroup                 string // "Pre-Windows 2000 Compatible Access" members
-	Pre2kGroupPermissive           bool
+	// AzureADKerberosDetected is true when the Entra Kerberos server objects (AzureADKerberos$
+	// computer or krbtgt_AzureAD account) exist in the domain.
+	AzureADKerberosDetected bool   `json:"azureADKerberosDetected,omitempty"`
+	EntraIDSSOAccount       string // AZUREADSSOACC$
+	MSOnlineAccount         string // MSOL_* account
+	KRBTGTPasswordLastSet   *time.Time
+	KRBTGTPasswordAge       int // days
+	MachineAccountQuota     int
+	PreAuth2kGroup          string // "Pre-Windows 2000 Compatible Access" members
+	Pre2kGroupPermissive    bool
 	// Pre2kCollected is true when the Pre-Windows 2000 Compatible Access group (S-1-5-32-554)
 	// was read; Pre2kMembers lists its member SIDs/DNs.
 	Pre2kCollected    bool     `json:"pre2kCollected,omitempty"`
@@ -568,6 +571,10 @@ type Coverage struct {
 	CAProbes        bool   `json:"caProbes,omitempty"`
 	HostSweep       bool   `json:"hostSweep,omitempty"` // --sweep-hosts ran
 	TemplateACLs    bool   `json:"templateAcls,omitempty"`
+	// DNSZones is true when the AD-integrated DNS zone searches succeeded (zones may be empty).
+	DNSZones bool `json:"dnsZones,omitempty"`
+	// GroupMembers is false when some large group's member list could not be fully read.
+	GroupMembers bool `json:"groupMembers,omitempty"`
 	// Notes lists steps that failed, in plain words, for the report's scope section.
 	Notes []string `json:"notes,omitempty"`
 }

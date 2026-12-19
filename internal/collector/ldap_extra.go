@@ -37,7 +37,7 @@ func (c *Client) CollectDisplaySpecifiers() ([]model.DisplaySpecifier, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []model.DisplaySpecifier
+	out := []model.DisplaySpecifier{} // non-nil: collected, possibly none with extensions
 	for _, e := range entries {
 		var vals []string
 		for _, a := range displaySpecifierAttrs {
