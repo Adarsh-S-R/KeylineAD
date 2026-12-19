@@ -122,6 +122,10 @@ export function nodeDisplayKind(n) {
 
 // Friendly names for node props the API sends, so the inspector reads as words.
 const PROP_LABELS = {
+  hybridRole: "Hybrid identity role",
+  entraSynced: "Synced to Entra ID",
+  entraConnectServer: "Entra Connect server",
+  sccmRole: "SCCM role",
   site: "AD site",
   dcCount: "Domain controllers in site",
   isDmsa: "Delegated MSA (dMSA)",
@@ -182,5 +186,10 @@ export const COVERAGE_STEPS = [
   ["allAcls", "All object ACLs (--all-acls)", "ACL edges on every user, group and computer"],
   ["dcProbes", "DC protocol probes (--profile full)", "LDAP signing, channel binding, SMB, spooler, WebClient"],
   ["caProbes", "CA registry probes", "ESC6, ESC11 and CA security flags"],
-  ["hostSweep", "Host sweep (--sweep-hosts)", "Sessions, local admins and RDP rights on member hosts"]
+  ["hostSweep", "Host sweep (--sweep-hosts)", "Sessions, local admins and RDP rights on member hosts"],
+  ["replMetadata", "Replication metadata", "Hidden or backdated changes on Tier-0 objects and AdminSDHolder"],
+  ["wmiFilters", "GPO WMI filters", "Whether a GPO linked above the DCs really applies to them"],
+  ["sysvolAcls", "SYSVOL permissions", "Writable GPO folders and scripts in SYSVOL"],
+  ["sccm", "SCCM objects in AD", "SCCM site, management point and PXE rules"],
+  ["eventLogs", "DC event logs (--evtx)", "NTLMv1, insecure LDAP binds and Kerberos RC4 in use"]
 ];
