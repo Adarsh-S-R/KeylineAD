@@ -298,6 +298,7 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 		edgeBreakdown[e.Kind]++
 	}
 	var envSummary map[string]any
+	var coverage *model.Coverage
 	if sr.ScanData != nil {
 		d := sr.ScanData
 		envSummary = map[string]any{
@@ -309,8 +310,16 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 			"cas":           len(d.CAs),
 			"certTemplates": len(d.CertTemplates),
 			"trusts":        len(d.Trusts),
+			"ous":           len(d.OUs),
+			"gmsas":         len(d.GMSAs),
+			"dmsas":         len(d.DMSAs),
+			"sites":         len(d.ADSites),
+			"dnsZones":      len(d.DNSZones),
 			"domain":        d.Domain,
 		}
+		// coverage is what this scan actually collected (nil on data that predates it), so the
+		// UI can say which steps were skipped instead of implying "nothing found".
+		coverage = d.Coverage
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"meta":           meta,
@@ -322,6 +331,7 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 		"chokePoints":    g.ChokePoints,
 		"edgeBreakdown":  edgeBreakdown,
 		"envSummary":     envSummary,
+		"coverage":       coverage,
 		"domain":         sr.Domain,
 		"scannedAt":      sr.ScannedAt,
 	})
@@ -413,7 +423,7 @@ func (s *Server) handleGetFindings(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if search != "" {
-			hay := strings.ToLower(c.Name + " " + c.Description + " " + c.Category + " " + c.AnalystNotes)
+			hay := strings.ToLower(c.TestID + " " + c.Name + " " + c.Description + " " + c.Category + " " + c.AnalystNotes + " " + c.NotEvaluableReason)
 			if !strings.Contains(hay, search) {
 				continue
 			}
@@ -971,6 +981,10 @@ func (s *Server) handleGetInventory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": d.DNSZones})
 	case "ous":
 		writeJSON(w, http.StatusOK, map[string]any{"items": d.OUs})
+	case "msas":
+		writeJSON(w, http.StatusOK, map[string]any{"items": managedAccountRows(d)})
+	case "sites":
+		writeJSON(w, http.StatusOK, map[string]any{"items": d.ADSites})
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{
 			"counts": map[string]int{
@@ -984,10 +998,75 @@ func (s *Server) handleGetInventory(w http.ResponseWriter, r *http.Request) {
 				"trusts":        len(d.Trusts),
 				"dnsZones":      len(d.DNSZones),
 				"ous":           len(d.OUs),
+				"msas":          len(d.GMSAs) + len(d.DMSAs),
+				"sites":         len(d.ADSites),
 			},
 			"domain": d.Domain,
 		})
 	}
+}
+
+// managedAccountRow is one gMSA or dMSA in the inventory's "Service accounts" table.
+type managedAccountRow struct {
+	SAMAccountName  string   `json:"SAMAccountName"`
+	Type            string   `json:"Type"` // "gMSA", "MSA" or "dMSA"
+	DN              string   `json:"DN"`
+	SID             string   `json:"SID,omitempty"`
+	PasswordReaders []string `json:"PasswordReaders"`
+	SPNs            []string `json:"SPNs,omitempty"`
+	PrecededBy      string   `json:"PrecededBy,omitempty"`
+	MigrationState  string   `json:"MigrationState,omitempty"`
+}
+
+// managedAccountRows merges gMSAs/MSAs and dMSAs into one list for the inventory.
+func managedAccountRows(d *model.ScanData) []managedAccountRow {
+	names := map[string]string{}
+	for _, a := range d.Accounts {
+		names[strings.ToUpper(a.SID)] = a.SAMAccountName
+	}
+	for _, c := range d.Computers {
+		names[strings.ToUpper(c.SID)] = c.Name + "$"
+	}
+	for _, g := range d.Groups {
+		names[strings.ToUpper(g.SID)] = g.SAMAccountName
+	}
+	// readers shows "name (SID)" where the SID is a known account, computer or group.
+	readers := func(sids []string) []string {
+		out := make([]string, 0, len(sids))
+		for _, sid := range sids {
+			if n := names[strings.ToUpper(sid)]; n != "" {
+				out = append(out, n+" ("+sid+")")
+			} else {
+				out = append(out, sid)
+			}
+		}
+		return out
+	}
+	rows := make([]managedAccountRow, 0, len(d.GMSAs)+len(d.DMSAs))
+	for _, m := range d.GMSAs {
+		kind := "MSA"
+		if m.IsGMSA {
+			kind = "gMSA"
+		}
+		rows = append(rows, managedAccountRow{SAMAccountName: m.SAMAccountName, Type: kind, DN: m.DN, SID: m.ID,
+			PasswordReaders: readers(m.PrincipalsAllowedToRetrieve), SPNs: m.SPNs})
+	}
+	for _, m := range d.DMSAs {
+		state := ""
+		switch m.State {
+		case 1:
+			state = "Migration in progress"
+		case 2:
+			state = "Migration complete"
+		default:
+			if m.State != 0 {
+				state = fmt.Sprintf("State %d", m.State)
+			}
+		}
+		rows = append(rows, managedAccountRow{SAMAccountName: m.SAMAccountName, Type: "dMSA", DN: m.DN, SID: m.SID,
+			PasswordReaders: readers(m.PrincipalsAllowedToRetrieve), PrecededBy: m.PrecededBy, MigrationState: state})
+	}
+	return rows
 }
 
 func (s *Server) handleExportHTML(w http.ResponseWriter, r *http.Request) {

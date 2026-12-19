@@ -254,21 +254,66 @@ export function buildDemoScanData() {
         Name: "Engineering",
         DN: "OU=Engineering,DC=corp,DC=local",
         ProtectedFromDeletion: false,
-        LinkedGPOs: ["{6AC1786C-016F-11D2-945F-00C04FB984F9}"]
+        LinkedGPOs: ["{6AC1786C-016F-11D2-945F-00C04FB984F9}"],
+        GPLinks: [{ GUID: "{6AC1786C-016F-11D2-945F-00C04FB984F9}", Order: 1 }]
       },
       {
         Name: "Operations",
         DN: "OU=Operations,DC=corp,DC=local",
         ProtectedFromDeletion: true,
-        LinkedGPOs: ["{31B2F340-016D-11D2-945F-00C04FB984F9}"]
+        LinkedGPOs: ["{31B2F340-016D-11D2-945F-00C04FB984F9}"],
+        GPLinks: [{ GUID: "{31B2F340-016D-11D2-945F-00C04FB984F9}", Order: 1 }]
       },
       {
         Name: "Servers",
         DN: "OU=Servers,DC=corp,DC=local",
         ProtectedFromDeletion: true,
-        LinkedGPOs: ["{9A1B2C3D-0001-4444-8888-1234567890AB}"]
+        LinkedGPOs: ["{9A1B2C3D-0001-4444-8888-1234567890AB}"],
+        GPLinks: [{ GUID: "{9A1B2C3D-0001-4444-8888-1234567890AB}", Order: 1 }]
       }
     ],
+    GPLinkScopeCollected: true,
+    // AD site holding both DCs (a Tier-0 site node in the graph). j.doe can write it, which
+    // gives a WriteGPLink edge: linking a GPO to the site would run it on every DC.
+    adSites: [
+      {
+        DN: "CN=Default-First-Site-Name,CN=Sites,CN=Configuration,DC=corp,DC=local",
+        Name: "Default-First-Site-Name",
+        DCDNs: ["CN=DC01,OU=Domain Controllers,DC=corp,DC=local", "CN=DC02,OU=Domain Controllers,DC=corp,DC=local"],
+        ACEs: [
+          {
+            PrincipalSID: "S-1-5-21-1000-2000-3000-1105",
+            PrincipalName: "j.doe",
+            PrincipalType: "User",
+            IsAllow: true,
+            AccessMask: 0x40000000,
+            Rights: ["GenericWrite"]
+          }
+        ]
+      }
+    ],
+    adSitesCollected: true,
+    SiteGPLinks: [
+      {
+        SiteDN: "CN=Default-First-Site-Name,CN=Sites,CN=Configuration,DC=corp,DC=local",
+        Links: [{ GUID: "{31B2F340-016D-11D2-945F-00C04FB984F9}", Order: 1 }]
+      }
+    ],
+    // What this sample "collected", so the Overview can show the coverage card.
+    coverage: {
+      source: "json",
+      ous: true,
+      trusts: true,
+      logonTimestamps: true,
+      groupMembers: true,
+      templateAcls: true,
+      dnsZones: true,
+      notes: [
+        "Sample lab: SYSVOL files were not read, so GPO file settings are not evaluated",
+        "Sample lab: no host sweep or DC/CA protocol probes were run"
+      ],
+      scanAccount: "kad_audit"
+    },
     GPOs: [
       {
         GUID: "{31B2F340-016D-11D2-945F-00C04FB984F9}",

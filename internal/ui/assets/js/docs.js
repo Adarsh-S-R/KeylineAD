@@ -1,8 +1,27 @@
-import { state, hooks, qs, el, api, showToast } from "./state.js";
+import { state, hooks, qs, el, api, showToast, outcomeLabel } from "./state.js";
 import { syncSelectUI } from "./ui-controls.js";
 
 let catalogLoaded = false;
 let catalogRules = [];
+let catalogTotals = { total: 0, implemented: 0 };
+
+function updateCatalogSummary(shown) {
+  const summary = qs("docsCatalogSummary");
+  if (!summary) return;
+  const { total, implemented } = catalogTotals;
+  const pending = Math.max(0, total - implemented);
+  const base = `${total} rules · ${implemented} implemented · ${pending} need data kad does not collect yet`;
+  summary.textContent = shown < catalogRules.length ? `Showing ${shown} of ${base}` : base;
+}
+
+function scanResultFor(testId) {
+  return (state.scanDetail?.checks || []).find((c) => c.TestID === testId) || null;
+}
+
+// renderDocsCatalog re-draws the catalog rows, e.g. after another scan is selected.
+export function renderDocsCatalog() {
+  if (catalogLoaded) renderCatalogRows();
+}
 
 function moveDocsSlider(activeBtn) {
   const slider = qs("docsNavSlider");
@@ -45,10 +64,8 @@ export async function loadDocs() {
       const badge = qs("docsCatalogBadge");
       if (badge) badge.textContent = String(catRes.total || catalogRules.length);
 
-      const summary = qs("docsCatalogSummary");
-      if (summary) {
-        summary.textContent = `${catRes.total || catalogRules.length} rules · ${catRes.implemented || 0} implemented`;
-      }
+      catalogTotals = { total: catRes.total || catalogRules.length, implemented: catRes.implemented || 0 };
+      updateCatalogSummary(catalogRules.length);
 
       const cats = Array.from(new Set(catalogRules.map((r) => r.category).filter(Boolean))).sort();
       const sel = qs("docRuleCat");
@@ -104,22 +121,32 @@ function renderCatalogRows() {
   const q = (qs("docRuleSearch")?.value || "").trim().toLowerCase();
   const cat = qs("docRuleCat")?.value || "";
   const status = qs("docRuleStatus")?.value || "";
+  const area = qs("docRuleArea")?.value || "";
+  const sev = qs("docRuleSev")?.value || "";
 
   const filtered = catalogRules.filter((r) => {
     if (cat && r.category !== cat) return false;
+    if (area && !r.testId.startsWith(`kad-${area}-`)) return false;
+    if (sev && r.severity !== sev) return false;
     if (status === "implemented" && !r.implemented) return false;
     if (status === "pending" && r.implemented) return false;
-    if (q && !r.name.toLowerCase().includes(q) && !r.testId.toLowerCase().includes(q) && !r.category.toLowerCase().includes(q)) {
+    if (status === "vuln" && scanResultFor(r.testId)?.Outcome !== "Vulnerable") return false;
+    if (status === "ne" && scanResultFor(r.testId)?.Outcome !== "NotEvaluable") return false;
+    if (q && !r.name.toLowerCase().includes(q) && !r.testId.toLowerCase().includes(q) && !r.category.toLowerCase().includes(q)
+      && !(r.description || "").toLowerCase().includes(q)) {
       return false;
     }
     return true;
   });
+  updateCatalogSummary(filtered.length);
 
   tbody.innerHTML = "";
   if (filtered.length === 0) {
     const tr = el("tr");
-    const td = el("td", "choke-sub", "No rules match the selected filter.");
-    td.colSpan = 5;
+    const td = el("td", "choke-sub", (status === "vuln" || status === "ne") && !state.activeScanId
+      ? "Load a scan to filter rules by their result."
+      : "No rules match the selected filter.");
+    td.colSpan = 6;
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
@@ -139,10 +166,21 @@ function renderCatalogRows() {
     tr.appendChild(el("td", "mono", `${r.weight} x ${r.starRating}`));
 
     const tdStat = el("td");
-    const statTag = el("span", `tag ${r.implemented ? "out-Secure" : "out-NotEvaluable"}`, r.implemented ? "Implemented" : "NotEvaluable");
+    const statTag = el("span", `tag ${r.implemented ? "out-Secure" : "out-NotEvaluable"}`, r.implemented ? "Implemented" : "Needs data");
     if (r.reason) statTag.title = r.reason;
     tdStat.appendChild(statTag);
     tr.appendChild(tdStat);
+
+    const res = scanResultFor(r.testId);
+    const tdRes = el("td");
+    if (res) {
+      const t = outcomeLabel(res.Outcome);
+      if (res.Outcome === "NotEvaluable" && res.NotEvaluableReason) t.title = res.NotEvaluableReason;
+      tdRes.appendChild(t);
+    } else {
+      tdRes.appendChild(el("span", "meta-sub", "-"));
+    }
+    tr.appendChild(tdRes);
 
     tr.classList.add("docs-rule-row");
     tr.tabIndex = 0;
@@ -171,7 +209,7 @@ function toggleRuleDetail(tr, r) {
   }
   const row = el("tr", "docs-rule-detail");
   const td = el("td");
-  td.colSpan = 5;
+  td.colSpan = 6;
   const box = el("div", "docs-rule-box");
 
   const facts = el("div", "docs-rule-facts");
@@ -195,10 +233,13 @@ function toggleRuleDetail(tr, r) {
     addSection("Why it is not evaluated yet", r.reason || "KeylineAD does not collect the data this rule needs yet. It is reported as Not evaluable and never changes the score.", false);
   }
 
-  const result = (state.scanDetail?.checks || []).find((c) => c.TestID === r.testId);
+  const result = scanResultFor(r.testId);
+  if (result && result.Outcome === "NotEvaluable" && result.NotEvaluableReason && r.implemented) {
+    addSection("Why it was not evaluated in the active scan", result.NotEvaluableReason, false);
+  }
   const foot = el("div", "docs-rule-foot");
   if (result) {
-    foot.appendChild(el("span", `tag out-${result.Outcome}`, result.Outcome));
+    foot.appendChild(outcomeLabel(result.Outcome));
     const aff = result.AffectedCount > 0 ? ` \u00b7 ${result.AffectedCount} affected` : "";
     foot.appendChild(el("span", "meta-sub", `In the active scan${aff}`));
     const btn = el("button", "btn btn-sm", "Open in Findings");
@@ -316,7 +357,7 @@ function bindDocsInteractions() {
     });
   });
 
-  ["docRuleSearch", "docRuleCat", "docRuleOrigin", "docRuleStatus"].forEach((id) => {
+  ["docRuleSearch", "docRuleCat", "docRuleArea", "docRuleSev", "docRuleStatus"].forEach((id) => {
     const node = qs(id);
     if (!node) return;
     node.addEventListener("input", renderCatalogRows);

@@ -16,7 +16,7 @@
         <button type="button" class="docs-nav-item" data-docsec="doc-bloodhound">BloodHound &amp; Exports</button>
         <button type="button" class="docs-nav-item" data-docsec="doc-scoring">Posture Scoring</button>
         <button type="button" class="docs-nav-item" data-docsec="doc-api">REST API Reference</button>
-        <button type="button" class="docs-nav-item" data-docsec="doc-rules"><span>Rule Catalog</span><span class="nav-count mono" id="docsCatalogBadge">--</span></button>
+        <button type="button" class="docs-nav-item" data-docsec="doc-rules"><span>Rule Catalog</span><span class="nav-count tnum" id="docsCatalogBadge">--</span></button>
       </nav>
     </aside>
 
@@ -97,7 +97,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
               <tr><td class="mono">Score pill (e.g. 34/100)</td><td>Posture score of the active scan. See <em>Posture Scoring</em> for the formula.</td></tr>
               <tr><td>Scan dropdown</td><td>Lists every stored scan as <code>domain · scan ID</code>. Switching reloads every page for that scan.</td></tr>
               <tr><td>Delete scan</td><td>After a confirmation, removes only the active scan (its findings, graph and tags) from SQLite.</td></tr>
-              <tr><td>Reset DB</td><td>After a confirmation, removes <strong>all</strong> scans, crafted findings and graph tags, returning to an empty workspace. The database file itself stays.</td></tr>
+              <tr><td>Settings → Delete all scans</td><td>The gear next to the licence line opens Settings. After you type <code>reset</code>, it removes <strong>all</strong> scans, crafted findings and graph tags, returning to an empty workspace. The database file itself stays.</td></tr>
               <tr><td>Dark / Light</td><td>Switches the theme. The choice is remembered in this browser.</td></tr>
             </tbody>
           </table>
@@ -108,10 +108,10 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
           <table class="docs-tbl">
             <thead><tr><th>Page</th><th>What you get</th></tr></thead>
             <tbody>
-              <tr><td>Overview</td><td>Posture score and grade, the Secure / Vulnerable / Not evaluable split, audit coverage, finding counts by severity, coverage per category, attack-graph edge counts, the top choke points, the highest-impact findings, and <strong>Scan drift comparison</strong> (pick a baseline scan and <em>Compare baseline</em> to see the score change, newly opened and resolved findings, and path changes).</td></tr>
+              <tr><td>Overview</td><td>Posture score and grade, the Secure / Vulnerable / Not evaluable split, audit coverage, finding counts by severity, coverage per category, attack-graph edge counts, the top choke points, the highest-impact findings, <strong>What this scan collected</strong> (which collection steps ran, which were skipped, and the most common reasons rules were not evaluated), <strong>Preview fixes</strong> (a what-if: pick top choke points to remove and findings to treat as fixed, then see the score, Tier-0 path and ADCS path counts before and after; nothing is saved), and <strong>Scan drift comparison</strong> (pick a baseline scan and <em>Compare baseline</em> to see the score change, newly opened and resolved findings, and path changes).</td></tr>
               <tr><td>Findings</td><td>One row per rule result. Filter, open a row for details, override a result, or record notes. Details below.</td></tr>
-              <tr><td>Attack graph</td><td>Interactive graph of users, groups, computers, GPOs, OUs, CAs and templates with the edges that let one take over another. Paths to Tier-0, Cypher queries, per-edge abuse commands. See <em>Attack Graph &amp; Cypher</em>.</td></tr>
-              <tr><td>Inventory</td><td>Read-only tables of what was collected: Users, Computers, DCs, Groups, CAs, Templates, GPOs and Trusts, with a filter box. Use it to check that collection found what you expected.</td></tr>
+              <tr><td>Attack graph</td><td>Interactive graph of users, gMSAs and dMSAs, groups, computers, domains, GPOs, OUs, AD sites, CAs and templates with the edges that let one take over another. The <em>Edges</em> filter shows one family at a time (ACL abuse, host access, credential reads, delegation and dMSA, ADCS, NTLM relay, GPO / OU / site, trusts, membership). When a large domain has more paths than kad keeps, the path count reads <em>250 of N</em>. Paths to Tier-0, Cypher queries, per-edge abuse commands. See <em>Attack Graph &amp; Cypher</em>.</td></tr>
+              <tr><td>Inventory</td><td>Read-only tables of what was collected: Users, Computers, DCs, Groups, CAs, Templates, GPOs, Trusts, service accounts (gMSA, MSA and dMSA, with who can read their passwords), OUs, AD sites and DNS zones, with a filter box. Use it to check that collection found what you expected.</td></tr>
               <tr><td>Docs</td><td>This handbook and the searchable rule catalog.</td></tr>
             </tbody>
           </table>
@@ -122,7 +122,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
           <div class="docs-callout">
             <div class="meta-label">Filters</div>
             <ul class="docs-ul">
-              <li><strong>Search</strong> matches the rule name and category.</li>
+              <li><strong>Search</strong> matches the rule name, rule ID (for example <code>kad-adcs-esc8</code>), description, category, analyst notes and the reason a rule was not evaluated.</li>
               <li><strong>Outcome</strong> defaults to <em>Vulnerable</em>. Choose <em>All outcomes</em>, <em>Secure</em> or <em>Not evaluable</em> to see passing rules or rules that could not run (each shows its reason in the details panel).</li>
               <li><strong>Severity</strong> and <strong>Category</strong> narrow the list.</li>
               <li><strong>Easy wins</strong> shows rules flagged as low remediation friction, the quickest score gains.</li>
@@ -136,6 +136,8 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
               <li><strong>Pentest verification</strong>: a command to confirm the issue by hand.</li>
               <li><strong>Remediation</strong>: how to fix it.</li>
               <li><strong>Affected objects</strong>: the accounts, computers, templates or GPOs that failed.</li>
+              <li><strong>Why this rule was not evaluated</strong>: shown for <em>Not evaluable</em> results, with the missing data or skipped step.</li>
+              <li><strong>Preview fix</strong>: a what-if for a vulnerable finding (score and Tier-0 paths if it were fixed). <strong>Add to fix plan</strong> adds it to <em>Preview fixes</em> on the Overview.</li>
               <li>Click the same row again, or <strong>Close</strong>, to hide the panel.</li>
             </ul>
           </div>
@@ -253,7 +255,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
             <ol class="docs-ul docs-ol">
               <li>Re-scan after fixes with the same <code>--db</code>.</li>
               <li>On the Overview, pick the earlier scan as <em>Baseline scan</em> and press <em>Compare baseline</em>.</li>
-              <li>Or run <code>kad scans diff OLD NEW</code>. Use <code>kad scans simulate</code> to preview a fix before making it.</li>
+              <li>Or run <code>kad scans diff OLD NEW</code>. Use <code>kad scans simulate</code>, or <em>Preview fixes</em> on the Overview, to preview a fix before making it.</li>
             </ol>
           </div>
           <div class="docs-callout">
@@ -408,7 +410,7 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
           </ul>
         </div>
 
-        <div class="meta-label" style="margin-top: 4px;">Prebuilt Cypher Queries (<span class="mono" id="docsCypherCount">15</span> built-in)</div>
+        <div class="meta-label" style="margin-top: 4px;">Prebuilt Cypher Queries (<span class="tnum" id="docsCypherCount">15</span> built-in)</div>
         <div class="docs-table-wrap">
           <table class="docs-tbl">
             <thead><tr><th>Category</th><th>Query Name</th><th>Cypher Expression</th></tr></thead>
@@ -477,10 +479,10 @@ Grades:  90-100 = A  |  75-89 = B  |  60-74 = C  |  40-59 = D  |  &lt; 40 = F</p
               <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans</td><td>List all SQLite scans (or <code>DELETE /api/v1/scans</code> to reset DB).</td></tr>
               <tr><td><span class="tag out-NotEvaluable mono">POST</span></td><td class="mono">/api/v1/analyze</td><td>Upload raw <code>ScanData</code> JSON to evaluate, graph, and store.</td></tr>
               <tr><td><span class="tag out-NotEvaluable mono">POST</span></td><td class="mono">/api/v1/import/bloodhound</td><td>Import SharpHound <code>.zip</code> or BloodHound JSON body.</td></tr>
-              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}</td><td>Stored scan result, summary and graph stats (<code>DELETE</code> removes the scan).</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}</td><td>Stored scan result, summary, graph stats, object counts and <code>coverage</code> (which collection steps ran; <code>null</code> on older data). <code>DELETE</code> removes the scan.</td></tr>
               <tr><td><span class="tag out-Secure mono">POST</span></td><td class="mono">/api/v1/scans/{id}/simulate</td><td>What-if preview. Body: <code>fixFindings</code>, <code>fixEdges</code>, <code>topChokePoints</code>. Returns before/after score and path counts; nothing is stored.</td></tr>
               <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}/diff/{otherId}</td><td>Score delta, opened/resolved findings, and path drift between two scans.</td></tr>
-              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}/inventory</td><td>Collected objects by <code>type</code>: <code>accounts</code>, <code>computers</code>, <code>dcs</code>, <code>groups</code>, <code>gpos</code>, <code>cas</code>, <code>templates</code>.</td></tr>
+              <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}/inventory</td><td>Collected objects by <code>type</code>: <code>accounts</code>, <code>computers</code>, <code>dcs</code>, <code>groups</code>, <code>gpos</code>, <code>cas</code>, <code>templates</code>, <code>trusts</code>, <code>msas</code> (gMSA, MSA and dMSA), <code>ous</code>, <code>sites</code>, <code>dns</code>. Without <code>type</code> it returns counts.</td></tr>
               <tr><td><span class="tag out-Secure mono">GET</span></td><td class="mono">/api/v1/scans/{id}/findings</td><td>Query filtered findings (<code>q</code>, <code>outcome</code>, <code>severity</code>, <code>category</code>, <code>easyWin</code>, <code>custom</code>).</td></tr>
               <tr><td><span class="tag out-NotEvaluable mono">POST</span></td><td class="mono">/api/v1/scans/{id}/findings</td><td>Craft a custom finding and recalculate scan score.</td></tr>
               <tr><td><span class="tag out-NotEvaluable mono">PUT</span></td><td class="mono">/api/v1/scans/{id}/findings/{testId}</td><td>Override outcome/severity/notes (<code>DELETE</code> removes custom crafted findings).</td></tr>
@@ -498,7 +500,7 @@ Grades:  90-100 = A  |  75-89 = B  |  60-74 = C  |  40-59 = D  |  &lt; 40 = F</p
       <article class="card docs-card" id="doc-rules">
         <div class="card-head">
           <h2>Security Rules Catalog</h2>
-          <span class="meta-sub mono" id="docsCatalogSummary">Loading catalog...</span>
+          <span class="meta-sub tnum" id="docsCatalogSummary">Loading catalog...</span>
         </div>
 
         <p class="docs-lead">Every rule KeylineAD knows about. <strong>Click a row</strong> to see what it checks, how to verify and fix it, and why it is not evaluated yet when that applies. If a scan is loaded, the row also shows that rule's result there, with a button to open it in Findings.</p>
@@ -506,17 +508,34 @@ Grades:  90-100 = A  |  75-89 = B  |  60-74 = C  |  40-59 = D  |  &lt; 40 = F</p
         <div class="docs-rule-filters">
           <input id="docRuleSearch" type="search" placeholder="Search rules by name or ID..." aria-label="Search documentation rules" />
           <select id="docRuleCat" aria-label="Filter rules by category"><option value="">All categories</option></select>
+          <select id="docRuleArea" aria-label="Filter rules by rule ID area">
+            <option value="">All areas</option>
+            <option value="auth">auth: authentication</option>
+            <option value="dir">dir: directory services</option>
+            <option value="cfg">cfg: policy and configuration</option>
+            <option value="pam">pam: privileged access</option>
+            <option value="adcs">adcs: certificate services</option>
+          </select>
+          <select id="docRuleSev" aria-label="Filter rules by severity">
+            <option value="">All severities</option>
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="moderate">Moderate</option>
+            <option value="low">Low</option>
+          </select>
           <select id="docRuleStatus" aria-label="Filter rules by status">
             <option value="">All statuses</option>
             <option value="implemented">Implemented</option>
             <option value="pending">Not yet implemented</option>
+            <option value="vuln">Vulnerable in active scan</option>
+            <option value="ne">Not evaluable in active scan</option>
           </select>
         </div>
 
         <div class="docs-table-wrap docs-catalog-wrap">
           <table class="docs-tbl">
             <thead>
-              <tr><th>Rule</th><th>Category</th><th>Severity</th><th>Weight &times; Star</th><th>Status</th></tr>
+              <tr><th>Rule</th><th>Category</th><th>Severity</th><th>Weight &times; Star</th><th>Status</th><th>Active scan</th></tr>
             </thead>
             <tbody id="docRuleBody"></tbody>
           </table>
