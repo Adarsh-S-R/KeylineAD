@@ -49,6 +49,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-auth-026", "Accounts with Cleartext Passwords or Credential Hints in AD Attributes", "Authentication and Authorization", model.SeverityHigh, 5, 1, true},
 	{"kad-auth-027", "Domain Controllers Allow RC4 by Default for Accounts Without Encryption Types", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
 	{"kad-auth-028", "Kerberos Armoring (FAST) Not Enabled on Domain Controllers", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
+	{"kad-auth-029", "pwdLastSet Refreshed Without a Real Password Change", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
 	// Directory Services Issues (38)
 	{"kad-dir-001", "AD Recycle Bin Not Enabled", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-002", "Accidental Deletion Protection Not on OUs", "Directory Services Issues", model.SeverityLow, 1, 2, true},
@@ -88,6 +89,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-036", "Possible Ghost SPNs (HOST/CIFS SPN Hosts Matching No Computer)", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-037", "Deleted Objects Container Readable by Non-Tier-0 Principals", "Directory Services Issues", model.SeverityLow, 1, 1, true},
 	{"kad-dir-039", "GPO and SYSVOL Folder Mismatch (Orphaned GPO Containers or Policy Folders)", "Directory Services Issues", model.SeverityLow, 1, 1, true},
+	{"kad-dir-040", "No Recent Active Directory Backup (dSASignature Older Than 7 Days or Never Set)", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
 	// Policy and Configuration Management (72)
 	{"kad-adcs-esc1", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc2", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
@@ -207,6 +209,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-043", "Non-Tier-0 Principals Can Read KDS Root Keys (Golden gMSA / Golden dMSA)", "Privileged Access Management", model.SeverityCritical, 10, 2, true},
 	{"kad-pam-044", "Credential Roaming Data Stored in Active Directory", "Privileged Access Management", model.SeverityModerate, 2, 2, true},
 	{"kad-pam-045", "Logon Scripts Run from Shares Outside SYSVOL/NETLOGON", "Privileged Access Management", model.SeverityModerate, 2, 2, true},
+	{"kad-pam-046", "Sensitive Attributes on Tier-0 Objects Changed in the Last 30 Days", "Privileged Access Management", model.SeverityModerate, 2, 2, false},
 }
 
 // AllChecks returns every rule in the catalog.

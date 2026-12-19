@@ -782,6 +782,15 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		cov.AllACLs = moreErr == nil
 	}
 
+	// Replication metadata of the domain root, AdminSDHolder and sensitive objects: read-only
+	// base searches of a constructed attribute (last backup, fake password changes, recent
+	// changes to sensitive attributes).
+	acl.MarkPrivileged(data)
+	replMeta, replErr := c.CollectReplMetadata(collector.ReplMetadataTargets(data, c.BaseDN()))
+	failed("replication metadata", "Replication metadata (msDS-ReplAttributeMetaData) could not be read; backup age, pwdLastSet and recent-change rules were not evaluated.", replErr)
+	data.ReplMetadata, data.ReplMetadataCollected = replMeta, replErr == nil
+	cov.ReplMetadata = replErr == nil
+
 	if cfg != nil && cfg.Profile == model.ProfileFull {
 		fmt.Fprintf(os.Stderr, "[*] Running DC network probes...\n")
 		var probed int

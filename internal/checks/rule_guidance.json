@@ -2657,5 +2657,53 @@
       "Microsoft: Securing PKI, Appendix B: Certification Authority audit filter",
       "Locksmith Find-AuditingIssue (idea only)"
     ]
+  },
+  {
+    "id": "kad-dir-040",
+    "name": "No Recent Active Directory Backup (dSASignature Older Than 7 Days or Never Set)",
+    "description": "Every Active Directory-aware backup (Windows Server Backup, wbadmin, and backup products that use the AD VSS writer) updates the dSASignature attribute on the domain naming context head. Its replication metadata (msDS-ReplAttributeMetaData) records when that happened. KeylineAD reads it and flags the domain when no backup was ever recorded or the last one is more than 7 days older than the scan.",
+    "hacker_insight": "Ransomware crews and destructive intruders delete or encrypt domain controllers on purpose. Without a recent system-state backup the only way back is a forest rebuild. Defenders also lose the ability to restore objects or ACLs an attacker tampered with before the Recycle Bin window closed.",
+    "verification_cmd": "repadmin /showbackup * ; Get-ADReplicationAttributeMetadata -Object (Get-ADDomain).DistinguishedName -Server <dc> -Properties dSASignature",
+    "remediation_summary": "Take a system-state (or full) backup of at least two DCs per domain at least daily, keep copies offline or immutable, and test an authoritative restore in an isolated lab.",
+    "remediation_cli": "wbadmin start systemstatebackup -backupTarget:<volume> -quiet",
+    "remediation_gui": "1. Install Windows Server Backup or your AD-aware backup agent on two DCs per domain. 2. Schedule a daily System State backup. 3. Store copies offline or immutable. 4. Rehearse a forest recovery from those backups.",
+    "validation_cmd": "repadmin /showbackup *   (Last backup time within 7 days) ; rescan",
+    "references": [
+      "Microsoft Learn: Active Directory Forest Recovery Guide",
+      "Microsoft Learn: repadmin /showbackup",
+      "ANSSI AD hardening: backups"
+    ]
+  },
+  {
+    "id": "kad-auth-029",
+    "name": "pwdLastSet Refreshed Without a Real Password Change",
+    "description": "When a password is really set, pwdLastSet and unicodePwd are written together. Setting pwdLastSet to 0 and then to -1 updates the date without changing the password. KeylineAD compares the two attributes' last originating changes in replication metadata (msDS-ReplAttributeMetaData) on Tier-0, krbtgt, DC and hybrid-identity accounts and flags any whose pwdLastSet is more than an hour newer than the password.",
+    "hacker_insight": "Refreshing pwdLastSet makes an old, possibly cracked or leaked password (or an old krbtgt key that golden tickets were made with) look freshly rotated, so password-age audits stop flagging it. It is a cheap way for an insider or intruder to hide that a credential was never rotated.",
+    "verification_cmd": "Get-ADReplicationAttributeMetadata -Object <dn> -Server <dc> -Properties pwdLastSet,unicodePwd | Select AttributeName,LastOriginatingChangeTime",
+    "remediation_summary": "Really reset the password of each listed account (twice, with replication in between, for krbtgt) and find out who refreshed pwdLastSet and why.",
+    "remediation_cli": "Set-ADAccountPassword -Identity <account> -Reset -NewPassword (Read-Host -AsSecureString) ; # krbtgt: use the New-KrbtgtKeys.ps1 procedure",
+    "remediation_gui": "1. Reset the password of each listed account in ADUC. 2. For krbtgt, reset twice with full replication between the resets. 3. Review DC security event 4738 for who changed pwdLastSet.",
+    "validation_cmd": "Rescan: pwdLastSet and unicodePwd last originating change match",
+    "references": [
+      "Microsoft Learn: msDS-ReplAttributeMetaData",
+      "PingCastle rule idea: password last set without password change (idea only)",
+      "MITRE ATT&CK T1098"
+    ]
+  },
+  {
+    "id": "kad-pam-046",
+    "name": "Sensitive Attributes on Tier-0 Objects Changed in the Last 30 Days",
+    "description": "Replication metadata (msDS-ReplAttributeMetaData) records when each attribute last changed. KeylineAD lists Tier-0 accounts, DCs, privileged groups, the domain root and AdminSDHolder whose sensitive attributes (msDS-KeyCredentialLink, servicePrincipalName, altSecurityIdentities, RBCD, delegation targets, sIDHistory, scriptPath, userAccountControl, primaryGroupID, UPN, the security descriptor, gPLink and MachineAccountQuota) changed in the 30 days before the scan, and GPOs whose file path, permissions or WMI filter changed. This is a review list: planned administration appears too.",
+    "hacker_insight": "Persistence on Tier-0 is written to exactly these attributes: shadow credentials (msDS-KeyCredentialLink), RBCD, an SPN for targeted Kerberoasting, sIDHistory, an AdminSDHolder ACE that SDProp copies to every admin, a gPLink or redirected gPCFileSysPath. A change nobody can explain is often the first visible sign of compromise.",
+    "verification_cmd": "Get-ADReplicationAttributeMetadata -Object <dn> -Server <dc> | Where LastOriginatingChangeTime -gt (Get-Date).AddDays(-30)",
+    "remediation_summary": "Match every listed change to a change ticket. For anything unexplained, compare the current value with a backup or SIEM history, revert it, and investigate the originating DC's security log (events 5136, 4738, 4742, 4662).",
+    "remediation_cli": "Get-ADReplicationAttributeMetadata -Object <dn> -Server <dc> -ShowAllLinkedValues | Format-Table AttributeName,LastOriginatingChangeTime,LastOriginatingChangeDirectoryServerIdentity",
+    "remediation_gui": "1. For each listed object, open Attribute Editor and review the attribute. 2. Check the originating DC's Security log for event 5136 around the change time. 3. Revert unexplained changes and rotate the account's credentials.",
+    "validation_cmd": "Rescan after review; changes older than 30 days drop off the list",
+    "references": [
+      "Microsoft Learn: Get-ADReplicationAttributeMetadata",
+      "MITRE ATT&CK T1098 Account Manipulation",
+      "Microsoft Learn: Audit Directory Service Changes (event 5136)"
+    ]
   }
 ]
