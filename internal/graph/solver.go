@@ -404,11 +404,11 @@ func (r *ranker) alternative(start Node, route []int) PathAlternative {
 	}
 }
 
-// Exposure returns Stats.Exposure for the graph with the given edges removed, without changing
-// the graph. The simulator uses it to compare before and after.
-func Exposure(g *Graph, removedEdgeIDs map[string]bool) (exposure float64, likely int) {
+// Exposure returns Stats.Exposure and Stats.MaxLikelihood for the graph with the given edges
+// removed, without changing the graph. The simulator uses it to compare before and after.
+func Exposure(g *Graph, removedEdgeIDs map[string]bool) (exposure float64, likely int, maxLikelihood float64) {
 	if g == nil || len(g.Nodes) == 0 {
-		return 0, 0
+		return 0, 0, 0
 	}
 	s := goNewSolver(g)
 	r := newRanker(s)
@@ -423,8 +423,8 @@ func Exposure(g *Graph, removedEdgeIDs map[string]bool) (exposure float64, likel
 	for _, st := range s.starts(dist) {
 		idx = append(idx, r.idx[st.ID])
 	}
-	sum, _, likely, _ := r.exposure(r.bestTable(removed), idx)
-	return roundLikelihood(sum), likely
+	sum, max, likely, _ := r.exposure(r.bestTable(removed), idx)
+	return roundLikelihood(sum), likely, roundLikelihood(max)
 }
 
 // ReachableStarts counts the principals that can reach Tier-0 once the given edges are removed
@@ -513,22 +513,46 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 			}
 		}
 	case "inbound":
-		collectNeighborhood(g, focusNode, true, 4, keepNodes, keepEdges)
+		// Same explosion risk as "all" below: an unrestricted walk over MemberOf/Contains from a
+		// group or heavily-nested account fans out to most of the domain within a few hops. Excl
+		// those edge kinds and cap the kept nodes, same as the focused "all" view.
+		if collectAttackNeighborhood(g, focusNode, 4, 300, keepNodes, keepEdges, dirInbound) {
+			view.Truncated = true
+		}
 	case "outbound":
-		collectNeighborhood(g, focusNode, false, 4, keepNodes, keepEdges)
+		if collectAttackNeighborhood(g, focusNode, 4, 300, keepNodes, keepEdges, dirOutbound) {
+			view.Truncated = true
+		}
 	case "node":
-		collectNeighborhood(g, focusNode, true, 1, keepNodes, keepEdges)
-		collectNeighborhood(g, focusNode, false, 1, keepNodes, keepEdges)
+		if collectAttackNeighborhood(g, focusNode, 1, 300, keepNodes, keepEdges, dirInbound) {
+			view.Truncated = true
+		}
+		if collectAttackNeighborhood(g, focusNode, 1, 300, keepNodes, keepEdges, dirOutbound) {
+			view.Truncated = true
+		}
 	case "all":
-		// Return connected subgraph first, capped at 300 edges to keep browser canvas fast
-		for _, e := range g.Edges {
-			if len(keepEdges) >= 300 {
+		if focusNode != "" {
+			// A focused node scopes the full-graph view to its attack neighbourhood instead of
+			// an arbitrary edge slice that has nothing to do with the searched node. MemberOf and
+			// Contains are excluded from the walk (not just the edge set below): if the focused
+			// node is a group, those edges fan out to every other member within one or two hops
+			// and reproduce the exact hairball this is meant to fix.
+			if collectAttackNeighborhood(g, focusNode, 2, 300, keepNodes, keepEdges, dirBoth) {
 				view.Truncated = true
-				break
 			}
-			keepEdges[e.ID] = true
-			keepNodes[e.Source] = true
-			keepNodes[e.Target] = true
+		}
+		if len(keepNodes) == 0 {
+			// No focus, or the focused name didn't resolve to a real node: fall back to the
+			// connected subgraph, capped at 300 edges to keep browser canvas fast.
+			for _, e := range g.Edges {
+				if len(keepEdges) >= 300 {
+					view.Truncated = true
+					break
+				}
+				keepEdges[e.ID] = true
+				keepNodes[e.Source] = true
+				keepNodes[e.Target] = true
+			}
 		}
 		if len(keepNodes) == 0 {
 			for i, n := range g.Nodes {
@@ -844,38 +868,63 @@ func containsStr(list []string, target string) bool {
 	return false
 }
 
-func collectNeighborhood(g *Graph, focus string, inbound bool, depth int, keepNodes, keepEdges map[string]bool) {
+// neighborhoodDir restricts which edges collectAttackNeighborhood follows at each hop.
+type neighborhoodDir int
+
+const (
+	dirBoth     neighborhoodDir = iota // both inbound and outbound edges (used by the focused "all" view)
+	dirInbound                         // only edges pointing at the current frontier (who can reach focus)
+	dirOutbound                        // only edges leaving the current frontier (what focus can reach)
+)
+
+// collectAttackNeighborhood walks from focus, skipping MemberOf/Contains (bulk directory-tree
+// edges that fan out to every other group member or OU descendant instead of attack-relevant
+// hops), and stops growing once keepNodes hits nodeCap. Returns true when the cap was hit, so the
+// caller can mark the view as a partial/truncated result rather than silently incomplete.
+func collectAttackNeighborhood(g *Graph, focus string, depth, nodeCap int, keepNodes, keepEdges map[string]bool, dir neighborhoodDir) bool {
 	if focus == "" {
-		return
+		return false
 	}
 	n, ok := ResolveNode(g, focus)
 	if !ok {
-		return
+		return false
 	}
 	resolved := n.ID
 	keepNodes[resolved] = true
 	frontier := []string{resolved}
+	truncated := false
 	for d := 0; d < depth && len(frontier) > 0; d++ {
 		var next []string
 		for _, cur := range frontier {
 			for _, e := range g.Edges {
-				if inbound && e.Target == cur {
-					keepEdges[e.ID] = true
-					if !keepNodes[e.Source] {
-						keepNodes[e.Source] = true
-						next = append(next, e.Source)
-					}
-				} else if !inbound && e.Source == cur {
-					keepEdges[e.ID] = true
-					if !keepNodes[e.Target] {
-						keepNodes[e.Target] = true
-						next = append(next, e.Target)
-					}
+				if e.Kind == "MemberOf" || e.Kind == "Contains" {
+					continue
 				}
+				var other string
+				switch {
+				case dir != dirOutbound && e.Target == cur:
+					other = e.Source
+				case dir != dirInbound && e.Source == cur:
+					other = e.Target
+				default:
+					continue
+				}
+				if keepNodes[other] {
+					keepEdges[e.ID] = true
+					continue
+				}
+				if len(keepNodes) >= nodeCap {
+					truncated = true
+					continue
+				}
+				keepEdges[e.ID] = true
+				keepNodes[other] = true
+				next = append(next, other)
 			}
 		}
 		frontier = next
 	}
+	return truncated
 }
 
 // SearchNodes searches graph entities by Name, ID, or DN and sorts owned/Tier-0/exact matches first.

@@ -398,6 +398,14 @@ func (s *Store) GetScan(scanID string) (*model.ScanResult, *graph.Graph, *ScanMe
 		if err := json.Unmarshal([]byte(graphJSON), g); err != nil {
 			return nil, nil, nil, fmt.Errorf("decode stored graph for scan %s: %w", scanID, err)
 		}
+		// Scans stored before Stats.TotalPaths existed decode it as 0; every caller of GetScan
+		// (the API's graphStats JSON included) should see the same real count the scans list and
+		// diff logic already fall back to, not a stale zero.
+		g.Stats.TotalPaths = goTotalPaths(g)
+		// Scans stored before Stats.Exposure/MaxLikelihood/LikelyPaths existed decode them as 0
+		// too; recompute from the stored graph so the API's graphStats doesn't show a false "no
+		// exposure" for a scan that actually has Tier-0 paths.
+		g.Stats.Exposure, g.Stats.LikelyPaths, g.Stats.MaxLikelihood = goExposureStats(g)
 	}
 
 	checks, err := s.loadFindings(scanID)
@@ -713,6 +721,21 @@ func goTotalPaths(g *graph.Graph) int {
 		return g.Stats.TotalPaths
 	}
 	return len(g.Paths)
+}
+
+// goExposureStats backfills Exposure, MaxLikelihood, and LikelyPaths for graphs stored before
+// those stats existed. A graph with at least one Tier-0 path always has positive exposure (every
+// kept route has a positive likelihood), so Exposure == 0 with paths present is a stale decode,
+// not a real zero.
+func goExposureStats(g *graph.Graph) (exposure float64, likelyPaths int, maxLikelihood float64) {
+	if g == nil {
+		return 0, 0, 0
+	}
+	if g.Stats.Exposure > 0 || goTotalPaths(g) == 0 {
+		return g.Stats.Exposure, g.Stats.LikelyPaths, g.Stats.MaxLikelihood
+	}
+	exposure, likelyPaths, maxLikelihood = graph.Exposure(g, nil)
+	return exposure, likelyPaths, maxLikelihood
 }
 
 func boolInt(b bool) int {

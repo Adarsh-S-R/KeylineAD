@@ -62,11 +62,11 @@ func TestChokePointWeakensWithoutCutting(t *testing.T) {
 	if ga.PathsCount != 0 || ga.PathsWeakened != 1 || !near(ga.ExposureReduction, 0.35) {
 		t.Fatalf("want weaken-only choke point, got %+v", *ga)
 	}
-	exp, likely := Exposure(g, map[string]bool{"e-2": true})
+	exp, likely, _ := Exposure(g, map[string]bool{"e-2": true})
 	if !near(exp, 0.6) || likely != 1 {
 		t.Fatalf("Exposure after removal = %v/%d", exp, likely)
 	}
-	exp, likely = Exposure(g, map[string]bool{"e-1": true, "e-2": true})
+	exp, likely, _ = Exposure(g, map[string]bool{"e-1": true, "e-2": true})
 	if exp != 0 || likely != 0 {
 		t.Fatalf("Exposure with no route = %v/%d", exp, likely)
 	}
