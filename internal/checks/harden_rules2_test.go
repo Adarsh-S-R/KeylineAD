@@ -274,3 +274,118 @@ func TestR2ESC8HTTPSOnlyIsNotSecure(t *testing.T) {
 	data.CAs[0].WebEnrollmentNTLMNoBinding = &tr
 	r2Run(t, "kad-adcs-esc8", data, model.OutcomeVulnerable, "HTTP NTLM")
 }
+
+// r2GPOLab: a DC in the Domain Controllers OU, a workstation and a server in their own OUs.
+func r2GPOLab() *model.ScanData {
+	return &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "corp.local", SID: r2Dom},
+		DCs:    []model.DomainController{{Hostname: "DC01", SID: r2Dom + "-1000", DN: "CN=DC01,OU=Domain Controllers,DC=corp,DC=local"}},
+		Computers: []model.Computer{
+			{Name: "WS01$", SID: r2Dom + "-3001", DN: "CN=WS01,OU=Workstations,DC=corp,DC=local", IsEnabled: true, PrimaryGroupID: 515},
+			{Name: "SRV01$", SID: r2Dom + "-3002", DN: "CN=SRV01,OU=Servers,DC=corp,DC=local", IsEnabled: true, PrimaryGroupID: 515},
+		},
+		Groups: []model.Group{{SAMAccountName: "Pilot", SID: r2Dom + "-3100", DN: "CN=Pilot,DC=corp,DC=local", Members: []string{"CN=WS01,OU=Workstations,DC=corp,DC=local"}}},
+		OUs: []model.OU{
+			{DN: "OU=Domain Controllers,DC=corp,DC=local", Name: "Domain Controllers", GPLinks: []model.GPLink{}},
+			{DN: "OU=Workstations,DC=corp,DC=local", Name: "Workstations", GPLinks: []model.GPLink{}},
+			{DN: "OU=Servers,DC=corp,DC=local", Name: "Servers", GPLinks: []model.GPLink{}},
+		},
+		GPLinkScopeCollected: true,
+	}
+}
+
+func r2Link(data *model.ScanData, ou string, g model.GPO) {
+	data.GPOs = append(data.GPOs, g)
+	if ou == "" {
+		data.DomainGPLinks = append(data.DomainGPLinks, model.GPLink{GUID: g.GUID, Order: len(data.DomainGPLinks) + 1})
+		return
+	}
+	for i := range data.OUs {
+		if data.OUs[i].Name == ou {
+			data.OUs[i].GPLinks = append(data.OUs[i].GPLinks, model.GPLink{GUID: g.GUID, Order: len(data.OUs[i].GPLinks) + 1})
+		}
+	}
+}
+
+const r2LLMNRKey = `software\policies\microsoft\windows nt\dnsclient\enablemulticast`
+
+func TestR2LLMNRNeedsEveryComputerScope(t *testing.T) {
+	data := r2GPOLab()
+	r2Link(data, "Workstations", model.GPO{GUID: "{LLMNR}", Name: "No LLMNR", RegistrySettings: map[string]interface{}{r2LLMNRKey: uint32(0)}})
+	r := r2Run(t, "kad-cfg-010", data, model.OutcomeVulnerable, "only workstations covered")
+	if r.AffectedCount != 2 { // the DC and the Servers OU
+		t.Fatalf("want DC + Servers OU, got %+v", r.AffectedObjects)
+	}
+	data.OUs[1].GPLinks = nil
+	r2Link(data, "", data.GPOs[0])
+	data.GPOs = data.GPOs[:1]
+	r2Run(t, "kad-cfg-010", data, model.OutcomeSecure, "linked at the domain root")
+
+	// A higher-precedence GPO on the Servers OU turns LLMNR back on.
+	r2Link(data, "Servers", model.GPO{GUID: "{ON}", Name: "LLMNR on", RegistrySettings: map[string]interface{}{r2LLMNRKey: uint32(1)}})
+	r = r2Run(t, "kad-cfg-010", data, model.OutcomeVulnerable, "override on Servers")
+	if !strings.Contains(r.AffectedObjects[0].DisplayName, "OU=Servers") {
+		t.Fatalf("want Servers OU, got %+v", r.AffectedObjects)
+	}
+
+	// Legacy data without link scope keeps the "any applied GPO" behaviour.
+	data.GPLinkScopeCollected = false
+	r2Run(t, "kad-cfg-010", data, model.OutcomeSecure, "legacy fallback")
+}
+
+func TestR2GPOSecurityFiltering(t *testing.T) {
+	data := r2GPOLab()
+	applyPilot := []model.ACE{{PrincipalSID: r2Dom + "-3100", IsAllow: true, AccessMask: 0x100, ObjectType: "edacfd8f-ffb3-11d1-b41d-00a0c968f939"}}
+	r2Link(data, "", model.GPO{GUID: "{LLMNR}", Name: "No LLMNR (pilot only)", ACEs: applyPilot,
+		RegistrySettings: map[string]interface{}{r2LLMNRKey: uint32(0)}})
+	r := r2Run(t, "kad-cfg-010", data, model.OutcomeVulnerable, "security-filtered to Pilot")
+	if r.AffectedCount != 2 { // DC and SRV01 are outside the Pilot group
+		t.Fatalf("want DC + Servers, got %+v", r.AffectedObjects)
+	}
+	// Authenticated Users with a Deny for Domain Controllers.
+	data.GPOs[0].ACEs = []model.ACE{
+		{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: 0x100, ObjectType: "edacfd8f-ffb3-11d1-b41d-00a0c968f939"},
+		{PrincipalSID: r2Dom + "-516", IsAllow: false, AccessMask: 0x100, ObjectType: "edacfd8f-ffb3-11d1-b41d-00a0c968f939"},
+	}
+	r = r2Run(t, "kad-cfg-010", data, model.OutcomeVulnerable, "DCs denied")
+	if r.AffectedCount != 1 || r.AffectedObjects[0].Type != "dc" {
+		t.Fatalf("want only the DC, got %+v", r.AffectedObjects)
+	}
+}
+
+func TestR2HardenedUNCValues(t *testing.T) {
+	data := r2GPOLab()
+	base := `software\policies\microsoft\windows\networkprovider\hardenedpaths\`
+	r2Link(data, "", model.GPO{GUID: "{UNC}", Name: "UNC", RegistrySettings: map[string]interface{}{
+		base + `\\*\sysvol`:   "RequireMutualAuthentication=1, RequireIntegrity=1",
+		base + `\\*\netlogon`: "RequireMutualAuthentication=0, RequireIntegrity=0",
+	}})
+	r2Run(t, "kad-cfg-018", data, model.OutcomeVulnerable, "NETLOGON not hardened")
+	data.GPOs[0].RegistrySettings[base+`\\*\netlogon`] = "RequireMutualAuthentication=1,RequireIntegrity=1"
+	r2Run(t, "kad-cfg-018", data, model.OutcomeSecure, "both hardened")
+}
+
+func TestR2DCAuditPolicyUsesWinningValue(t *testing.T) {
+	data := r2GPOLab()
+	r2Link(data, "Workstations", model.GPO{GUID: "{AUD}", Name: "Audit", AuditPolicy: map[string]int{"AuditDSAccess": 3, "AuditLogonEvents": 3, "AuditAccountLogon": 3}})
+	r2Run(t, "kad-dir-019", data, model.OutcomeVulnerable, "audit GPO not on DCs")
+	r2Run(t, "kad-cfg-024", data, model.OutcomeVulnerable, "audit GPO not on DCs")
+	r2Link(data, "Domain Controllers", model.GPO{GUID: "{DCAUD}", Name: "DC audit", AdvancedAudit: map[string]int{
+		"Audit Directory Service Changes": 1, "Audit Logon": 3, "Audit Credential Validation": 3}})
+	r2Run(t, "kad-dir-019", data, model.OutcomeSecure, "advanced audit on DCs")
+	r2Run(t, "kad-cfg-024", data, model.OutcomeSecure, "advanced audit on DCs")
+	// An enforced domain-root GPO that sets "No Auditing" for logon wins.
+	data.GPOs = append(data.GPOs, model.GPO{GUID: "{OFF}", Name: "No logon audit", AdvancedAudit: map[string]int{"Audit Logon": 0}})
+	data.DomainGPLinks = []model.GPLink{{GUID: "{OFF}", Enforced: true, Order: 1}}
+	r2Run(t, "kad-cfg-024", data, model.OutcomeVulnerable, "enforced no-auditing wins")
+}
+
+func TestR2WeakHashGPOPerDC(t *testing.T) {
+	data := r2GPOLab()
+	r2Link(data, "Workstations", model.GPO{GUID: "{LM}", Name: "Legacy LM", SecurityOptions: map[string]string{
+		`MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`: "4,1"}})
+	r2Run(t, "kad-cfg-029", data, model.OutcomeSecure, "weak setting does not reach the DC")
+	r2Link(data, "Domain Controllers", data.GPOs[0])
+	data.GPOs = data.GPOs[:1]
+	r2Run(t, "kad-cfg-029", data, model.OutcomeVulnerable, "weak setting on the DC")
+}

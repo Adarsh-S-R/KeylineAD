@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -69,6 +70,44 @@ func auditEnabled(data *model.ScanData, legacy, advanced string, min int) bool {
 		}
 	}
 	return false
+}
+
+// r2AuditLevel returns the audit level (bit 1 success, bit 2 failure) that wins for a
+// subcategory in a precedence-ordered GPO chain. An advanced (audit.csv) setting for the
+// subcategory wins; once any advanced audit policy applies, legacy category settings are
+// ignored (Audit: Force audit policy subcategory settings, SCENoApplyLegacyAuditPolicy, is on by
+// default) unless a GPO explicitly turns that option off.
+func r2AuditLevel(gpos []model.GPO, legacy, advanced string) int {
+	adv, _, advSet := gposcope.Winning(gpos, func(g model.GPO) (int, bool) {
+		for name, v := range g.AdvancedAudit {
+			n := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(name), "Audit "))
+			if strings.EqualFold(n, advanced) {
+				return v, true
+			}
+		}
+		return 0, false
+	})
+	if advSet {
+		return adv
+	}
+	advancedMode := false
+	for _, g := range gpos {
+		if len(g.AdvancedAudit) > 0 {
+			advancedMode = true
+			break
+		}
+	}
+	if v, _, set := gposcope.Winning(gpos, r2SecOpt(`MACHINE\System\CurrentControlSet\Control\Lsa\SCENoApplyLegacyAuditPolicy`)); set {
+		advancedMode = advancedMode && v != "0"
+	}
+	if advancedMode {
+		return 0
+	}
+	lv, _, _ := gposcope.Winning(gpos, func(g model.GPO) (int, bool) {
+		v, ok := g.AuditPolicy[legacy]
+		return v, ok
+	})
+	return lv
 }
 
 func groupByDN(groups []model.Group) map[string]model.Group {
@@ -233,10 +272,18 @@ func registerRemainingChecks() {
 	Registry["kad-cfg-022"] = func(d *model.ScanData) model.CheckResult { return custom(d, false) }
 	Registry["kad-dir-020"] = func(d *model.ScanData) model.CheckResult { return custom(d, true) }
 
-	// AD DS Audit Policy Not Configured
+	// AD DS Audit Policy Not Configured: directory service access or changes auditing must be on
+	// in the GPOs that win on every DC.
 	Registry["kad-dir-019"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoAuditSet(data) {
 			return notEvaluable(sysvolReason)
+		}
+		good := func(gpos []model.GPO) bool {
+			return r2AuditLevel(gpos, "AuditDSAccess", "directory service changes")&1 != 0 ||
+				r2AuditLevel(gpos, "AuditDSAccess", "directory service access")&1 != 0
+		}
+		if affected, ok := r2DCScopeCheck(data, good); ok {
+			return r2Result(affected)
 		}
 		if auditEnabled(data, "AuditDSAccess", "directory service changes", 1) ||
 			auditEnabled(data, "AuditDSAccess", "directory service access", 1) {
@@ -249,6 +296,13 @@ func registerRemainingChecks() {
 	Registry["kad-cfg-024"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoAuditSet(data) {
 			return notEvaluable(sysvolReason)
+		}
+		good := func(gpos []model.GPO) bool {
+			return r2AuditLevel(gpos, "AuditLogonEvents", "logon")&3 == 3 &&
+				r2AuditLevel(gpos, "AuditAccountLogon", "credential validation")&3 == 3
+		}
+		if affected, ok := r2DCScopeCheck(data, good); ok {
+			return r2Result(affected)
 		}
 		logon := auditEnabled(data, "AuditLogonEvents", "logon", 3)
 		cred := auditEnabled(data, "AuditAccountLogon", "credential validation", 3)

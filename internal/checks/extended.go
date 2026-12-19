@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -347,6 +348,31 @@ func registerExtendedChecks() {
 		}
 		if evaluated {
 			return secure()
+		}
+		const noLMKey = `MACHINE\System\CurrentControlSet\Control\Lsa\NoLmHash`
+		const lmCompatKey = `MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`
+		secOptsCollected := false
+		for _, g := range data.GPOs {
+			if g.SecurityOptions != nil {
+				secOptsCollected = true
+				break
+			}
+		}
+		// With link scope, judge the settings that win on each DC.
+		if perDC, ok := dcEffectiveGPOs(data); ok && secOptsCollected {
+			for i, dc := range data.DCs {
+				var reasons []string
+				if v, g, set := gposcope.Winning(perDC[i], r2SecOpt(noLMKey)); set && v == "0" {
+					reasons = append(reasons, "NoLmHash=0 by "+g.Name)
+				}
+				if v, g, set := gposcope.Winning(perDC[i], r2SecOpt(lmCompatKey)); set && (v == "0" || v == "1" || v == "2") {
+					reasons = append(reasons, "LmCompatibilityLevel="+v+" by "+g.Name)
+				}
+				if len(reasons) > 0 {
+					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (" + strings.Join(reasons, ", ") + ")", DN: dc.DN})
+				}
+			}
+			return r2Result(affected)
 		}
 		for _, g := range appliedGPOs(data) {
 			if g.SecurityOptions == nil {
