@@ -175,18 +175,29 @@ func TestExtendedChecksCoverage(t *testing.T) {
 	}); got.Outcome != model.OutcomeVulnerable {
 		t.Fatalf("kad-cfg-037 RestrictAnonymousSAM=0: want Vulnerable, got %s", got.Outcome)
 	}
+	// RestrictAnonymous=0 is the Windows default and is not exposure by itself (RestrictAnonymousSAM
+	// still blocks anonymous SAM enumeration); it is with Anonymous Logon in Pre-Windows 2000.
 	if got := Registry["kad-cfg-037"](&model.ScanData{
 		DCs: []model.DomainController{{Hostname: "DC01", RestrictAnonymous: intPtr(0)}},
+	}); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("kad-cfg-037 RestrictAnonymous=0 alone: want Secure, got %s", got.Outcome)
+	}
+	if got := Registry["kad-cfg-037"](&model.ScanData{
+		Domain: &model.DomainInfo{Pre2kCollected: true, Pre2kMembers: []string{"S-1-5-7"}},
+		DCs:    []model.DomainController{{Hostname: "DC01", RestrictAnonymous: intPtr(0)}},
 	}); got.Outcome != model.OutcomeVulnerable {
-		t.Fatalf("kad-cfg-037 RestrictAnonymous=0: want Vulnerable, got %s", got.Outcome)
+		t.Fatalf("kad-cfg-037 RestrictAnonymous=0 + anonymous in pre-2000: want Vulnerable, got %s", got.Outcome)
 	}
 	if got := Registry["kad-cfg-037"](&model.ScanData{
 		GPOs: []model.GPO{{
-			Name:            "Default Domain Controllers Policy",
-			SecurityOptions: map[string]string{`MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymous`: "4,0"},
+			Name: "Default Domain Controllers Policy",
+			SecurityOptions: map[string]string{
+				`MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymous`:         "4,0",
+				`MACHINE\System\CurrentControlSet\Control\Lsa\EveryoneIncludesAnonymous`: "4,1",
+			},
 		}},
 	}); got.Outcome != model.OutcomeVulnerable {
-		t.Fatalf("kad-cfg-037 GPO RestrictAnonymous=0: want Vulnerable, got %s", got.Outcome)
+		t.Fatalf("kad-cfg-037 GPO RestrictAnonymous=0 + EveryoneIncludesAnonymous: want Vulnerable, got %s", got.Outcome)
 	}
 
 	// kad-cfg-038 (DC LDAPS certificate expiry)
@@ -373,9 +384,11 @@ func TestExtendedChecksCoverage(t *testing.T) {
 		t.Fatalf("kad-adcs-esc10 Case 2 Schannel UPN: want Vulnerable, got %s", got.Outcome)
 	}
 
-	// kad-adcs-esc14 (altSecurityIdentities schemaIDGUID 00fbf30c-91fe-11d1-aebc-0000f80367c1)
+	// kad-adcs-esc14 (altSecurityIdentities schemaIDGUID 00fbf30c-91fe-11d1-aebc-0000f80367c1);
+	// the target must be privileged for the write to matter.
 	if got := Registry["kad-adcs-esc14"](&model.ScanData{
-		CAs: []model.CertificateAuthority{{Name: "ESSOS-CA"}},
+		CAs:      []model.CertificateAuthority{{Name: "ESSOS-CA"}},
+		Accounts: []model.Account{{SAMAccountName: "khal.drogo", DN: "CN=khal.drogo,CN=Users,DC=essos,DC=local", IsPrivileged: true}},
 		ACLs: []model.ObjectACL{{
 			ObjectDN:   "CN=khal.drogo,CN=Users,DC=essos,DC=local",
 			ObjectType: "user",
