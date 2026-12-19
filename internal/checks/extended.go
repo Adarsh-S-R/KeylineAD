@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -59,15 +60,34 @@ func isWeakCAKeySize(alg string, bits int) bool {
 	return bits < 2048
 }
 
-func isBroadRODCPrincipal(dnOrSID string) bool {
-	low := strings.ToLower(strings.TrimSpace(dnOrSID))
-	if broadSID(dnOrSID) {
+// isBroadRODCPrincipal reports whether an msDS-RevealOnDemandGroup entry (a DN, a SID or a
+// foreign-security-principal DN) is a broad principal: Everyone, Authenticated Users, BUILTIN\Users,
+// Domain Users or Domain Computers. Only the BUILTIN Users group matches by DN prefix; other
+// objects in CN=Users (such as the default Allowed RODC Password Replication Group) do not.
+func isBroadRODCPrincipal(data *model.ScanData, dnOrSID string) bool {
+	v := strings.TrimSpace(dnOrSID)
+	if broadSID(v) {
 		return true
 	}
-	return strings.Contains(low, "cn=domain users,") ||
-		strings.Contains(low, "cn=users,") ||
-		strings.Contains(low, "authenticated users") ||
-		strings.Contains(low, "everyone")
+	low := strings.ToLower(v)
+	// CN=S-1-5-11,CN=ForeignSecurityPrincipals,... and similar.
+	if strings.HasPrefix(low, "cn=s-1-") {
+		if end := strings.IndexByte(v, ','); end > 3 && broadSID(v[3:end]) {
+			return true
+		}
+	}
+	if data != nil {
+		for _, g := range data.Groups {
+			if g.DN != "" && strings.EqualFold(g.DN, v) {
+				return broadSID(g.SID)
+			}
+		}
+	}
+	return strings.HasPrefix(low, "cn=users,cn=builtin,") ||
+		strings.HasPrefix(low, "cn=domain users,") ||
+		strings.HasPrefix(low, "cn=domain computers,") ||
+		strings.HasPrefix(low, "cn=authenticated users,") ||
+		strings.HasPrefix(low, "cn=everyone,")
 }
 
 func registerExtendedChecks() {
@@ -118,7 +138,7 @@ func registerExtendedChecks() {
 				reasons = append(reasons, "no NeverReveal deny list")
 			}
 			for _, allowed := range dc.RevealOnDemand {
-				if isBroadRODCPrincipal(allowed) {
+				if isBroadRODCPrincipal(data, allowed) {
 					reasons = append(reasons, "broad RevealOnDemand: "+allowed)
 					break
 				}
@@ -348,6 +368,31 @@ func registerExtendedChecks() {
 		if evaluated {
 			return secure()
 		}
+		const noLMKey = `MACHINE\System\CurrentControlSet\Control\Lsa\NoLmHash`
+		const lmCompatKey = `MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`
+		secOptsCollected := false
+		for _, g := range data.GPOs {
+			if g.SecurityOptions != nil {
+				secOptsCollected = true
+				break
+			}
+		}
+		// With link scope, judge the settings that win on each DC.
+		if perDC, ok := dcEffectiveGPOs(data); ok && secOptsCollected {
+			for i, dc := range data.DCs {
+				var reasons []string
+				if v, g, set := gposcope.Winning(perDC[i], r2SecOpt(noLMKey)); set && v == "0" {
+					reasons = append(reasons, "NoLmHash=0 by "+g.Name)
+				}
+				if v, g, set := gposcope.Winning(perDC[i], r2SecOpt(lmCompatKey)); set && (v == "0" || v == "1" || v == "2") {
+					reasons = append(reasons, "LmCompatibilityLevel="+v+" by "+g.Name)
+				}
+				if len(reasons) > 0 {
+					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (" + strings.Join(reasons, ", ") + ")", DN: dc.DN})
+				}
+			}
+			return r2Result(affected)
+		}
 		for _, g := range appliedGPOs(data) {
 			if g.SecurityOptions == nil {
 				continue
@@ -400,22 +445,35 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Anonymous SAMR / Null-Session Enumeration Allowed (RestrictAnonymous == 0 or RestrictAnonymousSAM == 0 via DC registry or GPO).
+	// Anonymous SAMR / Null-Session Enumeration Allowed. RestrictAnonymous=0 is the Windows
+	// default; with RestrictAnonymousSAM=1 (also the default) anonymous SAM enumeration is already
+	// blocked. A DC is exposed when RestrictAnonymousSAM=0, or when RestrictAnonymous=0 and
+	// anonymous sessions are granted more (Everyone includes Anonymous, or Anonymous Logon /
+	// Everyone in Pre-Windows 2000 Compatible Access).
 	Registry["kad-cfg-037"] = func(data *model.ScanData) model.CheckResult {
+		anonInPre2k := false
+		if data.Domain != nil {
+			for _, m := range data.Domain.Pre2kMembers {
+				m = strings.ToUpper(strings.TrimSpace(m))
+				if strings.HasSuffix(m, "S-1-5-7") || strings.HasPrefix(m, "CN=S-1-5-7,") {
+					anonInPre2k = true
+				}
+			}
+		}
 		evaluated := false
 		var affected []model.AffectedObject
 		for _, dc := range data.DCs {
 			var reasons []string
-			if dc.RestrictAnonymous != nil {
-				evaluated = true
-				if *dc.RestrictAnonymous == 0 {
-					reasons = append(reasons, "RestrictAnonymous=0")
-				}
-			}
 			if dc.RestrictAnonymousSAM != nil {
 				evaluated = true
 				if *dc.RestrictAnonymousSAM == 0 {
 					reasons = append(reasons, "RestrictAnonymousSAM=0")
+				}
+			}
+			if dc.RestrictAnonymous != nil {
+				evaluated = true
+				if *dc.RestrictAnonymous == 0 && anonInPre2k {
+					reasons = append(reasons, "RestrictAnonymous=0 with Anonymous Logon in Pre-Windows 2000 Compatible Access")
 				}
 			}
 			if len(reasons) > 0 {
@@ -433,22 +491,23 @@ func registerExtendedChecks() {
 		if evaluated {
 			return secure()
 		}
+		const lsa = `MACHINE\System\CurrentControlSet\Control\Lsa\`
 		for _, g := range appliedGPOs(data) {
 			if g.SecurityOptions == nil {
 				continue
 			}
 			var reasons []string
-			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymous`]; ok {
+			ra, raSet := r2SecOpt(lsa + "RestrictAnonymous")(g)
+			sam, samSet := r2SecOpt(lsa + "RestrictAnonymousSAM")(g)
+			eia, _ := r2SecOpt(lsa + "EveryoneIncludesAnonymous")(g)
+			if raSet || samSet {
 				evaluated = true
-				if strings.HasSuffix(strings.TrimSpace(v), ",0") {
-					reasons = append(reasons, "RestrictAnonymous=0")
-				}
 			}
-			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymousSAM`]; ok {
-				evaluated = true
-				if strings.HasSuffix(strings.TrimSpace(v), ",0") {
-					reasons = append(reasons, "RestrictAnonymousSAM=0")
-				}
+			if samSet && sam == "0" {
+				reasons = append(reasons, "RestrictAnonymousSAM=0")
+			}
+			if raSet && ra == "0" && (eia == "1" || anonInPre2k) {
+				reasons = append(reasons, "RestrictAnonymous=0 with anonymous granted Everyone access")
 			}
 			if len(reasons) > 0 {
 				affected = append(affected, model.AffectedObject{

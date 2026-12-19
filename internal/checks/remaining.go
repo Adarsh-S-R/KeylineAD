@@ -2,10 +2,12 @@ package checks
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -71,6 +73,44 @@ func auditEnabled(data *model.ScanData, legacy, advanced string, min int) bool {
 	return false
 }
 
+// r2AuditLevel returns the audit level (bit 1 success, bit 2 failure) that wins for a
+// subcategory in a precedence-ordered GPO chain. An advanced (audit.csv) setting for the
+// subcategory wins; once any advanced audit policy applies, legacy category settings are
+// ignored (Audit: Force audit policy subcategory settings, SCENoApplyLegacyAuditPolicy, is on by
+// default) unless a GPO explicitly turns that option off.
+func r2AuditLevel(gpos []model.GPO, legacy, advanced string) int {
+	adv, _, advSet := gposcope.Winning(gpos, func(g model.GPO) (int, bool) {
+		for name, v := range g.AdvancedAudit {
+			n := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(name), "Audit "))
+			if strings.EqualFold(n, advanced) {
+				return v, true
+			}
+		}
+		return 0, false
+	})
+	if advSet {
+		return adv
+	}
+	advancedMode := false
+	for _, g := range gpos {
+		if len(g.AdvancedAudit) > 0 {
+			advancedMode = true
+			break
+		}
+	}
+	if v, _, set := gposcope.Winning(gpos, r2SecOpt(`MACHINE\System\CurrentControlSet\Control\Lsa\SCENoApplyLegacyAuditPolicy`)); set {
+		advancedMode = advancedMode && v != "0"
+	}
+	if advancedMode {
+		return 0
+	}
+	lv, _, _ := gposcope.Winning(gpos, func(g model.GPO) (int, bool) {
+		v, ok := g.AuditPolicy[legacy]
+		return v, ok
+	})
+	return lv
+}
+
 func groupByDN(groups []model.Group) map[string]model.Group {
 	m := map[string]model.Group{}
 	for _, g := range groups {
@@ -83,6 +123,9 @@ func registerRemainingChecks() {
 
 	// Anonymous LDAP Enumeration Allowed (dSHeuristics 7th character = 2)
 	Registry["kad-auth-014"] = func(data *model.ScanData) model.CheckResult {
+		if !data.DSHeuristicsCollected && data.DSHeuristics == "" {
+			return notEvaluable("dSHeuristics not collected")
+		}
 		if h := strings.TrimSpace(data.DSHeuristics); len(h) >= 7 && h[6] == '2' {
 			fqdn := ""
 			if data.Domain != nil {
@@ -233,10 +276,18 @@ func registerRemainingChecks() {
 	Registry["kad-cfg-022"] = func(d *model.ScanData) model.CheckResult { return custom(d, false) }
 	Registry["kad-dir-020"] = func(d *model.ScanData) model.CheckResult { return custom(d, true) }
 
-	// AD DS Audit Policy Not Configured
+	// AD DS Audit Policy Not Configured: directory service access or changes auditing must be on
+	// in the GPOs that win on every DC.
 	Registry["kad-dir-019"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoAuditSet(data) {
 			return notEvaluable(sysvolReason)
+		}
+		good := func(gpos []model.GPO) bool {
+			return r2AuditLevel(gpos, "AuditDSAccess", "directory service changes")&1 != 0 ||
+				r2AuditLevel(gpos, "AuditDSAccess", "directory service access")&1 != 0
+		}
+		if affected, ok := r2DCScopeCheck(data, good); ok {
+			return r2Result(affected)
 		}
 		if auditEnabled(data, "AuditDSAccess", "directory service changes", 1) ||
 			auditEnabled(data, "AuditDSAccess", "directory service access", 1) {
@@ -249,6 +300,13 @@ func registerRemainingChecks() {
 	Registry["kad-cfg-024"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoAuditSet(data) {
 			return notEvaluable(sysvolReason)
+		}
+		good := func(gpos []model.GPO) bool {
+			return r2AuditLevel(gpos, "AuditLogonEvents", "logon")&3 == 3 &&
+				r2AuditLevel(gpos, "AuditAccountLogon", "credential validation")&3 == 3
+		}
+		if affected, ok := r2DCScopeCheck(data, good); ok {
+			return r2Result(affected)
 		}
 		logon := auditEnabled(data, "AuditLogonEvents", "logon", 3)
 		cred := auditEnabled(data, "AuditAccountLogon", "credential validation", 3)
@@ -278,28 +336,69 @@ func registerRemainingChecks() {
 		return out
 	}
 
+	// RODC reveals privileged accounts: a privileged account (or group) whose password the RODC
+	// may cache - transitively in its Allowed list (msDS-RevealOnDemandGroup) and not transitively
+	// in its Denied list (msDS-NeverRevealGroup) or the Denied RODC Password Replication Group.
+	// Deny wins on an RODC.
 	Registry["kad-pam-024"] = func(data *model.ScanData) model.CheckResult {
 		rs := rodcs(data)
 		if len(rs) == 0 {
 			return notEvaluable("no RODCs in domain")
 		}
 		privGroups, privMembers := privScope(data)
-		byDN := groupByDN(data.Groups)
+		for _, a := range data.Accounts {
+			if a.IsPrivileged {
+				privMembers[strings.ToLower(a.DN)] = true
+			}
+		}
+		deniedGroup := ""
+		for _, g := range data.Groups {
+			if strings.HasSuffix(g.SID, "-572") {
+				deniedGroup = g.DN
+				break
+			}
+		}
+		acctByDN := map[string]model.Account{}
+		for _, a := range data.Accounts {
+			acctByDN[strings.ToLower(a.DN)] = a
+		}
 		var affected []model.AffectedObject
 		for _, dc := range rs {
-			for _, dn := range dc.RevealOnDemand {
+			deny := append([]string(nil), dc.NeverReveal...)
+			if deniedGroup != "" {
+				deny = append(deny, deniedGroup)
+			}
+			dGroups, dMembers := r2Expand(data, deny)
+			denied := func(dn string) bool {
 				l := strings.ToLower(dn)
-				exposes := privGroups[l] || privMembers[l]
-				if g, ok := byDN[l]; ok && !exposes {
-					for _, m := range g.Members {
-						if privMembers[strings.ToLower(m)] {
-							exposes = true
-							break
+				if dGroups[l] || dMembers[l] {
+					return true
+				}
+				if a, ok := acctByDN[l]; ok {
+					for _, m := range a.MemberOf {
+						if dGroups[strings.ToLower(m)] {
+							return true
 						}
 					}
 				}
-				if exposes {
-					affected = append(affected, model.AffectedObject{Type: "dc", DisplayName: dc.Hostname + " allows " + dn, DN: dc.DN})
+				return false
+			}
+			for _, entry := range dc.RevealOnDemand {
+				aGroups, aMembers := r2Expand(data, []string{entry})
+				var exposed []string
+				for dn := range aGroups {
+					if privGroups[dn] && !denied(dn) {
+						exposed = append(exposed, dn)
+					}
+				}
+				for dn := range aMembers {
+					if privMembers[dn] && !denied(dn) {
+						exposed = append(exposed, dn)
+					}
+				}
+				if len(exposed) > 0 {
+					sort.Strings(exposed)
+					affected = append(affected, model.AffectedObject{Type: "dc", DisplayName: dc.Hostname + " allows " + entry + " (" + strings.Join(r2Cap(exposed, 3), "; ") + ")", DN: dc.DN})
 				}
 			}
 		}
@@ -329,8 +428,14 @@ func registerRemainingChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
+	// Denied RODC Password Replication Group: every Tier-0 group must be kept off RODCs, either
+	// through the Denied RODC Password Replication Group (transitively) or through the
+	// msDS-NeverRevealGroup list of every RODC (where Administrators and the operator groups sit by
+	// default). Domain Controllers / Read-only DCs, Key Admins / Enterprise Key Admins and the
+	// low-value Print Operators / Replicator groups are not required.
 	Registry["kad-pam-022"] = func(data *model.ScanData) model.CheckResult {
-		if len(rodcs(data)) == 0 {
+		rs := rodcs(data)
+		if len(rs) == 0 {
 			return notEvaluable("no RODCs in domain")
 		}
 		var denied *model.Group
@@ -343,15 +448,38 @@ func registerRemainingChecks() {
 		if denied == nil {
 			return notEvaluable("Denied RODC Password Replication Group not found")
 		}
-		in := map[string]bool{}
-		for _, m := range denied.Members {
-			in[strings.ToLower(m)] = true
+		inDenied, _ := r2Expand(data, append([]string{denied.DN}, denied.Members...))
+		var neverAll map[string]bool
+		for _, dc := range rs {
+			g, _ := r2Expand(data, dc.NeverReveal)
+			if neverAll == nil {
+				neverAll = g
+				continue
+			}
+			for dn := range neverAll {
+				if !g[dn] {
+					delete(neverAll, dn)
+				}
+			}
 		}
 		var affected []model.AffectedObject
 		for _, g := range data.Groups {
-			if protectedGroup(g.SID) && !strings.HasSuffix(g.SID, "-516") && !strings.HasSuffix(g.SID, "-521") && !in[strings.ToLower(g.DN)] {
-				affected = append(affected, groupObj(g))
+			if !protectedGroup(g.SID) {
+				continue
 			}
+			switch {
+			case strings.HasSuffix(g.SID, "-516"), strings.HasSuffix(g.SID, "-521"),
+				g.SID == "S-1-5-32-550", g.SID == "S-1-5-32-552",
+				// Key Admins / Enterprise Key Admins are not on the default deny lists and are
+				// usually empty; their members are still covered by kad-pam-024.
+				strings.HasSuffix(g.SID, "-526"), strings.HasSuffix(g.SID, "-527"):
+				continue
+			}
+			dn := strings.ToLower(g.DN)
+			if dn != "" && (inDenied[dn] || neverAll[dn]) {
+				continue
+			}
+			affected = append(affected, groupObj(g))
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -407,14 +535,28 @@ func registerRemainingChecks() {
 				continue
 			}
 			for key, members := range g.RestrictedGroups {
-				k := strings.ToLower(key)
-				if !strings.HasSuffix(k, "__members") ||
-					!(strings.Contains(k, "s-1-5-32-544") || strings.Contains(k, "s-1-5-32-555") || strings.Contains(k, "s-1-5-32-580") || strings.Contains(k, "s-1-5-32-551")) {
-					continue
-				}
-				for _, m := range members {
-					if broadSID(m) {
-						affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + acl.WellKnownSIDName(strings.TrimPrefix(strings.TrimSpace(m), "*")) + " in " + key, DN: g.DN})
+				k := strings.ToLower(strings.TrimSpace(key))
+				switch {
+				case strings.HasSuffix(k, "__members"):
+					// <group>__Members = list: a broad principal placed in an admin-class group.
+					if !r2AdminClassLocalGroup(strings.TrimSuffix(k, "__members")) {
+						continue
+					}
+					for _, m := range members {
+						if broadSID(m) {
+							affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + acl.WellKnownSIDName(strings.TrimPrefix(strings.TrimSpace(m), "*")) + " in " + key, DN: g.DN})
+						}
+					}
+				case strings.HasSuffix(k, "__memberof"):
+					// <member>__Memberof = list: a broad principal made a member of admin-class groups.
+					member := strings.ToUpper(strings.TrimSuffix(k, "__memberof"))
+					if !broadSID(member) && !r2BroadName(member) {
+						continue
+					}
+					for _, grp := range members {
+						if r2AdminClassLocalGroup(strings.ToLower(strings.TrimSpace(grp))) {
+							affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + key + " -> " + strings.TrimSpace(grp), DN: g.DN})
+						}
 					}
 				}
 			}
@@ -466,10 +608,16 @@ func registerRemainingChecks() {
 		if len(urls) == 0 {
 			return notEvaluable("WSUS not configured by GPO")
 		}
+		// Since the September 2020 update the client uses only the system proxy unless
+		// SetProxyBehaviorForUpdateDetection=1 allows falling back to the user proxy, and the
+		// user-proxy attack (WSUSpect-style injection) only matters for an http:// server.
 		var affected []model.AffectedObject
-		for i := range urls {
-			if v, ok := gpoRegDWORD(gpos[i], wuKey+"setproxybehaviorforupdatedetection"); !ok || v != 0 {
-				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: gpos[i].Name + ": user proxy fallback allowed", DN: gpos[i].DN})
+		for i, u := range urls {
+			if !strings.HasPrefix(strings.ToLower(u), "http://") {
+				continue
+			}
+			if v, ok := gpoRegDWORD(gpos[i], wuKey+"setproxybehaviorforupdatedetection"); ok && v == 1 {
+				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: gpos[i].Name + ": user proxy fallback allowed for " + u, DN: gpos[i].DN})
 			}
 		}
 		if len(affected) == 0 {
@@ -495,12 +643,29 @@ func registerRemainingChecks() {
 			return a.IsAllow && !a.IsInherited && untrustedPrincipal(a.PrincipalSID, priv) &&
 				(a.AccessMask&aceGenericAll != 0 || (a.AccessMask&aceExtRight != 0 && a.ObjectType == ""))
 		}
+		// LAPS read delegations on OUs are usually inherit-only ACEs scoped to computer objects,
+		// so they live in InheritableACEs.
+		toComputers := func(a model.ACE) bool {
+			iot := strings.ToLower(a.InheritedObjectType)
+			return iot == "" || iot == "computer"
+		}
 		var affected []model.AffectedObject
 		for _, ou := range data.OUs {
+			found := false
 			for _, a := range ou.ACEs {
 				if risky(a) {
 					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: acl.WellKnownSIDName(a.PrincipalSID) + " -> " + ou.Name, DN: ou.DN})
+					found = true
 					break
+				}
+			}
+			for _, a := range ou.InheritableACEs {
+				if found {
+					break
+				}
+				if risky(a) && toComputers(a) {
+					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: acl.WellKnownSIDName(a.PrincipalSID) + " -> computers in " + ou.Name, DN: ou.DN})
+					found = true
 				}
 			}
 		}

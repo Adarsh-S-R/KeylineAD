@@ -29,8 +29,8 @@ func init() {
 			if o.OwnerSID == "" || !untrustedPrincipal(o.OwnerSID, priv) {
 				continue
 			}
-			if _, limited := acl.OwnerRightsACEs(o.ACEs); limited {
-				continue // OWNER RIGHTS ACEs already replace the implicit rights
+			if grants, limited := acl.OwnerRightsACEs(o.ACEs); limited && !ownerGrantsControl(grants) {
+				continue // OWNER RIGHTS ACEs replace the implicit rights and grant no control back
 			}
 			affected = append(affected, model.AffectedObject{ID: o.OwnerSID, Type: o.ObjectType,
 				DisplayName: acl.WellKnownSIDName(o.OwnerSID) + " owns " + o.ObjectDN, DN: o.ObjectDN})

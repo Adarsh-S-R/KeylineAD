@@ -79,8 +79,9 @@ func Applied(data *model.ScanData) []model.GPO {
 //     container, link order 1 wins.
 //
 // Site links are left out because kad does not know which site an object sits
-// in. ok=false means link scope was not collected, so the caller should fall
-// back to its scope-agnostic behaviour.
+// in (the DC-to-site mapping is not collected). Security filtering is applied
+// by Scope.Effective, not here. ok=false means link scope was not collected, so
+// the caller should fall back to its scope-agnostic behaviour.
 func Effective(data *model.ScanData, objectDN string) (gpos []model.GPO, ok bool) {
 	if data == nil || !data.GPLinkScopeCollected || objectDN == "" {
 		return nil, false
@@ -157,14 +158,16 @@ func Effective(data *model.ScanData, objectDN string) (gpos []model.GPO, ok bool
 }
 
 // PerDC returns, per DC, the GPOs that apply to it (highest precedence
-// first). ok=false when link scope or DC DNs are unknown.
+// first), honouring security filtering. ok=false when link scope or DC DNs are
+// unknown.
 func PerDC(data *model.ScanData) (map[int][]model.GPO, bool) {
 	if data == nil || !data.GPLinkScopeCollected || len(data.DCs) == 0 {
 		return nil, false
 	}
+	scope := NewScope(data)
 	out := map[int][]model.GPO{}
 	for i, dc := range data.DCs {
-		gpos, ok := Effective(data, dc.DN)
+		gpos, ok := scope.Effective(dc.DN, dc.SID, true)
 		if !ok {
 			return nil, false
 		}

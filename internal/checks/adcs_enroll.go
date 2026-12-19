@@ -26,12 +26,36 @@ func enrollerIsLowPriv(sid string, priv map[string]bool) bool {
 }
 
 // templateLowPrivEnrollers returns the non-Tier-0 principals (SID -> name) that
-// hold an enrollment right on the template.
+// hold an enrollment right on the template. A Deny-Enroll ACE on the principal
+// itself, or on a group it belongs to, removes it.
 func templateLowPrivEnrollers(data *model.ScanData, t model.CertTemplate) map[string]string {
 	priv := privilegedSIDs(data)
+	denied := map[string]bool{}
+	for _, a := range t.ACEs {
+		if adcs.DenyEnroll(a) {
+			denied[a.PrincipalSID] = true
+		}
+	}
+	var groupsOf func(string) map[string]bool
+	if len(denied) > 0 {
+		groupsOf = adcs.GroupClosure(data)
+	}
+	isDenied := func(sid string) bool {
+		if denied[sid] {
+			return true
+		}
+		if groupsOf != nil {
+			for g := range groupsOf(sid) {
+				if denied[g] {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	out := map[string]string{}
 	for _, a := range t.ACEs {
-		if adcs.EnrollRight(a) && enrollerIsLowPriv(a.PrincipalSID, priv) {
+		if adcs.EnrollRight(a) && enrollerIsLowPriv(a.PrincipalSID, priv) && !isDenied(a.PrincipalSID) {
 			name := a.PrincipalName
 			if name == "" {
 				name = acl.WellKnownSIDName(a.PrincipalSID)

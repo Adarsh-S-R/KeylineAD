@@ -14,8 +14,10 @@
 package adcs
 
 import (
+	"strconv"
 	"strings"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -71,9 +73,177 @@ func CAEnrollerSIDs(ca model.CertificateAuthority) (sids map[string]bool, known 
 	return sids, true
 }
 
-// coversEveryone reports whether a CA grant to sid covers any domain principal.
-func coversEveryone(sid string) bool {
-	return sid == "S-1-1-0" || sid == "S-1-5-11" || strings.HasSuffix(sid, "-513") || strings.HasSuffix(sid, "-515")
+// universalSID reports whether a grant covers every authenticated principal
+// (Everyone, Authenticated Users), including BloodHound's domain-prefixed form.
+func universalSID(sid string) bool {
+	for _, wk := range []string{"S-1-1-0", "S-1-5-11"} {
+		if sid == wk || strings.HasSuffix(sid, "-"+wk) {
+			return true
+		}
+	}
+	return false
+}
+
+// DenyEnroll reports whether an AD-format Deny ACE removes the enrollment right.
+func DenyEnroll(a model.ACE) bool {
+	if a.IsAllow {
+		return false
+	}
+	if a.AccessMask&0x10000000 != 0 {
+		return true
+	}
+	if a.AccessMask&0x100 == 0 {
+		return false
+	}
+	ot := strings.ToLower(strings.TrimSpace(a.ObjectType))
+	return ot == "" || strings.Contains(ot, certEnrollGUID) || ot == "certificate-enrollment"
+}
+
+// principalKinds indexes collected principals so enrollment grants on Domain
+// Users / Domain Computers can be matched against the kind of principal (user
+// or computer) a template grant names.
+type principalKinds struct {
+	kind    map[string]string // SID -> user | computer | dc | group
+	primary map[string]int    // SID -> primaryGroupID
+	members map[string][]string
+	dnSID   map[string]string
+}
+
+func newPrincipalKinds(data *model.ScanData) *principalKinds {
+	k := &principalKinds{kind: map[string]string{}, primary: map[string]int{}, members: map[string][]string{}, dnSID: map[string]string{}}
+	for _, a := range data.Accounts {
+		k.kind[a.SID] = "user"
+		k.primary[a.SID] = a.PrimaryGroupID
+		k.dnSID[strings.ToLower(a.DN)] = a.SID
+	}
+	for _, c := range data.Computers {
+		if c.PrimaryGroupID == 516 || c.PrimaryGroupID == 521 {
+			k.kind[c.SID] = "dc"
+		} else {
+			k.kind[c.SID] = "computer"
+		}
+		k.primary[c.SID] = c.PrimaryGroupID
+		k.dnSID[strings.ToLower(c.DN)] = c.SID
+	}
+	for _, dc := range data.DCs {
+		if dc.SID != "" {
+			k.kind[dc.SID] = "dc"
+			k.dnSID[strings.ToLower(dc.DN)] = dc.SID
+		}
+	}
+	for _, g := range data.Groups {
+		k.kind[g.SID] = "group"
+		k.dnSID[strings.ToLower(g.DN)] = g.SID
+	}
+	for _, g := range data.Groups {
+		for _, m := range g.Members {
+			if sid := k.dnSID[strings.ToLower(m)]; sid != "" {
+				k.members[g.SID] = append(k.members[g.SID], sid)
+			}
+		}
+	}
+	for _, a := range data.Accounts {
+		for _, m := range a.MemberOf {
+			if g := k.dnSID[strings.ToLower(m)]; g != "" {
+				k.members[g] = append(k.members[g], a.SID)
+			}
+		}
+	}
+	for _, c := range data.Computers {
+		for _, m := range c.MemberOf {
+			if g := k.dnSID[strings.ToLower(m)]; g != "" {
+				k.members[g] = append(k.members[g], c.SID)
+			}
+		}
+	}
+	return k
+}
+
+// groupHolds reports whether group (transitively) holds a member of the kind.
+func (k *principalKinds) groupHolds(group, kind string) bool {
+	seen := map[string]bool{}
+	queue := []string{group}
+	for len(queue) > 0 {
+		g := queue[0]
+		queue = queue[1:]
+		if seen[g] {
+			continue
+		}
+		seen[g] = true
+		for _, m := range k.members[g] {
+			switch k.kind[m] {
+			case kind:
+				return true
+			case "group":
+				queue = append(queue, m)
+			}
+		}
+	}
+	return false
+}
+
+// holds reports whether principal sid is, or (for a group) contains, a
+// principal of the kind ("user" or "computer").
+func (k *principalKinds) holds(sid, kind string) bool {
+	switch k.kind[sid] {
+	case kind:
+		return true
+	case "group":
+		return k.groupHolds(sid, kind)
+	}
+	return false
+}
+
+func ridOf(sid string) string {
+	if i := strings.LastIndex(sid, "-"); i >= 0 {
+		return sid[i:]
+	}
+	return ""
+}
+
+func tier0(sid string) bool { return acl.IsPrivilegedSID(sid) || acl.IsProtectedGroupSID(sid) }
+
+// grantCovers reports whether a CA enrollment grant to caSID lets some
+// principal that the template grants (templSID) enroll at that CA: the two
+// grants must overlap. Everyone / Authenticated Users are universal; Domain
+// Users covers user accounts and groups holding them; Domain Computers covers
+// (non-DC) computers and groups holding them; a CA grant to a group nested
+// inside the template grantee (or the reverse) overlaps too.
+func grantCovers(caSID, templSID string, groupsOf func(string) map[string]bool, k func() *principalKinds) bool {
+	if caSID == templSID || universalSID(caSID) {
+		return true
+	}
+	if groupsOf != nil {
+		if groupsOf(templSID)[caSID] {
+			return true // template grantee sits inside the CA grantee
+		}
+		if !tier0(caSID) && groupsOf(caSID)[templSID] {
+			return true // CA grantee sits inside the template grantee
+		}
+	}
+	if tier0(caSID) {
+		return false
+	}
+	caRID, tRID := ridOf(caSID), ridOf(templSID)
+	switch {
+	case universalSID(templSID):
+		return true // the template lets everyone enroll; the CA grantee is a real non-Tier-0 principal
+	case caRID == "-513":
+		return tRID == "-513" || k().holds(templSID, "user")
+	case caRID == "-515":
+		return tRID == "-515" || k().holds(templSID, "computer")
+	case tRID == "-513":
+		return k().holds(caSID, "user")
+	case tRID == "-515":
+		return k().holds(caSID, "computer")
+	}
+	// Primary group membership is not in member/memberOf.
+	if pk := k(); pk.kind[templSID] == "user" || pk.kind[templSID] == "computer" {
+		if pg := pk.primary[templSID]; pg > 0 && caRID == "-"+strconv.Itoa(pg) {
+			return true
+		}
+	}
+	return false
 }
 
 // GroupClosure maps a principal SID to every group SID it belongs to, directly
@@ -188,34 +358,38 @@ func AnyNTAuthTrusted(data *model.ScanData) bool {
 
 // Enrollment returns the principals (from lowPrivEnrollers, SID -> anything)
 // that can also enroll at a CA publishing the template, and those CA names.
-// needAuth skips CAs outside NTAuth. groupsOf comes from GroupClosure.
+// A principal counts when the CA's enrollment grants overlap its template
+// grant (see grantCovers). needAuth skips CAs outside NTAuth. CAs whose policy
+// module pends every request are skipped too: a manager must approve each
+// certificate. groupsOf comes from GroupClosure.
 func Enrollment(data *model.ScanData, t model.CertTemplate, needAuth bool, lowPrivEnrollers map[string]string, groupsOf func(string) map[string]bool) (allowed map[string]bool, cas []string) {
 	allowed = map[string]bool{}
 	if len(lowPrivEnrollers) == 0 {
 		return allowed, nil
 	}
+	var kinds *principalKinds
+	k := func() *principalKinds {
+		if kinds == nil {
+			kinds = newPrincipalKinds(data)
+		}
+		return kinds
+	}
 	for _, ca := range TemplateCAs(data, t) {
 		if needAuth && !NTAuthTrusted(data, ca) {
 			continue
 		}
-		caSIDs, known := CAEnrollerSIDs(ca)
-		broad := false
-		for c := range caSIDs {
-			if coversEveryone(c) {
-				broad = true
-				break
-			}
+		if CAPendsAll(ca) {
+			continue
 		}
+		caSIDs, known := CAEnrollerSIDs(ca)
 		ok := false
 		for sid := range lowPrivEnrollers {
-			can := !known || broad || caSIDs[sid]
-			if !can && groupsOf != nil {
-				for g := range groupsOf(sid) {
-					if caSIDs[g] {
-						can = true
-						break
-					}
+			can := !known
+			for c := range caSIDs {
+				if can {
+					break
 				}
+				can = grantCovers(c, sid, groupsOf, k)
 			}
 			if can {
 				allowed[sid] = true
