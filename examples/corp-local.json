@@ -9,7 +9,7 @@
     "IsRecycleBinEnabled": false,
     "EntraIDSyncDetected": true,
     "EntraIDSSOAccount": "AZUREADSSOACC$",
-    "MSOnlineAccount": "MSOL_4a8b9c12",
+    "MSOnlineAccount": "MSOL_8f1c2e7a9b04",
     "KRBTGTPasswordLastSet": "2025-10-25T00:00:00.000Z",
     "KRBTGTPasswordAge": 420,
     "MachineAccountQuota": 10,
@@ -89,7 +89,8 @@
       "PasswordLastSet": "2026-05-23T00:00:00.000Z",
       "MemberOf": [
         "CN=Domain Users,CN=Users,DC=corp,DC=local"
-      ]
+      ],
+      "sourceAnchorSet": true
     },
     {
       "SAMAccountName": "svc_sql",
@@ -124,7 +125,8 @@
       "PasswordLastSet": "2026-09-15T00:00:00.000Z",
       "MemberOf": [
         "CN=IT Helpdesk,CN=Users,DC=corp,DC=local"
-      ]
+      ],
+      "sourceAnchorSet": true
     },
     {
       "SAMAccountName": "svc_backup",
@@ -169,6 +171,20 @@
       "SID": "S-1-5-21-1000-2000-3000-501",
       "IsEnabled": false,
       "NeverLoggedOn": true
+    },
+    {
+      "SAMAccountName": "MSOL_8f1c2e7a9b04",
+      "DisplayName": "On-Premises Directory Synchronization Service Account",
+      "DN": "CN=MSOL_8f1c2e7a9b04,CN=Users,DC=corp,DC=local",
+      "SID": "S-1-5-21-1000-2000-3000-1130",
+      "IsEnabled": true,
+      "IsActive": true,
+      "UAC": 66048,
+      "PasswordNeverExpires": true,
+      "LastLogon": "2026-12-18T00:00:00.000Z",
+      "PasswordLastSet": "2026-11-02T00:00:00.000Z",
+      "entraConnectServer": "AADC01",
+      "entraTenant": "corplocal.onmicrosoft.com"
     }
   ],
   "Computers": [
@@ -222,6 +238,27 @@
       "LastLogon": "2026-08-21T00:00:00.000Z",
       "IsStale": true,
       "PasswordLastSet": "2026-06-12T00:00:00.000Z"
+    },
+    {
+      "Name": "AADC01",
+      "DN": "CN=AADC01,OU=Servers,DC=corp,DC=local",
+      "SID": "S-1-5-21-1000-2000-3000-2005",
+      "OperatingSystem": "Windows Server 2022 Standard",
+      "IsEnabled": true,
+      "HasLAPS": true,
+      "LastLogon": "2026-12-18T00:00:00.000Z",
+      "PasswordLastSet": "2026-12-01T00:00:00.000Z"
+    },
+    {
+      "Name": "CM01",
+      "DN": "CN=CM01,OU=Servers,DC=corp,DC=local",
+      "SID": "S-1-5-21-1000-2000-3000-2006",
+      "DNSHostName": "cm01.corp.local",
+      "OperatingSystem": "Windows Server 2022 Standard",
+      "IsEnabled": true,
+      "HasLAPS": true,
+      "LastLogon": "2026-12-18T00:00:00.000Z",
+      "PasswordLastSet": "2026-12-01T00:00:00.000Z"
     }
   ],
   "Groups": [
@@ -509,6 +546,158 @@
           "Rights": [
             "GenericAll"
           ]
+        }
+      ]
+    },
+    {
+      "ObjectDN": "CN=MSOL_8f1c2e7a9b04,CN=Users,DC=corp,DC=local",
+      "ObjectType": "user",
+      "ACEs": [
+        {
+          "PrincipalSID": "S-1-5-21-1000-2000-3000-512",
+          "PrincipalName": "Domain Admins",
+          "PrincipalType": "Group",
+          "IsAllow": true,
+          "AccessType": "Allow",
+          "AccessMask": 983551,
+          "Rights": [
+            "GenericAll"
+          ]
+        }
+      ]
+    },
+    {
+      "ObjectDN": "CN=AADC01,OU=Servers,DC=corp,DC=local",
+      "ObjectType": "computer",
+      "ACEs": [
+        {
+          "PrincipalSID": "S-1-5-21-1000-2000-3000-1112",
+          "PrincipalName": "it_helpdesk",
+          "PrincipalType": "User",
+          "IsAllow": true,
+          "AccessType": "Allow",
+          "AccessMask": 268435456,
+          "Rights": [
+            "GenericAll"
+          ]
+        }
+      ]
+    },
+    {
+      "ObjectDN": "CN=System Management,CN=System,DC=corp,DC=local",
+      "ObjectType": "sccm",
+      "ACEs": [
+        {
+          "PrincipalSID": "S-1-5-21-1000-2000-3000-2006",
+          "PrincipalName": "CM01$",
+          "PrincipalType": "Computer",
+          "IsAllow": true,
+          "AccessType": "Allow",
+          "AccessMask": 983551,
+          "Rights": [
+            "GenericAll"
+          ]
+        },
+        {
+          "PrincipalSID": "S-1-5-21-1000-2000-3000-513",
+          "PrincipalName": "Domain Users",
+          "PrincipalType": "Group",
+          "IsAllow": true,
+          "AccessType": "Allow",
+          "AccessMask": 1,
+          "Rights": [
+            "CreateChild"
+          ]
+        }
+      ]
+    }
+  ],
+  "sccm": {
+    "containerDn": "CN=System Management,CN=System,DC=corp,DC=local",
+    "containerExists": true,
+    "sites": [
+      {
+        "name": "SMS-Site-PS1",
+        "siteCode": "PS1"
+      }
+    ],
+    "managementPoints": [
+      {
+        "name": "SMS-MP-PS1-CM01.CORP.LOCAL",
+        "dnsHostName": "cm01.corp.local",
+        "siteCode": "PS1",
+        "default": true
+      }
+    ]
+  },
+  "replMetadataCollected": true,
+  "replMetadata": [
+    {
+      "dn": "DC=corp,DC=local",
+      "kind": "domain",
+      "name": "domain root",
+      "tier0": true,
+      "attributes": [
+        {
+          "attribute": "dSASignature",
+          "version": 41,
+          "lastOriginatingChange": "2026-10-02T01:00:00Z"
+        },
+        {
+          "attribute": "gPLink",
+          "version": 3,
+          "lastOriginatingChange": "2025-02-11T10:00:00Z"
+        }
+      ]
+    },
+    {
+      "dn": "CN=AdminSDHolder,CN=System,DC=corp,DC=local",
+      "kind": "adminsdholder",
+      "name": "AdminSDHolder",
+      "tier0": true,
+      "attributes": [
+        {
+          "attribute": "nTSecurityDescriptor",
+          "version": 4,
+          "lastOriginatingChange": "2024-06-03T09:00:00Z"
+        }
+      ]
+    },
+    {
+      "dn": "CN=Administrator,CN=Users,DC=corp,DC=local",
+      "sid": "S-1-5-21-1000-2000-3000-500",
+      "kind": "account",
+      "name": "Administrator",
+      "tier0": true,
+      "attributes": [
+        {
+          "attribute": "pwdLastSet",
+          "version": 9,
+          "lastOriginatingChange": "2025-09-25T00:00:00Z"
+        },
+        {
+          "attribute": "unicodePwd",
+          "version": 9,
+          "lastOriginatingChange": "2025-09-25T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "dn": "CN=MSOL_8f1c2e7a9b04,CN=Users,DC=corp,DC=local",
+      "sid": "S-1-5-21-1000-2000-3000-1130",
+      "kind": "account",
+      "name": "MSOL_8f1c2e7a9b04",
+      "tier0": true,
+      "attributes": [
+        {
+          "attribute": "pwdLastSet",
+          "version": 4,
+          "lastOriginatingChange": "2026-11-02T00:00:00Z"
+        },
+        {
+          "attribute": "unicodePwd",
+          "version": 2,
+          "lastOriginatingChange": "2024-03-11T00:00:00Z"
         }
       ]
     }
