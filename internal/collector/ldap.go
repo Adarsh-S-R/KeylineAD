@@ -28,6 +28,8 @@ type Client struct {
 	configDN   string
 	schemaDN   string
 	server     string
+	// forestRootDN is rootDSE rootDomainNamingContext (ForestDnsZones lives under it).
+	forestRootDN string
 }
 
 // Connect establishes an LDAP connection and authenticates with the credential type in cfg.
@@ -68,7 +70,7 @@ func Connect(cfg *model.ScanConfig) (*Client, error) {
 		BaseDN:     "",
 		Scope:      ldap.ScopeBaseObject,
 		Filter:     "(objectClass=*)",
-		Attributes: []string{"defaultNamingContext", "configurationNamingContext", "schemaNamingContext", "dnsHostName"},
+		Attributes: []string{"defaultNamingContext", "configurationNamingContext", "schemaNamingContext", "dnsHostName", "rootDomainNamingContext"},
 	})
 	if err != nil || len(sr.Entries) == 0 {
 		return nil, fmt.Errorf("rootDSE query failed: %w", err)
@@ -82,6 +84,8 @@ func Connect(cfg *model.ScanConfig) (*Client, error) {
 		schemaDN:   root.GetAttributeValue("schemaNamingContext"),
 		domainFQDN: root.GetAttributeValue("dnsHostName"),
 		server:     server,
+
+		forestRootDN: root.GetAttributeValue("rootDomainNamingContext"),
 	}, nil
 }
 
@@ -137,8 +141,15 @@ func (c *Client) searchControls(baseDN, filter string, attrs []string, extra []l
 }
 
 func parseSDRaw(raw []byte) (string, []model.ACE) {
+	owner, effective, _ := parseSDRawFull(raw)
+	return owner, effective
+}
+
+// parseSDRawFull also returns the ACEs that flow to descendants (inherit-only included), for
+// containers whose delegations matter for the objects inside them (domain root, OUs).
+func parseSDRawFull(raw []byte) (string, []model.ACE, []model.ACE) {
 	if len(raw) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 	owner, _, aces, err := acl.ParseSecurityDescriptor(raw)
 	if err != nil {
@@ -146,14 +157,14 @@ func parseSDRaw(raw []byte) (string, []model.ACE) {
 		// would make an object look dangerous; don't let checks draw a false-safe conclusion from
 		// an incomplete DACL, so the whole thing is discarded rather than kept partially.
 		fmt.Fprintf(os.Stderr, "[!] malformed security descriptor, ACL discarded: %v\n", err)
-		return "", nil
+		return "", nil, nil
 	}
 	for i := range aces {
 		if aces[i].PrincipalName == "" {
 			aces[i].PrincipalName = acl.WellKnownSIDName(aces[i].PrincipalSID)
 		}
 	}
-	return owner, acl.FilterEffectiveACEs(aces)
+	return owner, acl.FilterEffectiveACEs(aces), acl.InheritableACEs(aces)
 }
 
 func parseAllowedPrincipalsSD(raw []byte) []string {
@@ -213,8 +224,8 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 
 	// Entra ID sync indicators
 	entraEntries, _ := c.search(c.baseDN,
-		"(|(samAccountName=AZUREADSSOACC$)(samAccountName=MSOL_*))",
-		[]string{"samAccountName", "distinguishedName"},
+		"(|(sAMAccountName=AZUREADSSOACC$)(sAMAccountName=MSOL_*)(sAMAccountName=AzureADKerberos$)(sAMAccountName=krbtgt_AzureAD))",
+		[]string{"sAMAccountName", "distinguishedName"},
 	)
 
 	// krbtgt password age
@@ -223,10 +234,11 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 		[]string{"pwdLastSet", "distinguishedName"},
 	)
 
-	// Pre-Windows 2000 Compatible Access group
-	pre2kEntries, _ := c.search(c.baseDN,
-		"(samAccountName=Pre-Windows 2000 Compatible Access)",
-		[]string{"member"},
+	// Pre-Windows 2000 Compatible Access group, found by its well-known SID so localized
+	// group names work.
+	pre2kEntries, pre2kErr := c.search(c.baseDN,
+		"(objectSid=S-1-5-32-554)",
+		[]string{"member", "sAMAccountName", "distinguishedName"},
 	)
 
 	info := &model.DomainInfo{
@@ -259,7 +271,11 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 	}
 
 	for _, e := range entraEntries {
-		sam := e.GetAttributeValue("samAccountName")
+		sam := e.GetEqualFoldAttributeValue("sAMAccountName")
+		if strings.EqualFold(sam, "AzureADKerberos$") || strings.EqualFold(sam, "krbtgt_AzureAD") {
+			info.AzureADKerberosDetected = true
+			continue
+		}
 		if strings.EqualFold(sam, "AZUREADSSOACC$") {
 			info.EntraIDSyncDetected = true
 			info.EntraIDSSOAccount = sam
@@ -276,15 +292,21 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 		}
 	}
 
-	if len(pre2kEntries) > 0 {
-		info.PreAuth2kGroup = "Pre-Windows 2000 Compatible Access"
-		members := pre2kEntries[0].GetAttributeValues("member")
-		// Check if Authenticated Users or Everyone is a member (permissive)
-		for _, m := range members {
-			if strings.Contains(strings.ToLower(m), "authenticated users") ||
-				strings.Contains(strings.ToLower(m), "s-1-5-11") {
-				info.Pre2kGroupPermissive = true
-			}
+	if pre2kErr != nil {
+		fmt.Fprintf(os.Stderr, "[!] Pre-Windows 2000 Compatible Access lookup failed, leaving NotEvaluable: %v\n", pre2kErr)
+	} else if len(pre2kEntries) > 0 {
+		e := pre2kEntries[0]
+		info.PreAuth2kGroup = e.GetAttributeValue("sAMAccountName")
+		if info.PreAuth2kGroup == "" {
+			info.PreAuth2kGroup = "Pre-Windows 2000 Compatible Access"
+		}
+		members, mErr := c.rangedValues(e, "member")
+		if mErr != nil {
+			fmt.Fprintf(os.Stderr, "[!] Pre-Windows 2000 Compatible Access members incomplete, leaving NotEvaluable: %v\n", mErr)
+		} else {
+			info.Pre2kCollected = true
+			info.Pre2kMembers = c.colMemberSIDs(members)
+			info.Pre2kGroupPermissive = colPre2kPermissive(info.Pre2kMembers)
 		}
 	}
 
@@ -302,15 +324,20 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 
 // Domain Controllers
 func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
+	// DCs are found by their account type anywhere in the domain, not only in
+	// OU=Domain Controllers: SERVER_TRUST_ACCOUNT (0x2000) for writable DCs, PARTIAL_SECRETS_ACCOUNT
+	// (0x4000000) / primaryGroupID 521 for RODCs. A DC account outside the DC OU (moved, or a
+	// rogue DCShadow-style object) must still be seen.
 	entries, err := c.searchWithSDFlags(
-		"OU=Domain Controllers,"+c.baseDN,
-		"(objectClass=computer)",
+		c.baseDN,
+		colDCFilter,
 		[]string{
 			"distinguishedName", "dNSHostName", "objectSid", "operatingSystem",
 			"operatingSystemVersion", "userAccountControl", "lastLogonTimestamp",
-			"whenCreated", "msDS-isRODC", "servicePrincipalName",
+			"whenCreated", "msDS-isRODC", "servicePrincipalName", "sAMAccountName", "cn",
 			"msDS-SupportedEncryptionTypes", "nTSecurityDescriptor", "managedBy",
 			"msDS-RevealOnDemandGroup", "msDS-NeverRevealGroup", "msDS-RevealedList",
+			"msDS-AllowedToActOnBehalfOfOtherIdentity",
 		},
 	)
 	if err != nil {
@@ -329,9 +356,14 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 			RevealOnDemand:  e.GetAttributeValues("msDS-RevealOnDemandGroup"),
 			NeverReveal:     e.GetAttributeValues("msDS-NeverRevealGroup"),
 			RevealedList:    e.GetAttributeValues("msDS-RevealedList"),
+			UAC:             uac,
+			OSBuild:         colOSBuild(e.GetAttributeValue("operatingSystemVersion")),
 		}
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
 			dc.SID = formatSID(sidBytes)
+		}
+		if rbcdRaw := e.GetRawAttributeValue("msDS-AllowedToActOnBehalfOfOtherIdentity"); len(rbcdRaw) > 0 {
+			dc.AllowedToActPrincipals = parseAllowedPrincipalsSD(rbcdRaw)
 		}
 		if sdBytes := e.GetRawAttributeValue("nTSecurityDescriptor"); len(sdBytes) > 0 {
 			_, dc.ACEs = parseSDRaw(sdBytes)
@@ -342,12 +374,11 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 		encTypes := attrInt(e, "msDS-SupportedEncryptionTypes")
 		dc.SupportedEncTypes = decodeEncTypes(encTypes)
 
-		spns := e.GetAttributeValues("servicePrincipalName")
-		for _, spn := range spns {
-			if strings.HasPrefix(spn, "E3514235-4B06-11D1-AB04") {
-				dc.AzureADKerberos = true
-			}
-		}
+		// The Entra Kerberos server object (CN=AzureADKerberos) is an RODC-shaped computer
+		// account. Mark it so checks can tell it from a real DC. (The E3514235-... SPN is the
+		// replication/GC SPN on every writable DC and says nothing about Entra Kerberos.)
+		dc.AzureADKerberos = strings.EqualFold(e.GetAttributeValue("cn"), "AzureADKerberos") ||
+			strings.EqualFold(e.GetAttributeValue("sAMAccountName"), "AzureADKerberos$")
 		dcs = append(dcs, dc)
 	}
 	return dcs, nil
@@ -366,6 +397,9 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			"msDS-AllowedToDelegateTo", "msDS-AllowedToActOnBehalfOfOtherIdentity",
 			"altSecurityIdentities", "unixUserPassword", "userPassword",
 			"msDS-SupportedEncryptionTypes", "msDS-GroupMSAMembership", "primaryGroupID",
+			// Logon script and the Windows Server 2025 dMSA migration back-link (ignored by
+			// older schemas, which simply return nothing for it).
+			"scriptPath", "msDS-SupersededManagedAccountLink",
 		},
 	)
 	if err != nil {
@@ -397,7 +431,12 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			AllowedToDelegateTo:   e.GetAttributeValues("msDS-AllowedToDelegateTo"),
 			HasUserPassword:       len(e.GetRawAttributeValue("userPassword")) > 0,
 			HasUnixUserPassword:   len(e.GetRawAttributeValue("unixUserPassword")) > 0,
+			WhenCreated:           colGeneralizedTime(e.GetAttributeValue("whenCreated")),
+
+			ScriptPath:                   e.GetAttributeValue("scriptPath"),
+			SupersededManagedAccountLink: e.GetAttributeValue("msDS-SupersededManagedAccountLink"),
 		}
+		acc.SupportedEncTypes, acc.EncTypesSet = colEncTypes(e)
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
 			acc.SID = formatSID(sidBytes)
 		}
@@ -419,15 +458,10 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			acc.IsPasswordStale = now.Sub(*ps) > 365*24*time.Hour
 		}
 
-		// Delegation type
-		if (uac & 0x80000) != 0 {
-			acc.DelegationType = "unconstrained"
-		} else if len(acc.AllowedToDelegateTo) > 0 {
-			acc.DelegationType = "constrained"
-		} else if rbcdRaw := e.GetRawAttributeValue("msDS-AllowedToActOnBehalfOfOtherIdentity"); len(rbcdRaw) > 0 {
-			acc.DelegationType = "resource-based"
-			acc.AllowedToActPrincipals = parseAllowedPrincipalsSD(rbcdRaw)
-		}
+		// Delegation type. RBCD (who may delegate TO this account) is parsed on its own: it
+		// is independent of what this account may delegate to, and is a takeover edge either way.
+		acc.DelegationType, acc.AllowedToActPrincipals = colDelegation(uac, acc.AllowedToDelegateTo,
+			e.GetRawAttributeValue("msDS-AllowedToActOnBehalfOfOtherIdentity"))
 
 		// Description password check (simple heuristic)
 		desc := strings.ToLower(e.GetAttributeValue("description"))
@@ -448,13 +482,15 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 func (c *Client) CollectComputers() ([]model.Computer, error) {
 	entries, err := c.search(
 		c.baseDN,
-		"(&(objectClass=computer)(!(userAccountControl:1.2.840.113556.1.4.803:=8192)))",
+		// DCs and RODCs (SERVER_TRUST 0x2000, PARTIAL_SECRETS 0x4000000) are collected by
+		// CollectDomainControllers.
+		"(&(objectClass=computer)(!(userAccountControl:1.2.840.113556.1.4.803:=8192))(!(userAccountControl:1.2.840.113556.1.4.803:=67108864)))",
 		[]string{
 			"distinguishedName", "sAMAccountName", "dNSHostName", "objectSid",
 			"operatingSystem", "operatingSystemVersion", "userAccountControl",
 			"lastLogonTimestamp", "pwdLastSet", "whenCreated", "memberOf",
 			"servicePrincipalName", "msDS-AllowedToDelegateTo",
-			"msDS-AllowedToActOnBehalfOfOtherIdentity",
+			"msDS-AllowedToActOnBehalfOfOtherIdentity", "msDS-SupportedEncryptionTypes",
 			"ms-Mcs-AdmPwdExpirationTime", "msLAPS-PasswordExpirationTime", "primaryGroupID",
 		},
 	)
@@ -478,7 +514,9 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 			MemberOf:            e.GetAttributeValues("memberOf"),
 			SPNs:                e.GetAttributeValues("servicePrincipalName"),
 			AllowedToDelegateTo: e.GetAttributeValues("msDS-AllowedToDelegateTo"),
+			WhenCreated:         colGeneralizedTime(e.GetAttributeValue("whenCreated")),
 		}
+		comp.SupportedEncTypes, comp.EncTypesSet = colEncTypes(e)
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
 			comp.SID = formatSID(sidBytes)
 		}
@@ -502,14 +540,8 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 			strings.Contains(os, "xp") || strings.Contains(os, "vista") ||
 			strings.Contains(os, "windows 7") || strings.Contains(os, "2008")
 
-		if (uac & 0x80000) != 0 {
-			comp.DelegationType = "unconstrained"
-		} else if len(comp.AllowedToDelegateTo) > 0 {
-			comp.DelegationType = "constrained"
-		} else if rbcdRaw := e.GetRawAttributeValue("msDS-AllowedToActOnBehalfOfOtherIdentity"); len(rbcdRaw) > 0 {
-			comp.DelegationType = "resource-based"
-			comp.AllowedToActPrincipals = parseAllowedPrincipalsSD(rbcdRaw)
-		}
+		comp.DelegationType, comp.AllowedToActPrincipals = colDelegation(uac, comp.AllowedToDelegateTo,
+			e.GetRawAttributeValue("msDS-AllowedToActOnBehalfOfOtherIdentity"))
 
 		computers = append(computers, comp)
 	}
@@ -517,16 +549,6 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 }
 
 // Groups
-var privilegedGroupSIDs = map[string]bool{
-	"S-1-5-32-544": true, // Administrators
-	"S-1-5-32-548": true, // Account Operators
-	"S-1-5-32-549": true, // Server Operators
-	"S-1-5-32-550": true, // Print Operators
-	"S-1-5-32-551": true, // Backup Operators
-	"S-1-5-32-552": true, // Replicator
-	"S-1-5-32-557": true, // Incoming Forest Trust Builders
-	"S-1-5-32-562": true, // Distributed COM Users
-}
 
 func (c *Client) CollectGroups() ([]model.Group, error) {
 	entries, err := c.search(
@@ -540,23 +562,35 @@ func (c *Client) CollectGroups() ([]model.Group, error) {
 
 	domSID := c.getDomainSID()
 	var groups []model.Group
+	var rangeErrs []string
 	for _, e := range entries {
+		members, rErr := c.rangedValues(e, "member")
+		if rErr != nil {
+			rangeErrs = append(rangeErrs, rErr.Error())
+		}
 		g := model.Group{
 			DN:             e.GetAttributeValue("distinguishedName"),
 			SAMAccountName: e.GetAttributeValue("sAMAccountName"),
-			Members:        e.GetAttributeValues("member"),
+			Members:        members,
 			AdminCount:     attrInt(e, "adminCount"),
 		}
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
 			g.SID = formatSID(sidBytes)
 		}
-		g.IsPrivileged = privilegedGroupSIDs[g.SID] ||
-			g.AdminCount > 0 ||
-			isDA_EA_SA(g.SID, domSID)
+		// Privilege comes from the group's SID (acl.MarkPrivileged), not adminCount: SDProp
+		// stamps adminCount=1 on every group nested in a protected group and never clears it.
+		g.IsPrivileged = acl.IsProtectedGroupSID(g.SID) || isDA_EA_SA(g.SID, domSID)
 		groups = append(groups, g)
+	}
+	if len(rangeErrs) > 0 {
+		return groups, fmt.Errorf("%w: %d group(s): %s", ErrGroupMembersIncomplete, len(rangeErrs), strings.Join(rangeErrs, "; "))
 	}
 	return groups, nil
 }
+
+// ErrGroupMembersIncomplete: groups were collected but some large groups' members could not
+// be fully read (range retrieval failed part-way).
+var ErrGroupMembersIncomplete = errors.New("group membership incomplete")
 
 // OUs
 func (c *Client) CollectOUs() ([]model.OU, error) {
@@ -583,12 +617,10 @@ func (c *Client) CollectOUs() ([]model.OU, error) {
 			ou.GPLinks = parseGPLink(gplink)
 			ou.LinkedGPOs = enabledGPLinkGUIDs(ou.GPLinks)
 		}
-		// Parse nTSecurityDescriptor + explicit DENY Delete/DeleteTree on Everyone (S-1-1-0)
-		ou.ProtectedFromDeletion = strings.Contains(
-			e.GetAttributeValue("isCriticalSystemObject"), "TRUE",
-		)
+		// "Protect from accidental deletion" is an explicit DENY Delete/DeleteTree for Everyone
+		// (S-1-1-0). isCriticalSystemObject only marks system objects and protects nothing.
 		if sdBytes := e.GetRawAttributeValue("nTSecurityDescriptor"); len(sdBytes) > 0 {
-			_, ou.ACEs = parseSDRaw(sdBytes)
+			ou.OwnerSID, ou.ACEs, ou.InheritableACEs = parseSDRawFull(sdBytes)
 			for _, ace := range ou.ACEs {
 				if !ace.IsAllow && ace.PrincipalSID == "S-1-1-0" && (ace.AccessMask&0x10040 != 0) {
 					ou.ProtectedFromDeletion = true
@@ -606,7 +638,8 @@ func (c *Client) CollectTrusts() ([]model.Trust, error) {
 	entries, err := c.search(
 		c.baseDN,
 		"(objectClass=trustedDomain)",
-		[]string{"distinguishedName", "trustType", "trustDirection", "trustAttributes"},
+		[]string{"distinguishedName", "trustType", "trustDirection", "trustAttributes",
+			"trustPartner", "flatName", "securityIdentifier"},
 	)
 	if err != nil {
 		return nil, err
@@ -614,14 +647,7 @@ func (c *Client) CollectTrusts() ([]model.Trust, error) {
 
 	var trusts []model.Trust
 	for _, e := range entries {
-		t := model.Trust{
-			PartnerDN:       e.GetAttributeValue("distinguishedName"),
-			TrustType:       attrInt(e, "trustType"),
-			TrustDirection:  attrInt(e, "trustDirection"),
-			TrustAttributes: attrInt(e, "trustAttributes"),
-			IsActive:        true,
-		}
-		trusts = append(trusts, t)
+		trusts = append(trusts, colParseTrust(e))
 	}
 	return trusts, nil
 }
@@ -768,6 +794,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 			AuthorizedSignatures:    attrInt(e, "msPKI-RA-Signature"),
 			EKUs:                    e.GetAttributeValues("pKIExtendedKeyUsage"),
 			ApplicationPolicies:     e.GetAttributeValues("msPKI-Certificate-Application-Policy"),
+			RAApplicationPolicies:   colRAAppPolicies(e.GetAttributeValues("msPKI-RA-Application-Policies")),
 			IssuanceOIDs:            issuanceOIDs,
 			LinkedGroups:            linkedGroups,
 			PublishedOnCAs:          publishedByTemplate[strings.ToLower(name)],
@@ -828,16 +855,16 @@ func (c *Client) CollectPasswordPolicy() (*model.PasswordPolicy, *model.LockoutP
 		ComplexityEnabled:    (pwdProps & 0x1) != 0,
 		ReversibleEncryption: (pwdProps & 0x10) != 0,
 	}
-	if maxAge := attrInt64(entry, "maxPwdAge"); maxAge < 0 {
-		pp.MaxAge = int(-maxAge / (10000000 * 86400))
-	}
+	// maxPwdAge is "never" when 0 or 0x8000000000000000 (math.MinInt64).
+	pp.MaxAge, pp.NeverExpires = colADInterval(attrInt64(entry, "maxPwdAge"), 24*time.Hour, true)
+	pp.MinAge, _ = colADInterval(attrInt64(entry, "minPwdAge"), 24*time.Hour, false)
 
 	lp := &model.LockoutPolicy{
 		Threshold: attrInt(entry, "lockoutThreshold"),
 	}
-	if dur := attrInt64(entry, "lockoutDuration"); dur < 0 {
-		lp.Duration = int(-dur / (10000000 * 60))
-	}
+	// lockoutDuration 0 or "forever" (MinInt64) means locked until an administrator unlocks.
+	lp.Duration, lp.UntilAdminUnlock = colADInterval(attrInt64(entry, "lockoutDuration"), time.Minute, true)
+	lp.ObservationWindow, _ = colADInterval(attrInt64(entry, "lockOutObservationWindow"), time.Minute, false)
 
 	return pp, lp, nil
 }
@@ -877,6 +904,10 @@ func (c *Client) CollectFGPPs() ([]model.FineGrainedPasswordPolicy, error) {
 				Threshold: attrInt(e, "msDS-LockoutThreshold"),
 			},
 		}
+		f.PasswordPolicy.MaxAge, f.PasswordPolicy.NeverExpires = colADInterval(attrInt64(e, "msDS-MaximumPasswordAge"), 24*time.Hour, true)
+		f.PasswordPolicy.MinAge, _ = colADInterval(attrInt64(e, "msDS-MinimumPasswordAge"), 24*time.Hour, false)
+		f.LockoutPolicy.Duration, f.LockoutPolicy.UntilAdminUnlock = colADInterval(attrInt64(e, "msDS-LockoutDuration"), time.Minute, true)
+		f.LockoutPolicy.ObservationWindow, _ = colADInterval(attrInt64(e, "msDS-LockoutObservationWindow"), time.Minute, false)
 		fgpps = append(fgpps, f)
 	}
 	return fgpps, nil
@@ -915,13 +946,14 @@ func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 		if err != nil || len(entry.Entries) == 0 {
 			continue
 		}
-		ownerSID, aces := parseSDRaw(entry.Entries[0].GetRawAttributeValue("nTSecurityDescriptor"))
+		ownerSID, aces, inheritable := parseSDRawFull(entry.Entries[0].GetRawAttributeValue("nTSecurityDescriptor"))
 		acls = append(acls, model.ObjectACL{
-			ObjectDN:   t.dn,
-			ObjectType: t.objType,
-			OwnerSID:   ownerSID,
-			OwnerName:  acl.WellKnownSIDName(ownerSID),
-			ACEs:       aces,
+			ObjectDN:        t.dn,
+			ObjectType:      t.objType,
+			OwnerSID:        ownerSID,
+			OwnerName:       acl.WellKnownSIDName(ownerSID),
+			ACEs:            aces,
+			InheritableACEs: inheritable,
 		})
 	}
 
@@ -960,7 +992,7 @@ func (c *Client) CollectGMSAs() ([]model.ManagedServiceAccount, error) {
 		"(objectClass=msDS-GroupManagedServiceAccount)",
 		[]string{
 			"distinguishedName", "sAMAccountName", "pwdLastSet",
-			"msDS-GroupMSAMembership", "servicePrincipalName",
+			"msDS-GroupMSAMembership", "servicePrincipalName", "msDS-ManagedPasswordInterval",
 		},
 	)
 	if err != nil {
@@ -974,6 +1006,11 @@ func (c *Client) CollectGMSAs() ([]model.ManagedServiceAccount, error) {
 			SAMAccountName: e.GetAttributeValue("sAMAccountName"),
 			IsGMSA:         true,
 			SPNs:           e.GetAttributeValues("servicePrincipalName"),
+			// msDS-ManagedPasswordInterval (days) is fixed at creation; 30 when unset.
+			PasswordIntervalDays: 30,
+		}
+		if iv := attrInt(e, "msDS-ManagedPasswordInterval"); iv > 0 {
+			a.PasswordIntervalDays = iv
 		}
 		if ps := fileTimeToTime(e.GetAttributeValue("pwdLastSet")); ps != nil {
 			a.PasswordLastSet = ps
@@ -986,33 +1023,54 @@ func (c *Client) CollectGMSAs() ([]model.ManagedServiceAccount, error) {
 	return accounts, nil
 }
 
-// DNS zones
+// DNS zones. AD-integrated zones live in three places: the DomainDnsZones partition, the
+// ForestDnsZones partition (under the forest root domain, not this domain), and the legacy
+// CN=MicrosoftDNS,CN=System container of the domain partition. A partition that does not exist
+// is skipped; any other error fails the collection so callers can mark DNS as not collected.
+// The result is non-nil (possibly empty) on success.
 func (c *Client) CollectDNSZones() ([]model.DNSZone, error) {
-	var zones []model.DNSZone
+	forestRoot := c.forestRootDN
+	if forestRoot == "" {
+		forestRoot = c.baseDN
+	}
+	zones := []model.DNSZone{}
+	seen := map[string]bool{}
+	var errs []string
 	for _, base := range []string{
 		"CN=MicrosoftDNS,DC=DomainDnsZones," + c.baseDN,
-		"CN=MicrosoftDNS,DC=ForestDnsZones," + c.baseDN,
+		"CN=MicrosoftDNS,DC=ForestDnsZones," + forestRoot,
+		"CN=MicrosoftDNS,CN=System," + c.baseDN,
 	} {
 		entries, err := c.searchWithSDFlags(base, "(objectClass=dnsZone)",
 			[]string{"dc", "dNSProperty", "distinguishedName", "nTSecurityDescriptor"})
 		if err != nil {
+			if !colIsNoSuchObject(err) {
+				errs = append(errs, err.Error())
+			}
 			continue
 		}
 		for _, e := range entries {
 			name := e.GetAttributeValue("dc")
-			if name == ".." || name == "_msdcs" {
+			if name == ".." || name == "_msdcs" || name == "RootDNSServers" {
 				continue
 			}
+			dn := e.GetAttributeValue("distinguishedName")
+			if seen[strings.ToLower(dn)] {
+				continue
+			}
+			seen[strings.ToLower(dn)] = true
 			_, zoneACEs := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-			allowUnsec := parseDNSPropertyAllowUpdate(e.GetRawAttributeValues("dNSProperty"))
 			zones = append(zones, model.DNSZone{
 				Name:                name,
 				IsADIntegrated:      true,
-				DN:                  e.GetAttributeValue("distinguishedName"),
+				DN:                  dn,
 				ACEs:                zoneACEs,
-				AllowUnsecureUpdate: allowUnsec,
+				AllowUnsecureUpdate: parseDNSPropertyAllowUpdate(e.GetRawAttributeValues("dNSProperty")),
 			})
 		}
+	}
+	if len(errs) > 0 {
+		return zones, fmt.Errorf("DNS zone search: %s", strings.Join(errs, "; "))
 	}
 	return zones, nil
 }
@@ -1105,23 +1163,10 @@ func parseCACertInfo(blobs [][]byte) (sigAlg string, keyAlg string, keyBits int)
 	return sigAlg, keyAlg, keyBits
 }
 
-// parseDNSPropertyAllowUpdate parses MS-DNSP DNS_RPC_ZONE_PROPERTY blobs on dnsZone.dNSProperty.
-// Property ID 0x00000002 (DSPROPERTY_ZONE_ALLOW_UPDATE): 0=none, 1=unsecure+secure, 2=secure-only.
+// parseDNSPropertyAllowUpdate reads DSPROPERTY_ZONE_ALLOW_UPDATE from dnsZone.dNSProperty
+// (see colDNSAllowUpdate for the layout).
 func parseDNSPropertyAllowUpdate(blobs [][]byte) *bool {
-	for _, b := range blobs {
-		if len(b) < 24 {
-			continue
-		}
-		dataLen := binary.LittleEndian.Uint32(b[0:4])
-		propID := binary.LittleEndian.Uint32(b[16:20])
-		if propID != 2 || dataLen < 4 {
-			continue
-		}
-		val := binary.LittleEndian.Uint32(b[20:24])
-		unsec := val == 1
-		return &unsec
-	}
-	return nil
+	return colDNSAllowUpdate(blobs)
 }
 
 // BitLocker recovery information objects (msFVE-RecoveryInformation), children of computer
@@ -1304,8 +1349,9 @@ func parseGPLink(gplink string) []model.GPLink {
 		if start < 0 || end <= start {
 			continue
 		}
-		l := model.GPLink{GUID: p[start : end+1]}
+		l := model.GPLink{GUID: p[start : end+1], Path: p}
 		if semi := strings.LastIndex(p, ";"); semi > end {
+			l.Path = strings.TrimSpace(p[:semi])
 			if opt, err := strconv.Atoi(strings.TrimSpace(p[semi+1:])); err == nil {
 				l.Disabled = opt&1 != 0
 				l.Enforced = opt&2 != 0

@@ -145,9 +145,6 @@ func RichGuidanceFor(testID, name string) (RuleGuidance, bool) {
 
 // GuidanceFor returns the curated description, verification hint and remediation for a rule.
 func GuidanceFor(name string) (description, hackerInsight, remediation string) {
-	if g, ok := checkGuidance[name]; ok {
-		return g.Description, g.HackerInsight, g.Remediation
-	}
 	if rg, ok := richByName[name]; ok {
 		insight := rg.VerificationCmd
 		if insight == "" {
@@ -159,6 +156,9 @@ func GuidanceFor(name string) (description, hackerInsight, remediation string) {
 		}
 		return rg.Description, insight, remed
 	}
+	if g, ok := checkGuidance[name]; ok {
+		return g.Description, g.HackerInsight, g.Remediation
+	}
 	return "", "", ""
 }
 
@@ -166,18 +166,9 @@ func applyGuidance(res *model.CheckResult) {
 	if res == nil {
 		return
 	}
-	if g, ok := checkGuidance[res.Name]; ok {
-		if res.Description == "" {
-			res.Description = g.Description
-		}
-		if res.HackerInsight == "" {
-			res.HackerInsight = g.HackerInsight
-		}
-		if res.Remediation == "" {
-			res.Remediation = g.Remediation
-		}
-		return
-	}
+	// rule_guidance.json (keyed by stable rule ID) is the source of truth; RichGuidanceFor only
+	// falls back to the curated checkGuidance text for fields the JSON leaves empty, so updating a
+	// rule's JSON entry always shows in reports.
 	if rg, ok := RichGuidanceFor(res.TestID, res.Name); ok {
 		if res.Description == "" {
 			res.Description = rg.Description
@@ -195,9 +186,6 @@ func applyGuidance(res *model.CheckResult) {
 			} else {
 				res.Remediation = rg.RemediationSummary
 			}
-		}
-		if res.Description != "" && res.HackerInsight != "" && res.Remediation != "" {
-			return
 		}
 	}
 	if res.Description == "" {

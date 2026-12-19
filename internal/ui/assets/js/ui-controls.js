@@ -119,7 +119,7 @@ function renderEntry(entry) {
       const top = el("div", "kl-select-opt-top");
       top.appendChild(el("span", "kl-select-opt-main", opt.dataset.domain));
       if (opt.dataset.score !== undefined) {
-        top.appendChild(el("span", "mono kl-select-opt-sub", `${opt.dataset.score}/100`));
+        top.appendChild(el("span", "mono kl-select-opt-sub", opt.dataset.score === "N/A" ? "N/A" : `${opt.dataset.score}/100`));
       }
       stack.appendChild(top);
       if (opt.dataset.scanid) {

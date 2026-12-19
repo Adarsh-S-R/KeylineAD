@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -20,14 +21,15 @@ func WriteJSON(sr *model.ScanResult, path string) error {
 	return enc.Encode(sr)
 }
 
-// WriteHTML renders a self-contained HTML report to path.
-func WriteHTML(sr *model.ScanResult, data *model.ScanData, path string) error {
+// WriteHTML renders a self-contained HTML report to path. g is the scan's graph (nil rebuilds
+// it from data).
+func WriteHTML(sr *model.ScanResult, data *model.ScanData, g *graph.Graph, path string) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err := WriteHTMLToWriter(sr, data, f); err != nil {
+	if err := WriteHTMLToWriter(sr, data, g, f); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "[+] Report written to %s\n", path)
@@ -35,12 +37,12 @@ func WriteHTML(sr *model.ScanResult, data *model.ScanData, path string) error {
 }
 
 // WritePDF renders the HTML report to PDF via headless Chrome and saves it to path.
-func WritePDF(sr *model.ScanResult, data *model.ScanData, path string) error {
+func WritePDF(sr *model.ScanResult, data *model.ScanData, g *graph.Graph, path string) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
-	if err := WritePDFToWriter(sr, data, f); err != nil {
+	if err := WritePDFToWriter(sr, data, g, f); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
 		return err
@@ -62,5 +64,5 @@ func ReRenderHTML(jsonPath, htmlPath string) error {
 	if err := json.Unmarshal(b, &sr); err != nil {
 		return err
 	}
-	return WriteHTML(&sr, sr.ScanData, htmlPath)
+	return WriteHTML(&sr, sr.ScanData, nil, htmlPath)
 }

@@ -3,7 +3,7 @@ package graph
 // Node represents an AD entity or PKI object in the KeylineAD attack graph.
 type Node struct {
 	ID      string         `json:"id"`
-	Kind    string         `json:"kind"` // Domain | User | Computer | Group | GPO | OU | EnterpriseCA | CertTemplate | Container
+	Kind    string         `json:"kind"` // Domain | User | GMSA | Computer | Group | GPO | OU | EnterpriseCA | CertTemplate | Container
 	Name    string         `json:"name"`
 	DN      string         `json:"dn,omitempty"`
 	Domain  string         `json:"domain,omitempty"`
@@ -39,17 +39,20 @@ type AttackPath struct {
 	Summary   string   `json:"summary"`
 }
 
-// ChokePoint identifies an edge whose remediation breaks multiple shortest paths to Tier-0.
+// ChokePoint identifies an edge whose removal cuts principals off from Tier-0.
 type ChokePoint struct {
-	EdgeID      string `json:"edgeId"`
-	SourceID    string `json:"sourceId"`
-	SourceName  string `json:"sourceName"`
-	EdgeKind    string `json:"edgeKind"`
-	TargetID    string `json:"targetId"`
-	TargetName  string `json:"targetName"`
-	PathsCount  int    `json:"pathsCount"`
-	Proof       string `json:"proof,omitempty"`
-	Remediation string `json:"remediation,omitempty"`
+	EdgeID     string `json:"edgeId"`
+	SourceID   string `json:"sourceId"`
+	SourceName string `json:"sourceName"`
+	EdgeKind   string `json:"edgeKind"`
+	TargetID   string `json:"targetId"`
+	TargetName string `json:"targetName"`
+	// PathsCount is measured: how many principals lose every route to Tier-0 once this edge is
+	// removed. PathsThrough is how many principals' shortest path uses the edge (an upper bound).
+	PathsCount   int    `json:"pathsCount"`
+	PathsThrough int    `json:"pathsThrough,omitempty"`
+	Proof        string `json:"proof,omitempty"`
+	Remediation  string `json:"remediation,omitempty"`
 }
 
 // GraphStats holds summary graph metrics.
@@ -58,8 +61,13 @@ type GraphStats struct {
 	TotalEdges int `json:"totalEdges"`
 	Tier0Nodes int `json:"tier0Nodes"`
 	OwnedNodes int `json:"ownedNodes"`
-	PathCount  int `json:"pathCount"`
-	ADCSPaths  int `json:"adcsPaths"`
+	// PathCount is the number of paths kept in Graph.Paths (at most 250). TotalPaths is the
+	// number of principals that can reach Tier-0 (each has one shortest path); PathsTruncated is
+	// true when Graph.Paths holds fewer than that.
+	PathCount      int  `json:"pathCount"`
+	TotalPaths     int  `json:"totalPaths"`
+	PathsTruncated bool `json:"pathsTruncated,omitempty"`
+	ADCSPaths      int  `json:"adcsPaths"`
 }
 
 // Graph is the complete attack graph for a scan.
@@ -80,6 +88,10 @@ type GraphView struct {
 	Paths       []AttackPath `json:"paths"`
 	ChokePoints []ChokePoint `json:"chokePoints,omitempty"`
 	Stats       GraphStats   `json:"stats"`
+	// Truncated is true when the view hit a size or work limit and shows only part of the result.
+	Truncated bool `json:"truncated,omitempty"`
+	// Error explains an empty result, such as a node name that matched more than one node.
+	Error string `json:"error,omitempty"`
 }
 
 // SavedQuery describes a built-in BloodHound-style preset query.
@@ -128,4 +140,6 @@ type NodeDetails struct {
 	InboundCounts  map[string]int `json:"inboundCounts"`
 	OutboundCounts map[string]int `json:"outboundCounts"`
 	PathsToTier0   []AttackPath   `json:"pathsToTier0"`
+	// PathsTruncated is true when more Tier-0 paths exist than the 12 listed.
+	PathsTruncated bool `json:"pathsTruncated,omitempty"`
 }

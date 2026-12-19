@@ -273,7 +273,7 @@ func (c *rrpClient) openKey(parent [20]byte, subKey string) ([20]byte, error) {
 		return h, errors.New("short BaseRegOpenKey response")
 	}
 	if rc := binary.LittleEndian.Uint32(resp[20:24]); rc != 0 {
-		return h, fmt.Errorf("BaseRegOpenKey(%s) error %d", subKey, rc)
+		return h, &fpOpenKeyError{key: subKey, code: rc}
 	}
 	copy(h[:], resp[:20])
 	return h, nil

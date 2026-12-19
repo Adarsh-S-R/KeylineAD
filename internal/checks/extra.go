@@ -1,10 +1,13 @@
 package checks
 
 import (
+	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -26,21 +29,35 @@ func init() {
 	registerExtraChecks()
 }
 
-// privilegedSIDs returns well-known plus collected privileged group SIDs.
+// privilegedSIDs returns the Tier-0 principals found in the data: privileged groups and every
+// group nested inside one, privileged accounts (acl.MarkPrivileged: transitive or primary-group
+// membership of a protected group) and domain controllers.
 func privilegedSIDs(data *model.ScanData) map[string]bool {
 	m := map[string]bool{}
+	nested := acl.PrivilegedGroupDNs(data)
 	for _, g := range data.Groups {
-		if g.IsPrivileged {
+		if g.SID != "" && (g.IsPrivileged || nested[strings.ToLower(g.DN)]) {
 			m[g.SID] = true
+		}
+	}
+	for _, a := range data.Accounts {
+		if a.IsPrivileged && a.SID != "" {
+			m[a.SID] = true
+		}
+	}
+	for _, dc := range data.DCs {
+		if dc.SID != "" {
+			m[dc.SID] = true
 		}
 	}
 	return m
 }
 
 // untrustedPrincipal reports whether sid is a non-privileged principal that
-// should not hold control over privileged objects.
+// should not hold control over privileged objects. AdminSDHolder-protected groups (including
+// the operator groups, which hold some rights by default) count as trusted.
 func untrustedPrincipal(sid string, priv map[string]bool) bool {
-	if sid == "" || priv[sid] || acl.IsPrivilegedSID(sid) {
+	if sid == "" || priv[sid] || acl.IsPrivilegedSID(sid) || acl.IsProtectedGroupSID(sid) {
 		return false
 	}
 	switch sid {
@@ -81,7 +98,8 @@ func privilegedObjectACLs(data *model.ScanData) []model.ObjectACL {
 		switch o.ObjectType {
 		case "adminsdholder", "domain":
 			out = append(out, o)
-		case "group", "user":
+		case "group", "user", "computer", "dc":
+			// computer/dc: domain controller accounts (privilegedTargetDNs holds every DC).
 			if targets[strings.ToLower(o.ObjectDN)] {
 				out = append(out, o)
 			}
@@ -114,29 +132,25 @@ func gpoRegDWORD(g model.GPO, key string) (uint32, bool) {
 
 func registerExtraChecks() {
 
-	// Protected Users Group Not Utilized
+	// Protected Users Group Not Utilized: enabled privileged accounts (acl.MarkPrivileged) that are
+	// not in Protected Users, directly, through a nested group or by primary group.
 	Registry["kad-pam-023"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain != nil && data.Domain.DomainFunctionalLevel < 6 {
 			return notEvaluable("Protected Users requires domain functional level 2012 R2 or later")
 		}
-		var members map[string]bool
-		for _, g := range data.Groups {
-			if strings.HasSuffix(g.SID, "-525") || strings.EqualFold(g.SAMAccountName, "Protected Users") {
-				members = map[string]bool{}
-				for _, m := range g.Members {
-					members[strings.ToLower(m)] = true
-				}
-				break
-			}
-		}
-		if members == nil {
+		inPU, found := r2ProtectedUsersMembers(data)
+		if !found {
 			return notEvaluable("Protected Users group not found")
 		}
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if a.IsEnabled && a.IsPrivileged && !strings.EqualFold(a.SAMAccountName, "krbtgt") && !members[strings.ToLower(a.DN)] {
-				affected = append(affected, accountObj(a))
+			if !a.IsEnabled || !a.IsPrivileged || strings.EqualFold(a.SAMAccountName, "krbtgt") {
+				continue
 			}
+			if a.IsProtectedUser || a.PrimaryGroupID == 525 || inPU(a) {
+				continue
+			}
+			affected = append(affected, accountObj(a))
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -188,16 +202,25 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Duplicate SPN Detected
+	// Duplicate SPN Detected: one affected object per account/computer, listing its duplicate SPNs.
 	Registry["kad-dir-018"] = func(data *model.ScanData) model.CheckResult {
-		owners := map[string]map[string]model.AffectedObject{}
+		owners := map[string]map[string]bool{} // SPN -> object keys
+		objs := map[string]model.AffectedObject{}
 		add := func(spns []string, o model.AffectedObject) {
+			key := strings.ToLower(o.DN)
+			if key == "" {
+				key = o.ID
+			}
+			objs[key] = o
 			for _, s := range spns {
-				k := strings.ToLower(s)
-				if owners[k] == nil {
-					owners[k] = map[string]model.AffectedObject{}
+				k := strings.ToLower(strings.TrimSpace(s))
+				if k == "" {
+					continue
 				}
-				owners[k][o.DN] = o
+				if owners[k] == nil {
+					owners[k] = map[string]bool{}
+				}
+				owners[k][key] = true
 			}
 		}
 		for _, a := range data.Accounts {
@@ -206,19 +229,26 @@ func registerExtraChecks() {
 		for _, c := range data.Computers {
 			add(c.SPNs, computerObj(c))
 		}
-		seen := map[string]bool{}
-		var affected []model.AffectedObject
-		for spn, objs := range owners {
-			if len(objs) < 2 {
+		dupes := map[string][]string{}
+		for spn, keys := range owners {
+			if len(keys) < 2 {
 				continue
 			}
-			for dn, o := range objs {
-				if !seen[spn+dn] {
-					seen[spn+dn] = true
-					o.DisplayName = o.DisplayName + " (" + spn + ")"
-					affected = append(affected, o)
-				}
+			for k := range keys {
+				dupes[k] = append(dupes[k], spn)
 			}
+		}
+		keys := make([]string, 0, len(dupes))
+		for k := range dupes {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var affected []model.AffectedObject
+		for _, k := range keys {
+			o := objs[k]
+			sort.Strings(dupes[k])
+			o.DisplayName = o.DisplayName + " (" + strings.Join(dupes[k], ", ") + ")"
+			affected = append(affected, o)
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -323,45 +353,30 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// LLMNR Enabled (no GPO sets EnableMulticast=0)
+	// LLMNR Enabled: the winning GPO for every computer must set EnableMulticast=0.
 	Registry["kad-cfg-010"] = func(data *model.ScanData) model.CheckResult {
-		if !gpoRegistry(data) {
-			return notEvaluable(sysvolReason)
-		}
-		for _, g := range appliedGPOs(data) {
-			if v, ok := gpoRegDWORD(g, `software\policies\microsoft\windows nt\dnsclient\enablemulticast`); ok && v == 0 {
-				return secure()
-			}
-		}
-		return vulnerable(1)
+		read := r2RegDWORD(`software\policies\microsoft\windows nt\dnsclient\enablemulticast`)
+		return r2GPOSettingRule(data, func(gpos []model.GPO) bool {
+			v, _, set := gposcope.Winning(gpos, read)
+			return set && v == 0
+		}, "no applied GPO disables LLMNR (EnableMulticast=0)")
 	}
 
-	// Weak PowerShell Logging (no GPO enables script block logging)
+	// Weak PowerShell Logging: the winning GPO for every computer must enable script block logging.
 	Registry["kad-cfg-030"] = func(data *model.ScanData) model.CheckResult {
-		if !gpoRegistry(data) {
-			return notEvaluable(sysvolReason)
-		}
-		for _, g := range appliedGPOs(data) {
-			if v, ok := gpoRegDWORD(g, `software\policies\microsoft\windows\powershell\scriptblocklogging\enablescriptblocklogging`); ok && v == 1 {
-				return secure()
-			}
-		}
-		return vulnerable(1)
+		read := r2RegDWORD(`software\policies\microsoft\windows\powershell\scriptblocklogging\enablescriptblocklogging`)
+		return r2GPOSettingRule(data, func(gpos []model.GPO) bool {
+			v, _, set := gposcope.Winning(gpos, read)
+			return set && v == 1
+		}, "no applied GPO enables PowerShell script block logging")
 	}
 
-	// Hardened UNC Paths Not Enforced
+	// Hardened UNC Paths Not Enforced: \\*\SYSVOL and \\*\NETLOGON must both require
+	// mutual authentication and integrity in the GPOs that apply to every computer.
 	Registry["kad-cfg-018"] = func(data *model.ScanData) model.CheckResult {
-		if !gpoRegistry(data) {
-			return notEvaluable(sysvolReason)
-		}
-		for _, g := range appliedGPOs(data) {
-			for k := range g.RegistrySettings {
-				if strings.HasPrefix(k, `software\policies\microsoft\windows\networkprovider\hardenedpaths\`) {
-					return secure()
-				}
-			}
-		}
-		return vulnerable(1)
+		return r2GPOSettingRule(data, func(gpos []model.GPO) bool {
+			return r2HardenedPath(gpos, "sysvol") && r2HardenedPath(gpos, "netlogon")
+		}, "no applied GPO hardens the SYSVOL and NETLOGON UNC paths")
 	}
 
 	// LDAP Client Signing Disabled by GPO
@@ -390,7 +405,11 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Dangerous Control over Privileged Objects
+	// Dangerous Control over Privileged Objects: full control, generic write, DACL/owner change,
+	// write-all-properties, all extended rights, group membership writes (member attribute,
+	// Membership property set, Self-Membership), password reset and SPN / key-credential /
+	// RBCD / altSecurityIdentities / scriptPath writes on privileged groups, accounts, DCs,
+	// AdminSDHolder or the domain root. Replication rights are left to the DCSync rule.
 	Registry["kad-pam-001"] = func(data *model.ScanData) model.CheckResult {
 		objs := privilegedObjectACLs(data)
 		if len(objs) == 0 {
@@ -403,9 +422,7 @@ func registerExtraChecks() {
 				if !a.IsAllow || !untrustedPrincipal(a.PrincipalSID, priv) {
 					continue
 				}
-				m := a.AccessMask
-				allProps := a.ObjectType == "" && m&(aceWriteProp|aceExtRight) != 0
-				if m&(aceGenericAll|aceGenericWrit|aceWriteDacl|aceWriteOwner) != 0 || allProps {
+				if r2DangerousControl(a) {
 					affected = append(affected, aclObj(o, a))
 					break
 				}
@@ -480,21 +497,33 @@ func registerExtraChecks() {
 		return notEvaluable("tracked under kad-dir-027 (AdminSDHolder ACL Modified) to avoid double-counting")
 	}
 
-	// gMSA Password Readable by Unprivileged Principals
+	// gMSA Password Readable by Unprivileged Principals: a non-Tier-0 user, a broad group, or a
+	// non-Tier-0 group that holds users may read the password. Computers (the hosts that run the
+	// service) and groups made only of computers are the intended readers.
 	Registry["kad-pam-015"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GMSAs) == 0 {
+			if !data.GMSAsCollected {
+				return notEvaluable("gMSAs not collected")
+			}
 			return notEvaluable("no gMSAs found")
 		}
-		users := map[string]model.Account{}
-		for _, a := range data.Accounts {
-			users[a.SID] = a
-		}
+		priv := privilegedSIDs(data)
+		kind := r2PrincipalKinds(data)
 		var affected []model.AffectedObject
 		for _, g := range data.GMSAs {
 			for _, sid := range g.PrincipalsAllowedToRetrieve {
-				_, isUser := users[sid]
-				if isUser || sid == "S-1-1-0" || sid == "S-1-5-11" || strings.HasSuffix(sid, "-513") {
-					affected = append(affected, model.AffectedObject{ID: sid, Type: "gmsa", DisplayName: g.SAMAccountName + " <- " + acl.WellKnownSIDName(sid), DN: g.DN})
+				bad := false
+				switch {
+				case r2BroadReader(sid):
+					bad = true
+				case !untrustedPrincipal(sid, priv):
+				case kind.isUser(sid):
+					bad = true
+				case kind.isGroup(sid):
+					bad = kind.groupHoldsUser(sid, priv)
+				}
+				if bad {
+					affected = append(affected, model.AffectedObject{ID: sid, Type: "gmsa", DisplayName: g.SAMAccountName + " <- " + kind.name(sid), DN: g.DN})
 				}
 			}
 		}
@@ -503,6 +532,42 @@ func registerExtraChecks() {
 		}
 		return vulnerable(len(affected), affected...)
 	}
+}
+
+// r2GPOSettingRule runs a computer-side Registry.pol rule: NotEvaluable without SYSVOL data,
+// per-computer winning values with link scope, any applied GPO without it.
+func r2GPOSettingRule(data *model.ScanData, good func([]model.GPO) bool, legacyMsg string) model.CheckResult {
+	if !gpoRegistry(data) {
+		return notEvaluable(sysvolReason)
+	}
+	if affected, ok := r2ScopeCheck(data, good); ok {
+		return r2Result(affected)
+	}
+	if good(appliedGPOs(data)) {
+		return secure()
+	}
+	return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: legacyMsg})
+}
+
+const r2HardenedPathsKey = `software\policies\microsoft\windows\networkprovider\hardenedpaths\`
+
+// r2HardenedPath reports whether the winning hardened-path value for the share (sysvol or
+// netlogon) requires mutual authentication and integrity.
+func r2HardenedPath(gpos []model.GPO, share string) bool {
+	v, _, set := gposcope.Winning(gpos, func(g model.GPO) (string, bool) {
+		for k, val := range g.RegistrySettings {
+			lk := strings.ToLower(k)
+			if strings.HasPrefix(lk, r2HardenedPathsKey) && strings.Contains(lk[len(r2HardenedPathsKey):], share) {
+				return fmt.Sprint(val), true
+			}
+		}
+		return "", false
+	})
+	if !set {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(v, " ", ""))
+	return strings.Contains(norm, "requiremutualauthentication=1") && strings.Contains(norm, "requireintegrity=1")
 }
 
 // ownerGrantsControl reports whether OWNER RIGHTS grants still give the owner a

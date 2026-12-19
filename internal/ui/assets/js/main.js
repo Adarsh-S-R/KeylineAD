@@ -92,12 +92,13 @@ async function refreshScans(preferredId) {
     qs("overviewContent").classList.remove("hidden");
 
     for (const s of state.scans) {
-      const label = `${s.domain} · ${s.score}/100 (${s.scanId})`;
+      const scoreLbl = s.scoreAvailable === false ? "N/A" : `${s.score}/100`;
+      const label = `${s.domain} · ${scoreLbl} (${s.scanId})`;
       const opt = el("option", "", label);
       opt.value = s.scanId;
       opt.title = label;
       opt.dataset.domain = s.domain;
-      opt.dataset.score = String(s.score);
+      opt.dataset.score = s.scoreAvailable === false ? "N/A" : String(s.score);
       opt.dataset.scanid = s.scanId;
       opt.dataset.display = `${s.domain} · ${s.scanId}`;
       sel.appendChild(opt);
@@ -105,9 +106,9 @@ async function refreshScans(preferredId) {
       const bopt = el("option", "", label);
       bopt.value = s.scanId;
       bopt.dataset.domain = s.domain;
-      bopt.dataset.score = String(s.score);
+      bopt.dataset.score = s.scoreAvailable === false ? "N/A" : String(s.score);
       bopt.dataset.scanid = s.scanId;
-      bopt.dataset.display = `${s.domain} (${s.score}/100) · ${s.scanId}`;
+      bopt.dataset.display = `${s.domain} (${scoreLbl}) · ${s.scanId}`;
       baseSel.appendChild(bopt);
     }
 

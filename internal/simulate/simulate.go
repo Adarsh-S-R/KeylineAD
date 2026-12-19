@@ -4,6 +4,7 @@ package simulate
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -19,10 +20,13 @@ type Request struct {
 
 // Snapshot is the posture at one point in time.
 type Snapshot struct {
-	Score      int `json:"score"`
-	Vulnerable int `json:"vulnerable"`
-	Critical   int `json:"critical"`
-	High       int `json:"high"`
+	Score int `json:"score"`
+	// ScoreAvailable is false when no rule was evaluated (Score is then shown as N/A).
+	ScoreAvailable bool `json:"scoreAvailable"`
+	Vulnerable     int  `json:"vulnerable"`
+	Critical       int  `json:"critical"`
+	High           int  `json:"high"`
+	// Tier0Paths counts principals that can reach Tier-0 (graph Stats.TotalPaths, not capped).
 	Tier0Paths int `json:"tier0Paths"`
 	ADCSPaths  int `json:"adcsPaths"`
 }
@@ -45,16 +49,110 @@ type Result struct {
 	Ignored      []string      `json:"ignored,omitempty"`
 }
 
-// findingEdgeKinds links a fixed check to the graph edges it generates.
-var findingEdgeKinds = map[string][]string{
-	"kad-adcs-esc1":  {"ESC1"},
-	"kad-adcs-esc2":  {"ESC2"},
-	"kad-adcs-esc3":  {"ESC3"},
-	"kad-adcs-esc6":  {"ESC6"},
-	"kad-adcs-esc8":  {"ESC8", "CoerceAndRelayNTLMToADCS"},
-	"kad-adcs-esc11": {"ESC11", "CoerceAndRelayNTLMToADCSRPC"},
+// edgeRule links a fixed check to the graph edges it generates. Scoped rules only remove edges
+// that touch the check's affected objects (an ACL finding fixes those ACEs, not every edge of
+// the kind); fallbackAll removes every edge of the kinds when no affected object matches.
+type edgeRule struct {
+	kinds       []string
+	scoped      bool
+	fallbackAll bool
+}
+
+var aclControlKinds = []string{"GenericAll", "GenericWrite", "WriteDacl", "WriteOwner", "WriteOwnerLimitedRights",
+	"Owns", "OwnsLimitedRights", "AllExtendedRights", "AddMember", "AddSelf", "ForceChangePassword",
+	"AddKeyCredentialLink", "WriteSPN", "WriteAccountRestrictions", "WriteAltSecurityIdentities"}
+
+var relayKinds = []string{"CoerceAndRelayNTLMToSMB", "CoerceAndRelayNTLMToLDAP", "CoerceAndRelayNTLMToLDAPS", "CoerceAndRelayNTLMToADCS", "CoerceAndRelayNTLMToADCSRPC"}
+
+var findingEdges = map[string]edgeRule{
+	"kad-adcs-esc1":  {kinds: []string{"ESC1"}},
+	"kad-adcs-esc2":  {kinds: []string{"ESC2"}},
+	"kad-adcs-esc3":  {kinds: []string{"ESC3"}},
+	"kad-adcs-esc4":  {kinds: []string{"ESC4"}},
+	"kad-adcs-esc6":  {kinds: []string{"ESC6"}},
+	"kad-adcs-esc7":  {kinds: []string{"ESC7"}},
+	"kad-adcs-esc8":  {kinds: []string{"ESC8", "CoerceAndRelayNTLMToADCS"}},
+	"kad-adcs-esc11": {kinds: []string{"ESC11", "CoerceAndRelayNTLMToADCSRPC"}},
+	"kad-adcs-esc13": {kinds: []string{"ESC13"}},
 	// Fixing every coerce-and-relay path (signing, channel binding, EPA, coercion filters).
-	"kad-cfg-048": {"CoerceAndRelayNTLMToSMB", "CoerceAndRelayNTLMToLDAP", "CoerceAndRelayNTLMToLDAPS", "CoerceAndRelayNTLMToADCS", "CoerceAndRelayNTLMToADCSRPC"},
+	"kad-cfg-048":  {kinds: relayKinds},
+	"kad-auth-012": {kinds: []string{"CoerceAndRelayNTLMToLDAP"}},
+	"kad-auth-013": {kinds: []string{"CoerceAndRelayNTLMToLDAPS"}},
+	"kad-cfg-005":  {kinds: []string{"CoerceAndRelayNTLMToSMB"}, scoped: true},
+	"kad-pam-012":  {kinds: []string{"DCSync", "GenericAll", "AllExtendedRights"}, scoped: true},
+	"kad-pam-013":  {kinds: []string{"AddKeyCredentialLink", "GenericAll", "GenericWrite"}, scoped: true},
+	"kad-pam-001":  {kinds: aclControlKinds, scoped: true},
+	"kad-pam-007":  {kinds: []string{"Owns", "OwnsLimitedRights"}, scoped: true},
+	"kad-dir-027":  {kinds: aclControlKinds, scoped: true},
+	"kad-cfg-014":  {kinds: aclControlKinds, scoped: true},
+	"kad-cfg-031":  {kinds: append([]string{"CreateChild"}, aclControlKinds...), scoped: true},
+	"kad-pam-015":  {kinds: []string{"ReadGMSAPassword"}, scoped: true, fallbackAll: true},
+	"kad-pam-037":  {kinds: []string{"ReadGMSAPassword"}, scoped: true, fallbackAll: true},
+	"kad-cfg-034":  {kinds: []string{"ReadBitLockerRecovery"}, scoped: true, fallbackAll: true},
+	"kad-pam-036":  {kinds: []string{"AllowedToAct"}, scoped: true},
+	"kad-pam-039":  {kinds: []string{"HasSession"}, scoped: true},
+	"kad-pam-041":  {kinds: []string{"BadSuccessor"}, scoped: true, fallbackAll: true},
+	"kad-pam-042":  {kinds: []string{"BadSuccessor", "ReadGMSAPassword"}, scoped: true},
+}
+
+// EdgesForFinding returns the IDs of the graph edges that fixing check c would remove.
+func EdgesForFinding(c model.CheckResult, g *graph.Graph) []string {
+	rule, ok := findingEdges[c.TestID]
+	if !ok || g == nil {
+		return nil
+	}
+	kinds := map[string]bool{}
+	for _, k := range rule.kinds {
+		kinds[k] = true
+	}
+	nodeDN := map[string]string{}
+	for _, n := range g.Nodes {
+		nodeDN[n.ID] = strings.ToLower(n.DN)
+	}
+	var all, scoped []string
+	for _, e := range g.Edges {
+		if !kinds[e.Kind] {
+			continue
+		}
+		all = append(all, e.ID)
+		if rule.scoped && edgeTouches(e, c.AffectedObjects, nodeDN) {
+			scoped = append(scoped, e.ID)
+		}
+	}
+	if !rule.scoped {
+		return all
+	}
+	if len(scoped) == 0 && rule.fallbackAll {
+		return all
+	}
+	return scoped
+}
+
+// edgeTouches reports whether an edge is one an affected object describes. When an affected
+// object names two different nodes (a principal by ID and the object it controls by DN, as ACL
+// findings do) both ends must match; otherwise either end may.
+func edgeTouches(e graph.Edge, objs []model.AffectedObject, nodeDN map[string]string) bool {
+	for _, ao := range objs {
+		id := strings.TrimSpace(ao.ID)
+		dn := strings.ToLower(strings.TrimSpace(ao.DN))
+		srcMatch := (id != "" && id == e.Source) || (dn != "" && nodeDN[e.Source] == dn)
+		tgtMatch := (id != "" && id == e.Target) || (dn != "" && nodeDN[e.Target] == dn)
+		twoNodes := id != "" && dn != "" && nodeDN[id] != "" && nodeDN[id] != dn
+		if id != "" && dn != "" && nodeDN[id] == "" {
+			// The ID is a principal with no DN in the graph (a well-known group): still two nodes.
+			twoNodes = true
+		}
+		if twoNodes {
+			if srcMatch && tgtMatch {
+				return true
+			}
+			continue
+		}
+		if srcMatch || tgtMatch {
+			return true
+		}
+	}
+	return false
 }
 
 // Run applies the request to copies of the scan's checks and graph.
@@ -88,15 +186,12 @@ func Run(sr *model.ScanResult, g *graph.Graph, req Request) (*Result, error) {
 	}
 
 	if g != nil {
-		kinds := map[string]string{}
 		for _, id := range res.FixedChecks {
-			for _, k := range findingEdgeKinds[id] {
-				kinds[k] = "fixed " + checks[byID[id]].Name
-			}
-		}
-		for _, e := range g.Edges {
-			if r, ok := kinds[e.Kind]; ok {
-				removeReason[e.ID] = r
+			orig := sr.Checks[byID[id]]
+			for _, eid := range EdgesForFinding(orig, g) {
+				if _, done := removeReason[eid]; !done {
+					removeReason[eid] = "fixed " + orig.Name
+				}
 			}
 		}
 		for _, id := range req.FixEdges {
@@ -107,7 +202,7 @@ func Run(sr *model.ScanResult, g *graph.Graph, req Request) (*Result, error) {
 				break
 			}
 			if _, ok := removeReason[cp.EdgeID]; !ok {
-				removeReason[cp.EdgeID] = fmt.Sprintf("choke point (%d paths)", cp.PathsCount)
+				removeReason[cp.EdgeID] = fmt.Sprintf("choke point (cuts %d principal(s) off from Tier-0)", cp.PathsCount)
 			}
 		}
 		known := map[string]graph.Edge{}
@@ -139,7 +234,8 @@ func Run(sr *model.ScanResult, g *graph.Graph, req Request) (*Result, error) {
 
 func snapshot(checks []model.CheckResult, g *graph.Graph, remove map[string]string) Snapshot {
 	sum := scoring.Summarize(checks)
-	s := Snapshot{Score: scoring.Calculate(checks), Vulnerable: sum.Vulnerable, Critical: sum.Critical, High: sum.High}
+	score, ok := scoring.Evaluate(checks)
+	s := Snapshot{Score: score, ScoreAvailable: ok, Vulnerable: sum.Vulnerable, Critical: sum.Critical, High: sum.High}
 	if g != nil {
 		c := &graph.Graph{Nodes: g.Nodes, Stats: g.Stats}
 		for _, e := range g.Edges {
@@ -148,7 +244,7 @@ func snapshot(checks []model.CheckResult, g *graph.Graph, remove map[string]stri
 			}
 		}
 		graph.Analyze(c)
-		s.Tier0Paths = c.Stats.PathCount
+		s.Tier0Paths = c.Stats.TotalPaths
 		s.ADCSPaths = c.Stats.ADCSPaths
 	}
 	return s

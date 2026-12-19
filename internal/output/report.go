@@ -13,6 +13,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
 )
 
 //go:embed fonts/PlusJakartaSans-Regular.woff2
@@ -174,6 +175,11 @@ type reportViewData struct {
 	ScoreRingOffset float64
 	EvaluatedCount  int
 	TotalChecks     int
+	ScoreAvailable  bool
+	ScoreText       string // "73/100" or "N/A"
+	ScoreValue      string // "73" or "N/A"
+	PathTotal       string // "5", or "250 of 1,204" when the path list was capped
+	CoverageNotes   []string
 	CoveragePct     int
 	PassRate        int
 	PassArcLen      float64
@@ -439,14 +445,18 @@ func computeEnvStats(data *model.ScanData) reportEnvStats {
 	return env
 }
 
-func buildReportView(sr *model.ScanResult, data *model.ScanData) reportViewData {
+func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph) reportViewData {
 	if sr == nil {
 		sr = &model.ScanResult{}
 	}
 	if data == nil {
 		data = &model.ScanData{}
 	}
-	g := graph.Build(data)
+	// Use the stored graph when there is one, so analyst Tier-0 / Owned tags and their
+	// recomputed paths show in the report exactly as in the UI.
+	if g == nil {
+		g = graph.Build(data)
+	}
 
 	var vuln, easy []reportFindingItem
 	var sec, ne []model.CheckResult
@@ -637,8 +647,15 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData) reportViewData 
 		failArc = 0
 	}
 
+	scoreOK := scoring.Available(sr)
 	grade, gradeLabel, gradeClass := gradeForScore(sr.Score)
 	scoreFrac := float64(sr.Score) / 100.0
+	scoreValue := fmt.Sprint(sr.Score)
+	if !scoreOK {
+		grade, gradeLabel, gradeClass = "N/A", "Not assessed", "grade-NA"
+		scoreFrac = 0
+		scoreValue = "N/A"
+	}
 	if scoreFrac < 0 {
 		scoreFrac = 0
 	} else if scoreFrac > 1 {
@@ -676,6 +693,11 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData) reportViewData 
 		ScoreRingOffset: scoreRingCircumference * (1.0 - scoreFrac),
 		EvaluatedCount:  evaluated,
 		TotalChecks:     total,
+		ScoreAvailable:  scoreOK,
+		ScoreText:       scoring.Label(sr.Score, scoreOK),
+		ScoreValue:      scoreValue,
+		PathTotal:       goPathTotalText(g),
+		CoverageNotes:   goCoverageNotes(data),
 		CoveragePct:     covPct,
 		PassRate:        passRate,
 		PassArcLen:      passArc,
@@ -790,7 +812,8 @@ func isLikelyCLI(s string) bool {
 }
 
 // WriteHTMLToWriter renders a full, single-file light-mode executive & technical HTML report to w.
-func WriteHTMLToWriter(sr *model.ScanResult, data *model.ScanData, w io.Writer) error {
+// g is the scan's stored graph (with analyst tags); nil rebuilds it from data.
+func WriteHTMLToWriter(sr *model.ScanResult, data *model.ScanData, g *graph.Graph, w io.Writer) error {
 	funcs := template.FuncMap{
 		"string":      func(v any) string { return fmt.Sprint(v) },
 		"add1":        func(i int) int { return i + 1 },
@@ -803,16 +826,42 @@ func WriteHTMLToWriter(sr *model.ScanResult, data *model.ScanData, w io.Writer) 
 		"isCLI":       isLikelyCLI,
 		"join":        strings.Join,
 		"isLast":      func(i, length int) bool { return i == length-1 },
-		"shortDN": func(dn string) string {
-			if len(dn) <= 68 {
-				return dn
-			}
-			return dn[:65] + "..."
-		},
+		"shortDN":     goShortDN,
 	}
 	tmpl, err := template.New("report").Funcs(funcs).Parse(richHTMLTemplate)
 	if err != nil {
 		return err
 	}
-	return tmpl.Execute(w, buildReportView(sr, data))
+	return tmpl.Execute(w, buildReportView(sr, data, g))
+}
+
+// goShortDN shortens a DN for display without splitting a multi-byte character.
+func goShortDN(dn string) string {
+	r := []rune(dn)
+	if len(r) <= 68 {
+		return dn
+	}
+	return string(r[:65]) + "..."
+}
+
+// goPathTotalText renders the Tier-0 path count, saying when the kept list is capped.
+func goPathTotalText(g *graph.Graph) string {
+	if g == nil {
+		return "0"
+	}
+	if g.Stats.PathsTruncated {
+		return fmt.Sprintf("%d of %d", len(g.Paths), g.Stats.TotalPaths)
+	}
+	if g.Stats.TotalPaths > 0 {
+		return fmt.Sprint(g.Stats.TotalPaths)
+	}
+	return fmt.Sprint(len(g.Paths))
+}
+
+// goCoverageNotes lists the collection gaps recorded with the scan, for the scope section.
+func goCoverageNotes(data *model.ScanData) []string {
+	if data == nil || data.Coverage == nil {
+		return nil
+	}
+	return data.Coverage.Notes
 }

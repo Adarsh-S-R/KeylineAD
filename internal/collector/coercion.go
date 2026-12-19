@@ -103,21 +103,34 @@ type pipeOpener func(name string) (io.ReadWriteCloser, error)
 // empty on purpose: see the package comment above. Never change this.
 var coercionProbeStub = []byte{}
 
-// probeCoercionSurface checks each coercion interface over the given pipes.
+// probeCoercionSurface checks each coercion interface over the given pipes. It returns nil
+// (not probed) when no interface gave a decisive answer: a decisive answer is a missing pipe or
+// a refused bind (interface not exposed), or a bound interface on which at least one call came
+// back with a reply or an RPC fault. Transport errors and pipes that could not be opened for
+// other reasons (access denied, session trouble) prove nothing.
 func probeCoercionSurface(open pipeOpener) *model.CoercionSurface {
 	out := &model.CoercionSurface{}
 	reachableProto := map[string]bool{}
 	blockedProto := map[string]bool{}
+	decisive := 0
 	for _, iface := range coercionInterfaces {
 		rw, err := open(iface.Pipe)
 		if err != nil {
-			continue // pipe absent or not openable: not exposed here
+			if isPipeAbsentError(err) {
+				decisive++ // pipe not there: interface not exposed here
+			}
+			continue
 		}
 		cli, err := newRPCPipeClient(rw, iface.UUID, iface.Major, iface.Minor)
 		if err != nil {
 			_ = rw.Close()
-			continue // bind refused: interface not on this pipe
+			var rej *rpcBindRejectedError
+			if errors.As(err, &rej) {
+				decisive++ // bind refused: interface not on this pipe
+			}
+			continue
 		}
+		answered := false
 		for _, m := range iface.Methods {
 			_, callErr := cli.call(m.Opnum, coercionProbeStub)
 			var fault *rpcFaultError
@@ -125,9 +138,11 @@ func probeCoercionSurface(open pipeOpener) *model.CoercionSurface {
 			case callErr == nil:
 				// The runtime should never accept an empty stub; if it does,
 				// the method is reachable all the same.
+				answered = true
 				reachableProto[iface.Protocol] = true
 				out.Reachable = append(out.Reachable, iface.Protocol+" "+m.Name+` (\pipe\`+iface.Pipe+")")
 			case errors.As(callErr, &fault):
+				answered = true
 				switch fault.Status {
 				case rpcStatusBadStubData, rpcStatusContextMismatch:
 					reachableProto[iface.Protocol] = true
@@ -135,14 +150,18 @@ func probeCoercionSurface(open pipeOpener) *model.CoercionSurface {
 				case rpcStatusAccessDenied:
 					blockedProto[iface.Protocol] = true
 				}
-			default:
-				// Transport error: stop using this pipe.
 			}
 			if callErr != nil && fault == nil {
-				break
+				break // transport error: stop using this pipe
 			}
 		}
+		if answered {
+			decisive++
+		}
 		_ = cli.Close()
+	}
+	if decisive == 0 {
+		return nil
 	}
 	for _, iface := range coercionInterfaces {
 		p := iface.Protocol

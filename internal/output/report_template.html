@@ -577,6 +577,7 @@ a:hover { text-decoration: underline; }
 .grade-C { background: var(--sev-mod-bg); color: var(--sev-mod); border: 1px solid var(--sev-mod-border); --ring-col: #d97706; }
 .grade-D { background: var(--sev-high-bg); color: var(--sev-high); border: 1px solid var(--sev-high-border); --ring-col: #e07b39; }
 .grade-F { background: var(--sev-crit-bg); color: var(--sev-crit); border: 1px solid var(--sev-crit-border); --ring-col: #dc2626; }
+.grade-NA { background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; --ring-col: #cbd5e1; }
 
 .sim-forecast-box {
   margin-top: 14px;
@@ -1344,7 +1345,7 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
       <div>
         <div class="cover-meta-lbl">Assessed on</div>
         <div class="cover-meta-val">{{.ScanDateShort}}</div>
-        <div class="cover-meta-sub">Score {{.SR.Score}}/100 ({{.Grade}}) &middot; {{len .Vulnerable}} flagged</div>
+        <div class="cover-meta-sub">Score {{.ScoreText}} ({{.Grade}}) &middot; {{len .Vulnerable}} flagged</div>
       </div>
     </div>
 
@@ -1368,7 +1369,7 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
     <div class="kl-rail-snap">
       <div class="kl-rail-snap-top">
         <span class="kl-rail-snap-lbl">Target domain</span>
-        <span class="kl-rail-snap-score">{{.SR.Score}}/100</span>
+        <span class="kl-rail-snap-score">{{.ScoreText}}</span>
       </div>
       <div class="kl-rail-snap-domain">{{.Domain}}</div>
       <div class="kl-rail-snap-meta mono">{{.ScanID}} · {{.ScanDateShort}}</div>
@@ -1378,7 +1379,7 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
       <div class="kl-rail-group">Overview</div>
       <a class="kl-rail-link active" href="#summary" data-nav="summary"><span>Posture Summary</span><span class="kl-rail-count">{{.Grade}}</span></a>
       <a class="kl-rail-link" href="#scope" data-nav="scope"><span>Scope &amp; Scorecard</span></a>
-      <a class="kl-rail-link" href="#attack-paths" data-nav="attack-paths"><span>Tier-0 Attack Paths</span><span class="kl-rail-count">{{len .Graph.Paths}}</span></a>
+      <a class="kl-rail-link" href="#attack-paths" data-nav="attack-paths"><span>Tier-0 Attack Paths</span><span class="kl-rail-count">{{.PathTotal}}</span></a>
       <a class="kl-rail-link" href="#roadmap" data-nav="roadmap"><span>Priority Roadmap</span></a>
       <a class="kl-rail-link" href="#findings" data-nav="findings"><span>Findings</span><span class="kl-rail-count">{{len .Vulnerable}}</span></a>
 
@@ -1406,9 +1407,9 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
     <section class="pdf-toc" aria-label="Table of Contents">
       <h2 class="toc-title">Table of Contents</h2>
       <div class="toc-list">
-        <a class="toc-item primary" href="#summary"><span><span class="sec-num">1.</span>Executive Summary</span><span class="toc-tag">Score {{.SR.Score}}/100 ({{.Grade}})</span></a>
+        <a class="toc-item primary" href="#summary"><span><span class="sec-num">1.</span>Executive Summary</span><span class="toc-tag">Score {{.ScoreText}} ({{.Grade}})</span></a>
         <a class="toc-item sub" href="#scope"><span><span class="sec-num">1.1.</span>Collection Scope &amp; Namespace Scorecard</span><span class="toc-tag">{{.EvaluatedCount}}/{{.TotalChecks}} rules</span></a>
-        <a class="toc-item primary" href="#attack-paths"><span><span class="sec-num">2.</span>Tier-0 Attack Paths &amp; Choke Points</span><span class="toc-tag">{{len .Graph.Paths}} path(s)</span></a>
+        <a class="toc-item primary" href="#attack-paths"><span><span class="sec-num">2.</span>Tier-0 Attack Paths &amp; Choke Points</span><span class="toc-tag">{{.PathTotal}} path(s)</span></a>
         <a class="toc-item primary" href="#roadmap"><span><span class="sec-num">3.</span>Priority Remediation Plan</span><span class="toc-tag">Phase 1 &amp; 2</span></a>
         <a class="toc-item primary" href="#findings"><span><span class="sec-num">4.</span>Detailed Findings</span><span class="toc-tag">{{len .Vulnerable}} flagged</span></a>
         {{if .Vulnerable}}
@@ -1457,7 +1458,7 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
 
             {{if .ExecutiveBrief}}
             <div class="ai-brief-box">
-              <span class="ai-brief-lbl">Executive Brief</span>{{.ExecutiveBrief}}
+              <span class="ai-brief-lbl">Executive Brief (AI-generated, review before sharing)</span>{{.ExecutiveBrief}}
             </div>
             {{end}}
 
@@ -1492,7 +1493,7 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
           <div class="score-card">
             <div class="score-card-body">
               <div class="score-ring-wrap">
-                <svg class="{{.GradeClass}}" viewBox="0 0 112 112" aria-label="Risk posture score {{.SR.Score}} out of 100">
+                <svg class="{{.GradeClass}}" viewBox="0 0 112 112" aria-label="Risk posture score {{.ScoreText}}">
                   <circle cx="56" cy="56" r="46" fill="none" stroke="#eceff4" stroke-width="10"/>
                   <circle cx="56" cy="56" r="46" fill="none" stroke="var(--ring-col)" stroke-width="10"
                     stroke-linecap="round"
@@ -1501,8 +1502,8 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
                     transform="rotate(-90 56 56)"/>
                 </svg>
                 <div class="score-ring-center">
-                  <span class="score-ring-val">{{.SR.Score}}</span>
-                  <span class="score-ring-den">OF 100</span>
+                  <span class="score-ring-val">{{.ScoreValue}}</span>
+                  {{if .ScoreAvailable}}<span class="score-ring-den">OF 100</span>{{end}}
                 </div>
               </div>
               <div>
@@ -1510,7 +1511,7 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
                   <span class="grade-pill {{.GradeClass}}">Grade {{.Grade}}</span>
                 </div>
                 <div style="font-size:15px;font-weight:700;color:var(--text-primary)">{{.GradeLabel}}</div>
-                <p style="font-size:12px;color:var(--text-muted);margin-top:4px;line-height:1.45">Weighted score across evaluated Active Directory and PKI security checks.</p>
+                <p style="font-size:12px;color:var(--text-muted);margin-top:4px;line-height:1.45">{{if .ScoreAvailable}}Weighted score across evaluated Active Directory and PKI security checks.{{else}}No rule could be evaluated from the collected data, so there is no score.{{end}}</p>
               </div>
             </div>
 
@@ -1518,7 +1519,7 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
             <div class="sim-forecast-box">
               <div class="sim-forecast-head">
                 <span>What-If Recovery Forecast</span>
-                <span class="sim-forecast-delta">{{.Recovery.SimScore}}/100 (+{{.Recovery.ScoreDelta}})</span>
+                <span class="sim-forecast-delta">{{.Recovery.SimScore}}/100 ({{if ge .Recovery.ScoreDelta 0}}+{{end}}{{.Recovery.ScoreDelta}})</span>
               </div>
               <div class="sim-forecast-sub">
                 Fixing top {{.Recovery.FixedChecks}} check(s) &amp; {{.Recovery.EdgesRemoved}} choke edge(s): Tier-0 paths drop from <strong>{{.Recovery.PathsBefore}}</strong> to <strong>{{.Recovery.PathsAfter}}</strong>.
@@ -1531,7 +1532,7 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
         <div class="kad-hero-foot">
           <div class="kad-hero-stat"><div class="kad-hero-stat-lbl">Evaluated rules</div><div class="kad-hero-stat-val">{{.EvaluatedCount}} / {{.TotalChecks}}</div></div>
           <div class="kad-hero-stat"><div class="kad-hero-stat-lbl">Catalog coverage</div><div class="kad-hero-stat-val">{{.CoveragePct}}%</div></div>
-          <div class="kad-hero-stat"><div class="kad-hero-stat-lbl">Tier-0 paths</div><div class="kad-hero-stat-val" style="color:var(--accent-dark)">{{len .Graph.Paths}}</div></div>
+          <div class="kad-hero-stat"><div class="kad-hero-stat-lbl">Tier-0 paths</div><div class="kad-hero-stat-val" style="color:var(--accent-dark)">{{.PathTotal}}</div></div>
           <div class="kad-hero-stat"><div class="kad-hero-stat-lbl">Choke fixes</div><div class="kad-hero-stat-val" style="color:var(--tier0)">{{len .Graph.ChokePoints}}</div></div>
         </div>
       </div>
@@ -1564,6 +1565,11 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
         <div>
           <div class="callout-title">Assessment Scope &amp; Read-Only Guarantee</div>
           <div class="callout-desc">This snapshot evaluated <strong>{{.EvaluatedCount}} of {{.TotalChecks}}</strong> rules ({{.CoveragePct}}% coverage) using non-destructive directory reads and optional probes without password cracking, exploitation, or altering AD objects. Uncollected checks appear in <a href="#coverage">Checks Not Assessed</a>.</div>
+          {{if .CoverageNotes}}
+          <ul class="callout-desc" style="margin:6px 0 0 18px">
+            {{range .CoverageNotes}}<li>{{.}}</li>{{end}}
+          </ul>
+          {{end}}
         </div>
       </div>
 
@@ -1650,17 +1656,17 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
       <div class="grid-4 kl-entity-grid" style="margin-bottom:14px">
         <div class="kpi-box"><div class="kpi-lbl">Graph nodes</div><div class="kl-metric-val">{{.Graph.Stats.TotalNodes}}</div><div class="kl-metric-foot">Indexed AD objects</div></div>
         <div class="kpi-box"><div class="kpi-lbl">Attack edges</div><div class="kl-metric-val">{{.Graph.Stats.TotalEdges}}</div><div class="kl-metric-foot">ACLs, delegation, ADCS, GPO</div></div>
-        <div class="kpi-box"><div class="kpi-lbl">Shortest paths</div><div class="kl-metric-val" style="color:var(--accent-dark)">{{len .Graph.Paths}}</div><div class="kl-metric-foot">Paths reaching Tier-0</div></div>
+        <div class="kpi-box"><div class="kpi-lbl">Shortest paths</div><div class="kl-metric-val" style="color:var(--accent-dark)">{{.PathTotal}}</div><div class="kl-metric-foot">{{if .Graph.Stats.PathsTruncated}}Principals reaching Tier-0; {{len .Graph.Paths}} shown below{{else}}Principals reaching Tier-0{{end}}</div></div>
         <div class="kpi-box"><div class="kpi-lbl">Choke fixes</div><div class="kl-metric-val" style="color:var(--tier0)">{{len .Graph.ChokePoints}}</div><div class="kl-metric-foot">Highest-leverage breaks</div></div>
       </div>
 
       {{if .Graph.ChokePoints}}
       <div class="card kl-card-pad" style="margin-bottom:14px">
         <h3 class="kl-card-title">Top Remediation Choke Points</h3>
-        <p class="kl-card-sub">Removing these single edges severs the highest number of Tier-0 paths.</p>
+        <p class="kl-card-sub">Measured by removing each edge: the count is how many principals lose every route to Tier-0.</p>
         <div class="kl-table-scroll">
           <table class="tbl choke-tbl">
-            <thead><tr><th style="width:23%">Source</th><th style="width:13%">Edge</th><th style="width:23%">Target</th><th style="width:7%;text-align:center">Paths</th><th style="width:34%">Recommended Fix</th></tr></thead>
+            <thead><tr><th style="width:23%">Source</th><th style="width:13%">Edge</th><th style="width:23%">Target</th><th style="width:7%;text-align:center">Cut off</th><th style="width:34%">Recommended Fix</th></tr></thead>
             <tbody>
               {{range .Graph.ChokePoints}}
               <tr>
@@ -1677,6 +1683,9 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
       </div>
       {{end}}
 
+      {{if .Graph.Stats.PathsTruncated}}
+      <p class="kl-card-sub" style="margin-bottom:10px">Showing the first {{len .AttackPaths}} of {{.Graph.Stats.TotalPaths}} principals that reach Tier-0; the rest are in the KeylineAD UI and the BloodHound export.</p>
+      {{end}}
       {{range .AttackPaths}}
       <details class="kl-disclosure kl-path-card"{{if .DefaultOpen}} open{{end}}>
         <summary class="kl-disclosure-head">

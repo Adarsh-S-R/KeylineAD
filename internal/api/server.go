@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -234,7 +235,7 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 
 	acl.ResolveScanPrincipals(data)
 	results := checks.RunAll(data)
-	score := scoring.Calculate(results)
+	score, scoreOK := scoring.Evaluate(results)
 	summary := scoring.Summarize(results)
 
 	dom := payload.DomainName
@@ -245,26 +246,36 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 		dom = "unknown.local"
 	}
 
-	scanID := payload.ScanID
+	// A caller-chosen scan ID is accepted only when it is new: replacing another scan would
+	// silently destroy its findings, overrides and graph tags.
+	scanID := strings.TrimSpace(payload.ScanID)
 	if scanID == "" {
-		scanID = fmt.Sprintf("KL-%d-%s", time.Now().Unix(), randHex(3))
+		scanID = fmt.Sprintf("KL-%d-%s", time.Now().Unix(), randHex(4))
+	} else if !scanIDRe.MatchString(scanID) {
+		writeErr(w, http.StatusBadRequest, "scanId may only use letters, digits, '.', '_' and '-' (max 64)")
+		return
 	}
 
 	sr := &model.ScanResult{
-		ScanID:    scanID,
-		ScannedAt: time.Now().UTC(),
-		Domain:    dom,
-		Score:     score,
-		Summary:   summary,
-		Checks:    results,
-		ScanData:  data,
+		ScanID:         scanID,
+		ScannedAt:      time.Now().UTC(),
+		Domain:         dom,
+		Score:          score,
+		ScoreAvailable: scoreOK,
+		Summary:        summary,
+		Checks:         results,
+		ScanData:       data,
 	}
 	g := graph.Build(data)
 	profile := payload.Profile
 	if profile == "" {
 		profile = "analyzed"
 	}
-	if err := s.store.SaveScan(sr, g, profile, "api"); err != nil {
+	if err := s.store.SaveNewScan(sr, g, profile, "api"); err != nil {
+		if errors.Is(err, store.ErrScanExists) {
+			writeErr(w, http.StatusConflict, "a scan with this scanId already exists; omit scanId to get a new one")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "save scan: "+err.Error())
 		return
 	}
@@ -302,16 +313,17 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"meta":          meta,
-		"score":         sr.Score,
-		"summary":       sr.Summary,
-		"checks":        sr.Checks,
-		"graphStats":    g.Stats,
-		"chokePoints":   g.ChokePoints,
-		"edgeBreakdown": edgeBreakdown,
-		"envSummary":    envSummary,
-		"domain":        sr.Domain,
-		"scannedAt":     sr.ScannedAt,
+		"meta":           meta,
+		"score":          sr.Score,
+		"scoreAvailable": sr.ScoreAvailable,
+		"summary":        sr.Summary,
+		"checks":         sr.Checks,
+		"graphStats":     g.Stats,
+		"chokePoints":    g.ChokePoints,
+		"edgeBreakdown":  edgeBreakdown,
+		"envSummary":     envSummary,
+		"domain":         sr.Domain,
+		"scannedAt":      sr.ScannedAt,
 	})
 }
 
@@ -421,9 +433,10 @@ func (s *Server) handleGetFindings(w http.ResponseWriter, r *http.Request) {
 		return sevRank[filtered[i].Severity] < sevRank[filtered[j].Severity]
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"findings": filtered,
-		"score":    sr.Score,
-		"summary":  sr.Summary,
+		"findings":       filtered,
+		"score":          sr.Score,
+		"scoreAvailable": sr.ScoreAvailable,
+		"summary":        sr.Summary,
 	})
 }
 
@@ -441,9 +454,9 @@ func (s *Server) handleCraftFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "finding name is required")
 		return
 	}
-	if f.TestID == "" {
-		f.TestID = "KL-CUSTOM-" + strings.ToUpper(randHex(4))
-	}
+	// Custom findings live in their own ID namespace, always generated here, so a crafted
+	// finding can never replace (and later delete) a built-in rule's result.
+	f.TestID = "custom-" + randHex(6)
 	if f.Category == "" {
 		f.Category = "Custom Pentest Findings"
 	}
@@ -453,17 +466,22 @@ func (s *Server) handleCraftFinding(w http.ResponseWriter, r *http.Request) {
 	if f.Outcome == "" {
 		f.Outcome = model.OutcomeVulnerable
 	}
+	if !scoring.IsOutcome(f.Outcome) || !scoring.IsSeverity(f.Severity) {
+		writeErr(w, http.StatusBadRequest, "outcome must be Vulnerable, Secure or NotEvaluable and severity critical, high, moderate or low")
+		return
+	}
 	f.IsCustom = true
 
 	sr, err := s.store.UpsertFinding(id, f)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeFindingErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"finding": f,
-		"score":   sr.Score,
-		"summary": sr.Summary,
+		"finding":        f,
+		"score":          sr.Score,
+		"scoreAvailable": sr.ScoreAvailable,
+		"summary":        sr.Summary,
 	})
 }
 
@@ -517,9 +535,17 @@ func (s *Server) handleUpdateFinding(w http.ResponseWriter, r *http.Request) {
 		existing.Category = *patch.Category
 	}
 	if patch.Severity != nil {
+		if !scoring.IsSeverity(*patch.Severity) {
+			writeErr(w, http.StatusBadRequest, "severity must be critical, high, moderate or low")
+			return
+		}
 		existing.Severity = *patch.Severity
 	}
 	if patch.Outcome != nil {
+		if !scoring.IsOutcome(*patch.Outcome) {
+			writeErr(w, http.StatusBadRequest, "outcome must be Vulnerable, Secure or NotEvaluable")
+			return
+		}
 		existing.Outcome = *patch.Outcome
 	}
 	if patch.NotEvaluableReason != nil {
@@ -550,13 +576,14 @@ func (s *Server) handleUpdateFinding(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := s.store.UpsertFinding(id, *existing)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeFindingErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"finding": existing,
-		"score":   updated.Score,
-		"summary": updated.Summary,
+		"finding":        existing,
+		"score":          updated.Score,
+		"scoreAvailable": updated.ScoreAvailable,
+		"summary":        updated.Summary,
 	})
 }
 
@@ -569,9 +596,10 @@ func (s *Server) handleDeleteFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"deleted": testID,
-		"score":   updated.Score,
-		"summary": updated.Summary,
+		"deleted":        testID,
+		"score":          updated.Score,
+		"scoreAvailable": updated.ScoreAvailable,
+		"summary":        updated.Summary,
 	})
 }
 
@@ -769,20 +797,21 @@ func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) 
 	}
 
 	results := checks.RunAll(data)
-	score := scoring.Calculate(results)
+	score, scoreOK := scoring.Evaluate(results)
 	summary := scoring.Summarize(results)
 	dom := "bh-import.local"
 	if data.Domain != nil && data.Domain.FQDN != "" {
 		dom = data.Domain.FQDN
 	}
 	sr := &model.ScanResult{
-		ScanID:    fmt.Sprintf("BH-%d-%s", time.Now().Unix(), randHex(3)),
-		ScannedAt: time.Now().UTC(),
-		Domain:    dom,
-		Score:     score,
-		Summary:   summary,
-		Checks:    results,
-		ScanData:  data,
+		ScanID:         fmt.Sprintf("BH-%d-%s", time.Now().Unix(), randHex(4)),
+		ScannedAt:      time.Now().UTC(),
+		Domain:         dom,
+		Score:          score,
+		ScoreAvailable: scoreOK,
+		Summary:        summary,
+		Checks:         results,
+		ScanData:       data,
 	}
 	g := graph.Build(data)
 	if err := s.store.SaveScan(sr, g, "bloodhound", "bh-import"); err != nil {
@@ -884,6 +913,10 @@ func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	endResp.Body.Close()
+	if endResp.StatusCode < 200 || endResp.StatusCode >= 300 {
+		writeErr(w, http.StatusBadGateway, fmt.Sprintf("BHCE end upload returned %d", endResp.StatusCode))
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "uploaded",
@@ -959,27 +992,32 @@ func (s *Server) handleGetInventory(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleExportHTML(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sr, _, _, err := s.store.GetScan(id)
+	sr, g, _, err := s.store.GetScan(id)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "scan not found")
 		return
 	}
+	// Render into a buffer first: an error half-way must give an error status, not a
+	// truncated report with a JSON error appended under a 200.
+	var buf bytes.Buffer
+	if err := output.WriteHTMLToWriter(sr, sr.ScanData, g, &buf); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="keylinead-%s.html"`, safeFileToken(id)))
-	if err := output.WriteHTMLToWriter(sr, sr.ScanData, w); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-	}
+	_, _ = w.Write(buf.Bytes())
 }
 
 func (s *Server) handleExportPDF(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sr, _, _, err := s.store.GetScan(id)
+	sr, g, _, err := s.store.GetScan(id)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "scan not found")
 		return
 	}
 	var buf bytes.Buffer
-	if err := output.WritePDFToWriter(sr, sr.ScanData, &buf); err != nil {
+	if err := output.WritePDFToWriter(sr, sr.ScanData, g, &buf); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -995,11 +1033,14 @@ func (s *Server) handleExportBloodHound(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusNotFound, "scan or scanData not found")
 		return
 	}
+	var buf bytes.Buffer
+	if err := output.WriteBloodHoundZipToWriter(sr.ScanData, &buf); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="keylinead-%s-bloodhound.zip"`, safeFileToken(id)))
-	if err := output.WriteBloodHoundZipToWriter(sr.ScanData, w); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-	}
+	_, _ = w.Write(buf.Bytes())
 }
 
 func (s *Server) handleExportJSON(w http.ResponseWriter, r *http.Request) {
@@ -1033,6 +1074,22 @@ func randHex(nBytes int) string {
 }
 
 var fileTokenRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+var scanIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// writeFindingErr maps a store refusal (bad enum, built-in ID clash, unknown scan) to 400 and
+// anything else to 500.
+func writeFindingErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrInvalidFinding) {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.Contains(err.Error(), "not found") {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeErr(w, http.StatusInternalServerError, err.Error())
+}
 
 func safeFileToken(s string) string {
 	out := fileTokenRe.ReplaceAllString(s, "_")
