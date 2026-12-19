@@ -21,10 +21,16 @@
 // A computer is not a usable victim when it is in Protected Users and the
 // domain functional level is 2012 R2 or higher, when the coercion probe ran on
 // it and found nothing reachable, or when a GPO that applies to it sets
-// RestrictSendingNTLMTraffic to deny all. Self-relay is not possible.
+// RestrictSendingNTLMTraffic to deny all. A host is not a usable relay target
+// when a GPO that applies to it sets RestrictReceivingNTLMTraffic to deny all,
+// and no path exists when every DC's GPOs set RestrictNTLMInDomain to a deny
+// value (NTLM pass-through for domain accounts is refused). Self-relay is not
+// possible. Analyze also says which signals were missing, so a rule can report
+// Not Evaluable instead of Secure.
 package relay
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -70,9 +76,13 @@ type host struct {
 func hosts(data *model.ScanData) []host {
 	var out []host
 	dcDN := map[string]bool{}
+	dcSID := map[string]bool{}
 	for _, dc := range data.DCs {
 		if dc.DN != "" {
 			dcDN[strings.ToLower(dc.DN)] = true
+		}
+		if dc.SID != "" {
+			dcSID[dc.SID] = true
 		}
 		name := dc.Hostname
 		out = append(out, host{sid: dc.SID, name: strings.ToUpper(name), dn: dc.DN, isDC: true, enabled: true,
@@ -80,8 +90,8 @@ func hosts(data *model.ScanData) []host {
 			localAdmins: dc.LocalAdmins, primaryGroupRID: 516})
 	}
 	for _, c := range data.Computers {
-		if c.DN != "" && dcDN[strings.ToLower(c.DN)] {
-			continue
+		if (c.DN != "" && dcDN[strings.ToLower(c.DN)]) || (c.SID != "" && dcSID[c.SID]) {
+			continue // the DC entry already describes this computer
 		}
 		name := c.DNSHostName
 		if name == "" {
@@ -94,25 +104,71 @@ func hosts(data *model.ScanData) []host {
 	return out
 }
 
-// restrictsOutboundNTLM reports whether a GPO applying to dn denies all
+// NTLM restriction settings (GptTmpl.inf [Registry Values]).
+const (
+	keyRestrictSending   = `MACHINE\System\CurrentControlSet\Control\Lsa\MSV1_0\RestrictSendingNTLMTraffic`
+	keyRestrictReceiving = `MACHINE\System\CurrentControlSet\Control\Lsa\MSV1_0\RestrictReceivingNTLMTraffic`
+	keyRestrictInDomain  = `MACHINE\System\CurrentControlSet\Services\Netlogon\Parameters\RestrictNTLMInDomain`
+)
+
+// gpoValue returns the winning value ("4,2" -> "2") of a security option for
+// the host, or "" when no applying GPO sets it or link scope is unknown.
+func gpoValue(scope *gposcope.Scope, h host, key string) string {
+	if scope == nil || h.dn == "" {
+		return ""
+	}
+	gpos, ok := scope.Effective(h.dn, h.sid, h.isDC)
+	if !ok {
+		return ""
+	}
+	v, _, set := gposcope.Winning(gpos, func(g model.GPO) (string, bool) {
+		val, ok := g.SecurityOptions[key]
+		return val, ok
+	})
+	if !set {
+		return ""
+	}
+	v = strings.TrimSpace(v)
+	if i := strings.IndexByte(v, ','); i >= 0 {
+		v = strings.TrimSpace(v[i+1:])
+	}
+	return v
+}
+
+// restrictsOutboundNTLM reports whether a GPO applying to the host denies all
 // outgoing NTLM (Network security: Restrict NTLM: Outgoing NTLM traffic to
 // remote servers = Deny all).
-func restrictsOutboundNTLM(data *model.ScanData, dn string) bool {
-	const key = `MACHINE\System\CurrentControlSet\Control\Lsa\MSV1_0\RestrictSendingNTLMTraffic`
-	gpos, ok := gposcope.Effective(data, dn)
-	if !ok {
-		return false
-	}
-	for _, g := range gpos {
-		if v, set := g.SecurityOptions[key]; set {
-			return strings.HasSuffix(strings.TrimSpace(v), ",2")
+func restrictsOutboundNTLM(scope *gposcope.Scope, h host) bool {
+	return gpoValue(scope, h, keyRestrictSending) == "2"
+}
+
+// refusesInboundNTLM reports whether a GPO applying to the host denies all
+// incoming NTLM (Restrict NTLM: Incoming NTLM traffic = Deny all accounts).
+func refusesInboundNTLM(scope *gposcope.Scope, h host) bool {
+	return gpoValue(scope, h, keyRestrictReceiving) == "2"
+}
+
+// domainRefusesNTLM reports whether every DC refuses NTLM authentication of
+// domain accounts (Restrict NTLM: NTLM authentication in this domain set to a
+// deny value), which stops relayed computer accounts everywhere.
+func domainRefusesNTLM(scope *gposcope.Scope, all []host) bool {
+	n := 0
+	for _, h := range all {
+		if !h.isDC {
+			continue
+		}
+		n++
+		switch gpoValue(scope, h, keyRestrictInDomain) {
+		case "1", "3", "5", "7":
+		default:
+			return false
 		}
 	}
-	return false
+	return n > 0
 }
 
 // victimOK reports whether a computer can be coerced into authenticating.
-func victimOK(data *model.ScanData, h host, protectedUsersDN string, groupsOf func(string) map[string]bool) bool {
+func victimOK(data *model.ScanData, scope *gposcope.Scope, h host, protectedUsersDN string, groupsOf func(string) map[string]bool) bool {
 	if !h.enabled || h.sid == "" {
 		return false
 	}
@@ -133,7 +189,7 @@ func victimOK(data *model.ScanData, h host, protectedUsersDN string, groupsOf fu
 			}
 		}
 	}
-	return !restrictsOutboundNTLM(data, h.dn)
+	return !restrictsOutboundNTLM(scope, h)
 }
 
 func protectedUsersDN(data *model.ScanData) string {
@@ -154,29 +210,66 @@ func sortedKeys(m map[string]bool) []string {
 	return out
 }
 
+// Result is the outcome of Analyze.
+type Result struct {
+	Paths []Path
+	// Evaluated is true when at least one signal needed to judge a path was collected.
+	Evaluated bool
+	// Gaps lists, in plain words, the signals that were missing where a path
+	// could exist (a host without SMB signing whose local admins were not
+	// swept, a CA without template ACLs, ...). With no path and a gap, a rule
+	// must not report Secure.
+	Gaps []string
+}
+
 // Paths returns every coerce-and-relay path, and whether any of the signals
 // needed to judge them was collected at all.
 func Paths(data *model.ScanData) (paths []Path, evaluated bool) {
+	r := Analyze(data)
+	return r.Paths, r.Evaluated
+}
+
+// Analyze works out every coerce-and-relay path and the signals that were missing.
+func Analyze(data *model.ScanData) Result {
+	var res Result
 	if data == nil {
-		return nil, false
+		return res
 	}
 	all := hosts(data)
 	groupsOf := adcs.GroupClosure(data)
+	var scope *gposcope.Scope
+	if data.GPLinkScopeCollected {
+		scope = gposcope.NewScope(data)
+	}
+	if domainRefusesNTLM(scope, all) {
+		res.Evaluated = true
+		return res // no DC validates NTLM for domain accounts: nothing can be relayed
+	}
 	puDN := protectedUsersDN(data)
 	victims := map[string]host{}
 	for _, h := range all {
-		if victimOK(data, h, puDN, groupsOf) {
+		if victimOK(data, scope, h, puDN, groupsOf) {
 			victims[h.sid] = h
 		}
 	}
+	swept := data.Coverage == nil || data.Coverage.HostSweep
 
 	// --- SMB: a computer is local admin on a host without SMB signing.
+	unsignedNoAdmins := 0
 	for _, t := range all {
 		if t.smbSigning == nil {
 			continue
 		}
-		evaluated = true
 		if *t.smbSigning || !t.enabled || t.sid == "" {
+			res.Evaluated = true
+			continue
+		}
+		if len(t.localAdmins) == 0 && !swept {
+			unsignedNoAdmins++ // who is local admin there was never read
+			continue
+		}
+		res.Evaluated = true
+		if refusesInboundNTLM(scope, t) {
 			continue
 		}
 		adminSIDs := map[string]bool{}
@@ -202,24 +295,34 @@ func Paths(data *model.ScanData) (paths []Path, evaluated bool) {
 			}
 		}
 		if len(coerced) > 0 {
-			paths = append(paths, Path{Kind: KindSMB, TargetSID: t.sid, TargetName: t.name, TargetDN: t.dn, TargetIsDC: t.isDC,
+			res.Paths = append(res.Paths, Path{Kind: KindSMB, TargetSID: t.sid, TargetName: t.name, TargetDN: t.dn, TargetIsDC: t.isDC,
 				Coerced: sortedKeys(coerced), RelayTo: []string{t.name},
 				Explanation: t.name + " does not require SMB signing and " + strings.Join(sortedKeys(coerced), ", ") + " is local admin on it"})
 		}
 	}
+	if unsignedNoAdmins > 0 {
+		res.Gaps = append(res.Gaps, fmt.Sprintf("%d host(s) do not require SMB signing but their local administrators were not read (use --sweep-hosts)", unsignedNoAdmins))
+	}
 
 	// --- LDAP / LDAPS: WebClient victims relayed to a DC without signing / channel binding.
 	ldapDCs, ldapsDCs := map[string]string{}, map[string]string{}
+	dcHosts := map[string]host{}
+	for _, h := range all {
+		if h.isDC {
+			dcHosts[h.sid] = h
+		}
+	}
 	for _, dc := range data.DCs {
+		inbound := refusesInboundNTLM(scope, dcHosts[dc.SID])
 		if dc.LDAPSigningEnforced != nil {
-			evaluated = true
-			if !*dc.LDAPSigningEnforced {
+			res.Evaluated = true
+			if !*dc.LDAPSigningEnforced && !inbound {
 				ldapDCs[dc.SID] = strings.ToUpper(dc.Hostname)
 			}
 		}
 		if dc.LDAPSChannelBinding != nil {
-			evaluated = true
-			if !*dc.LDAPSChannelBinding {
+			res.Evaluated = true
+			if !*dc.LDAPSChannelBinding && !inbound {
 				ldapsDCs[dc.SID] = strings.ToUpper(dc.Hostname)
 			}
 		}
@@ -233,30 +336,51 @@ func Paths(data *model.ScanData) (paths []Path, evaluated bool) {
 		}
 		return sortedKeys(set)
 	}
+	webClientKnown := false
 	for _, v := range sortedVictims(victims) {
+		if v.webClient != nil {
+			webClientKnown = true
+		}
 		if v.webClient == nil || !*v.webClient {
 			continue
 		}
 		if to := relayTargets(ldapDCs, v.sid); len(to) > 0 {
-			paths = append(paths, Path{Kind: KindLDAP, TargetSID: v.sid, TargetName: v.name, TargetDN: v.dn, TargetIsDC: v.isDC,
+			res.Paths = append(res.Paths, Path{Kind: KindLDAP, TargetSID: v.sid, TargetName: v.name, TargetDN: v.dn, TargetIsDC: v.isDC,
 				Coerced: []string{v.name}, RelayTo: to,
 				Explanation: v.name + " runs WebClient (HTTP coercion) and " + strings.Join(to, ", ") + " does not enforce LDAP signing"})
 		}
 		if to := relayTargets(ldapsDCs, v.sid); len(to) > 0 {
-			paths = append(paths, Path{Kind: KindLDAPS, TargetSID: v.sid, TargetName: v.name, TargetDN: v.dn, TargetIsDC: v.isDC,
+			res.Paths = append(res.Paths, Path{Kind: KindLDAPS, TargetSID: v.sid, TargetName: v.name, TargetDN: v.dn, TargetIsDC: v.isDC,
 				Coerced: []string{v.name}, RelayTo: to,
 				Explanation: v.name + " runs WebClient (HTTP coercion) and " + strings.Join(to, ", ") + " does not require LDAPS channel binding"})
 		}
 	}
+	if (len(ldapDCs) > 0 || len(ldapsDCs) > 0) && !webClientKnown {
+		res.Gaps = append(res.Gaps, "a DC does not enforce LDAP signing or LDAPS channel binding but no host was probed for WebClient (use --sweep-hosts)")
+	}
 
 	// --- ADCS: ESC8 (web) / ESC11 (RPC) on a CA in NTAuth, with a template the victim can enroll in.
+	templateACLs := false
+	for _, t := range data.CertTemplates {
+		if len(t.ACEs) > 0 {
+			templateACLs = true
+			break
+		}
+	}
 	for _, ca := range data.CAs {
 		web := ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding
 		rpc := ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted
 		if ca.WebEnrollmentNTLMNoBinding != nil || ca.RPCInterfaceUnencrypted != nil {
-			evaluated = true
+			res.Evaluated = true
 		}
-		if (!web && !rpc) || !adcs.NTAuthTrusted(data, ca) {
+		if (!web && !rpc) || !adcs.NTAuthTrusted(data, ca) || adcs.CAPendsAll(ca) {
+			continue
+		}
+		if caHost, ok := caHostEntry(all, ca); ok && refusesInboundNTLM(scope, caHost) {
+			continue
+		}
+		if !templateACLs {
+			res.Gaps = append(res.Gaps, "CA "+ca.Name+" accepts relayed NTLM but certificate template ACLs were not read")
 			continue
 		}
 		caSIDs, caKnown := adcs.CAEnrollerSIDs(ca)
@@ -264,12 +388,12 @@ func Paths(data *model.ScanData) (paths []Path, evaluated bool) {
 			if !caKnown || hostCovered(v, caSIDs, groupsOf) {
 				if tmpl := relayTemplate(data, ca, v, groupsOf); tmpl != "" {
 					if web {
-						paths = append(paths, Path{Kind: KindADCS, TargetSID: v.sid, TargetName: v.name, TargetDN: v.dn, TargetIsDC: v.isDC,
+						res.Paths = append(res.Paths, Path{Kind: KindADCS, TargetSID: v.sid, TargetName: v.name, TargetDN: v.dn, TargetIsDC: v.isDC,
 							Coerced: []string{v.name}, RelayTo: []string{ca.Name},
 							Explanation: "CA " + ca.Name + " accepts NTLM on web enrollment without EPA (ESC8); " + v.name + " can enroll in " + tmpl})
 					}
 					if rpc {
-						paths = append(paths, Path{Kind: KindADCSRPC, TargetSID: v.sid, TargetName: v.name, TargetDN: v.dn, TargetIsDC: v.isDC,
+						res.Paths = append(res.Paths, Path{Kind: KindADCSRPC, TargetSID: v.sid, TargetName: v.name, TargetDN: v.dn, TargetIsDC: v.isDC,
 							Coerced: []string{v.name}, RelayTo: []string{ca.Name},
 							Explanation: "CA " + ca.Name + " accepts unencrypted RPC enrollment (ESC11); " + v.name + " can enroll in " + tmpl})
 					}
@@ -277,7 +401,21 @@ func Paths(data *model.ScanData) (paths []Path, evaluated bool) {
 			}
 		}
 	}
-	return paths, evaluated
+	return res
+}
+
+// caHostEntry finds the host entry of the computer that runs the CA.
+func caHostEntry(all []host, ca model.CertificateAuthority) (host, bool) {
+	name := strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(ca.DNSName), "."))
+	if name == "" {
+		return host{}, false
+	}
+	for _, h := range all {
+		if h.name == name {
+			return h, true
+		}
+	}
+	return host{}, false
 }
 
 func sortedVictims(m map[string]host) []host {
@@ -329,7 +467,7 @@ func relayTemplate(data *model.ScanData, ca model.CertificateAuthority, v host, 
 		if !published && (data.PublishedTemplatesCollected || len(t.PublishedOnCAs) > 0) {
 			continue
 		}
-		if t.RequiresManagerApproval || !authEKU(t.EKUs) {
+		if t.RequiresManagerApproval || !adcs.HasAuthEKU(t) {
 			continue
 		}
 		if t.SchemaVersion > 1 && t.AuthorizedSignatures > 0 {
@@ -346,19 +484,6 @@ func relayTemplate(data *model.ScanData, ca model.CertificateAuthority, v host, 
 		}
 	}
 	return ""
-}
-
-func authEKU(ekus []string) bool {
-	if len(ekus) == 0 {
-		return true
-	}
-	for _, e := range ekus {
-		switch e {
-		case "1.3.6.1.5.5.7.3.2", "1.3.6.1.4.1.311.20.2.2", "1.3.6.1.5.2.3.4", "2.5.29.37.0":
-			return true
-		}
-	}
-	return false
 }
 
 // Tier0Victim reports whether a path's target is Tier 0 (a DC).

@@ -389,3 +389,16 @@ func TestR2WeakHashGPOPerDC(t *testing.T) {
 	data.GPOs = data.GPOs[:1]
 	r2Run(t, "kad-cfg-029", data, model.OutcomeVulnerable, "weak setting on the DC")
 }
+
+func TestR2RelayRuleNotSecureWithGaps(t *testing.T) {
+	f := false
+	data := &model.ScanData{
+		Domain:    &model.DomainInfo{FQDN: "corp.local", SID: r2Dom},
+		Computers: []model.Computer{{Name: "SRV$", SID: r2Dom + "-4000", DN: "CN=SRV,DC=corp,DC=local", IsEnabled: true, SMBSigningRequired: &f}},
+		Coverage:  &model.Coverage{HostSweep: false},
+	}
+	r := r2Run(t, "kad-cfg-048", data, model.OutcomeNotEvaluable, "unsigned host, admins unknown")
+	if !strings.Contains(r.NotEvaluableReason, "SMB signing") {
+		t.Fatalf("reason should explain the gap: %q", r.NotEvaluableReason)
+	}
+}
