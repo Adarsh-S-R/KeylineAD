@@ -3,6 +3,8 @@ package graph
 import (
 	"math"
 	"testing"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 func rankGraph() *Graph {
@@ -154,5 +156,22 @@ func TestGPODerivedAdminIsLessLikely(t *testing.T) {
 	}
 	if EdgeLikelihood(Edge{Kind: "SomethingNew"}) != likelihoodUnknown {
 		t.Fatal("unknown kinds use the default")
+	}
+}
+
+func TestEntraConnectServerIsTier0(t *testing.T) {
+	data := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3"},
+		Accounts: []model.Account{{SAMAccountName: "MSOL_abc", SID: "S-1-5-21-1-2-3-1500", DN: "CN=MSOL_abc,CN=Users,DC=corp,DC=local", IsEnabled: true, EntraConnectServer: "AADC01"}},
+		Computers: []model.Computer{{Name: "AADC01", SID: "S-1-5-21-1-2-3-2001", DN: "CN=AADC01,DC=corp,DC=local", IsEnabled: true},
+			{Name: "WS01", SID: "S-1-5-21-1-2-3-2002", DN: "CN=WS01,DC=corp,DC=local", IsEnabled: true}},
+	}
+	g := Build(data)
+	t0 := map[string]bool{}
+	for _, n := range g.Nodes {
+		t0[n.Name] = n.IsTier0
+	}
+	if !t0["AADC01.CORP.LOCAL"] || t0["WS01.CORP.LOCAL"] || !t0["MSOL_ABC@CORP.LOCAL"] {
+		t.Fatalf("tier0 flags: %v", t0)
 	}
 }

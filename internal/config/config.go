@@ -50,6 +50,8 @@ var CheckCatalog = []CheckMeta{
 	{"kad-auth-027", "Domain Controllers Allow RC4 by Default for Accounts Without Encryption Types", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
 	{"kad-auth-028", "Kerberos Armoring (FAST) Not Enabled on Domain Controllers", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
 	{"kad-auth-029", "pwdLastSet Refreshed Without a Real Password Change", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
+	{"kad-auth-030", "Non-Tier-0 Principals Can Change the Source Anchor or UPN of Synced Accounts (SyncJacking)", "Authentication and Authorization", model.SeverityHigh, 5, 3, false},
+	{"kad-auth-031", "Entra Connect Connector Account or Server Controllable by Non-Tier-0 Principals", "Authentication and Authorization", model.SeverityCritical, 10, 2, false},
 	// Directory Services Issues (38)
 	{"kad-dir-001", "AD Recycle Bin Not Enabled", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-002", "Accidental Deletion Protection Not on OUs", "Directory Services Issues", model.SeverityLow, 1, 2, true},

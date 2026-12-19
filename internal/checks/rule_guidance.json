@@ -2705,5 +2705,37 @@
       "MITRE ATT&CK T1098 Account Manipulation",
       "Microsoft Learn: Audit Directory Service Changes (event 5136)"
     ]
+  },
+  {
+    "id": "kad-auth-030",
+    "name": "Non-Tier-0 Principals Can Change the Source Anchor or UPN of Synced Accounts (SyncJacking)",
+    "description": "Entra Connect matches on-premises accounts to Entra ID accounts by the source anchor (mS-DS-ConsistencyGuid) and, for soft matching, the UPN. KeylineAD finds enabled accounts with mS-DS-ConsistencyGuid set (synchronized accounts) and lists non-Tier-0 principals that can write that attribute or userPrincipalName on them, directly or through full control, generic write, WriteDacl or WriteOwner, from the account's own DACL (with --all-acls) or from OU permissions inherited by user objects. Entra Connect's own service accounts are excluded.",
+    "hacker_insight": "With write access to a synced account's source anchor and UPN, an attacker can make Entra Connect bind that on-premises account to a different cloud identity and then sign in to it with the on-premises password (SyncJacking). Microsoft now blocks hard-match takeover of cloud accounts that hold admin roles, but ordinary cloud accounts, mailboxes and app access remain exposed, and the same rights let an attacker break or redirect synchronization.",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(mS-DS-ConsistencyGuid=*)' | ForEach-Object { (Get-Acl \"AD:$($_.DistinguishedName)\").Access | Where-Object { $_.ActiveDirectoryRights -match 'WriteProperty|GenericAll|GenericWrite|WriteDacl|WriteOwner' } }",
+    "remediation_summary": "Remove write rights on mS-DS-ConsistencyGuid, userPrincipalName, the Public-Information property set and full or generic write on synced accounts from every principal except Entra Connect's connector account and Tier-0 admins, and turn on Entra Connect's BlockCloudObjectTakeoverThroughHardMatch and BlockSoftMatch features.",
+    "remediation_cli": "dsacls \"<OU or user DN>\" /R \"<DOMAIN>\\<principal>\" ; Update-MgDirectoryOnPremiseSynchronization -Features @{BlockCloudObjectTakeoverThroughHardMatchEnabled=$true; BlockSoftMatchEnabled=$true}",
+    "remediation_gui": "1. In ADUC (Advanced Features), open Security > Advanced on the OUs that hold synced users. 2. Remove write permissions on mS-DS-ConsistencyGuid, userPrincipalName and Public-Information for helpdesk and delegated groups. 3. In Entra ID, enable the hard-match and soft-match blocking features.",
+    "validation_cmd": "Rescan with --all-acls; no non-Tier-0 principal holds these writes",
+    "references": [
+      "Semperis: SyncJacking, using hard matching to take over Entra ID accounts",
+      "Microsoft Learn: Entra Connect sync, ms-DS-ConsistencyGuid as sourceAnchor",
+      "Microsoft Learn: BlockCloudObjectTakeoverThroughHardMatch"
+    ]
+  },
+  {
+    "id": "kad-auth-031",
+    "name": "Entra Connect Connector Account or Server Controllable by Non-Tier-0 Principals",
+    "description": "Entra Connect's AD DS connector account (MSOL_ or the older Sync_ account) holds directory replication rights, and the Entra Connect server stores its password. KeylineAD lists non-Tier-0 principals with dangerous control (full control, generic write, DACL or owner change, password reset, key credential, SPN or RBCD writes) over the connector account, or over the Entra Connect server's computer object (the server is read from the connector account's description), and non-Tier-0 local administrators of that server found by --sweep-hosts.",
+    "hacker_insight": "Taking over MSOL_ gives DCSync, so every hash in the domain. Admin on the Entra Connect server lets an attacker decrypt the stored connector credentials (AADInternals Get-AADIntSyncCredentials) and do the same, or tamper with password hash sync and pass-through authentication. The server is Tier-0 in everything but name.",
+    "verification_cmd": "(Get-Acl \"AD:<MSOL account DN>\").Access ; Get-ADUser <MSOL_account> -Properties Description | Select Description",
+    "remediation_summary": "Treat the Entra Connect server and its connector account as Tier-0: remove delegated control over both, limit the server's local Administrators to Tier-0 admins, and manage the server only from Tier-0 admin workstations.",
+    "remediation_cli": "dsacls \"<MSOL account DN>\" /R \"<DOMAIN>\\<principal>\" ; Get-LocalGroupMember Administrators   # on the Entra Connect server",
+    "remediation_gui": "1. Move the Entra Connect server into the Tier-0 OU and apply Tier-0 GPOs. 2. Remove non-Tier-0 ACEs from the MSOL_ account and the server's computer object. 3. Clean up local Administrators on the server. 4. Enable AD DS connector account hardening in the Entra Connect wizard.",
+    "validation_cmd": "Rescan with --all-acls (and --sweep-hosts for local admins); nothing listed",
+    "references": [
+      "Microsoft Learn: Entra Connect, harden the AD DS connector account",
+      "AADInternals: Get-AADIntSyncCredentials",
+      "Microsoft Learn: Securing privileged access, Tier 0 assets"
+    ]
   }
 ]
