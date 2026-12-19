@@ -13,6 +13,7 @@ export const state = {
   graphView: null,
   graphSummary: null,
   graphLayout: [],
+  graphColumns: [],
   graphEdges: [],
   selectedNodeId: null,
   selectedPathEdgeIds: new Set(),
@@ -43,6 +44,16 @@ export const TAB_TITLES = {
 };
 
 export const qs = (id) => document.getElementById(id);
+
+// outcomeLabel renders a rule outcome as plain text with a small mark. Severity is the coloured
+// pill in tables; the outcome stays quiet so a row never shows two red pills.
+export function outcomeLabel(outcome) {
+  const text = outcome === "NotEvaluable" ? "Not evaluable" : (outcome || "-");
+  const span = el("span", `outcome-label out-lbl-${outcome || "none"}`);
+  span.appendChild(el("span", "outcome-mark"));
+  span.appendChild(document.createTextNode(text));
+  return span;
+}
 
 export function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -170,7 +181,7 @@ export function bindConfirmModal() {
 }
 
 export function setScanActionsEnabled(enabled) {
-  ["deleteScanBtn", "resetDbBtn", "openCraftBtn", "hdrCraftBtn", "exportBHBtn", "openPushBHBtn", "exportHTMLBtn", "exportPDFBtn", "exportJSONBtn"].forEach((id) => {
+  ["deleteScanBtn", "openCraftBtn", "hdrCraftBtn", "exportBHBtn", "openPushBHBtn", "exportHTMLBtn", "exportPDFBtn", "exportJSONBtn"].forEach((id) => {
     const b = qs(id);
     if (b) b.disabled = !enabled;
   });

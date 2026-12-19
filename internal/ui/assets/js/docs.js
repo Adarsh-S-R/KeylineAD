@@ -1,4 +1,4 @@
-import { state, hooks, qs, el, api, showToast } from "./state.js";
+import { state, hooks, qs, el, api, showToast, outcomeLabel } from "./state.js";
 import { syncSelectUI } from "./ui-controls.js";
 
 let catalogLoaded = false;
@@ -174,7 +174,7 @@ function renderCatalogRows() {
     const res = scanResultFor(r.testId);
     const tdRes = el("td");
     if (res) {
-      const t = el("span", `tag out-${res.Outcome}`, res.Outcome === "NotEvaluable" ? "Not evaluable" : res.Outcome);
+      const t = outcomeLabel(res.Outcome);
       if (res.Outcome === "NotEvaluable" && res.NotEvaluableReason) t.title = res.NotEvaluableReason;
       tdRes.appendChild(t);
     } else {
@@ -239,7 +239,7 @@ function toggleRuleDetail(tr, r) {
   }
   const foot = el("div", "docs-rule-foot");
   if (result) {
-    foot.appendChild(el("span", `tag out-${result.Outcome}`, result.Outcome));
+    foot.appendChild(outcomeLabel(result.Outcome));
     const aff = result.AffectedCount > 0 ? ` \u00b7 ${result.AffectedCount} affected` : "";
     foot.appendChild(el("span", "meta-sub", `In the active scan${aff}`));
     const btn = el("button", "btn btn-sm", "Open in Findings");

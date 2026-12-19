@@ -38,6 +38,37 @@ const FAMILY_BY_KIND = {
   CrossForestTrust: "trust"
 };
 
+// Edge colours by family. Red and orange are kept for the families that hand over control
+// (ACL abuse, NTLM relay); the rest use calm hues so risk stands out on the canvas.
+export const EDGE_FAMILY_COLORS = {
+  acl: "#e5484d",
+  relay: "#f97316",
+  adcs: "#8b5cf6",
+  delegation: "#6366f1",
+  access: "#0684c4",
+  credential: "#0d9488",
+  gpo: "#9a8478",
+  trust: "#64748b",
+  member: null // theme neutral
+};
+
+// Node colours by display kind. Tier-0 is not a fill colour: it is an amber ring and crown on top
+// of the kind colour, so a Tier-0 group still reads as a group.
+export const NODE_COLORS = {
+  User: "#16a34a",
+  gMSA: "#0d9488",
+  dMSA: "#0d9488",
+  Computer: "#0684c4",
+  Group: "#c026d3",
+  Domain: "#4f46e5",
+  "Enterprise CA": "#8b5cf6",
+  "Cert template": "#8b5cf6",
+  GPO: "#9a8478",
+  OU: "#9a8478",
+  Container: "#9a8478",
+  Site: "#64748b"
+};
+
 export function edgeFamily(kind = "") {
   if (FAMILY_BY_KIND[kind]) return FAMILY_BY_KIND[kind];
   if (kind.startsWith("ESC")) return "adcs";

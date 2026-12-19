@@ -3,7 +3,7 @@ import {
   setScanActionsEnabled, emptyArtSrc, setContainerLoader, withBusy
 } from "./state.js";
 import { buildDemoScanData } from "./sample-data.js";
-import { renderOverview, runDiff, bindSimulator } from "./overview.js";
+import { renderOverview, runDiff, bindSimulator, bindOverview } from "./overview.js";
 import {
   populateCategories, loadFindings, renderFindingsPage, openInspector, closeInspector, saveFindingEdit, deleteCustomFinding, submitCraftFinding,
   previewFindingFix, addSelectedToFixPlan
@@ -305,11 +305,13 @@ function bindUI() {
 
   bindConfirmModal();
   bindSimulator();
+  bindOverview();
   document.addEventListener("kad:sync-selects", () => syncSelectUI());
 
   qs("deleteScanBtn").addEventListener("click", () => {
     if (!state.activeScanId) return;
-    openConfirm("Delete active scan", `Remove scan ${state.activeScanId} from SQLite?`, async () => {
+    const meta = state.scans.find((x) => x.scanId === state.activeScanId);
+    openConfirm("Delete this scan?", `${meta?.domain || "This scan"} (${state.activeScanId}) and its crafted findings and overrides will be removed from the workspace. This cannot be undone.`, async () => {
       const target = state.activeScanId;
       await api(`/api/v1/scans/${encodeURIComponent(target)}`, { method: "DELETE" });
       showToast(`Deleted scan ${target}`);
@@ -317,14 +319,35 @@ function bindUI() {
     });
   });
 
-  qs("resetDbBtn").addEventListener("click", () => {
-    if (state.scans.length === 0) return;
-    openConfirm("Reset SQLite workspace", "Clear all scans, crafted findings, and graph data to return to a clean empty workspace?", async () => {
-      await api("/api/v1/scans", { method: "DELETE" });
-      showToast("Cleared all scans from SQLite");
-      await refreshScans();
-    });
+  // Deleting every scan lives in Workspace settings, behind a typed confirmation, so it can't be
+  // hit by accident next to Delete scan.
+  const resetInput = qs("resetConfirmInput");
+  const syncResetBtn = () => {
+    qs("resetDbBtn").disabled = state.scans.length === 0 || resetInput.value.trim().toLowerCase() !== "reset";
+  };
+  resetInput.addEventListener("input", syncResetBtn);
+  qs("openSettingsBtn").addEventListener("click", () => {
+    resetInput.value = "";
+    const n = state.scans.length;
+    qs("settingsInfo").textContent = n === 0
+      ? "No scans are stored in this workspace."
+      : `${n} scan${n === 1 ? "" : "s"} stored in the local SQLite file kad ui was started with.`;
+    syncResetBtn();
+    qs("settingsModal").classList.remove("hidden");
+    resetInput.focus();
   });
+  qs("closeSettingsBtn").addEventListener("click", () => qs("settingsModal").classList.add("hidden"));
+  qs("resetDbBtn").addEventListener("click", () => withBusy(qs("resetDbBtn"), "Deleting...", async () => {
+    if (state.scans.length === 0 || resetInput.value.trim().toLowerCase() !== "reset") return;
+    try {
+      await api("/api/v1/scans", { method: "DELETE" });
+      qs("settingsModal").classList.add("hidden");
+      showToast("Deleted all scans from this workspace");
+      await refreshScans();
+    } catch (err) {
+      showToast("Could not delete scans: " + err.message, true);
+    }
+  }));
 
   const openAnalyze = () => qs("analyzeModal").classList.remove("hidden");
   qs("openAnalyzeBtn").addEventListener("click", openAnalyze);
@@ -496,7 +519,7 @@ function bindUI() {
     if (qs("invTableWrap")) qs("invTableWrap").scrollTop = 0;
   });
 
-  const modalIds = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal"];
+  const modalIds = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal", "settingsModal"];
   modalIds.forEach((id) => {
     const el = qs(id);
     if (!el) return;

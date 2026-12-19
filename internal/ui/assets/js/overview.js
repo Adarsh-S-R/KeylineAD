@@ -1,5 +1,6 @@
 import { state, hooks, qs, el, svgEl, api, showToast, withBusy } from "./state.js";
-import { isDangerEdge, COVERAGE_STEPS } from "./ad-meta.js";
+import { isDangerEdge, edgeFamily, EDGE_FAMILIES, EDGE_FAMILY_COLORS, COVERAGE_STEPS } from "./ad-meta.js";
+import { syncSelectUI } from "./ui-controls.js";
 
 function scoreGrade(score) {
   if (score >= 90) return ["A", "var(--sev-low)", "sev-low"];
@@ -32,7 +33,7 @@ function renderScoreGauge(score, available = true) {
   }
   const pill = qs("heroGradePill");
   if (pill) {
-    pill.className = `tag ${pillCls} mono`;
+    pill.className = `tag ${pillCls}`;
     pill.textContent = `Grade ${grade}`;
   }
 
@@ -54,8 +55,8 @@ function renderScoreGauge(score, available = true) {
   if (score > 0) {
     svg.appendChild(svgEl("path", { d: arcPath(startAngle, valAngle), fill: "none", stroke: color, "stroke-width": "8.5", "stroke-linecap": "round" }));
   }
-  svg.appendChild(svgEl("text", { x: cx, y: cy + 4, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "32", "font-weight": "700", class: "mono" }, available ? String(score) : "N/A"));
-  svg.appendChild(svgEl("text", { x: cx, y: cy + 23, "text-anchor": "middle", fill: "var(--text-muted)", "font-size": "11.5", "font-weight": "500", class: "mono" }, available ? "of 100" : "not assessed"));
+  svg.appendChild(svgEl("text", { x: cx, y: cy + 4, "text-anchor": "middle", fill: "var(--text-primary)", "font-size": "32", "font-weight": "700", class: "tnum" }, available ? String(score) : "N/A"));
+  svg.appendChild(svgEl("text", { x: cx, y: cy + 23, "text-anchor": "middle", fill: "var(--text-muted)", "font-size": "11.5", "font-weight": "500" }, available ? "of 100" : "not assessed"));
   wrap.appendChild(svg);
 }
 
@@ -118,35 +119,50 @@ function renderEnvFacts(d) {
   facts.forEach(([k, v]) => {
     const box = el("div", "env-fact");
     box.appendChild(el("div", "env-fact-k", k));
-    box.appendChild(el("div", "env-fact-v mono", v));
+    box.appendChild(el("div", "env-fact-v tnum", v));
     grid.appendChild(box);
   });
+}
+
+function renderTrend() {
+  const btn = qs("trendTabBtn");
+  const wrap = qs("trendChartWrap");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  // A trend needs at least three points to say anything; with fewer the tab stays hidden.
+  const recent = [...state.scans].filter((s) => s.scoreAvailable !== false).slice(0, 12).reverse();
+  const show = recent.length >= 3;
+  if (btn) btn.classList.toggle("hidden", !show);
+  if (!show) {
+    if (btn?.classList.contains("active")) switchOverviewTab("env");
+    return;
+  }
+  const w = 640, h = 150, padX = 28, padY = 22;
+  const svg = svgEl("svg", { viewBox: `0 0 ${w} ${h}`, class: "trend-svg", role: "img", "aria-label": "Score trend" });
+  [0, 50, 100].forEach((v) => {
+    const y = h - padY - (v / 100) * (h - padY * 2);
+    svg.appendChild(svgEl("line", { x1: padX, x2: w - padX, y1: y, y2: y, stroke: "var(--border)", "stroke-width": "1" }));
+    svg.appendChild(svgEl("text", { x: 4, y: y + 4, fill: "var(--text-muted)", "font-size": "10", class: "tnum" }, String(v)));
+  });
+  const pts = recent.map((sc, i) => ({
+    x: padX + (i * (w - padX * 2)) / Math.max(1, recent.length - 1),
+    y: h - padY - ((sc.score || 0) / 100) * (h - padY * 2),
+    sc
+  }));
+  svg.appendChild(svgEl("path", { d: pts.map((p, i) => `${i ? "L" : "M"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "), fill: "none", stroke: "var(--accent)", "stroke-width": "2.2" }));
+  pts.forEach((p) => {
+    const active = p.sc.scanId === state.activeScanId;
+    const c = svgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: active ? "5" : "3.5", fill: active ? "var(--accent)" : "var(--bg-card)", stroke: "var(--accent)", "stroke-width": "2" });
+    c.appendChild(svgEl("title", {}, `${p.sc.domain} · ${p.sc.score}/100 · ${p.sc.scanId}`));
+    svg.appendChild(c);
+    svg.appendChild(svgEl("text", { x: p.x.toFixed(1), y: Math.max(12, p.y - 9).toFixed(1), "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": "11", "font-weight": "600", class: "tnum" }, String(p.sc.score)));
+  });
+  wrap.appendChild(svg);
 }
 
 function renderSurfaceChart(d) {
   const wrap = qs("surfaceChartWrap");
   wrap.innerHTML = "";
-
-  if (state.scans.length >= 2) {
-    qs("surfaceChartTitle").textContent = "Score trend & attack edge breakdown";
-    const recent = [...state.scans].slice(0, 8).reverse();
-    const w = 440, h = 88, padX = 20, padY = 14;
-    const svg = svgEl("svg", { viewBox: `0 0 ${w} ${h}`, style: "width:100%;height:88px" });
-    const pts = recent.map((s, i) => {
-      const x = padX + (i * (w - padX * 2)) / Math.max(1, recent.length - 1);
-      const y = h - padY - ((s.score || 0) / 100) * (h - padY * 2);
-      return { x, y, score: s.score };
-    });
-    const dLine = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
-    svg.appendChild(svgEl("path", { d: dLine, fill: "none", stroke: "var(--accent)", "stroke-width": "2" }));
-    pts.forEach((p) => {
-      svg.appendChild(svgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: "3.5", fill: "var(--accent)" }));
-      svg.appendChild(svgEl("text", { x: p.x.toFixed(1), y: Math.max(10, p.y - 6).toFixed(1), "text-anchor": "middle", fill: "var(--text-muted)", "font-size": "10.5", "font-weight": "600", class: "mono" }, String(p.score)));
-    });
-    wrap.appendChild(svg);
-  } else {
-    qs("surfaceChartTitle").textContent = "Attack surface & escalation vectors";
-  }
 
   const eb = d.edgeBreakdown || {};
   const totalEdges = Object.values(eb).reduce((acc, n) => acc + n, 0);
@@ -154,41 +170,108 @@ function renderSurfaceChart(d) {
   const gs = d.graphStats || {};
   const pills = el("div", "surface-pills");
   [
-    ["Attack edges", String(totalEdges)],
+    ["Edges", String(totalEdges)],
     ["High-risk edges", String(highRiskEdges)],
-    ["Graph nodes", String(gs.totalNodes || 0)]
+    ["Objects", String(gs.totalNodes || 0)]
   ].forEach(([k, v]) => {
     const box = el("div", "hero-stat");
     box.appendChild(el("div", "hero-stat-k", k));
-    box.appendChild(el("div", "hero-stat-v mono", v));
+    box.appendChild(el("div", `hero-stat-v tnum ${k === "High-risk edges" && highRiskEdges > 0 ? "is-risk" : ""}`, v));
     if (k === "High-risk edges") box.title = "DCSync, GenericAll, WriteDacl/Owner, ADCS ESC, NTLM relay, BadSuccessor, AdminTo, credential reads and similar edges";
     pills.appendChild(box);
   });
   wrap.appendChild(pills);
 
-  const entries = Object.entries(eb).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const entries = Object.entries(eb).sort((a, b) => b[1] - a[1]).slice(0, 7);
   if (entries.length === 0) {
     wrap.appendChild(el("div", "meta-sub", "No attack edges detected in this scan"));
     return;
   }
   const maxVal = Math.max(1, ...entries.map((e) => e[1]));
   entries.forEach(([kind, count]) => {
+    const fam = edgeFamily(kind);
     const row = el("div", "cat-row");
     const meta = el("div", "cat-meta");
     const kindEl = el("span", "mono cat-name", kind);
-    kindEl.title = kind;
+    kindEl.title = `${kind} · ${EDGE_FAMILIES[fam]}`;
     meta.appendChild(kindEl);
-    meta.appendChild(el("span", "mono", String(count)));
+    const right = el("span", "cat-right");
+    right.appendChild(el("span", "cat-fam", EDGE_FAMILIES[fam]));
+    right.appendChild(el("span", "tnum", String(count)));
+    meta.appendChild(right);
     const bg = el("div", "bar-bg");
     const fill = el("div", "bar-fill");
     fill.style.width = `${Math.max(4, Math.round((count / maxVal) * 100))}%`;
-    if (isDangerEdge(kind)) {
-      fill.style.background = "var(--sev-high)";
-    }
+    fill.style.background = EDGE_FAMILY_COLORS[fam] || "var(--text-muted)";
     bg.appendChild(fill);
     row.appendChild(meta);
     row.appendChild(bg);
     wrap.appendChild(row);
+  });
+}
+
+// renderExposure fills the foot of the choke-point card with the Tier-0 numbers they act on.
+function renderExposure(gs) {
+  const box = qs("exposureStrip");
+  if (!box) return;
+  box.innerHTML = "";
+  [
+    ["Principals with a Tier-0 path", pathCountText(gs), "tier0"],
+    ["Tier-0 objects", String(gs.tier0Nodes || 0), "tier0"],
+    ["Through ADCS", String(gs.adcsPaths || 0), "adcs"]
+  ].forEach(([k, v, mode]) => {
+    const b = el("button", "exposure-cell");
+    b.type = "button";
+    b.appendChild(el("span", "exposure-k", k));
+    b.appendChild(el("span", "exposure-v tnum", v));
+    b.addEventListener("click", () => {
+      state.graphMode = mode;
+      hooks.syncGraphModeBtns();
+      document.querySelector('.nav-item[data-tab="graph"]').click();
+    });
+    box.appendChild(b);
+  });
+}
+
+function switchOverviewTab(name) {
+  document.querySelectorAll("[data-otab]").forEach((b) => {
+    const on = b.dataset.otab === name;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", String(on));
+  });
+  document.querySelectorAll("[data-opanel]").forEach((p) => p.classList.toggle("hidden", p.dataset.opanel !== name));
+  syncSelectUI();
+}
+
+function jumpToFindings({ severity = "", easy = false, outcome = "Vulnerable" } = {}) {
+  qs("findSearch").value = "";
+  qs("findOutcome").value = outcome;
+  qs("findSeverity").value = severity;
+  qs("findCategory").value = "";
+  qs("findEasy").checked = easy;
+  qs("findCustom").checked = false;
+  syncSelectUI();
+  document.querySelector('.nav-item[data-tab="findings"]').click();
+}
+
+export function bindOverview() {
+  document.querySelectorAll("[data-otab]").forEach((b) => b.addEventListener("click", () => switchOverviewTab(b.dataset.otab)));
+  document.querySelectorAll("[data-sev-jump]").forEach((b) => b.addEventListener("click", () => {
+    const v = b.dataset.sevJump;
+    jumpToFindings(v === "easy" ? { easy: true } : { severity: v });
+  }));
+}
+
+// makeActivatable lets a list item work like a button from the keyboard.
+function makeActivatable(item, fn) {
+  item.tabIndex = 0;
+  item.setAttribute("role", "button");
+  item.addEventListener("click", fn);
+  item.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      fn();
+    }
   });
 }
 
@@ -216,6 +299,7 @@ export function renderOverview(d) {
   renderOutcomeBar(sum);
   renderEnvFacts(d);
   renderSurfaceChart(d);
+  renderTrend();
   renderCoverage(d);
   resetSimulator();
 
@@ -231,7 +315,11 @@ export function renderOverview(d) {
   qs("heroEvaluated").textContent = `${evalCount} of ${totalChecks} rules evaluated; the score reflects these only`;
   if (qs("heroCovFill")) qs("heroCovFill").style.width = `${covPct}%`;
   qs("heroCoverage").textContent = `${covPct}%`;
-  qs("heroChokes").textContent = String((d.chokePoints || []).length);
+  const nChoke = (d.chokePoints || []).length;
+  qs("chokeSub").textContent = nChoke === 0
+    ? "Single fixes that cut the most Tier-0 paths"
+    : `${nChoke} single fix${nChoke === 1 ? "" : "es"} that cut${nChoke === 1 ? "s" : ""} the most Tier-0 paths`;
+  renderExposure(gs);
   if (qs("heroAuditMeta")) qs("heroAuditMeta").textContent = scoreOK ? gradeBand(d.score || 0) : "Not assessed";
   const cats = {};
   for (const c of d.checks || []) {
@@ -252,7 +340,7 @@ export function renderOverview(d) {
     const nameEl = el("span", "cat-name", name);
     nameEl.title = name;
     meta.appendChild(nameEl);
-    meta.appendChild(el("span", "mono cat-pct", evalTot > 0 ? `${pct}%` : "n/a"));
+    meta.appendChild(el("span", "tnum cat-pct", evalTot > 0 ? `${pct}%` : "n/a"));
     const bar = el("div", "cat-stacked");
     if (counts.sec > 0) {
       const s = el("div", "comp-seg low");
@@ -284,15 +372,14 @@ export function renderOverview(d) {
   } else {
     chokes.slice(0, 5).forEach((cp) => {
       const item = el("div", "choke-item");
-      item.style.cursor = "pointer";
       const left = el("div");
       left.appendChild(el("div", "choke-title", `${cp.sourceName} · ${cp.edgeKind} → ${cp.targetName}`));
       left.appendChild(el("div", "choke-sub", cp.remediation || cp.proof || ""));
       item.appendChild(left);
-      const cut = el("div", "choke-count mono", `cuts ${plural(cp.pathsCount, "principal", "principals")}`);
+      const cut = el("div", "choke-count tnum", `cuts ${plural(cp.pathsCount, "principal", "principals")}`);
       cut.title = "Measured: principals that lose every route to Tier-0 when this edge is removed";
       item.appendChild(cut);
-      item.addEventListener("click", () => {
+      makeActivatable(item, () => {
         state.graphMode = "chokepoints";
         hooks.syncGraphModeBtns();
         document.querySelector('.nav-item[data-tab="graph"]').click();
@@ -313,13 +400,12 @@ export function renderOverview(d) {
   } else {
     topVuln.forEach((f) => {
       const item = el("div", "choke-item");
-      item.style.cursor = "pointer";
       const left = el("div");
       left.appendChild(el("div", "choke-title", f.Name));
       left.appendChild(el("div", "choke-sub", `${f.Category} · ${f.AffectedCount || 0} affected`));
       item.appendChild(left);
       item.appendChild(el("span", `tag sev-${f.Severity}`, f.Severity));
-      item.addEventListener("click", () => {
+      makeActivatable(item, () => {
         document.querySelector('.nav-item[data-tab="findings"]').click();
         hooks.openInspector(f);
       });
@@ -359,7 +445,7 @@ export async function runDiff() {
   ].forEach(([k, v, sub, tone]) => {
     const cell = el("div", `diff-stat ${tone}`);
     cell.appendChild(el("div", "hero-stat-k", k));
-    cell.appendChild(el("div", "diff-stat-v mono", v));
+    cell.appendChild(el("div", "diff-stat-v tnum", v));
     cell.appendChild(el("div", "meta-sub", sub));
     stats.appendChild(cell);
   });
@@ -475,7 +561,7 @@ function renderCoverage(d) {
     const ul = el("ul", "coverage-reasons");
     top.forEach(([r, n]) => {
       const li = el("li");
-      li.appendChild(el("span", "mono coverage-count", String(n)));
+      li.appendChild(el("span", "tnum coverage-count", String(n)));
       li.appendChild(el("span", "", r));
       ul.appendChild(li);
     });

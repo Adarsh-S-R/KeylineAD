@@ -1,4 +1,4 @@
-import { state, hooks, qs, el, api, showToast, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
+import { state, hooks, qs, el, api, showToast, buildEmptyNotice, setContainerLoader, withBusy, outcomeLabel } from "./state.js";
 import { syncSelectUI } from "./ui-controls.js";
 import { addSimFix, simulateFixes, renderSimDelta } from "./overview.js";
 
@@ -92,7 +92,7 @@ export function renderFindingsPage() {
       tr.appendChild(tdSev);
 
       const tdOut = el("td");
-      tdOut.appendChild(el("span", `tag out-${f.Outcome}`, f.Outcome === "NotEvaluable" ? "Not evaluable" : f.Outcome));
+      tdOut.appendChild(outcomeLabel(f.Outcome));
       tr.appendChild(tdOut);
 
       tr.appendChild(el("td", "num mono", f.AffectedCount > 0 ? String(f.AffectedCount) : "-"));
@@ -145,7 +145,7 @@ export function renderFindingsPage() {
       let last = 0;
       for (const p of sorted) {
         if (last && p - last > 1) {
-          nums.appendChild(el("span", "pager-info mono", "..."));
+          nums.appendChild(el("span", "pager-info", "..."));
         }
         const b = el("button", `pager-num ${p === state.findPage ? "active" : ""}`, String(p));
         b.type = "button";
@@ -216,7 +216,7 @@ export function openInspector(f) {
   const meta = qs("inspMeta");
   meta.innerHTML = "";
   meta.appendChild(el("span", `tag sev-${f.Severity}`, f.Severity));
-  meta.appendChild(el("span", `tag out-${f.Outcome}`, f.Outcome === "NotEvaluable" ? "Not evaluable" : f.Outcome));
+  meta.appendChild(outcomeLabel(f.Outcome));
   if (f.IsEasyWin) meta.appendChild(el("span", "tag out-NotEvaluable", "Easy win"));
   if (f.IsCustom) meta.appendChild(el("span", "tag tag-custom", "Custom"));
 

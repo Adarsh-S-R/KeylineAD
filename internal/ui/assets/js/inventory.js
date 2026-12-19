@@ -307,7 +307,7 @@ export function openInvInspector(row) {
     meta.appendChild(el("span", `tag ${row.IsEnabled ? "out-Secure" : "out-NotEvaluable"}`, row.IsEnabled ? "Enabled" : "Disabled"));
   }
   if (row.IsPrivileged) meta.appendChild(el("span", "tag sev-high", "Privileged"));
-  if (row.AdminCount > 0) meta.appendChild(el("span", "tag sev-moderate mono", `adminCount=${row.AdminCount}`));
+  if (row.AdminCount > 0) meta.appendChild(el("span", "tag sev-moderate", `adminCount=${row.AdminCount}`));
   if (row.IsRODC) meta.appendChild(el("span", "tag out-NotEvaluable", "RODC"));
   if (row.HasLAPS) meta.appendChild(el("span", "tag out-Secure", "LAPS"));
   if (row.IsLegacyOS) meta.appendChild(el("span", "tag sev-critical", "Legacy OS"));
@@ -450,7 +450,7 @@ function renderInvPager(total, startIdx, endIdx, totalPages) {
   let last = 0;
   for (const p of sorted) {
     if (last && p - last > 1) {
-      nums.appendChild(el("span", "pager-info mono", "..."));
+      nums.appendChild(el("span", "pager-info", "..."));
     }
     const b = el("button", `pager-num ${p === state.invPage ? "active" : ""}`, String(p));
     b.type = "button";

@@ -110,7 +110,30 @@
     </div>
     <p id="confirmMessage" class="meta-sub confirm-msg"></p>
     <div class="modal-actions">
-      <button type="button" class="btn btn-danger" id="confirmAcceptBtn">Confirm</button>
+      <button type="button" class="btn btn-danger" id="confirmAcceptBtn">Delete</button>
+    </div>
+  </div>
+</div>
+<div class="modal hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+  <div class="modal-card settings-card">
+    <div class="modal-head">
+      <h3 id="settingsTitle">Workspace settings</h3>
+      <button class="btn btn-sm" id="closeSettingsBtn" type="button">Close</button>
+    </div>
+    <div class="settings-sec">
+      <div class="meta-label">Workspace</div>
+      <p class="insp-text" id="settingsInfo">Scans are stored in the local SQLite file kad ui was started with.</p>
+    </div>
+    <div class="settings-sec danger-zone">
+      <div class="meta-label">Danger zone</div>
+      <p class="insp-text">Delete every scan, crafted finding and analyst override in this workspace. This cannot be undone. Export anything you need first.</p>
+      <label class="settings-confirm" for="resetConfirmInput">
+        <span>Type <b>reset</b> to confirm</span>
+        <input id="resetConfirmInput" type="text" autocomplete="off" spellcheck="false" />
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-danger" id="resetDbBtn" disabled>Delete all scans</button>
+      </div>
     </div>
   </div>
 </div>

@@ -16,7 +16,7 @@
         <button type="button" class="docs-nav-item" data-docsec="doc-bloodhound">BloodHound &amp; Exports</button>
         <button type="button" class="docs-nav-item" data-docsec="doc-scoring">Posture Scoring</button>
         <button type="button" class="docs-nav-item" data-docsec="doc-api">REST API Reference</button>
-        <button type="button" class="docs-nav-item" data-docsec="doc-rules"><span>Rule Catalog</span><span class="nav-count mono" id="docsCatalogBadge">--</span></button>
+        <button type="button" class="docs-nav-item" data-docsec="doc-rules"><span>Rule Catalog</span><span class="nav-count tnum" id="docsCatalogBadge">--</span></button>
       </nav>
     </aside>
 
@@ -97,7 +97,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
               <tr><td class="mono">Score pill (e.g. 34/100)</td><td>Posture score of the active scan. See <em>Posture Scoring</em> for the formula.</td></tr>
               <tr><td>Scan dropdown</td><td>Lists every stored scan as <code>domain · scan ID</code>. Switching reloads every page for that scan.</td></tr>
               <tr><td>Delete scan</td><td>After a confirmation, removes only the active scan (its findings, graph and tags) from SQLite.</td></tr>
-              <tr><td>Reset DB</td><td>After a confirmation, removes <strong>all</strong> scans, crafted findings and graph tags, returning to an empty workspace. The database file itself stays.</td></tr>
+              <tr><td>Settings → Delete all scans</td><td>The gear next to the licence line opens Settings. After you type <code>reset</code>, it removes <strong>all</strong> scans, crafted findings and graph tags, returning to an empty workspace. The database file itself stays.</td></tr>
               <tr><td>Dark / Light</td><td>Switches the theme. The choice is remembered in this browser.</td></tr>
             </tbody>
           </table>
@@ -410,7 +410,7 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
           </ul>
         </div>
 
-        <div class="meta-label" style="margin-top: 4px;">Prebuilt Cypher Queries (<span class="mono" id="docsCypherCount">15</span> built-in)</div>
+        <div class="meta-label" style="margin-top: 4px;">Prebuilt Cypher Queries (<span class="tnum" id="docsCypherCount">15</span> built-in)</div>
         <div class="docs-table-wrap">
           <table class="docs-tbl">
             <thead><tr><th>Category</th><th>Query Name</th><th>Cypher Expression</th></tr></thead>
@@ -500,7 +500,7 @@ Grades:  90-100 = A  |  75-89 = B  |  60-74 = C  |  40-59 = D  |  &lt; 40 = F</p
       <article class="card docs-card" id="doc-rules">
         <div class="card-head">
           <h2>Security Rules Catalog</h2>
-          <span class="meta-sub mono" id="docsCatalogSummary">Loading catalog...</span>
+          <span class="meta-sub tnum" id="docsCatalogSummary">Loading catalog...</span>
         </div>
 
         <p class="docs-lead">Every rule KeylineAD knows about. <strong>Click a row</strong> to see what it checks, how to verify and fix it, and why it is not evaluated yet when that applies. If a scan is loaded, the row also shows that rule's result there, with a button to open it in Findings.</p>
