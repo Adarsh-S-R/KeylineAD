@@ -375,7 +375,8 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
               <li>Node matching: <code>MATCH (u:User {hasspn:true}) RETURN u</code></li>
               <li>Multi-hop &amp; shortest path: <code>MATCH p = shortestPath((s)-[*1..6]-&gt;(t {isTier0:true})) RETURN p</code></li>
               <li>All shortest paths &amp; bidirectional patterns: <code>allShortestPaths(...)</code> and <code>(a)-[r:MemberOf]-(b)</code></li>
-              <li><code>WHERE</code> property filters (<code>=</code>, <code>!=</code>, booleans, strings) &amp; <code>LIMIT N</code> caps</li>
+              <li><code>WHERE</code> with <code>AND</code> / <code>OR</code> / <code>NOT</code> and <code>=</code>, <code>&lt;&gt;</code> / <code>!=</code>, <code>CONTAINS</code>, <code>STARTS WITH</code>, <code>=~</code> (whole-string regex, case-sensitive: <code>n.name =~ "(?i).*admin.*"</code>), plus <code>LIMIT N</code> caps. Other operators and parentheses return an error.</li>
+              <li>Counting: <code>MATCH (u:User) WHERE u.enabled = true RETURN count(u)</code> (also <code>count(*)</code> and <code>AS name</code>)</li>
               <li><strong>Edge Abuse Tools:</strong> Auto-populates target-aware commands for <code>nxc</code>, <code>bloodyAD</code>, <code>certipy</code>, <code>impacket-*</code>, <code>targetedKerberoast.py</code>, <code>pygpoabuse.py</code>, <code>PowerView</code>, <code>Rubeus</code>, <code>Certify.exe</code>, <code>Whisker</code>, and <code>SharpGPOAbuse</code>.</li>
             </ul>
           </div>

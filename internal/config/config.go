@@ -20,7 +20,7 @@ type CheckMeta struct {
 }
 
 var CheckCatalog = []CheckMeta{
-	// Authentication and Authorization (25)
+	// Authentication and Authorization (26)
 	{"kad-auth-001", "AS-REP Roastable Accounts", "Authentication and Authorization", model.SeverityCritical, 10, 3, true},
 	{"kad-auth-002", "Accounts with Blank Passwords", "Authentication and Authorization", model.SeverityCritical, 10, 2, true},
 	{"kad-auth-003", "Default Administrator Account in Use", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
@@ -141,7 +141,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-043", "Outdated or Weak SSH Version Detected", "Policy and Configuration Management", model.SeverityModerate, 2, 1, false},
 	{"kad-cfg-044", "Redis Unauthenticated Access", "Policy and Configuration Management", model.SeverityCritical, 8, 1, true},
 	{"kad-cfg-045", "MongoDB Unauthenticated Access", "Policy and Configuration Management", model.SeverityCritical, 8, 1, true},
-	// Privileged Access Management (39)
+	// Privileged Access Management (40)
 	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
 	{"kad-pam-003", "High Number of Privileged Users", "Privileged Access Management", model.SeverityHigh, 5, 3, false},
