@@ -309,30 +309,39 @@ func TestBitLockerRecoveryReadableByNonTier0(t *testing.T) {
 	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeNotEvaluable {
 		t.Fatalf("expected NotEvaluable with no BitLocker ACLs collected: %v", got.Outcome)
 	}
+	// msFVE-RecoveryPassword is confidential: ReadProperty alone does not reveal it, ReadProperty
+	// plus Control Access does.
 	data.BitLockerRecoveryACLs = []model.ObjectACL{{
 		ObjectDN: "CN=2026...{guid},CN=WKS01,CN=Computers,DC=kitsune,DC=local",
 		ACEs:     []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp}},
 	}}
-	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeVulnerable {
-		t.Fatalf("Authenticated Users ReadProperty on msFVE-RecoveryInformation not flagged: %v", got.Outcome)
+	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("ReadProperty without Control Access cannot read a confidential attribute: %v", got.Outcome)
 	}
-	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-21-1-2-3-512", IsAllow: true, AccessMask: aceReadProp}}
+	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp | aceExtRight}}
+	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("Authenticated Users ReadProperty+ControlAccess on msFVE-RecoveryInformation not flagged: %v", got.Outcome)
+	}
+	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-21-1-2-3-512", IsAllow: true, AccessMask: aceReadProp | aceExtRight}}
 	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeSecure {
 		t.Fatalf("Domain Admins read access flagged as vulnerable: %v", got.Outcome)
 	}
-	// ReadProperty scoped to an unrelated attribute GUID must not flag.
-	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp, ObjectType: "12345678-1111-2222-3333-444455556666"}}
+	// Rights scoped to an unrelated attribute GUID must not flag.
+	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp | aceExtRight, ObjectType: "12345678-1111-2222-3333-444455556666"}}
 	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeSecure {
 		t.Fatalf("unrelated attribute ReadProperty flagged as vulnerable: %v", got.Outcome)
 	}
-	// Unmapped GENERIC_READ or msFVE-RecoveryPassword GUID should flag.
+	// GENERIC_READ alone carries no Control Access.
 	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceGenericRead}}
-	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeVulnerable {
-		t.Fatalf("GENERIC_READ on msFVE-RecoveryInformation not flagged: %v", got.Outcome)
+	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeSecure {
+		t.Fatalf("GENERIC_READ alone flagged: %v", got.Outcome)
 	}
-	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp, ObjectType: bitlockerGUID}}
+	data.BitLockerRecoveryACLs[0].ACEs = []model.ACE{
+		{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceReadProp, ObjectType: bitlockerGUID},
+		{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: aceExtRight, ObjectType: bitlockerGUID},
+	}
 	if got := Registry["kad-cfg-034"](data); got.Outcome != model.OutcomeVulnerable {
-		t.Fatalf("msFVE-RecoveryPassword scoped ReadProperty not flagged: %v", got.Outcome)
+		t.Fatalf("msFVE-RecoveryPassword scoped ReadProperty+ControlAccess not flagged: %v", got.Outcome)
 	}
 }
 

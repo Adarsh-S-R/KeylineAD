@@ -402,3 +402,186 @@ func TestR2RelayRuleNotSecureWithGaps(t *testing.T) {
 		t.Fatalf("reason should explain the gap: %q", r.NotEvaluableReason)
 	}
 }
+
+func r2PrivLab() *model.ScanData {
+	d := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "corp.local", SID: r2Dom, DomainFunctionalLevel: 7},
+		Groups: []model.Group{
+			{SAMAccountName: "Domain Admins", SID: r2Dom + "-512", DN: "CN=Domain Admins,CN=Users,DC=corp,DC=local", Members: []string{"CN=da1,CN=Users,DC=corp,DC=local"}},
+			{SAMAccountName: "Protected Users", SID: r2Dom + "-525", DN: "CN=Protected Users,CN=Users,DC=corp,DC=local"},
+			{SAMAccountName: "Key Admins", SID: r2Dom + "-526", DN: "CN=Key Admins,CN=Users,DC=corp,DC=local", Members: []string{"CN=ka1,CN=Users,DC=corp,DC=local"}},
+			{SAMAccountName: "Backup Operators", SID: "S-1-5-32-551", DN: "CN=Backup Operators,CN=Builtin,DC=corp,DC=local", Members: []string{"CN=bo1,CN=Users,DC=corp,DC=local"}},
+		},
+		Accounts: []model.Account{
+			{SAMAccountName: "da1", SID: r2Dom + "-1100", DN: "CN=da1,CN=Users,DC=corp,DC=local", IsEnabled: true, AdminCount: 1},
+			{SAMAccountName: "ka1", SID: r2Dom + "-1101", DN: "CN=ka1,CN=Users,DC=corp,DC=local", IsEnabled: true, AdminCount: 1},
+			{SAMAccountName: "pg512", SID: r2Dom + "-1102", DN: "CN=pg512,CN=Users,DC=corp,DC=local", IsEnabled: true, AdminCount: 1, PrimaryGroupID: 512},
+			{SAMAccountName: "bo1", SID: r2Dom + "-1103", DN: "CN=bo1,CN=Users,DC=corp,DC=local", IsEnabled: true, AdminCount: 1},
+			{SAMAccountName: "bob", SID: r2Dom + "-1104", DN: "CN=bob,CN=Users,DC=corp,DC=local", IsEnabled: true},
+		},
+	}
+	acl.MarkPrivileged(d)
+	return d
+}
+
+func TestR2PAM001MembershipAndPasswordRights(t *testing.T) {
+	d := r2PrivLab()
+	daDN := d.Groups[0].DN
+	mk := func(a model.ACE) {
+		d.ACLs = []model.ObjectACL{{ObjectDN: daDN, ObjectType: "group", ACEs: []model.ACE{a}}}
+	}
+	mk(model.ACE{PrincipalSID: r2Dom + "-1104", IsAllow: true, AccessMask: 0x20, ObjectType: "Member (bf9679c0-0de6-11d0-a285-00aa003049e2)"})
+	r2Run(t, "kad-pam-001", d, model.OutcomeVulnerable, "WriteProperty(member)")
+	mk(model.ACE{PrincipalSID: r2Dom + "-1104", IsAllow: true, AccessMask: 0x20, ObjectType: "Membership (bc0ac240-79a9-11d0-9020-00c04fc2d4cf)"})
+	r2Run(t, "kad-pam-001", d, model.OutcomeVulnerable, "Membership property set")
+	mk(model.ACE{PrincipalSID: r2Dom + "-1104", IsAllow: true, AccessMask: 0x8, ObjectType: "bf9679c0-0de6-11d0-a285-00aa003049e2"})
+	r2Run(t, "kad-pam-001", d, model.OutcomeVulnerable, "Self-Membership")
+	mk(model.ACE{PrincipalSID: r2Dom + "-1104", IsAllow: true, AccessMask: 0x20, ObjectType: "bf967950-0de6-11d0-a285-00aa003049e2"})
+	r2Run(t, "kad-pam-001", d, model.OutcomeSecure, "description write")
+	d.ACLs = []model.ObjectACL{{ObjectDN: d.Accounts[0].DN, ObjectType: "user", ACEs: []model.ACE{
+		{PrincipalSID: r2Dom + "-1104", IsAllow: true, AccessMask: 0x100, ObjectType: "User-Force-Change-Password (00299570-246d-11d0-a768-00aa006e0529)"}}}}
+	r2Run(t, "kad-pam-001", d, model.OutcomeVulnerable, "ForceChangePassword on a DA")
+	d.ACLs = []model.ObjectACL{{ObjectDN: "DC=corp,DC=local", ObjectType: "domain", ACEs: []model.ACE{
+		{PrincipalSID: r2Dom + "-1104", IsAllow: true, AccessMask: 0x100, ObjectType: "DS-Replication-Get-Changes-All (1131f6ad-9c07-11d1-f79f-00c04fc2dcd2)"}}}}
+	r2Run(t, "kad-pam-001", d, model.OutcomeSecure, "replication rights belong to the DCSync rule")
+}
+
+func TestR2ProtectedUsersNested(t *testing.T) {
+	d := r2PrivLab()
+	d.Accounts = d.Accounts[:1] // da1 only
+	r2Run(t, "kad-pam-023", d, model.OutcomeVulnerable, "DA not in Protected Users")
+	d.Groups[1].Members = []string{d.Groups[0].DN} // Domain Admins nested in Protected Users
+	r2Run(t, "kad-pam-023", d, model.OutcomeSecure, "nested membership")
+}
+
+func TestR2GMSAReaders(t *testing.T) {
+	d := r2PrivLab()
+	d.Groups = append(d.Groups,
+		model.Group{SAMAccountName: "svc-readers", SID: r2Dom + "-1300", DN: "CN=svc-readers,DC=corp,DC=local", Members: []string{"CN=bob,CN=Users,DC=corp,DC=local"}},
+		model.Group{SAMAccountName: "web-hosts", SID: r2Dom + "-1301", DN: "CN=web-hosts,DC=corp,DC=local", Members: []string{"CN=WEB01,DC=corp,DC=local"}})
+	d.Computers = []model.Computer{{Name: "WEB01$", SID: r2Dom + "-1400", DN: "CN=WEB01,DC=corp,DC=local"}}
+	d.GMSAsCollected = true
+	d.GMSAs = []model.ManagedServiceAccount{{SAMAccountName: "gmsa$", DN: "CN=gmsa,DC=corp,DC=local", PrincipalsAllowedToRetrieve: []string{r2Dom + "-1100", r2Dom + "-1301", r2Dom + "-1400"}}}
+	r2Run(t, "kad-pam-015", d, model.OutcomeSecure, "DA user, group of computers, a computer")
+	d.GMSAs[0].PrincipalsAllowedToRetrieve = append(d.GMSAs[0].PrincipalsAllowedToRetrieve, r2Dom+"-1300")
+	r2Run(t, "kad-pam-015", d, model.OutcomeVulnerable, "group holding a user")
+	d.GMSAs[0].PrincipalsAllowedToRetrieve = []string{r2Dom + "-515"}
+	r2Run(t, "kad-pam-015", d, model.OutcomeVulnerable, "Domain Computers")
+}
+
+func TestR2DuplicateSPNGroupedPerObject(t *testing.T) {
+	d := &model.ScanData{Accounts: []model.Account{
+		{SAMAccountName: "a", DN: "CN=a", SPNs: []string{"http/x", "http/y"}},
+		{SAMAccountName: "b", DN: "CN=b", SPNs: []string{"http/x", "http/y"}},
+	}}
+	r := r2Run(t, "kad-dir-018", d, model.OutcomeVulnerable, "two objects share two SPNs")
+	if r.AffectedCount != 2 || !strings.Contains(r.AffectedObjects[0].DisplayName, "http/x, http/y") {
+		t.Fatalf("want one entry per object listing both SPNs: %+v", r.AffectedObjects)
+	}
+}
+
+func TestR2OrphanedAdminCount(t *testing.T) {
+	d := r2PrivLab()
+	r2Run(t, "kad-pam-034", d, model.OutcomeSecure, "DA, Key Admins, primary group 512, Backup Operators")
+	d.DSHeuristics = "000000000100000800" // dwAdminSDExMask = 8: Backup Operators excluded
+	r := r2Run(t, "kad-pam-034", d, model.OutcomeVulnerable, "Backup Operators excluded from AdminSDHolder")
+	if r.AffectedCount != 1 || r.AffectedObjects[0].DisplayName != "bo1" && !strings.Contains(r.AffectedObjects[0].DN, "bo1") {
+		t.Fatalf("only bo1 is orphaned: %+v", r.AffectedObjects)
+	}
+}
+
+func TestR2OUDelegations(t *testing.T) {
+	d := &model.ScanData{
+		DCs: []model.DomainController{{Hostname: "DC01", DN: "CN=DC01,OU=Domain Controllers,DC=corp,DC=local"}},
+		OUs: []model.OU{
+			{Name: "Workstations", DN: "OU=Workstations,DC=corp,DC=local", ACEs: []model.ACE{{PrincipalSID: "S-1-5-18", IsAllow: true, AccessMask: 0xF01FF}},
+				InheritableACEs: []model.ACE{{PrincipalSID: r2Dom + "-1500", IsAllow: true, AccessMask: 0xF01FF, InheritOnly: true, InheritedObjectType: "computer"}}},
+		},
+	}
+	r2Run(t, "kad-cfg-031", d, model.OutcomeSecure, "full control of descendant workstations is normal delegation")
+	d.OUs = append(d.OUs, model.OU{Name: "Domain Controllers", DN: "OU=Domain Controllers,DC=corp,DC=local",
+		InheritableACEs: []model.ACE{{PrincipalSID: r2Dom + "-1500", IsAllow: true, AccessMask: 0xF01FF, InheritOnly: true, InheritedObjectType: "computer"}}})
+	r := r2Run(t, "kad-cfg-031", d, model.OutcomeVulnerable, "control of DC objects")
+	if !strings.Contains(r.AffectedObjects[0].DisplayName, "domain controller") {
+		t.Fatalf("display: %q", r.AffectedObjects[0].DisplayName)
+	}
+	d.OUs = d.OUs[:1]
+	d.OUs[0].InheritableACEs = append(d.OUs[0].InheritableACEs, model.ACE{PrincipalSID: r2Dom + "-1501", IsAllow: true, AccessMask: 0x20, ObjectType: "f30e3bbe-9ff0-11d1-b603-0000f80367c1", InheritOnly: true, InheritedObjectType: "organizationalUnit"})
+	r2Run(t, "kad-cfg-031", d, model.OutcomeVulnerable, "gPLink write on child OUs")
+}
+
+func TestR2TemplateKeySizeECC(t *testing.T) {
+	d := r2ADCSLab()
+	ecc := r2Template("ECCAuth", 4, ekuClientAuth)
+	ecc.MinKeySize = 256
+	ecc.RAApplicationPolicies = []string{"msPKI-Asymmetric-Algorithm`PZPWSTR`ECDSA_P256`msPKI-Key-Usage`DWORD`16777215`"}
+	d.CertTemplates = []model.CertTemplate{ecc}
+	r2Run(t, "kad-adcs-esc1", d, model.OutcomeSecure, "sanity")
+	r2Run(t, "kad-cfg-032", d, model.OutcomeSecure, "ECDSA P-256")
+	rsa := r2Template("RSA1024", 2, ekuClientAuth)
+	rsa.MinKeySize = 1024
+	d.CertTemplates = append(d.CertTemplates, rsa)
+	r2Run(t, "kad-cfg-032", d, model.OutcomeVulnerable, "RSA 1024")
+}
+
+func r2RODCLab() *model.ScanData {
+	d := r2PrivLab()
+	d.Groups = append(d.Groups,
+		model.Group{SAMAccountName: "Administrators", SID: "S-1-5-32-544", DN: "CN=Administrators,CN=Builtin,DC=corp,DC=local"},
+		model.Group{SAMAccountName: "Allowed RODC Password Replication Group", SID: r2Dom + "-571", DN: "CN=Allowed RODC Password Replication Group,CN=Users,DC=corp,DC=local"},
+		model.Group{SAMAccountName: "Denied RODC Password Replication Group", SID: r2Dom + "-572", DN: "CN=Denied RODC Password Replication Group,CN=Users,DC=corp,DC=local",
+			Members: []string{"CN=Domain Admins,CN=Users,DC=corp,DC=local", "CN=Key Admins,CN=Users,DC=corp,DC=local"}},
+	)
+	d.DCs = []model.DomainController{{Hostname: "RODC1", DN: "CN=RODC1,OU=Domain Controllers,DC=corp,DC=local", IsRODC: true, ManagedBy: "CN=x",
+		RevealOnDemand: []string{"CN=Allowed RODC Password Replication Group,CN=Users,DC=corp,DC=local"},
+		NeverReveal: []string{"CN=Administrators,CN=Builtin,DC=corp,DC=local", "CN=Backup Operators,CN=Builtin,DC=corp,DC=local",
+			"CN=Denied RODC Password Replication Group,CN=Users,DC=corp,DC=local"}}}
+	return d
+}
+
+func TestR2RODCDefaults(t *testing.T) {
+	d := r2RODCLab()
+	r2Run(t, "kad-pam-022", d, model.OutcomeSecure, "default deny via group or NeverReveal")
+	r2Run(t, "kad-dir-017", d, model.OutcomeSecure, "Allowed RODC PRG in CN=Users is not broad")
+	r2Run(t, "kad-pam-024", d, model.OutcomeSecure, "nothing privileged allowed")
+
+	// Allow Domain Admins: still denied through the Denied group.
+	d.DCs[0].RevealOnDemand = append(d.DCs[0].RevealOnDemand, "CN=Domain Admins,CN=Users,DC=corp,DC=local")
+	r2Run(t, "kad-pam-024", d, model.OutcomeSecure, "deny wins")
+	// Take Domain Admins out of the Denied group: now exposed and missing from the deny list.
+	d.Groups[len(d.Groups)-1].Members = d.Groups[len(d.Groups)-1].Members[1:]
+	r2Run(t, "kad-pam-024", d, model.OutcomeVulnerable, "DA allowed and not denied")
+	r2Run(t, "kad-pam-022", d, model.OutcomeVulnerable, "DA not denied")
+
+	d.DCs[0].RevealOnDemand = []string{"CN=Domain Users,CN=Users,DC=corp,DC=local"}
+	r2Run(t, "kad-dir-017", d, model.OutcomeVulnerable, "Domain Users allowed")
+}
+
+func TestR2RestrictedGroupsMemberof(t *testing.T) {
+	d := &model.ScanData{GPOs: []model.GPO{{Name: "G", RestrictedGroups: map[string][]string{"*S-1-5-11__Memberof": {"*S-1-5-32-544"}}}}}
+	r2Run(t, "kad-cfg-013", d, model.OutcomeVulnerable, "Authenticated Users made local admin")
+	d.GPOs[0].RestrictedGroups = map[string][]string{"*S-1-5-21-1-1200__Memberof": {"*S-1-5-32-544"}}
+	r2Run(t, "kad-cfg-013", d, model.OutcomeSecure, "a specific group")
+}
+
+func TestR2LAPSInheritableDelegation(t *testing.T) {
+	d := &model.ScanData{
+		Computers: []model.Computer{{HasLAPS: true}},
+		OUs: []model.OU{{Name: "Servers", DN: "OU=Servers", InheritableACEs: []model.ACE{
+			{PrincipalSID: r2Dom + "-1600", IsAllow: true, AccessMask: aceExtRight, InheritOnly: true, InheritedObjectType: "user"}}}},
+	}
+	r2Run(t, "kad-pam-026", d, model.OutcomeSecure, "delegation to user objects")
+	d.OUs[0].InheritableACEs[0].InheritedObjectType = "computer"
+	r2Run(t, "kad-pam-026", d, model.OutcomeVulnerable, "all extended rights on descendant computers")
+}
+
+func TestR2OwnerRightsGrantingControl(t *testing.T) {
+	d := &model.ScanData{
+		DSHeuristicsCollected: true,
+		ACLs: []model.ObjectACL{{ObjectDN: "CN=WS1,DC=corp,DC=local", ObjectType: "computer", OwnerSID: r2Dom + "-1104",
+			ACEs: []model.ACE{{PrincipalSID: acl.OwnerRightsSID, IsAllow: true, AccessMask: 0x20000}}}},
+	}
+	r2Run(t, "kad-cfg-046", d, model.OutcomeSecure, "OWNER RIGHTS read-only")
+	d.ACLs[0].ACEs[0].AccessMask = 0x40000
+	r2Run(t, "kad-cfg-046", d, model.OutcomeVulnerable, "OWNER RIGHTS grants WriteDacl back")
+}
