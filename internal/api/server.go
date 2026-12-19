@@ -316,6 +316,23 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 			"sites":         len(d.ADSites),
 			"dnsZones":      len(d.DNSZones),
 			"domain":        d.Domain,
+			"wmiFilters":    len(d.WMIFilters),
+			"replObjects":   len(d.ReplMetadata),
+			// Collection flags for data that lives outside model.Coverage, so the coverage card
+			// can say whether it was read.
+			"wmiFiltersCollected":   d.WMIFiltersCollected,
+			"sysvolAclsCollected":   d.SysvolACLsCollected,
+			"replMetadataCollected": d.ReplMetadataCollected,
+			"sccmCollected":         d.SCCM != nil,
+		}
+		if d.SCCM != nil {
+			envSummary["sccmSites"] = len(d.SCCM.Sites)
+			envSummary["sccmManagementPoints"] = len(d.SCCM.ManagementPoints)
+			envSummary["sccmPxeHosts"] = len(d.SCCM.PXEHosts)
+		}
+		if d.Events != nil {
+			envSummary["eventFiles"] = d.Events.Files
+			envSummary["events"] = d.Events.Events
 		}
 		// coverage is what this scan actually collected (nil on data that predates it), so the
 		// UI can say which steps were skipped instead of implying "nothing found".
