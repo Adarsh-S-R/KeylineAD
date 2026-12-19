@@ -369,7 +369,7 @@ func uiCmd() *cobra.Command {
 			}
 			defer st.Close()
 
-			srv := api.NewServer(st)
+			srv := api.NewServer(st, api.AllowedHostsForListen(listen)...)
 			httpSrv := &http.Server{
 				Addr:              listen,
 				Handler:           srv.Handler(),
@@ -380,6 +380,9 @@ func uiCmd() *cobra.Command {
 
 			fmt.Fprintf(os.Stderr, "[+] KeylineAD UI + API listening on http://%s (db=%s)\n", listen, dbPath)
 			fmt.Fprintf(os.Stderr, "[*] Over SSH jumpbox, forward locally: ssh -L 8080:%s <user>@<jumpbox>\n", listen)
+			if hosts := srv.AllowedHosts(); len(hosts) > 0 {
+				fmt.Fprintf(os.Stderr, "[*] Accepting Host headers: loopback, %s\n", strings.Join(hosts, ", "))
+			}
 			return httpSrv.ListenAndServe()
 		},
 	}
