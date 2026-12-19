@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/adexplorer"
 	"github.com/Adarsh-S-R/KeylineAD/internal/api"
 	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
 	"github.com/Adarsh-S-R/KeylineAD/internal/collector"
@@ -23,6 +24,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
 	"github.com/Adarsh-S-R/KeylineAD/internal/simulate"
 	"github.com/Adarsh-S-R/KeylineAD/internal/store"
+	"github.com/Adarsh-S-R/KeylineAD/internal/telemetry"
 	"github.com/spf13/cobra"
 )
 
@@ -62,6 +64,7 @@ func rootCmd() *cobra.Command {
 	root.AddCommand(scanCmd())
 	root.AddCommand(analyzeCmd())
 	root.AddCommand(importCmd())
+	root.AddCommand(snapshotCmd())
 	root.AddCommand(uiCmd())
 	root.AddCommand(scansCmd())
 	root.AddCommand(reportCmd())
@@ -70,6 +73,7 @@ func rootCmd() *cobra.Command {
 
 func scanCmd() *cobra.Command {
 	cfg := &model.ScanConfig{}
+	var evtxPaths []string
 	var (
 		outFile   string
 		format    string
@@ -108,6 +112,9 @@ func scanCmd() *cobra.Command {
 				return fmt.Errorf("collect: %w", err)
 			}
 
+			if err := attachEvtx(data, evtxPaths); err != nil {
+				return err
+			}
 			acl.ResolveScanPrincipals(data)
 
 			fmt.Fprintf(os.Stderr, "[*] Running %d checks...\n", len(checks.Registry))
@@ -186,12 +193,14 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&cfg.SweepHosts, "sweep-hosts", false, "Sweep reachable computers over SMB (445/tcp) for active sessions, local Admin/RDP/WinRM/DCOM groups, and cleartext AutoLogon registry credentials; also probes VNC (5900/tcp), SNMP default community (161/udp), FTP anonymous login (21/tcp), Telnet (23/tcp), outdated/weak SSH banners (22/tcp), and unauthenticated Redis (6379/tcp) / MongoDB (27017/tcp) reachability - these unauthenticated protocol probes run even with no domain credential supplied")
 	cmd.Flags().BoolVar(&cfg.RevealSecrets, "reveal-secrets", false, "Store the real plaintext AutoLogon password found by --sweep-hosts in the scan data/exports instead of a redacted placeholder (handle the resulting .db/.json/.html/.pdf as highly sensitive)")
 	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", true, "Verify the DC's TLS certificate on LDAPS (disable only against a lab DC with a self-signed/untrusted cert)")
+	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
 	cmd.Flags().BoolVar(&cfg.InsecureLDAP, "insecure-ldap", false, "Allow a password bind to fall back to plaintext LDAP:389 (and --profile full's signing probe to bind with a password over it) when LDAPS:636 is unreachable; without this, those paths fail instead of sending the password unencrypted")
 	_ = cmd.MarkFlagRequired("domain")
 	return cmd
 }
 
 func analyzeCmd() *cobra.Command {
+	var evtxPaths []string
 	var (
 		dbPath  string
 		outFile string
@@ -219,65 +228,152 @@ func analyzeCmd() *cobra.Command {
 			} else if err := json.Unmarshal(b, &data); err != nil {
 				return fmt.Errorf("parse ScanData/ScanResult JSON: %w", err)
 			}
-			acl.ResolveScanPrincipals(&data)
-			results := checks.RunAll(&data)
-			score, scoreOK := scoring.Evaluate(results)
-			summary := scoring.Summarize(results)
-
-			dom := "unknown.local"
-			if data.Domain != nil && data.Domain.FQDN != "" {
-				dom = data.Domain.FQDN
+			if err := attachEvtx(&data, evtxPaths); err != nil {
+				return err
 			}
-			sr := &model.ScanResult{
-				ScanID:         newScanID("KL"),
-				ScannedAt:      time.Now().UTC(),
-				Domain:         dom,
-				Score:          score,
-				ScoreAvailable: scoreOK,
-				Summary:        summary,
-				Checks:         results,
-				ScanData:       &data,
-			}
-			g := graph.Build(&data)
-			fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
-
-			if dbPath != "" {
-				st, err := store.Open(dbPath)
-				if err != nil {
-					return err
-				}
-				if err := st.SaveScan(sr, g, "analyzed", "cli-analyze"); err != nil {
-					_ = st.Close()
-					return err
-				}
-				_ = st.Close()
-				fmt.Fprintf(os.Stderr, "[+] Scan %s saved to %s\n", sr.ScanID, dbPath)
-			}
-
-			if outFile == "" {
-				if dbPath != "" {
-					return nil
-				}
-				// Nothing stored and no output named: write the HTML report rather than
-				// silently discarding the analysis.
-				outFile = "report.html"
-				format = "html"
-			}
-			switch strings.ToLower(format) {
-			case "bloodhound", "bh":
-				return output.WriteBloodHound(&data, outFile)
-			case "pdf":
-				return output.WritePDF(sr, &data, g, outFile)
-			case "json":
-				return output.WriteJSON(sr, outFile)
-			default:
-				return output.WriteHTML(sr, &data, g, outFile)
-			}
+			return analyzeScanData(&data, dbPath, outFile, format, "analyzed", "cli-analyze")
 		},
 	}
 	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to skip storing; then -o defaults to report.html)")
 	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
+	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
+	return cmd
+}
+
+// analyzeScanData runs rules, scoring and the graph on data, prints the summary, stores the
+// scan when dbPath is set and writes the requested export (an HTML report when nothing is
+// stored and no output was named).
+func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, origin string) error {
+	acl.ResolveScanPrincipals(data)
+	results := checks.RunAll(data)
+	score, scoreOK := scoring.Evaluate(results)
+	summary := scoring.Summarize(results)
+
+	dom := "unknown.local"
+	if data.Domain != nil && data.Domain.FQDN != "" {
+		dom = data.Domain.FQDN
+	}
+	sr := &model.ScanResult{
+		ScanID:         newScanID("KL"),
+		ScannedAt:      time.Now().UTC(),
+		Domain:         dom,
+		Score:          score,
+		ScoreAvailable: scoreOK,
+		Summary:        summary,
+		Checks:         results,
+		ScanData:       data,
+	}
+	g := graph.Build(data)
+	fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
+
+	if dbPath != "" {
+		st, err := store.Open(dbPath)
+		if err != nil {
+			return err
+		}
+		if err := st.SaveScan(sr, g, source, origin); err != nil {
+			_ = st.Close()
+			return err
+		}
+		_ = st.Close()
+		fmt.Fprintf(os.Stderr, "[+] Scan %s saved to %s\n", sr.ScanID, dbPath)
+	}
+
+	if outFile == "" {
+		if dbPath != "" {
+			return nil
+		}
+		// Nothing stored and no output named: write the HTML report rather than
+		// silently discarding the analysis.
+		outFile = "report.html"
+		format = "html"
+	}
+	switch strings.ToLower(format) {
+	case "bloodhound", "bh":
+		return output.WriteBloodHound(data, outFile)
+	case "pdf":
+		return output.WritePDF(sr, data, g, outFile)
+	case "json":
+		return output.WriteJSON(sr, outFile)
+	default:
+		return output.WriteHTML(sr, data, g, outFile)
+	}
+}
+
+const evtxFlagHelp = "Exported DC event logs (.evtx files or folders, repeatable) for the NTLMv1, LDAP binding and Kerberos RC4 rules; read locally"
+
+// attachEvtx reads event logs into data.Events (no-op without paths).
+func attachEvtx(data *model.ScanData, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	t, err := telemetry.Load(paths)
+	if err != nil {
+		return fmt.Errorf("--evtx: %w", err)
+	}
+	data.Events = t
+	fmt.Fprintf(os.Stderr, "[+] Read %d event(s) from %d log file(s)\n", t.Events, t.Files)
+	return nil
+}
+
+func snapshotCmd() *cobra.Command {
+	var dbPath, outFile, format, sysvol, saveData string
+	var evtxPaths []string
+	cmd := &cobra.Command{
+		Use:   "snapshot [adexplorer.dat]",
+		Short: "Audit an offline Sysinternals AD Explorer snapshot (no network access)",
+		Long: "Reads an AD Explorer snapshot (.dat) and runs every LDAP collector against it offline, " +
+			"then evaluates rules and the attack graph like a scan. Nothing is sent over the network. " +
+			"Constructed attributes (replication metadata) and wire probes are not in snapshots, so those " +
+			"rules report NotEvaluable. Add --sysvol with a copy of SYSVOL for GPO file checks.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
+			snap, err := adexplorer.ReadFile(args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "[*] Snapshot of %s taken %s: %d objects, %d attribute definitions\n",
+				snap.Header.Server, snap.Header.Taken.Format(time.RFC3339), len(snap.Entries), len(snap.Properties))
+			c, err := collector.NewSnapshotClient(snap)
+			if err != nil {
+				return err
+			}
+			cfg := &model.ScanConfig{Domain: c.DomainFQDN(), Profile: model.ProfilePassive, SysvolPath: sysvol}
+			data, err := collect(c, cfg)
+			if err != nil {
+				return err
+			}
+			if !snap.Header.Taken.IsZero() {
+				data.RunDate = snap.Header.Taken
+			}
+			if data.Coverage != nil {
+				data.Coverage.Source = "adexplorer"
+				data.Coverage.Notes = append(data.Coverage.Notes, "Data comes from an AD Explorer snapshot: replication metadata, DC/CA wire probes and host sweeps are not available.")
+			}
+			if saveData != "" {
+				b, err := json.MarshalIndent(data, "", "  ")
+				if err != nil {
+					return err
+				}
+				if err := os.WriteFile(saveData, b, 0o600); err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "[+] ScanData written to %s\n", saveData)
+			}
+			if err := attachEvtx(data, evtxPaths); err != nil {
+				return err
+			}
+			return analyzeScanData(data, dbPath, outFile, format, "adexplorer", "cli-snapshot")
+		},
+	}
+	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to skip storing; then -o defaults to report.html)")
+	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
+	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
+	cmd.Flags().StringVar(&sysvol, "sysvol", "", "Local copy of SYSVOL\\<domain> for GPO file checks")
+	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
+	cmd.Flags().StringVar(&saveData, "save-scandata", "", "Also write the collected ScanData JSON here (for kad analyze)")
 	return cmd
 }
 
@@ -565,9 +661,13 @@ func goSummaryLine(sr *model.ScanResult, g *graph.Graph) string {
 	if g.Stats.PathsTruncated {
 		paths = fmt.Sprintf("%d (first %d kept)", g.Stats.TotalPaths, len(g.Paths))
 	}
-	return fmt.Sprintf("[+] Score: %s | Vulnerable: %d of %d evaluated | Graph: %d nodes, %d edges, %s principal(s) with a Tier-0 path",
+	line := fmt.Sprintf("[+] Score: %s | Vulnerable: %d of %d evaluated | Graph: %d nodes, %d edges, %s principal(s) with a Tier-0 path",
 		scoring.Label(sr.Score, scoring.Available(sr)), sr.Summary.Vulnerable, sr.Summary.Vulnerable+sr.Summary.Secure,
 		g.Stats.TotalNodes, g.Stats.TotalEdges, paths)
+	if g.Stats.TotalPaths > 0 {
+		line += fmt.Sprintf(" (%d likely, exposure %.2f)", g.Stats.LikelyPaths, g.Stats.Exposure)
+	}
+	return line
 }
 
 // collect runs all LDAP collectors (plus probes on full profile) and returns ScanData.
@@ -684,12 +784,16 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 				host = cfg.Domain
 			}
 			fmt.Fprintf(os.Stderr, "[*] Fetching SYSVOL policy files over SMB from %s...\n", host)
-			root, cleanup, fetchErr := collector.FetchSYSVOL(cfg, host, gpos)
+			root, sysACLs, sysACLsOK, cleanup, fetchErr := collector.FetchSYSVOLWithACLs(cfg, host, gpos)
 			failed("SYSVOL over SMB (use --sysvol with a mounted copy as a fallback)",
 				"SYSVOL could not be fetched over SMB; GPO file settings (GPP passwords, security templates, Registry.pol) were not read.", fetchErr)
 			if fetchErr == nil {
 				defer cleanup()
 				sysvolRoot = root
+				data.SysvolACLs, data.SysvolACLsCollected = sysACLs, sysACLsOK
+				if !sysACLsOK {
+					cov.Notes = append(cov.Notes, "SYSVOL file permissions could not be read; SYSVOL permission rules were not evaluated.")
+				}
 			}
 		}
 	}
@@ -777,6 +881,29 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		data.ACLs = append(data.ACLs, more...)
 		cov.AllACLs = moreErr == nil
 	}
+
+	wmiFilters, wmiErr := c.CollectWMIFilters()
+	failed("WMI filters", "Group Policy WMI filters could not be read; WMI filter rules were not evaluated and filtered GPOs were treated as applying.", wmiErr)
+	data.WMIFilters, data.WMIFiltersCollected = wmiFilters, wmiErr == nil
+
+	// SCCM footprint (System Management container, sites, management points, WDS PXE servers).
+	sccm, sccmACL, sccmErr := c.CollectSCCM()
+	failed("SCCM discovery", "Configuration Manager objects (System Management container) could not be read; SCCM rules were not evaluated.", sccmErr)
+	if sccmErr == nil {
+		data.SCCM = sccm
+		if sccmACL != nil {
+			data.ACLs = append(data.ACLs, *sccmACL)
+		}
+	}
+
+	// Replication metadata of the domain root, AdminSDHolder and sensitive objects: read-only
+	// base searches of a constructed attribute (last backup, fake password changes, recent
+	// changes to sensitive attributes).
+	acl.MarkPrivileged(data)
+	replMeta, replErr := c.CollectReplMetadata(collector.ReplMetadataTargets(data, c.BaseDN()))
+	failed("replication metadata", "Replication metadata (msDS-ReplAttributeMetaData) could not be read; backup age, pwdLastSet and recent-change rules were not evaluated.", replErr)
+	data.ReplMetadata, data.ReplMetadataCollected = replMeta, replErr == nil
+	cov.ReplMetadata = replErr == nil
 
 	if cfg != nil && cfg.Profile == model.ProfileFull {
 		fmt.Fprintf(os.Stderr, "[*] Running DC network probes...\n")

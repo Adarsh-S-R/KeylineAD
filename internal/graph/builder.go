@@ -206,17 +206,36 @@ func Build(data *model.ScanData) *Graph {
 			props["unconstrainedDelegation"] = true
 			props["highValue"] = true
 		}
+		// Entra Connect's connector account holds DCSync rights by design: it is Tier-0.
+		connector := model.IsEntraConnectorAccount(a.SAMAccountName)
+		if role := model.HybridAccountRole(a.SAMAccountName); role != "" {
+			props["hybridRole"] = role
+		}
+		if a.SourceAnchorSet {
+			props["entraSynced"] = true
+		}
 		addNode(Node{
 			ID:      id,
 			Kind:    kind,
 			Name:    qualifyName(a.SAMAccountName, domainFQDN),
 			DN:      a.DN,
 			Domain:  domainFQDN,
-			IsTier0: a.IsPrivileged || isPrivPrincipalSID(id, domainSID),
+			IsTier0: a.IsPrivileged || isPrivPrincipalSID(id, domainSID) || connector,
 			Enabled: a.IsEnabled,
 			Props:   props,
 		})
 	}
+
+	// Entra Connect servers, named in the connector account's description: they store the
+	// connector's password, so they are Tier-0.
+	entraServers := map[string]bool{}
+	for _, a := range data.Accounts {
+		if a.EntraConnectServer != "" && model.IsEntraConnectorAccount(a.SAMAccountName) {
+			entraServers[strings.ToLower(strings.Split(a.EntraConnectServer, ".")[0])] = true
+		}
+	}
+
+	sccmSystems := model.SCCMSiteSystems(data)
 
 	// Computers. Unconstrained delegation makes a host high value (a coerced DC TGT lands there)
 	// but not Tier-0: a path that merely reaches it is not a domain compromise.
@@ -234,13 +253,28 @@ func Build(data *model.ScanData) *Graph {
 			props["unconstrainedDelegation"] = true
 			props["highValue"] = true
 		}
+		if role, ok := sccmSystems[model.SCCMShortName(c.Name)]; ok {
+			props["sccmRole"] = role
+			if strings.Contains(role, "site server") {
+				// A site server runs code on every SCCM client: high value, and Tier-0 in
+				// practice when Tier-0 hosts are SCCM clients (AD cannot show that).
+				props["highValue"] = true
+			}
+		}
+		entraServer := entraServers[strings.ToLower(strings.TrimSuffix(c.Name, "$"))]
+		if entraServer {
+			props["entraConnectServer"] = true
+		}
+		if role := model.HybridAccountRole(c.Name); role != "" {
+			props["hybridRole"] = role
+		}
 		addNode(Node{
 			ID:      id,
 			Kind:    "Computer",
 			Name:    strings.ToUpper(c.Name + "." + domainFQDN),
 			DN:      c.DN,
 			Domain:  domainFQDN,
-			IsTier0: false,
+			IsTier0: entraServer,
 			Enabled: c.IsEnabled,
 			Props:   props,
 		})

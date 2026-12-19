@@ -20,7 +20,7 @@ type CheckMeta struct {
 }
 
 var CheckCatalog = []CheckMeta{
-	// Authentication and Authorization (28)
+	// Authentication and Authorization (33)
 	{"kad-auth-001", "AS-REP Roastable Accounts", "Authentication and Authorization", model.SeverityCritical, 10, 3, true},
 	{"kad-auth-002", "Privileged Accounts with Password Not Required", "Authentication and Authorization", model.SeverityCritical, 10, 2, true},
 	{"kad-auth-003", "Default Administrator Account in Use", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
@@ -49,7 +49,12 @@ var CheckCatalog = []CheckMeta{
 	{"kad-auth-026", "Accounts with Cleartext Passwords or Credential Hints in AD Attributes", "Authentication and Authorization", model.SeverityHigh, 5, 1, true},
 	{"kad-auth-027", "Domain Controllers Allow RC4 by Default for Accounts Without Encryption Types", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
 	{"kad-auth-028", "Kerberos Armoring (FAST) Not Enabled on Domain Controllers", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
-	// Directory Services Issues (38)
+	{"kad-auth-029", "pwdLastSet Refreshed Without a Real Password Change", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
+	{"kad-auth-030", "Non-Tier-0 Principals Can Change the Source Anchor or UPN of Synced Accounts (SyncJacking)", "Authentication and Authorization", model.SeverityHigh, 5, 3, false},
+	{"kad-auth-031", "Entra Connect Connector Account or Server Controllable by Non-Tier-0 Principals", "Authentication and Authorization", model.SeverityCritical, 10, 2, false},
+	{"kad-auth-032", "Clients Bind to LDAP Without Signing or Channel Binding (Events 2889, 2887, 3039)", "Authentication and Authorization", model.SeverityModerate, 2, 2, false},
+	{"kad-auth-033", "KDC Logged RC4 Kerberos Use or Accounts Without AES Keys (KDCSVC Events 201-209)", "Authentication and Authorization", model.SeverityModerate, 2, 2, false},
+	// Directory Services Issues (39)
 	{"kad-dir-001", "AD Recycle Bin Not Enabled", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-002", "Accidental Deletion Protection Not on OUs", "Directory Services Issues", model.SeverityLow, 1, 2, true},
 	{"kad-dir-003", "Legacy Domain Functional Level Detected", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
@@ -88,7 +93,8 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-036", "Possible Ghost SPNs (HOST/CIFS SPN Hosts Matching No Computer)", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-037", "Deleted Objects Container Readable by Non-Tier-0 Principals", "Directory Services Issues", model.SeverityLow, 1, 1, true},
 	{"kad-dir-039", "GPO and SYSVOL Folder Mismatch (Orphaned GPO Containers or Policy Folders)", "Directory Services Issues", model.SeverityLow, 1, 1, true},
-	// Policy and Configuration Management (72)
+	{"kad-dir-040", "No Recent Active Directory Backup (dSASignature Older Than 7 Days or Never Set)", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
+	// Policy and Configuration Management (77)
 	{"kad-adcs-esc1", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc2", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc3", "Misconfigured Enrollment Agent Templates in ADCS (ESC3)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
@@ -161,7 +167,12 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-049", "Domain Controllers Missing AD Security Updates", "Policy and Configuration Management", model.SeverityCritical, 10, 2, true},
 	{"kad-cfg-050", "Certificate Authority Servers Missing AD CS Security Updates", "Policy and Configuration Management", model.SeverityCritical, 10, 2, true},
 	{"kad-cfg-051", "Domain Controllers or CA Servers on End-of-Support Windows Server", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
-	// Privileged Access Management (45)
+	{"kad-cfg-066", "Non-Tier-0 Principals Can Write the SCCM System Management Container", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-cfg-067", "SCCM Site Systems Can Be Taken Over by Coerce-and-Relay (SMB Signing Not Required)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, false},
+	{"kad-cfg-068", "PXE Boot Servers Published in Active Directory (Check PXE Media Password)", "Policy and Configuration Management", model.SeverityLow, 1, 2, false},
+	{"kad-cfg-069", "WMI Filters on Applied GPOs Writable by Non-Tier-0 Principals", "Policy and Configuration Management", model.SeverityModerate, 2, 2, true},
+	{"kad-cfg-070", "GPOs Linked for Domain Controllers but Excluded by a WMI Filter", "Policy and Configuration Management", model.SeverityModerate, 2, 2, true},
+	// Privileged Access Management (46)
 	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
 	{"kad-pam-003", "High Number of Privileged Users", "Privileged Access Management", model.SeverityHigh, 5, 3, false},
@@ -207,6 +218,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-043", "Non-Tier-0 Principals Can Read KDS Root Keys (Golden gMSA / Golden dMSA)", "Privileged Access Management", model.SeverityCritical, 10, 2, true},
 	{"kad-pam-044", "Credential Roaming Data Stored in Active Directory", "Privileged Access Management", model.SeverityModerate, 2, 2, true},
 	{"kad-pam-045", "Logon Scripts Run from Shares Outside SYSVOL/NETLOGON", "Privileged Access Management", model.SeverityModerate, 2, 2, true},
+	{"kad-pam-046", "Sensitive Attributes on Tier-0 Objects Changed in the Last 30 Days", "Privileged Access Management", model.SeverityModerate, 2, 2, false},
 }
 
 // AllChecks returns every rule in the catalog.

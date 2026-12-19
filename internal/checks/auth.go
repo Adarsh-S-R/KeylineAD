@@ -179,7 +179,17 @@ func registerAuthChecks() {
 			return notEvaluable("domain info not collected")
 		}
 		age := -1
-		if ps := data.Domain.KRBTGTPasswordLastSet; ps != nil && !ps.IsZero() {
+		ps := data.Domain.KRBTGTPasswordLastSet
+		real := false
+		for _, a := range data.Accounts {
+			if r1DomainRID(data, a.SID, 502) {
+				// unicodePwd's replication metadata shows when the key really changed, even when
+				// pwdLastSet was refreshed without a password change.
+				ps, real = rmPasswordSetTime(data, a.DN, a.SID, ps)
+				break
+			}
+		}
+		if ps != nil && !ps.IsZero() {
 			age = int(time.Since(*ps).Hours() / 24)
 		} else if data.Domain.KRBTGTPasswordAge > 0 {
 			age = data.Domain.KRBTGTPasswordAge
@@ -192,10 +202,14 @@ func registerAuthChecks() {
 		}
 		obj := r1DomainObj(data)
 		obj.Type = "account"
-		obj.DisplayName = fmt.Sprintf("krbtgt (password age %d days)", age)
+		note := fmt.Sprintf("password age %d days", age)
+		if real {
+			note += ", from unicodePwd replication metadata"
+		}
+		obj.DisplayName = fmt.Sprintf("krbtgt (%s)", note)
 		for _, a := range data.Accounts {
 			if r1DomainRID(data, a.SID, 502) {
-				obj = r1Annotated(a, fmt.Sprintf("password age %d days", age))
+				obj = r1Annotated(a, note)
 				break
 			}
 		}
@@ -441,12 +455,18 @@ func registerAuthChecks() {
 			}
 		}
 		for _, a := range data.Accounts {
-			sam := strings.ToUpper(a.SAMAccountName)
-			if strings.HasPrefix(sam, "MSOL_") || (a.SAMAccountName != "" && strings.EqualFold(a.SAMAccountName, data.Domain.MSOnlineAccount)) {
-				add(r1Annotated(a, "Entra Connect AD DS connector account"), a.SAMAccountName)
-			} else if strings.HasPrefix(sam, "AZUREADSSOACC") {
-				add(r1Annotated(a, "Seamless SSO computer account"), a.SAMAccountName)
+			role := model.HybridAccountRole(a.SAMAccountName)
+			if role == "" && a.SAMAccountName != "" && strings.EqualFold(a.SAMAccountName, data.Domain.MSOnlineAccount) {
+				role = "Entra Connect AD DS connector account"
 			}
+			if role == "" || role == "Entra Kerberos object" {
+				continue
+			}
+			note := role
+			if a.EntraConnectServer != "" {
+				note += ", server " + a.EntraConnectServer
+			}
+			add(r1Annotated(a, note), a.SAMAccountName)
 		}
 		for _, c := range data.Computers {
 			if strings.HasPrefix(strings.ToUpper(c.Name), "AZUREADSSOACC") {
@@ -456,8 +476,8 @@ func registerAuthChecks() {
 			}
 		}
 		for _, g := range data.GMSAs {
-			if strings.HasPrefix(strings.ToLower(g.SAMAccountName), "provagentgmsa") {
-				add(model.AffectedObject{Type: "gmsa", DisplayName: g.SAMAccountName + " (Entra Cloud Sync agent gMSA)", DN: g.DN}, g.SAMAccountName)
+			if role := model.HybridAccountRole(g.SAMAccountName); strings.HasSuffix(role, "gMSA") {
+				add(model.AffectedObject{Type: "gmsa", DisplayName: g.SAMAccountName + " (" + role + ")", DN: g.DN}, g.SAMAccountName)
 			}
 		}
 		if n := data.Domain.MSOnlineAccount; n != "" {

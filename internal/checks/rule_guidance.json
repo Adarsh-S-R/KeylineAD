@@ -327,13 +327,13 @@
   {
     "id": "kad-auth-024",
     "name": "Legacy Authentication Protocols Detected",
-    "description": "Protocols like NTLMv1, SMBv1, and LM are vulnerable to relay and cracking attacks. Their presence allows attackers to bypass modern authentication protections.",
+    "description": "Protocols like NTLMv1 and LM are vulnerable to relay and cracking attacks. Their presence allows attackers to bypass modern authentication protections. KeylineAD reads DC Security logs exported with --evtx and lists logons (event 4624) whose LmPackageName is NTLM V1 or LM, grouped by account and source workstation.",
     "hacker_insight": "Attackers use Responder or NTLM relay tools to capture and relay hashes. The blast radius includes lateral movement and privilege escalation.",
-    "verification_cmd": "Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol",
+    "verification_cmd": "Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4624} | Where-Object { $_.Properties[14].Value -in 'NTLM V1','LM' }",
     "remediation_summary": "Disable legacy protocols and enforce Kerberos-only authentication via Group Policy.",
     "remediation_cli": "Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force",
     "remediation_gui": "1. Open GPMC. 2. Edit the Default Domain Policy. 3. Navigate to Computer Configuration > Windows Settings > Security Settings > Local Policies > Security Options.",
-    "validation_cmd": "Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol",
+    "validation_cmd": "No 4624 events with LmPackageName NTLM V1 or LM; rescan with fresh --evtx logs",
     "references": [
       "MITRE ATT&CK T1558.004",
       "Microsoft Learn: Restricting NTLM"
@@ -1150,13 +1150,13 @@
   {
     "id": "kad-cfg-011",
     "name": "Overly Permissive GPO-Deployed File",
-    "description": "GPOs can deploy files to target machines, often containing sensitive configurations or scripts. If these files have weak NTFS permissions, local users can modify them to execute arbitrary code with SYSTEM privileges.",
+    "description": "GPOs deploy their settings from files in SYSVOL: security templates (GptTmpl.inf), Registry.pol, Group Policy Preferences XML and the GPO folders that hold them. KeylineAD reads the NTFS owner and DACL of the SYSVOL root, the Policies folder, each GPO folder and its Machine/User folders, and each policy file it parses, over the same SMB session as the SYSVOL fetch (read-only, READ_CONTROL), and lists those that a non-Tier-0 principal can write, delete or re-permission, or owns. If these files have weak NTFS permissions, anyone with that access changes what the GPO deploys without touching the GPO object in AD.",
     "hacker_insight": "Attackers enumerate SYSVOL for GPO-deployed files and check ACLs for write access. If found, they inject malicious payloads into scripts or configuration files to achieve persistence or privilege escalation.",
     "verification_cmd": "Get-ChildItem -Path '\\\\domain.com\\SYSVOL\\domain.com\\Policies' -Recurse | Get-Acl | Where-Object {$_.Access -match 'Everyone|Authenticated Users'}",
     "remediation_summary": "Restrict NTFS permissions on GPO-deployed files to only allow necessary administrative access.",
     "remediation_cli": "$acl = Get-Acl 'C:\\Path\\To\\File'; $acl.SetAccessRuleProtection($true, $false); Set-Acl 'C:\\Path\\To\\File' $acl",
     "remediation_gui": "1. Navigate to the file location in SYSVOL. 2. Right-click Properties > Security. 3. Remove unnecessary groups and restrict access to Administrators.",
-    "validation_cmd": "Get-Acl 'C:\\Path\\To\\File' | Select-Object -ExpandProperty Access",
+    "validation_cmd": "icacls \\\\<domain>\\SYSVOL\\<domain>\\Policies\\{GUID} ; rescan (SYSVOL fetched over SMB, not --sysvol)",
     "references": [
       "MITRE ATT&CK T1548",
       "Microsoft Learn: GPO Security"
@@ -1207,13 +1207,13 @@
   {
     "id": "kad-cfg-015",
     "name": "Risky GPO Login Script Permissions",
-    "description": "Login scripts stored in SYSVOL must be protected from unauthorized modification. If a user can write to these scripts, they can execute code as any user who logs into the machine.",
+    "description": "Login scripts stored in SYSVOL must be protected from unauthorized modification. If a user can write to these scripts, they can execute code as any user who logs into the machine. KeylineAD reads the NTFS permissions of the scripts folder (NETLOGON), executable files under it, and each GPO's Machine/User Scripts folders and files over SMB, and lists any a non-Tier-0 principal can write, delete or re-permission, or owns.",
     "hacker_insight": "Attackers modify login scripts to include malicious commands that execute when a user logs in, often leading to credential harvesting or further lateral movement.",
     "verification_cmd": "Get-Acl '\\\\domain.com\\SYSVOL\\domain.com\\Policies\\{GUID}\\User\\Scripts\\Logon' | Select-Object -ExpandProperty Access",
     "remediation_summary": "Ensure only Domain Admins have write access to the scripts folder within the SYSVOL share.",
     "remediation_cli": "$acl = Get-Acl 'Path'; $acl.SetAccessRuleProtection($true, $false); Set-Acl 'Path' $acl",
     "remediation_gui": "1. Navigate to the script path in SYSVOL. 2. Right-click Properties > Security. 3. Remove write permissions for non-admin users.",
-    "validation_cmd": "Get-Acl 'Path' | Select-Object -ExpandProperty Access",
+    "validation_cmd": "icacls \\\\<domain>\\NETLOGON\\* ; rescan (SYSVOL fetched over SMB, not --sysvol)",
     "references": [
       "MITRE ATT&CK T1037.001"
     ]
@@ -1658,7 +1658,7 @@
   {
     "id": "kad-pam-011",
     "name": "RODC with SYSVOL Write Access",
-    "description": "RODCs should not have write access to SYSVOL. If they do, they could potentially be used to modify GPOs, leading to domain-wide compromise. Secure state requires ensuring RODCs have read-only access to SYSVOL.",
+    "description": "RODCs should not have write access to SYSVOL. If they do, they could potentially be used to modify GPOs, leading to domain-wide compromise. KeylineAD reads the NTFS permissions of SYSVOL folders, GPO files and scripts over SMB and flags any that grant write, delete or DACL/owner change to an RODC computer account or to the Read-only Domain Controllers or Enterprise Read-only Domain Controllers groups. SYSVOL permissions replicate between DCs, so the writable DC's view is the RODC's view.",
     "hacker_insight": "Attackers exploit write access on an RODC to inject malicious scripts into GPOs, which are then replicated to all clients.",
     "verification_cmd": "Get-SmbShare -Name SYSVOL",
     "remediation_summary": "Ensure SYSVOL is configured as read-only for RODCs.",
@@ -2656,6 +2656,194 @@
     "references": [
       "Microsoft: Securing PKI, Appendix B: Certification Authority audit filter",
       "Locksmith Find-AuditingIssue (idea only)"
+    ]
+  },
+  {
+    "id": "kad-dir-040",
+    "name": "No Recent Active Directory Backup (dSASignature Older Than 7 Days or Never Set)",
+    "description": "Every Active Directory-aware backup (Windows Server Backup, wbadmin, and backup products that use the AD VSS writer) updates the dSASignature attribute on the domain naming context head. Its replication metadata (msDS-ReplAttributeMetaData) records when that happened. KeylineAD reads it and flags the domain when no backup was ever recorded or the last one is more than 7 days older than the scan.",
+    "hacker_insight": "Ransomware crews and destructive intruders delete or encrypt domain controllers on purpose. Without a recent system-state backup the only way back is a forest rebuild. Defenders also lose the ability to restore objects or ACLs an attacker tampered with before the Recycle Bin window closed.",
+    "verification_cmd": "repadmin /showbackup * ; Get-ADReplicationAttributeMetadata -Object (Get-ADDomain).DistinguishedName -Server <dc> -Properties dSASignature",
+    "remediation_summary": "Take a system-state (or full) backup of at least two DCs per domain at least daily, keep copies offline or immutable, and test an authoritative restore in an isolated lab.",
+    "remediation_cli": "wbadmin start systemstatebackup -backupTarget:<volume> -quiet",
+    "remediation_gui": "1. Install Windows Server Backup or your AD-aware backup agent on two DCs per domain. 2. Schedule a daily System State backup. 3. Store copies offline or immutable. 4. Rehearse a forest recovery from those backups.",
+    "validation_cmd": "repadmin /showbackup *   (Last backup time within 7 days) ; rescan",
+    "references": [
+      "Microsoft Learn: Active Directory Forest Recovery Guide",
+      "Microsoft Learn: repadmin /showbackup",
+      "ANSSI AD hardening: backups"
+    ]
+  },
+  {
+    "id": "kad-auth-029",
+    "name": "pwdLastSet Refreshed Without a Real Password Change",
+    "description": "When a password is really set, pwdLastSet and unicodePwd are written together. Setting pwdLastSet to 0 and then to -1 updates the date without changing the password. KeylineAD compares the two attributes' last originating changes in replication metadata (msDS-ReplAttributeMetaData) on Tier-0, krbtgt, DC and hybrid-identity accounts and flags any whose pwdLastSet is more than an hour newer than the password.",
+    "hacker_insight": "Refreshing pwdLastSet makes an old, possibly cracked or leaked password (or an old krbtgt key that golden tickets were made with) look freshly rotated, so password-age audits stop flagging it. It is a cheap way for an insider or intruder to hide that a credential was never rotated.",
+    "verification_cmd": "Get-ADReplicationAttributeMetadata -Object <dn> -Server <dc> -Properties pwdLastSet,unicodePwd | Select AttributeName,LastOriginatingChangeTime",
+    "remediation_summary": "Really reset the password of each listed account (twice, with replication in between, for krbtgt) and find out who refreshed pwdLastSet and why.",
+    "remediation_cli": "Set-ADAccountPassword -Identity <account> -Reset -NewPassword (Read-Host -AsSecureString) ; # krbtgt: use the New-KrbtgtKeys.ps1 procedure",
+    "remediation_gui": "1. Reset the password of each listed account in ADUC. 2. For krbtgt, reset twice with full replication between the resets. 3. Review DC security event 4738 for who changed pwdLastSet.",
+    "validation_cmd": "Rescan: pwdLastSet and unicodePwd last originating change match",
+    "references": [
+      "Microsoft Learn: msDS-ReplAttributeMetaData",
+      "PingCastle rule idea: password last set without password change (idea only)",
+      "MITRE ATT&CK T1098"
+    ]
+  },
+  {
+    "id": "kad-pam-046",
+    "name": "Sensitive Attributes on Tier-0 Objects Changed in the Last 30 Days",
+    "description": "Replication metadata (msDS-ReplAttributeMetaData) records when each attribute last changed. KeylineAD lists Tier-0 accounts, DCs, privileged groups, the domain root and AdminSDHolder whose sensitive attributes (msDS-KeyCredentialLink, servicePrincipalName, altSecurityIdentities, RBCD, delegation targets, sIDHistory, scriptPath, userAccountControl, primaryGroupID, UPN, the security descriptor, gPLink and MachineAccountQuota) changed in the 30 days before the scan, and GPOs whose file path, permissions or WMI filter changed. This is a review list: planned administration appears too.",
+    "hacker_insight": "Persistence on Tier-0 is written to exactly these attributes: shadow credentials (msDS-KeyCredentialLink), RBCD, an SPN for targeted Kerberoasting, sIDHistory, an AdminSDHolder ACE that SDProp copies to every admin, a gPLink or redirected gPCFileSysPath. A change nobody can explain is often the first visible sign of compromise.",
+    "verification_cmd": "Get-ADReplicationAttributeMetadata -Object <dn> -Server <dc> | Where LastOriginatingChangeTime -gt (Get-Date).AddDays(-30)",
+    "remediation_summary": "Match every listed change to a change ticket. For anything unexplained, compare the current value with a backup or SIEM history, revert it, and investigate the originating DC's security log (events 5136, 4738, 4742, 4662).",
+    "remediation_cli": "Get-ADReplicationAttributeMetadata -Object <dn> -Server <dc> -ShowAllLinkedValues | Format-Table AttributeName,LastOriginatingChangeTime,LastOriginatingChangeDirectoryServerIdentity",
+    "remediation_gui": "1. For each listed object, open Attribute Editor and review the attribute. 2. Check the originating DC's Security log for event 5136 around the change time. 3. Revert unexplained changes and rotate the account's credentials.",
+    "validation_cmd": "Rescan after review; changes older than 30 days drop off the list",
+    "references": [
+      "Microsoft Learn: Get-ADReplicationAttributeMetadata",
+      "MITRE ATT&CK T1098 Account Manipulation",
+      "Microsoft Learn: Audit Directory Service Changes (event 5136)"
+    ]
+  },
+  {
+    "id": "kad-auth-030",
+    "name": "Non-Tier-0 Principals Can Change the Source Anchor or UPN of Synced Accounts (SyncJacking)",
+    "description": "Entra Connect matches on-premises accounts to Entra ID accounts by the source anchor (mS-DS-ConsistencyGuid) and, for soft matching, the UPN. KeylineAD finds enabled accounts with mS-DS-ConsistencyGuid set (synchronized accounts) and lists non-Tier-0 principals that can write that attribute or userPrincipalName on them, directly or through full control, generic write, WriteDacl or WriteOwner, from the account's own DACL (with --all-acls) or from OU permissions inherited by user objects. Entra Connect's own service accounts are excluded.",
+    "hacker_insight": "With write access to a synced account's source anchor and UPN, an attacker can make Entra Connect bind that on-premises account to a different cloud identity and then sign in to it with the on-premises password (SyncJacking). Microsoft now blocks hard-match takeover of cloud accounts that hold admin roles, but ordinary cloud accounts, mailboxes and app access remain exposed, and the same rights let an attacker break or redirect synchronization.",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(mS-DS-ConsistencyGuid=*)' | ForEach-Object { (Get-Acl \"AD:$($_.DistinguishedName)\").Access | Where-Object { $_.ActiveDirectoryRights -match 'WriteProperty|GenericAll|GenericWrite|WriteDacl|WriteOwner' } }",
+    "remediation_summary": "Remove write rights on mS-DS-ConsistencyGuid, userPrincipalName, the Public-Information property set and full or generic write on synced accounts from every principal except Entra Connect's connector account and Tier-0 admins, and turn on Entra Connect's BlockCloudObjectTakeoverThroughHardMatch and BlockSoftMatch features.",
+    "remediation_cli": "dsacls \"<OU or user DN>\" /R \"<DOMAIN>\\<principal>\" ; Update-MgDirectoryOnPremiseSynchronization -Features @{BlockCloudObjectTakeoverThroughHardMatchEnabled=$true; BlockSoftMatchEnabled=$true}",
+    "remediation_gui": "1. In ADUC (Advanced Features), open Security > Advanced on the OUs that hold synced users. 2. Remove write permissions on mS-DS-ConsistencyGuid, userPrincipalName and Public-Information for helpdesk and delegated groups. 3. In Entra ID, enable the hard-match and soft-match blocking features.",
+    "validation_cmd": "Rescan with --all-acls; no non-Tier-0 principal holds these writes",
+    "references": [
+      "Semperis: SyncJacking, using hard matching to take over Entra ID accounts",
+      "Microsoft Learn: Entra Connect sync, ms-DS-ConsistencyGuid as sourceAnchor",
+      "Microsoft Learn: BlockCloudObjectTakeoverThroughHardMatch"
+    ]
+  },
+  {
+    "id": "kad-auth-031",
+    "name": "Entra Connect Connector Account or Server Controllable by Non-Tier-0 Principals",
+    "description": "Entra Connect's AD DS connector account (MSOL_ or the older Sync_ account) holds directory replication rights, and the Entra Connect server stores its password. KeylineAD lists non-Tier-0 principals with dangerous control (full control, generic write, DACL or owner change, password reset, key credential, SPN or RBCD writes) over the connector account, or over the Entra Connect server's computer object (the server is read from the connector account's description), and non-Tier-0 local administrators of that server found by --sweep-hosts.",
+    "hacker_insight": "Taking over MSOL_ gives DCSync, so every hash in the domain. Admin on the Entra Connect server lets an attacker decrypt the stored connector credentials (AADInternals Get-AADIntSyncCredentials) and do the same, or tamper with password hash sync and pass-through authentication. The server is Tier-0 in everything but name.",
+    "verification_cmd": "(Get-Acl \"AD:<MSOL account DN>\").Access ; Get-ADUser <MSOL_account> -Properties Description | Select Description",
+    "remediation_summary": "Treat the Entra Connect server and its connector account as Tier-0: remove delegated control over both, limit the server's local Administrators to Tier-0 admins, and manage the server only from Tier-0 admin workstations.",
+    "remediation_cli": "dsacls \"<MSOL account DN>\" /R \"<DOMAIN>\\<principal>\" ; Get-LocalGroupMember Administrators   # on the Entra Connect server",
+    "remediation_gui": "1. Move the Entra Connect server into the Tier-0 OU and apply Tier-0 GPOs. 2. Remove non-Tier-0 ACEs from the MSOL_ account and the server's computer object. 3. Clean up local Administrators on the server. 4. Enable AD DS connector account hardening in the Entra Connect wizard.",
+    "validation_cmd": "Rescan with --all-acls (and --sweep-hosts for local admins); nothing listed",
+    "references": [
+      "Microsoft Learn: Entra Connect, harden the AD DS connector account",
+      "AADInternals: Get-AADIntSyncCredentials",
+      "Microsoft Learn: Securing privileged access, Tier 0 assets"
+    ]
+  },
+  {
+    "id": "kad-cfg-066",
+    "name": "Non-Tier-0 Principals Can Write the SCCM System Management Container",
+    "description": "Configuration Manager publishes its sites and management points in CN=System Management,CN=System. SCCM setup grants the site servers' computer accounts Full Control there. KeylineAD lists every other non-Tier-0 principal that can create, change or take over objects in the container (GenericAll, GenericWrite, WriteDacl, WriteOwner, CreateChild or WriteProperty).",
+    "hacker_insight": "SCCM clients look up management points in AD. Whoever can write the container can publish a rogue management point or alter site records, so clients send their registration and policy requests (with machine authentication) to an attacker-controlled host, which helps NTLM relay and credential harvesting (Misconfiguration Manager RECON and TAKEOVER techniques).",
+    "verification_cmd": "(Get-Acl 'AD:CN=System Management,CN=System,<domain DN>').Access | Where-Object { $_.ActiveDirectoryRights -match 'GenericAll|GenericWrite|WriteDacl|WriteOwner|CreateChild|WriteProperty' }",
+    "remediation_summary": "Leave Full Control on CN=System Management only to Tier-0 admins and the SCCM site servers' computer accounts; remove every other write or create grant.",
+    "remediation_cli": "dsacls \"CN=System Management,CN=System,<domain DN>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. Open ADSI Edit > Default naming context > CN=System > CN=System Management > Properties > Security > Advanced. 2. Remove write and create permissions from every principal except Tier-0 groups and the site server computer accounts.",
+    "validation_cmd": "Rescan; nothing listed",
+    "references": [
+      "SpecterOps Misconfiguration Manager (RECON-1, TAKEOVER techniques)",
+      "Microsoft Learn: Extend the Active Directory schema for Configuration Manager"
+    ]
+  },
+  {
+    "id": "kad-cfg-067",
+    "name": "SCCM Site Systems Can Be Taken Over by Coerce-and-Relay (SMB Signing Not Required)",
+    "description": "SCCM site servers are local administrators on their site systems (site database server, SMS Provider, distribution points). KeylineAD identifies site servers (computer accounts with Full Control on the System Management container) and management points, then uses its coerce-and-relay analysis to find hosts that do not require SMB signing where a site server is a local administrator, or SCCM site systems that are themselves relay targets. Needs --sweep-hosts for SMB signing and local administrators.",
+    "hacker_insight": "Any domain user can coerce the site server (PetitPotam, PrinterBug, or SCCM client push) and relay its NTLM authentication to a site system that accepts unsigned SMB, where it is a local admin. From the site database or SMS Provider the attacker grants themselves Full Administrator over the hierarchy and runs code on every SCCM client, often including DCs and Tier-0 servers (Misconfiguration Manager TAKEOVER-1/2).",
+    "verification_cmd": "Get-SmbServerConfiguration | Select RequireSecuritySignature   # on each site system ; net localgroup Administrators   # look for the site server computer account",
+    "remediation_summary": "Require SMB signing on every SCCM site system, require EPA on the site database's SQL Server, disable NTLM where possible, block coercion on site servers, and treat the site server as Tier-0 if Tier-0 hosts are SCCM clients.",
+    "remediation_cli": "Set-SmbServerConfiguration -RequireSecuritySignature $true -Force ; # SQL: Extended Protection = Required",
+    "remediation_gui": "1. GPO on site systems: Microsoft network server: Digitally sign communications (always) = Enabled. 2. SQL Server Configuration Manager: Extended Protection = Required. 3. Disable automatic client push with NTLM fallback.",
+    "validation_cmd": "Rescan with --sweep-hosts; no path listed",
+    "references": [
+      "SpecterOps Misconfiguration Manager: TAKEOVER-1, TAKEOVER-2",
+      "BloodHound CE: CoerceAndRelayNTLMToSMB",
+      "Microsoft Learn: SMB signing"
+    ]
+  },
+  {
+    "id": "kad-cfg-068",
+    "name": "PXE Boot Servers Published in Active Directory (Check PXE Media Password)",
+    "description": "Windows Deployment Services publishes an IntelliMirror service connection point under each PXE server's computer object. KeylineAD lists those servers. AD does not show whether the PXE boot media is password-protected, so each one is a review item.",
+    "hacker_insight": "PXE boot media can be requested by any host on the network. SCCM media without a password, or with a weak one that cracks offline, exposes the Network Access Account and task-sequence variables, often with domain credentials (Misconfiguration Manager CRED-1).",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(objectClass=intellimirrorSCP)' | Select DistinguishedName ; # SCCM console: Distribution point > PXE > Require a password",
+    "remediation_summary": "Set a long random password on PXE media (or turn PXE off where it is not needed), and avoid domain accounts with more than read access as the Network Access Account.",
+    "remediation_cli": "# SCCM console: Administration > Distribution Points > Properties > PXE > Require a password when computers use PXE",
+    "remediation_gui": "1. In the SCCM console open each PXE-enabled distribution point. 2. Tick Require a password when computers use PXE and set a long random one. 3. Replace the Network Access Account with Enhanced HTTP where possible.",
+    "validation_cmd": "Review each listed server; rescan",
+    "references": [
+      "SpecterOps Misconfiguration Manager: CRED-1",
+      "Microsoft Learn: Use PXE to deploy Windows over the network with Configuration Manager"
+    ]
+  },
+  {
+    "id": "kad-cfg-069",
+    "name": "WMI Filters on Applied GPOs Writable by Non-Tier-0 Principals",
+    "description": "A GPO linked to a WMI filter applies only where the filter's queries match. KeylineAD reads the WMI filters (msWMI-Som objects) and lists non-Tier-0 principals that own, or can rewrite, a filter used by a GPO that applies somewhere (GenericAll, GenericWrite, WriteDacl, WriteOwner, or WriteProperty on all properties; a property-specific grant is reported when the ACL names msWMI-Parm2, which holds the queries).",
+    "hacker_insight": "Changing a filter's query to something that never matches silently switches the GPO off everywhere, such as an audit policy, LAPS or a hardening baseline, without editing the GPO, so GPO change monitoring sees nothing. A query that always matches can push a GPO onto computers it was never meant for.",
+    "verification_cmd": "Get-ADObject -SearchBase 'CN=SOM,CN=WMIPolicy,CN=System,<domain DN>' -Filter * -Properties msWMI-Name,nTSecurityDescriptor | ForEach-Object { $_.'msWMI-Name'; $_.nTSecurityDescriptor.Access }",
+    "remediation_summary": "Make Domain Admins the owner of every WMI filter that a GPO uses and remove write rights for everyone except Tier-0 GPO administrators.",
+    "remediation_cli": "dsacls \"<WMI filter DN>\" /R \"<DOMAIN>\\<principal>\" ; dsacls \"<WMI filter DN>\" /takeownership",
+    "remediation_gui": "1. Open ADSI Edit > CN=System > CN=WMIPolicy > CN=SOM. 2. For each filter in use, open Security > Advanced. 3. Set the owner to Domain Admins and remove write permissions from non-Tier-0 principals.",
+    "validation_cmd": "Rescan; nothing listed",
+    "references": [
+      "Microsoft Learn: WMI filtering in Group Policy",
+      "MITRE ATT&CK T1484.001 Group Policy Modification"
+    ]
+  },
+  {
+    "id": "kad-cfg-070",
+    "name": "GPOs Linked for Domain Controllers but Excluded by a WMI Filter",
+    "description": "KeylineAD works out which GPOs are linked where each domain controller would receive them (the domain root, the OUs above the DC, and the DC's AD site) and evaluates WMI filters that only test Win32_OperatingSystem.ProductType. It lists GPOs whose filter can never match a domain controller (ProductType 2). Filters that test anything else are not evaluated and never listed.",
+    "hacker_insight": "A DC security baseline with a workstation or member-server filter copied onto it does nothing on the DCs: the settings administrators believe are enforced (LDAP signing, NTLM restrictions, auditing) are not there.",
+    "verification_cmd": "Get-GPO -All | Where-Object WmiFilter | Select DisplayName,@{n='Filter';e={$_.WmiFilter.Name}} ; gpresult /h dc.html   # on a DC, look for 'Denied (WMI Filter)'",
+    "remediation_summary": "Remove the WMI filter from GPOs meant for DCs, or change it to match ProductType 2, and confirm with gpresult on a DC.",
+    "remediation_cli": "(Get-GPO -Name '<GPO>').WmiFilter = $null   # or edit the filter query in GPMC",
+    "remediation_gui": "1. In GPMC select the GPO. 2. Under Scope > WMI Filtering choose <none> or a filter that matches DCs. 3. Run gpupdate /force and gpresult on a DC.",
+    "validation_cmd": "gpresult /r on a DC lists the GPO as applied ; rescan",
+    "references": [
+      "Microsoft Learn: Win32_OperatingSystem ProductType",
+      "Microsoft Learn: WMI filtering in Group Policy"
+    ]
+  },
+  {
+    "id": "kad-auth-032",
+    "name": "Clients Bind to LDAP Without Signing or Channel Binding (Events 2889, 2887, 3039)",
+    "description": "Domain controllers log LDAP binds that are not protected: event 2889 names each client that made an unsigned SASL bind or a simple bind without TLS (when LDAP Interface Events diagnostic logging is 2 or higher), event 2887 gives the daily count, and event 3039 names clients that bound to LDAPS without channel binding. KeylineAD reads these from Directory Service logs exported with --evtx and lists the clients and accounts.",
+    "hacker_insight": "Unsigned LDAP is what makes NTLM relay to LDAP work, and simple binds without TLS send the password in cleartext. The clients listed here are the ones that will break when signing and channel binding are enforced, so they are also the list to fix before enforcing.",
+    "verification_cmd": "Get-WinEvent -FilterHashtable @{LogName='Directory Service'; Id=2887,2889,3039} | Select TimeCreated,Id,Message",
+    "remediation_summary": "Fix or reconfigure each listed client to use signed SASL binds or LDAPS with channel binding, then require LDAP signing and LDAPS channel binding on all DCs.",
+    "remediation_cli": "reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Diagnostics /v \"16 LDAP Interface Events\" /t REG_DWORD /d 2 /f   # to log client details",
+    "remediation_gui": "1. Enable LDAP Interface Events logging (2) on DCs for a week. 2. Fix each client in event 2889/3039. 3. GPO: Domain controller: LDAP server signing requirements = Require signing; LDAP server channel binding token requirements = Always.",
+    "validation_cmd": "No new 2889/3039 events; rescan with fresh --evtx logs",
+    "references": [
+      "Microsoft Learn: How to enable LDAP signing in Windows Server",
+      "Microsoft KB4520412: LDAP channel binding and LDAP signing requirements",
+      "MITRE ATT&CK T1557"
+    ]
+  },
+  {
+    "id": "kad-auth-033",
+    "name": "KDC Logged RC4 Kerberos Use or Accounts Without AES Keys (KDCSVC Events 201-209)",
+    "description": "With the 2026 Kerberos RC4 deprecation updates, domain controllers log events 201 to 209 (source Kerberos-Key-Distribution-Center, System log) when RC4 is requested or issued, or when an account or service has no AES keys. KeylineAD reads these from System logs exported with --evtx and lists each account, service and event.",
+    "hacker_insight": "RC4 service tickets are what make Kerberoasting cheap, and accounts that only have RC4 keys keep RC4 alive in the domain. Once RC4 is disabled by default these accounts and services fail, so the list is both a risk and a migration to-do.",
+    "verification_cmd": "Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kerberos-Key-Distribution-Center'; Id=201..209}",
+    "remediation_summary": "Reset the password of each listed account so it gets AES keys, set msDS-SupportedEncryptionTypes to AES on service accounts, fix clients that request only RC4, then disable RC4 on the DCs.",
+    "remediation_cli": "Set-ADUser <account> -KerberosEncryptionType AES128,AES256 ; Set-ADAccountPassword -Identity <account> -Reset",
+    "remediation_gui": "1. For each listed account, tick the AES 128/256 options on the Account tab and reset its password. 2. Update clients that only offer RC4. 3. Then set the KDC's default encryption types to AES only.",
+    "validation_cmd": "No new KDCSVC 201-209 events; rescan with fresh --evtx logs",
+    "references": [
+      "Microsoft KB5073381: Kerberos RC4 disablement",
+      "Microsoft Learn: Detect and remediate RC4 usage in Kerberos",
+      "MITRE ATT&CK T1558.003"
     ]
   }
 ]
