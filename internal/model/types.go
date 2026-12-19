@@ -70,6 +70,16 @@ type Account struct {
 	// attribute is absent (the KDC then uses its default, RC4 on pre-2026 defaults).
 	SupportedEncTypes int  `json:"supportedEncTypes,omitempty"`
 	EncTypesSet       bool `json:"encTypesSet,omitempty"`
+	// ScriptPath is the account's logon script (scriptPath); normally a path relative to
+	// NETLOGON, a UNC path points the logon at another share.
+	ScriptPath string `json:"scriptPath,omitempty"`
+	// CredentialRoaming is true when credential roaming data (msPKIAccountCredentials,
+	// msPKIDPAPIMasterKeys or msPKIRoamingTimeStamp) was visible on the account.
+	CredentialRoaming bool `json:"credentialRoaming,omitempty"`
+	// SupersededManagedAccountLink is msDS-SupersededManagedAccountLink (Windows Server 2025):
+	// the DN of the dMSA that replaced this account in a dMSA migration. With the dMSA's own
+	// msDS-ManagedAccountPrecededByLink it forms the two-sided link patched KDCs require.
+	SupersededManagedAccountLink string `json:"supersededManagedAccountLink,omitempty"`
 }
 
 type Computer struct {
@@ -264,6 +274,8 @@ type OU struct {
 	// InheritableACEs flow to objects inside the OU (delegations such as "reset password on
 	// descendant users" are usually inherit-only and so never appear in ACEs).
 	InheritableACEs []ACE `json:"inheritableACEs,omitempty"`
+	// OwnerSID is the owner of the OU object (empty when not collected).
+	OwnerSID string `json:"ownerSID,omitempty"`
 }
 
 // GPLink is one entry of a container's gPLink attribute ([LDAP://cn={GUID},...;N]).
@@ -336,6 +348,9 @@ type CertificateAuthority struct {
 	// OSBuild is the CA server's "CurrentBuildNumber.UBR" (e.g. "17763.9487"), read over MS-RRP
 	// with the CA registry in --profile full; "" when not read.
 	OSBuild string `json:"osBuild,omitempty"`
+	// AuditFilter is CertSvc\Configuration\<CA>\AuditFilter read over MS-RRP (127 = every CA
+	// audit category on; an absent value reads as 0). nil = not read.
+	AuditFilter *int `json:"auditFilter,omitempty"`
 }
 
 type CertTemplate struct {
@@ -486,6 +501,34 @@ type ManagedServiceAccount struct {
 	PasswordIntervalDays int `json:"passwordIntervalDays,omitempty"`
 }
 
+// DelegatedMSA is a Windows Server 2025 delegated managed service account (objectClass
+// msDS-DelegatedManagedServiceAccount).
+type DelegatedMSA struct {
+	SAMAccountName string
+	DN             string
+	SID            string
+	// State is msDS-DelegatedMSAState; 2 marks a completed migration (the value BadSuccessor sets).
+	State int
+	// PrecededBy is msDS-ManagedAccountPrecededByLink: the DN of the account this dMSA
+	// supersedes and whose privileges it receives in its Kerberos PAC.
+	PrecededBy string `json:"precededBy,omitempty"`
+	// PrincipalsAllowedToRetrieve is from msDS-GroupMSAMembership (who may read its password).
+	PrincipalsAllowedToRetrieve []string `json:"principalsAllowedToRetrieve,omitempty"`
+	OwnerSID                    string   `json:"ownerSID,omitempty"`
+	ACEs                        []ACE    `json:"aces,omitempty"`
+}
+
+// KDSRootKey is one msKds-ProvRootKey object (CN=Master Root Keys,CN=Group Key Distribution
+// Service,CN=Services,<config NC>). Its msKds-RootKeyData lets the holder compute every gMSA
+// and dMSA password in the forest offline (Golden gMSA / Golden dMSA). The key data itself is
+// never read; only the object's name, creation time and DACL.
+type KDSRootKey struct {
+	DN         string
+	CreateTime *time.Time `json:"createTime,omitempty"`
+	OwnerSID   string     `json:"ownerSID,omitempty"`
+	ACEs       []ACE      `json:"aces,omitempty"`
+}
+
 // Domain environment
 type DomainInfo struct {
 	FQDN                           string
@@ -571,6 +614,17 @@ type ScanData struct {
 	// Coverage records what this scan actually collected, so rules can answer NotEvaluable
 	// instead of Secure when their input was never gathered. nil on data that predates it.
 	Coverage *Coverage `json:"coverage,omitempty"`
+	// DMSAs are the delegated managed service accounts (Windows Server 2025 schema);
+	// DMSAsCollected is false when the search failed or was not run.
+	DMSAs          []DelegatedMSA `json:"dmsas,omitempty"`
+	DMSAsCollected bool           `json:"dmsasCollected,omitempty"`
+	// KDSRootKeys are the KDS root keys visible to the scanning account (by default only
+	// forest-root Domain Admins, Enterprise Admins and SYSTEM can see them, so an empty list
+	// from a non-admin scan does not mean there is no key).
+	KDSRootKeys          []KDSRootKey `json:"kdsRootKeys,omitempty"`
+	KDSRootKeysCollected bool         `json:"kdsRootKeysCollected,omitempty"`
+	// DeletedObjectsACL is the DACL of CN=Deleted Objects; nil when it could not be read.
+	DeletedObjectsACL *ObjectACL `json:"deletedObjectsACL,omitempty"`
 }
 
 // Coverage says which collection steps ran and succeeded. Rules must treat a false field as
@@ -592,6 +646,13 @@ type Coverage struct {
 	GroupMembers bool `json:"groupMembers,omitempty"`
 	// Notes lists steps that failed, in plain words, for the report's scope section.
 	Notes []string `json:"notes,omitempty"`
+	// ScanAccount is the sAMAccountName the scan bound as (used to tell whether attributes that
+	// only administrators can read were visible to the scan).
+	ScanAccount string `json:"scanAccount,omitempty"`
+	// LogonScripts is true when scriptPath was read with every account.
+	LogonScripts bool `json:"logonScripts,omitempty"`
+	// CredentialRoaming is true when the credential roaming attribute search ran.
+	CredentialRoaming bool `json:"credentialRoaming,omitempty"`
 }
 
 // Check result types
