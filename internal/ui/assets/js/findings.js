@@ -238,7 +238,7 @@ export async function saveFindingEdit() {
         analystNotes: qs("editNotes").value
       })
     });
-    showToast(`Saved override · Score ${res.score}/100`);
+    showToast(`Saved override · Score ${res.scoreAvailable === false ? "N/A" : `${res.score}/100`}`);
     const keepId = f.TestID;
     await hooks.refreshScans(state.activeScanId);
     const refreshed = (state.scanDetail?.checks || []).find((c) => c.TestID === keepId);
@@ -253,7 +253,7 @@ export async function deleteCustomFinding() {
       method: "DELETE"
     });
     closeInspector();
-    showToast(`Custom finding removed · Score ${res.score}/100`);
+    showToast(`Custom finding removed · Score ${res.scoreAvailable === false ? "N/A" : `${res.score}/100`}`);
     await hooks.refreshScans(state.activeScanId);
   });
 }
@@ -286,7 +286,7 @@ export async function submitCraftFinding(e) {
     syncSelectUI("cSeverity");
     syncSelectUI("cOutcome");
     qs("craftModal").classList.add("hidden");
-    showToast(`Crafted finding saved · Score ${res.score}/100`);
+    showToast(`Crafted finding saved · Score ${res.scoreAvailable === false ? "N/A" : `${res.score}/100`}`);
     await hooks.refreshScans(state.activeScanId);
   });
 }

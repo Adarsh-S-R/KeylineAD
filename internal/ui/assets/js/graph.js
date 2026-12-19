@@ -192,7 +192,8 @@ export async function loadGraph() {
       api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/graph?${params}`),
       loadGraphSummary()
     ]);
-    applyGraphView(view, `${(view.nodes || []).length} nodes · ${(view.edges || []).length} edges`);
+    const shown = `${(view.nodes || []).length} nodes · ${(view.edges || []).length} edges`;
+    applyGraphView(view, view.truncated ? `${shown} (partial view, limit reached)` : shown);
   } finally {
     setContainerLoader(wrap, false);
   }
@@ -238,8 +239,10 @@ export async function runPathfind(mode) {
     try {
       const params = new URLSearchParams({ from, to, mode, depth: "6" });
       const view = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/pathfind?${params}`);
-      applyGraphView(view, `${(view.paths || []).length} path(s)`);
-      if ((view.paths || []).length > 0) switchGraphSideTab("paths");
+      if (view.error) showToast(view.error, true);
+      const n = (view.paths || []).length;
+      applyGraphView(view, view.truncated ? `${n} path(s), search stopped at its limit` : `${n} path(s)`);
+      if (n > 0) switchGraphSideTab("paths");
     } finally {
       setContainerLoader(wrap, false);
     }
@@ -782,6 +785,7 @@ function nodeColor(n, pal) {
   if (n.isTier0) return pal ? pal.tier0 : themeVar("--tier0", "#f59e0b");
   switch (n.kind) {
     case "User": return pal ? pal.user : themeVar("--sev-low", "#4cc38a");
+    case "GMSA": return "#14b8a6"; // group-managed service account (teal, close to users)
     case "Computer": return pal ? pal.computer : themeVar("--accent", "#189ce0");
     case "Group": return pal ? pal.group : themeVar("--sev-mod", "#d4a72c");
     case "EnterpriseCA":
@@ -865,6 +869,13 @@ function drawNodeGlyph(ctx, n, x, y, fg) {
   switch (n.kind) {
     case "User":
       drawPersonGlyph(ctx, x, y, 1.05);
+      break;
+    case "GMSA":
+      // service account: person with a small gear dot
+      drawPersonGlyph(ctx, x - 1.2, y, 0.95);
+      ctx.beginPath();
+      ctx.arc(x + 4.6, y - 4.2, 2.1, 0, Math.PI * 2);
+      ctx.stroke();
       break;
     case "Computer":
       ctx.strokeRect(x - 6.5, y - 5, 13, 8);
@@ -1505,7 +1516,7 @@ export function renderExploreSummary() {
   [
     ["Tier-0 Targets", String(gs.tier0Nodes || 0), () => { state.graphMode = "tier0"; syncGraphModeBtns(); loadGraph(); }],
     ["Owned Footholds", String(gs.ownedNodes || 0), () => { state.graphMode = "owned"; syncGraphModeBtns(); loadGraph(); }],
-    ["Paths to Tier-0", String(gs.pathCount || 0), () => switchGraphSideTab("paths")],
+    ["Paths to Tier-0", gs.pathsTruncated ? `${gs.pathCount || 0} of ${gs.totalPaths}` : String(gs.totalPaths ?? gs.pathCount ?? 0), () => switchGraphSideTab("paths")],
     ["ADCS Paths", String(gs.adcsPaths || 0), () => { state.graphMode = "adcs"; syncGraphModeBtns(); loadGraph(); }]
   ].forEach(([k, v, fn]) => {
     const t = el("button", "bh-metric-tile");

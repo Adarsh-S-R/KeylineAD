@@ -3,6 +3,7 @@ package output
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -94,7 +95,7 @@ func TestWriteHTMLToWriterLightReport(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := WriteHTMLToWriter(sr, data, &buf); err != nil {
+	if err := WriteHTMLToWriter(sr, data, nil, &buf); err != nil {
 		t.Fatalf("WriteHTMLToWriter failed: %v", err)
 	}
 	html := buf.String()
@@ -134,7 +135,7 @@ func TestWriteHTMLToWriterLightReport(t *testing.T) {
 
 	// Empty scan renders embedded shield art in empty-state boxes.
 	var emptyBuf bytes.Buffer
-	if err := WriteHTMLToWriter(&model.ScanResult{Domain: "empty.local"}, &model.ScanData{}, &emptyBuf); err != nil {
+	if err := WriteHTMLToWriter(&model.ScanResult{Domain: "empty.local"}, &model.ScanData{}, nil, &emptyBuf); err != nil {
 		t.Fatalf("empty WriteHTMLToWriter failed: %v", err)
 	}
 	if !strings.Contains(emptyBuf.String(), `empty-spot`) || !strings.Contains(emptyBuf.String(), `data:image/webp;base64,`) {
@@ -187,7 +188,7 @@ func TestAIEnrichmentFallbacks(t *testing.T) {
 	t.Setenv("KEYLINEAD_DISABLE_AI_REPORT", "1")
 	aiCache = sync.Map{}
 	var buf bytes.Buffer
-	if err := WriteHTMLToWriter(mkScan("s-nokey"), &model.ScanData{}, &buf); err != nil {
+	if err := WriteHTMLToWriter(mkScan("s-nokey"), &model.ScanData{}, nil, &buf); err != nil {
 		t.Fatalf("expected clean fallback without key: %v", err)
 	}
 	if !strings.Contains(buf.String(), "Custom Unhardened SPN") {
@@ -196,6 +197,7 @@ func TestAIEnrichmentFallbacks(t *testing.T) {
 
 	// 2. Rate limited (429) and Service Unavailable (503) -> silent fallback
 	t.Setenv("KEYLINEAD_DISABLE_AI_REPORT", "")
+	t.Setenv("KEYLINEAD_AI_REPORT", "1")
 	t.Setenv("GEMINI_API_KEY", "dummy-test-key")
 	for _, code := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 		aiCache = sync.Map{}
@@ -204,7 +206,7 @@ func TestAIEnrichmentFallbacks(t *testing.T) {
 		}))
 		aiBaseURL = srv.URL
 		buf.Reset()
-		err := WriteHTMLToWriter(mkScan("s-err"), &model.ScanData{}, &buf)
+		err := WriteHTMLToWriter(mkScan("s-err"), &model.ScanData{}, nil, &buf)
 		srv.Close()
 		if err != nil {
 			t.Fatalf("HTTP %d should fall back cleanly, got error: %v", code, err)
@@ -218,13 +220,16 @@ func TestAIEnrichmentFallbacks(t *testing.T) {
 	aiCache = sync.Map{}
 	aiBaseURL = "http://127.0.0.1:1"
 	buf.Reset()
-	if err := WriteHTMLToWriter(mkScan("s-down"), &model.ScanData{}, &buf); err != nil {
+	if err := WriteHTMLToWriter(mkScan("s-down"), &model.ScanData{}, nil, &buf); err != nil {
 		t.Fatalf("unreachable AI endpoint should fall back cleanly: %v", err)
 	}
 
-	// 4. Valid AI response -> enriches brief + custom finding
+	// 4. Valid AI response -> enriches the brief; the analyst's custom finding is never sent
 	aiCache = sync.Map{}
+	var sentBody string
 	srvOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		sentBody = string(b)
 		enr := aiReportEnrichment{
 			ExecutiveBrief: "Critical SPN exposure threatens Tier-0 control. Prioritize remediation immediately.",
 			CustomFindings: []aiCustomAdvice{{
@@ -244,11 +249,14 @@ func TestAIEnrichmentFallbacks(t *testing.T) {
 	defer srvOK.Close()
 	aiBaseURL = srvOK.URL
 	buf.Reset()
-	if err := WriteHTMLToWriter(mkScan("s-ok"), &model.ScanData{}, &buf); err != nil {
+	if err := WriteHTMLToWriter(mkScan("s-ok"), &model.ScanData{}, nil, &buf); err != nil {
 		t.Fatalf("valid AI enrichment failed: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "Executive Brief") || !strings.Contains(out, "Rotate service secret and move to gMSA.") {
-		t.Fatalf("expected AI executive brief and custom finding enrichment in HTML output")
+	if !strings.Contains(out, "Executive Brief") || !strings.Contains(out, "AI-generated") {
+		t.Fatalf("expected a labelled AI executive brief in HTML output")
+	}
+	if strings.Contains(sentBody, "Custom Unhardened SPN") || strings.Contains(sentBody, "Custom test finding") {
+		t.Fatalf("custom finding text was sent to the AI endpoint: %s", sentBody)
 	}
 }

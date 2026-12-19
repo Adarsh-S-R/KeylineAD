@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/config"
@@ -28,46 +29,69 @@ type ScanMeta struct {
 	Source    string            `json:"source"`
 	Score     int               `json:"score"`
 	Summary   model.ScanSummary `json:"summary"`
-	NodeCount int               `json:"nodeCount"`
-	EdgeCount int               `json:"edgeCount"`
-	PathCount int               `json:"pathCount"`
-	Notes     string            `json:"notes,omitempty"`
+	// ScoreAvailable is false when the scan evaluated no rule; Score is then shown as N/A.
+	ScoreAvailable bool   `json:"scoreAvailable"`
+	NodeCount      int    `json:"nodeCount"`
+	EdgeCount      int    `json:"edgeCount"`
+	PathCount      int    `json:"pathCount"`
+	Notes          string `json:"notes,omitempty"`
 }
 
 // ScanDiff compares two stored scans for configuration drift and attack-path changes.
+// Rule changes are bucketed so a catalog change is never mistaken for drift: NewlyVulnerable is
+// only Secure -> Vulnerable; a rule that could not be evaluated before and now fails is in
+// NowEvaluatedVulnerable; rules added to or removed from the catalog are listed apart.
 type ScanDiff struct {
-	OldScanID       string              `json:"oldScanId"`
-	NewScanID       string              `json:"newScanId"`
-	OldScore        int                 `json:"oldScore"`
-	NewScore        int                 `json:"newScore"`
-	ScoreDelta      int                 `json:"scoreDelta"`
-	NewlyVulnerable []model.CheckResult `json:"newlyVulnerable"`
-	FixedChecks     []model.CheckResult `json:"fixedChecks"`
-	PathCountDelta  int                 `json:"pathCountDelta"`
-	NewPaths        []string            `json:"newPaths"`
-	ResolvedPaths   []string            `json:"resolvedPaths"`
+	OldScanID string `json:"oldScanId"`
+	NewScanID string `json:"newScanId"`
+	OldScore  int    `json:"oldScore"`
+	NewScore  int    `json:"newScore"`
+	// OldScoreAvailable/NewScoreAvailable are false when that scan evaluated no rule (score N/A);
+	// ScoreDelta is then 0.
+	OldScoreAvailable      bool                `json:"oldScoreAvailable"`
+	NewScoreAvailable      bool                `json:"newScoreAvailable"`
+	ScoreDelta             int                 `json:"scoreDelta"`
+	NewlyVulnerable        []model.CheckResult `json:"newlyVulnerable"`
+	NowEvaluatedVulnerable []model.CheckResult `json:"nowEvaluatedVulnerable,omitempty"`
+	FixedChecks            []model.CheckResult `json:"fixedChecks"`
+	NoLongerEvaluated      []model.CheckResult `json:"noLongerEvaluated,omitempty"`
+	NewRules               []model.CheckResult `json:"newRules,omitempty"`
+	RemovedRules           []model.CheckResult `json:"removedRules,omitempty"`
+	PathCountDelta         int                 `json:"pathCountDelta"`
+	NewPaths               []string            `json:"newPaths"`
+	ResolvedPaths          []string            `json:"resolvedPaths"`
 }
+
+// ErrInvalidFinding marks a finding edit the store refuses (bad enum, built-in ID clash).
+var ErrInvalidFinding = errors.New("invalid finding")
+
+// ErrScanExists is returned by SaveNewScan when the scan ID is already stored.
+var ErrScanExists = errors.New("scan id already exists")
 
 // Open opens or creates a SQLite database at dbPath and ensures schema tables exist.
 func Open(dbPath string) (*Store, error) {
 	if dbPath == "" {
 		dbPath = "keylinead.db"
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	if strings.Contains(dbPath, "?") {
+		return nil, fmt.Errorf("sqlite path %q must not contain '?'", dbPath)
+	}
+	// Pragmas go in the DSN so the driver applies them to every connection it opens: a
+	// foreign_keys pragma run once with Exec only covers the connection that ran it, and a
+	// reopened connection would silently stop cascading deletes.
+	dsn := dbPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-
-	for _, pragma := range []string{
-		"PRAGMA journal_mode=WAL;",
-		"PRAGMA foreign_keys=ON;",
-		"PRAGMA busy_timeout=5000;",
-	} {
-		if _, err := db.Exec(pragma); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("sqlite pragma %s: %w", pragma, err)
+	var fk int
+	if err := db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
+		_ = db.Close()
+		if err == nil {
+			err = errors.New("foreign_keys is off")
 		}
+		return nil, fmt.Errorf("sqlite pragmas: %w", err)
 	}
 
 	s := &Store{db: db}
@@ -206,7 +230,32 @@ CREATE INDEX IF NOT EXISTS idx_edges_scan ON graph_edges(scan_id);
 	return nil
 }
 
-// SaveScan stores a complete ScanResult and its solved Graph transactionally.
+// SaveNewScan is SaveScan that refuses to replace a stored scan with the same ID.
+func (s *Store) SaveNewScan(sr *model.ScanResult, g *graph.Graph, profile, source string) error {
+	if sr == nil {
+		return errors.New("nil ScanResult")
+	}
+	exists, err := s.ScanExists(sr.ScanID)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return fmt.Errorf("%w: %s", ErrScanExists, sr.ScanID)
+	}
+	return s.SaveScan(sr, g, profile, source)
+}
+
+// ScanExists reports whether a scan with this ID is stored.
+func (s *Store) ScanExists(scanID string) (bool, error) {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(1) FROM scans WHERE scan_id = ?`, scanID).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// SaveScan stores a complete ScanResult and its solved Graph transactionally, replacing any
+// stored scan with the same ID.
 func (s *Store) SaveScan(sr *model.ScanResult, g *graph.Graph, profile, source string) error {
 	if sr == nil {
 		return errors.New("nil ScanResult")
@@ -253,7 +302,7 @@ func (s *Store) SaveScan(sr *model.ScanResult, g *graph.Graph, profile, source s
 			node_count=excluded.node_count, edge_count=excluded.edge_count, path_count=excluded.path_count
 	`, sr.ScanID, sr.Domain, sr.ScannedAt.UTC().Format(time.RFC3339), profile, source, sr.Score,
 		string(summaryB), string(scanDataB), string(graphB),
-		len(g.Nodes), len(g.Edges), len(g.Paths))
+		len(g.Nodes), len(g.Edges), goTotalPaths(g))
 	if err != nil {
 		return err
 	}
@@ -291,37 +340,8 @@ func (s *Store) SaveScan(sr *model.ScanResult, g *graph.Graph, profile, source s
 		}
 	}
 
-	nStmt, err := tx.Prepare(`
-		INSERT INTO graph_nodes (scan_id, id, kind, name, dn, domain, is_tier0, is_owned, enabled, props_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`)
-	if err != nil {
-		return err
-	}
-	defer nStmt.Close()
-
-	for _, n := range g.Nodes {
-		propsB, _ := json.Marshal(n.Props)
-		if _, err := nStmt.Exec(sr.ScanID, n.ID, n.Kind, n.Name, n.DN, n.Domain, boolInt(n.IsTier0), boolInt(n.IsOwned), boolInt(n.Enabled), string(propsB)); err != nil {
-			return err
-		}
-	}
-
-	eStmt, err := tx.Prepare(`
-		INSERT INTO graph_edges (scan_id, edge_id, source_id, target_id, kind, is_acl, inherited, proof)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`)
-	if err != nil {
-		return err
-	}
-	defer eStmt.Close()
-
-	for _, e := range g.Edges {
-		if _, err := eStmt.Exec(sr.ScanID, e.ID, e.Source, e.Target, e.Kind, boolInt(e.IsACL), boolInt(e.Inherited), e.Proof); err != nil {
-			return err
-		}
-	}
-
+	// graph_nodes / graph_edges are kept for older databases but no longer written: every reader
+	// uses scans.graph_json, and the per-node insert cost dominated large saves.
 	return tx.Commit()
 }
 
@@ -345,6 +365,7 @@ func (s *Store) ListScans() ([]ScanMeta, error) {
 		}
 		m.ScannedAt, _ = time.Parse(time.RFC3339, ts)
 		_ = json.Unmarshal([]byte(sumJSON), &m.Summary)
+		m.ScoreAvailable = m.Summary.Secure+m.Summary.Vulnerable > 0
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -374,7 +395,9 @@ func (s *Store) GetScan(scanID string) (*model.ScanResult, *graph.Graph, *ScanMe
 
 	g := &graph.Graph{}
 	if graphJSON != "" {
-		_ = json.Unmarshal([]byte(graphJSON), g)
+		if err := json.Unmarshal([]byte(graphJSON), g); err != nil {
+			return nil, nil, nil, fmt.Errorf("decode stored graph for scan %s: %w", scanID, err)
+		}
 	}
 
 	checks, err := s.loadFindings(scanID)
@@ -391,6 +414,8 @@ func (s *Store) GetScan(scanID string) (*model.ScanResult, *graph.Graph, *ScanMe
 		Checks:    checks,
 		ScanData:  sd,
 	}
+	sr.ScoreAvailable = scoring.Available(sr)
+	m.ScoreAvailable = sr.ScoreAvailable
 	return sr, g, &m, nil
 }
 
@@ -431,6 +456,37 @@ func (s *Store) loadFindings(scanID string) ([]model.CheckResult, error) {
 // UpsertFinding adds a newly crafted custom finding or edits/overrides an existing finding,
 // then recalculates the scan's Score and Summary in SQLite.
 func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanResult, error) {
+	if strings.TrimSpace(c.TestID) == "" {
+		return nil, errors.New("finding test ID is required")
+	}
+	if c.Outcome != "" && !scoring.IsOutcome(c.Outcome) {
+		return nil, fmt.Errorf("%w: outcome %q (want Vulnerable, Secure or NotEvaluable)", ErrInvalidFinding, c.Outcome)
+	}
+	if c.Severity != "" && !scoring.IsSeverity(c.Severity) {
+		return nil, fmt.Errorf("%w: severity %q (want critical, high, moderate or low)", ErrInvalidFinding, c.Severity)
+	}
+	var existingCustom sql.NullInt64
+	err := s.db.QueryRow(`SELECT is_custom FROM findings WHERE scan_id = ? AND test_id = ?`, scanID, c.TestID).Scan(&existingCustom)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if !c.IsCustom {
+			return nil, fmt.Errorf("%w: built-in rule %s is not in scan %s", ErrInvalidFinding, c.TestID, scanID)
+		}
+		if exists, err := s.ScanExists(scanID); err != nil {
+			return nil, err
+		} else if !exists {
+			return nil, fmt.Errorf("scan %s not found", scanID)
+		}
+	case err != nil:
+		return nil, err
+	default:
+		// A built-in rule stays built-in when edited, so it can never be deleted as custom, and a
+		// custom finding can never take over a built-in rule's row.
+		if existingCustom.Int64 == 0 && c.IsCustom {
+			return nil, fmt.Errorf("%w: %s is a built-in rule", ErrInvalidFinding, c.TestID)
+		}
+		c.IsCustom = existingCustom.Int64 == 1
+	}
 	if c.Weight <= 0 {
 		switch c.Severity {
 		case model.SeverityCritical:
@@ -448,6 +504,9 @@ func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanRe
 	}
 	if c.Outcome == "" {
 		c.Outcome = model.OutcomeVulnerable
+	}
+	if c.Severity == "" {
+		c.Severity = model.SeverityHigh
 	}
 	if c.AffectedCount == 0 && len(c.AffectedObjects) > 0 {
 		c.AffectedCount = len(c.AffectedObjects)
@@ -501,7 +560,7 @@ func (s *Store) recomputeScanScore(scanID string) (*model.ScanResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	score := scoring.Calculate(checks)
+	score, _ := scoring.Evaluate(checks)
 	summary := scoring.Summarize(checks)
 	sumB, _ := json.Marshal(summary)
 
@@ -547,18 +606,8 @@ func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Gr
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, string(graphB), len(g.Paths), scanID); err != nil {
+	if _, err := tx.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, string(graphB), goTotalPaths(g), scanID); err != nil {
 		return nil, err
-	}
-	if owned != nil {
-		if _, err := tx.Exec(`UPDATE graph_nodes SET is_owned = ? WHERE scan_id = ? AND id = ?`, boolInt(*owned), scanID, nodeID); err != nil {
-			return nil, err
-		}
-	}
-	if tier0 != nil {
-		if _, err := tx.Exec(`UPDATE graph_nodes SET is_tier0 = ? WHERE scan_id = ? AND id = ?`, boolInt(*tier0), scanID, nodeID); err != nil {
-			return nil, err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -594,27 +643,43 @@ func (s *Store) DiffScans(oldID, newID string) (*ScanDiff, error) {
 		oldMap[c.TestID] = c
 	}
 
+	oldScore, oldOK := oldSR.Score, scoring.Available(oldSR)
+	newScore, newOK := newSR.Score, scoring.Available(newSR)
 	diff := &ScanDiff{
-		OldScanID:      oldID,
-		NewScanID:      newID,
-		OldScore:       oldSR.Score,
-		NewScore:       newSR.Score,
-		ScoreDelta:     newSR.Score - oldSR.Score,
-		PathCountDelta: len(newG.Paths) - len(oldG.Paths),
+		OldScanID:         oldID,
+		NewScanID:         newID,
+		OldScore:          oldScore,
+		NewScore:          newScore,
+		OldScoreAvailable: oldOK,
+		NewScoreAvailable: newOK,
+		PathCountDelta:    goTotalPaths(newG) - goTotalPaths(oldG),
+	}
+	if oldOK && newOK {
+		diff.ScoreDelta = newScore - oldScore
 	}
 
+	newMap := map[string]bool{}
 	for _, nc := range newSR.Checks {
+		newMap[nc.TestID] = true
 		oc, existed := oldMap[nc.TestID]
 		if !existed {
-			if nc.Outcome == model.OutcomeVulnerable {
-				diff.NewlyVulnerable = append(diff.NewlyVulnerable, nc)
-			}
+			diff.NewRules = append(diff.NewRules, nc)
 			continue
 		}
-		if oc.Outcome != model.OutcomeVulnerable && nc.Outcome == model.OutcomeVulnerable {
+		switch {
+		case oc.Outcome == model.OutcomeSecure && nc.Outcome == model.OutcomeVulnerable:
 			diff.NewlyVulnerable = append(diff.NewlyVulnerable, nc)
-		} else if oc.Outcome == model.OutcomeVulnerable && nc.Outcome == model.OutcomeSecure {
+		case oc.Outcome != model.OutcomeVulnerable && nc.Outcome == model.OutcomeVulnerable:
+			diff.NowEvaluatedVulnerable = append(diff.NowEvaluatedVulnerable, nc)
+		case oc.Outcome == model.OutcomeVulnerable && nc.Outcome == model.OutcomeSecure:
 			diff.FixedChecks = append(diff.FixedChecks, nc)
+		case oc.Outcome == model.OutcomeVulnerable && nc.Outcome != model.OutcomeVulnerable:
+			diff.NoLongerEvaluated = append(diff.NoLongerEvaluated, nc)
+		}
+	}
+	for _, oc := range oldSR.Checks {
+		if !newMap[oc.TestID] {
+			diff.RemovedRules = append(diff.RemovedRules, oc)
 		}
 	}
 
@@ -636,6 +701,18 @@ func (s *Store) DiffScans(oldID, newID string) (*ScanDiff, error) {
 	}
 
 	return diff, nil
+}
+
+// goTotalPaths is the uncapped Tier-0 path count, falling back to the kept paths for graphs
+// stored before TotalPaths existed.
+func goTotalPaths(g *graph.Graph) int {
+	if g == nil {
+		return 0
+	}
+	if g.Stats.TotalPaths > 0 || len(g.Paths) == 0 {
+		return g.Stats.TotalPaths
+	}
+	return len(g.Paths)
 }
 
 func boolInt(b bool) int {
