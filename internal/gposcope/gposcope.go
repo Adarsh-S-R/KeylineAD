@@ -78,11 +78,21 @@ func Applied(data *model.ScanData) []model.GPO {
 //   - among non-enforced links, the deeper container wins; within one
 //     container, link order 1 wins.
 //
-// Site links are left out because kad does not know which site an object sits
-// in (the DC-to-site mapping is not collected). Security filtering is applied
-// by Scope.Effective, not here. ok=false means link scope was not collected, so
-// the caller should fall back to its scope-agnostic behaviour.
+// Site links are left out here because kad does not know which site a member
+// computer sits in (that depends on its IP address and the subnet objects).
+// For DCs, whose site is known from the server objects, Scope.Effective adds
+// the site's links (EffectiveAt). Security filtering and WMI filters are
+// applied by Scope.Effective, not here. ok=false means link scope was not
+// collected, so the caller should fall back to its scope-agnostic behaviour.
 func Effective(data *model.ScanData, objectDN string) (gpos []model.GPO, ok bool) {
+	return EffectiveAt(data, objectDN, "")
+}
+
+// EffectiveAt is Effective for an object in the AD site siteDN: links on the
+// site are processed first (Local, Site, Domain, OU), so a site link loses to
+// domain and OU links unless it is enforced, and an enforced site link beats
+// every other link. Block Inheritance also blocks non-enforced site links.
+func EffectiveAt(data *model.ScanData, objectDN, siteDN string) (gpos []model.GPO, ok bool) {
 	if data == nil || !data.GPLinkScopeCollected || objectDN == "" {
 		return nil, false
 	}
@@ -92,6 +102,13 @@ func Effective(data *model.ScanData, objectDN string) (gpos []model.GPO, ok bool
 		links  []model.GPLink
 	}
 	levels := []level{{depth: 0, links: data.DomainGPLinks}}
+	if siteDN != "" {
+		for _, sl := range data.SiteGPLinks {
+			if strings.EqualFold(sl.SiteDN, siteDN) {
+				levels = append(levels, level{depth: -1, links: sl.Links})
+			}
+		}
+	}
 	lowerObj := strings.ToLower(objectDN)
 	for _, ou := range data.OUs {
 		ouDN := strings.ToLower(ou.DN)
@@ -157,8 +174,24 @@ func Effective(data *model.ScanData, objectDN string) (gpos []model.GPO, ok bool
 	return gpos, true
 }
 
+// SiteOfDC returns the DN of the AD site whose server objects hold the DC at
+// dcDN (from ADSites), or "" when unknown.
+func SiteOfDC(data *model.ScanData, dcDN string) string {
+	if data == nil || dcDN == "" || !data.ADSitesCollected {
+		return ""
+	}
+	for _, s := range data.ADSites {
+		for _, d := range s.DCDNs {
+			if strings.EqualFold(d, dcDN) {
+				return s.DN
+			}
+		}
+	}
+	return ""
+}
+
 // PerDC returns, per DC, the GPOs that apply to it (highest precedence
-// first), honouring security filtering. ok=false when link scope or DC DNs are
+// first), honouring site links, security filtering and decidable WMI filters. ok=false when link scope or DC DNs are
 // unknown.
 func PerDC(data *model.ScanData) (map[int][]model.GPO, bool) {
 	if data == nil || !data.GPLinkScopeCollected || len(data.DCs) == 0 {
