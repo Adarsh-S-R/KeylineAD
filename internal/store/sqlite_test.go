@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -117,5 +118,72 @@ func TestOpenMigratesLegacyRuleIDs(t *testing.T) {
 	}
 	if !ids[first.TestID] || ids["old-uuid-id"] || !ids["KL-CUSTOM-1"] {
 		t.Fatalf("ids after migration: %v", ids)
+	}
+}
+
+func TestGetScanPersistsExposureBackfill(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "backfill.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	data := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "corp.local"},
+		Accounts: []model.Account{
+			{SAMAccountName: "j.doe", SID: "S-1-5-21-1-2-3-1001", IsEnabled: true},
+		},
+		Groups: []model.Group{
+			{SAMAccountName: "Domain Admins", DN: "CN=Domain Admins,CN=Users,DC=corp,DC=local", SID: "S-1-5-21-1-2-3-512", IsPrivileged: true},
+		},
+		ACLs: []model.ObjectACL{
+			{ObjectDN: "CN=Domain Admins,CN=Users,DC=corp,DC=local", ObjectType: "group", OwnerSID: "S-1-5-21-1-2-3-1001"},
+		},
+	}
+	g := graph.Build(data)
+	if g.Stats.Exposure <= 0 || len(g.Paths) == 0 {
+		t.Fatalf("expected positive exposure and paths in test graph, got exposure=%v paths=%d", g.Stats.Exposure, len(g.Paths))
+	}
+	sr := &model.ScanResult{
+		ScanID:    "KL-BACKFILL",
+		ScannedAt: time.Now().UTC(),
+		Domain:    "corp.local",
+		ScanData:  data,
+	}
+	if err := st.SaveScan(sr, g, "standard", "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a legacy row whose graph_json predates totalPaths/exposure/likelyPaths/maxLikelihood.
+	legacy := *g
+	legacy.Stats.TotalPaths = 0
+	legacy.Stats.Exposure = 0
+	legacy.Stats.LikelyPaths = 0
+	legacy.Stats.MaxLikelihood = 0
+	rawLegacy, _ := json.Marshal(&legacy)
+	if _, err := st.db.Exec(`UPDATE scans SET graph_json = ?, path_count = 0 WHERE scan_id = ?`, string(rawLegacy), "KL-BACKFILL"); err != nil {
+		t.Fatal(err)
+	}
+
+	_, gotG, _, err := st.GetScan("KL-BACKFILL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotG.Stats.TotalPaths != len(g.Paths) || gotG.Stats.Exposure <= 0 {
+		t.Fatalf("expected backfilled stats, got totalPaths=%d exposure=%v", gotG.Stats.TotalPaths, gotG.Stats.Exposure)
+	}
+
+	// Verify the backfill was persisted to SQLite so subsequent reads don't recompute.
+	var storedJSON string
+	if err := st.db.QueryRow(`SELECT graph_json FROM scans WHERE scan_id = ?`, "KL-BACKFILL").Scan(&storedJSON); err != nil {
+		t.Fatal(err)
+	}
+	var persisted graph.Graph
+	if err := json.Unmarshal([]byte(storedJSON), &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Stats.TotalPaths != len(g.Paths) || persisted.Stats.Exposure <= 0 {
+		t.Fatalf("expected persisted backfill in graph_json, got totalPaths=%d exposure=%v", persisted.Stats.TotalPaths, persisted.Stats.Exposure)
 	}
 }

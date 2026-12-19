@@ -66,7 +66,12 @@
   <!-- Explore Canvas + BloodHound Entity / Abuse Drawer -->
   <div class="graph-layout">
     <div class="card graph-canvas-wrap" id="graphCanvasWrap">
-      <canvas id="graphCanvas" tabindex="0" aria-label="Interactive Active Directory attack graph canvas. Use mouse drag to pan, wheel or plus/minus keys to zoom, and F key to fit view."></canvas>
+      <canvas id="graphCanvas" tabindex="0" aria-label="Interactive Active Directory attack graph canvas. Drag to pan, wheel or plus/minus keys to zoom, F to fit view. With the canvas focused, arrow keys move between nodes and Enter or Space opens the focused node's details."></canvas>
+
+      <!-- Visually hidden (not display:none, so screen readers still read it), kept in sync with
+           the HUD pill in graph.js: node/edge counts and the currently focused node, since none of
+           that text exists in the DOM for the canvas drawing itself. -->
+      <div id="graphA11yStatus" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
       <div id="graphEmptyOverlay" class="graph-empty-overlay hidden"></div>
 

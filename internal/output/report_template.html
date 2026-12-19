@@ -909,7 +909,7 @@ details.kl-path-card .kl-disclosure-head-left { align-items: center; gap: 10px; 
 .kl-disclosure-dot.high { background: var(--sev-high); }
 .kl-disclosure-dot.moderate { background: var(--sev-mod); }
 .kl-disclosure-dot.low { background: var(--sev-low); }
-.kl-disclosure-title { font-size: 14.5px; font-weight: 700; color: var(--text-primary); line-height: 1.35; overflow-wrap: break-word; display: block; }
+.kl-disclosure-title { font-size: 14.5px; font-weight: 700; color: var(--text-primary); line-height: 1.35; overflow-wrap: break-word; display: block; min-width: 0; }
 .kl-rule-id { font-family: var(--font-mono); font-size: 11.5px; color: var(--text-muted); }
 .kl-tag-quiet { font-size: 11.5px; font-weight: 600; color: #15803d; }
 .kl-tag-quiet::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #16a34a; margin-right: 5px; vertical-align: 1px; }
@@ -1266,6 +1266,11 @@ details.mini-gui p { margin-top: 6px; font-size: 12.5px; color: var(--text-secon
   table.tbl th, table.tbl td { padding: 4.5px 6px; }
   table.tbl.choke-tbl { table-layout: fixed; }
   table.tbl.choke-tbl td.mono { font-size: 9px; overflow-wrap: break-word; word-break: break-word; }
+  /* Edge-kind badges (e.g. "SelfGrantDelegation") can be wider than their 13%-wide column;
+     let them wrap instead of painting over the Target column next to them. Header labels
+     ("Weakened" next to "Recommended Fix") hit the same nowrap-overflow problem. */
+  table.tbl.choke-tbl .badge { white-space: normal; overflow-wrap: break-word; word-break: break-word; font-size: 9px; max-width: 100%; }
+  table.tbl.choke-tbl th { font-size: 9px; white-space: normal; overflow-wrap: break-word; }
   #hot-objects table.tbl td:first-child { overflow-wrap: break-word; word-break: normal; }
   #findings { break-before: page; page-break-before: always; }
 
