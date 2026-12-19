@@ -44,6 +44,10 @@ func ResolveScanPrincipals(data *model.ScanData) {
 		}
 	}
 	if data.Domain != nil && data.Domain.SID != "" {
+		sidName[data.Domain.SID+"-500"] = "Administrator"
+		sidType[data.Domain.SID+"-500"] = "User"
+		sidName[data.Domain.SID+"-501"] = "Guest"
+		sidType[data.Domain.SID+"-501"] = "User"
 		sidName[data.Domain.SID+"-512"] = "Domain Admins"
 		sidType[data.Domain.SID+"-512"] = "Group"
 		sidName[data.Domain.SID+"-513"] = "Domain Users"

@@ -678,7 +678,7 @@ func registerRemainingChecks() {
 			found := false
 			for _, a := range ou.ACEs {
 				if risky(a) {
-					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: acl.WellKnownSIDName(a.PrincipalSID) + " -> " + ou.Name, DN: ou.DN})
+					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: r2PrincipalName(a) + " -> " + ou.Name, DN: ou.DN})
 					found = true
 					break
 				}
@@ -688,7 +688,7 @@ func registerRemainingChecks() {
 					break
 				}
 				if risky(a) && toComputers(a) {
-					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: acl.WellKnownSIDName(a.PrincipalSID) + " -> computers in " + ou.Name, DN: ou.DN})
+					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: r2PrincipalName(a) + " -> computers in " + ou.Name, DN: ou.DN})
 					found = true
 				}
 			}
