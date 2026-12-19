@@ -53,8 +53,8 @@
 | Component | Details |
 | :--- | :--- |
 | **Collection & Parsing** | LDAP/LDAPS (password, `--nthash` NTLM pass-the-hash, `--ccache` Kerberos; `--ccache` needs the DC hostname in `-s`), automatic SMB SYSVOL fetch (`--sysvol` overrides with a local copy), optional `--all-acls` DACL collection for multi-hop ACL paths, binary `nTSecurityDescriptor` and DNS `dNSProperty` parsers, CA X.509 certificate metadata, SYSVOL/GPO parsers (`GptTmpl.inf`, `Registry.pol`, `Groups.xml` `cpassword`), DC protocol probes with `--profile full` (LDAP signing, LDAPS CBT, LDAP null-base RootDSE, SMB signing, SMBv1, Guest/null-session SMB shares, `/certsrv/` `ESC8`, MS-RRP CA/KDC/Schannel/Netlogon/NTDS/Lsa/LanmanServer registry, WSUS TLS), and optional `--sweep-hosts` sweep of reachable computers for SMB signing, active sessions, local Admin/RDP/WinRM/DCOM groups, cleartext AutoLogon creds (stored redacted unless `--reveal-secrets`), VNC/SNMP-default-community reachability, and unauthenticated-protocol exposure (FTP anonymous login, Telnet, outdated/weak SSH banners, Redis/MongoDB with no auth) - within the sweep itself, the unauthenticated probes don't need a domain credential (`kad scan` as a whole still does, to reach the sweep step at all; the SMB session/local-group/AutoLogon collection stays gated on one even once there). LDAPS is tried first with certificate verification (`--tls-verify=true` by default); TLS verification failures always fail closed, and plaintext LDAP (`389`) fallback for password binds requires `--insecure-ldap`. |
-| **Posture Rules & Scoring** | `158`-rule catalog with stable `kad-<area>-<nnn>` IDs covering Authentication, Kerberos, ADCS (`ESC1`-`ESC17`, including `StrongCertificateBindingEnforcement`, `CertificateMappingMethods`, and `altSecurityIdentities`), Delegation, GPO/SYSVOL, PAM, Directory hygiene, and unauthenticated network-service exposure (FTP/Telnet/SSH/Redis/MongoDB) (rules needing cloud/event-log/DRS/live-NTFS telemetry report `NotEvaluable` with the exact reason; 149 of 158 rules are implemented), weighted scoring (`0-100`), easy-win flags, and pentest/remediation notes. |
-| **Attack Graph & Cypher** | Tier-0 shortest-path solver, choke-point ranking, Cypher subset engine (`MATCH`, `WHERE`, `shortestPath`, `RETURN`, `LIMIT`), 15 preset queries covering ACLs (`GenericAll`, `WriteDacl`, `WriteOwner`, `AddMember`, `AddSelf`, `WriteAltSecurityIdentities`), ADCS (`ESC1`-`ESC13`), Delegation (`AllowedToDelegate` T2A4D distinction, `AllowedToAct`), GPO/OU links, Trusts, and `--sweep-hosts` sessions, `isOwned` / `isTier0` tagging, entity drill-down API, target-aware Linux/Windows edge abuse command generator, and full-screen interactive canvas (`Tier-0 Flow`, `Organic`, `Radial`). The Tier-0 solver is a triage tool, not exhaustive path enumeration: it stops at the first shortest path per starting principal, searches at most 6 hops deep, and caps results at 250 paths; the on-demand `shortestPath` query allows up to 8 hops. |
+| **Posture Rules & Scoring** | `158`-rule catalog with stable `kad-<area>-<nnn>` IDs covering Authentication, Kerberos, ADCS (`ESC1`-`ESC11` and `ESC13`-`ESC17`, including `StrongCertificateBindingEnforcement`, `CertificateMappingMethods`, and `altSecurityIdentities`), Delegation, GPO/SYSVOL, PAM, Directory hygiene, and unauthenticated network-service exposure (FTP/Telnet/SSH/Redis/MongoDB) (rules needing cloud/event-log/DRS/live-NTFS telemetry report `NotEvaluable` with the exact reason; 149 of 158 rules are implemented), weighted scoring (`0-100`), easy-win flags, and pentest/remediation notes. |
+| **Attack Graph & Cypher** | Tier-0 shortest-path solver, choke-point ranking, Cypher subset engine (`MATCH`, `shortestPath`, variable-length `[*1..N]`, `WHERE` with `AND`/`OR`/`NOT` and `=`, `<>`, `CONTAINS`, `STARTS WITH`, `=~`, `RETURN` including `count()`, `LIMIT`; unsupported syntax returns an error rather than being ignored), 15 preset queries covering ACLs (`GenericAll`, `WriteDacl`, `WriteOwner`, `AddMember`, `AddSelf`, `WriteAltSecurityIdentities`), ADCS (`ESC1`-`ESC4`, `ESC6`-`ESC8`, `ESC11`, `ESC13`), Delegation (`AllowedToDelegate` T2A4D distinction, `AllowedToAct`), GPO links, Kerberoast/AS-REP, shadow credentials, and `--sweep-hosts` sessions, `isOwned` / `isTier0` tagging, entity drill-down API, target-aware Linux/Windows edge abuse command generator, and full-screen interactive canvas (`Tier-0 Flow`, `Organic`, `Radial`). The Tier-0 solver is a triage tool, not exhaustive path enumeration: it stops at the first shortest path per starting principal, searches at most 6 hops deep, and caps results at 250 paths; the on-demand `shortestPath` query allows up to 8 hops. |
 | **Reporting & Exports** | Standalone single-file HTML report, print-ready A4 vector PDF dossier (cover, TOC, severity-coded findings), JSON export (`kad analyze` accepts either this file back, or a raw `ScanData` object), BloodHound CE `.zip` export, and REST API (`127.0.0.1:8080`). PDF export shells out to a local headless Chrome, Chromium, or (on Windows) Edge binary found on `PATH`. |
 
 ---
@@ -112,6 +112,8 @@ kad scans simulate KL-1234567890 --db keylinead.db --fix <testId> --choke-points
 kad ui --db keylinead.db --listen 127.0.0.1:8080
 ```
 
+No domain to scan yet? On the empty Overview page, **Load sample lab** analyzes a built-in fake `corp.local` dataset so you can explore findings and Tier-0 paths. The sample lives only in the web UI; there is no sample JSON file for the CLI.
+
 Open `http://127.0.0.1:8080` locally or forward over SSH:
 
 ```bash
@@ -141,7 +143,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox
 ```text
 KeylineAD/
 ├── cmd/kad/                # CLI entrypoint (scan, analyze, import, ui, scans, report)
-├── docs/                   # Screenshots and demo video used by this README
+├── docs/                   # Screenshots used by this README
 ├── internal/
 │   ├── acl/                # Raw nTSecurityDescriptor parser, rights decoder, SID resolver
 │   ├── api/                # net/http REST API + embedded UI router
@@ -174,7 +176,9 @@ KeylineAD/
 
 Run KeylineAD only against environments you own or are explicitly authorized to assess. Scan output contains sensitive directory data: store `*.db` files, reports, and BloodHound archives securely and never share them unscrubbed.
 
-`kad ui`'s REST API has no authentication and includes destructive operations (delete/clear scans, edit findings) and a BloodHound CE push endpoint that will POST scan data to any caller-supplied URL. It refuses to bind outside loopback by default (set `KEYLINEAD_ALLOW_REMOTE=1` only once you've put it behind your own auth/reverse proxy). If a `GEMINI_API_KEY` is set (env or `.env`), report generation silently sends the domain, score, and finding summaries to Google's Gemini API for the executive brief; set `KEYLINEAD_DISABLE_AI_REPORT=1` to opt out.
+`kad ui`'s REST API has no authentication and includes destructive operations (delete/clear scans, edit findings) and a BloodHound CE push endpoint that will POST scan data to any caller-supplied URL. It refuses to bind outside loopback by default (set `KEYLINEAD_ALLOW_REMOTE=1` only once you've put it behind your own auth/reverse proxy). To block DNS rebinding, it only answers requests whose `Host` header is `localhost` or a loopback address; on a remote bind it also accepts the listen host (or, for `0.0.0.0`/`::`, the machine's interface addresses and hostname), and `KEYLINEAD_ALLOWED_HOSTS=name1,name2` adds more, such as a reverse proxy's hostname.
+
+If a `GEMINI_API_KEY` is set (in the environment, or in a `.env` file in the working directory or two levels above it), report generation sends the domain name, score, finding counts, names and severities, and custom-finding descriptions (not the full directory dataset) to Google's Gemini API for the executive brief, and prints a one-time notice when it does. Set `KEYLINEAD_DISABLE_AI_REPORT=1` to opt out.
 
 ---
 
