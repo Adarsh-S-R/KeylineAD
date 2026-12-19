@@ -214,19 +214,29 @@ func registerDirectoryChecks() {
 		if len(data.DNSZones) == 0 {
 			return notEvaluable("DNS zone data not collected")
 		}
+		// Zone-transfer settings are not stored in AD: only the --profile full AXFR probe (or
+		// explicit values in imported JSON) can decide this rule.
+		probed := false
 		var affected []model.AffectedObject
 		for _, z := range data.DNSZones {
+			if z.TransferProbed {
+				probed = true
+			}
 			if z.AllowAnyTransfer || z.AXFRSucceeded {
 				affected = append(affected, model.AffectedObject{
-					DisplayName: z.Name,
+					DisplayName: z.Name + ": zone transfer (AXFR) allowed without authentication",
 					Type:        "dnszone",
+					DN:          z.DN,
 				})
 			}
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		return vulnerable(len(affected), affected...)
+		if !probed {
+			return notEvaluable("zone transfers were not probed (run kad scan with --profile full)")
+		}
+		return secure()
 	}
 
 	// Non-Privileged Principal Can Create DNS Records in an AD-Integrated Zone

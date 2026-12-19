@@ -47,7 +47,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-auth-024", "Legacy Authentication Protocols Detected", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
 	{"kad-auth-025", "Pre-Created Computer Accounts with Default Password", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
 	{"kad-auth-026", "Accounts with Cleartext Passwords or Credential Hints in AD Attributes", "Authentication and Authorization", model.SeverityHigh, 5, 1, true},
-	// Directory Services Issues (32)
+	// Directory Services Issues (33)
 	{"kad-dir-001", "AD Recycle Bin Not Enabled", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-002", "Accidental Deletion Protection Not on OUs", "Directory Services Issues", model.SeverityLow, 1, 2, true},
 	{"kad-dir-003", "Legacy Domain Functional Level Detected", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
@@ -80,7 +80,8 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-030", "Replication Failure Detected", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
 	{"kad-dir-031", "Non-Privileged Principal Can Create DNS Records in an AD-Integrated Zone", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-032", "GPOs That Apply Nowhere (Unlinked, Disabled Links, or All Settings Disabled)", "Directory Services Issues", model.SeverityLow, 1, 1, true},
-	// Policy and Configuration Management (64)
+	{"kad-dir-039", "GPO and SYSVOL Folder Mismatch (Orphaned GPO Containers or Policy Folders)", "Directory Services Issues", model.SeverityLow, 1, 1, true},
+	// Policy and Configuration Management (67)
 	{"kad-adcs-esc1", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc2", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc3", "Misconfigured Enrollment Agent Templates in ADCS (ESC3)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
@@ -128,6 +129,9 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-029", "Weak Hashing Algorithm in Use", "Policy and Configuration Management", model.SeverityLow, 1, 3, false},
 	{"kad-cfg-030", "Weak PowerShell Logging", "Policy and Configuration Management", model.SeverityLow, 1, 1, true},
 	{"kad-cfg-031", "Unprivileged Control over OUs and GPO Links", "Policy and Configuration Management", model.SeverityModerate, 4, 3, false},
+	{"kad-cfg-063", "Non-Tier-0 Principal Can Link GPOs to the Domain Root, a DC Site or a Tier-0 OU", "Policy and Configuration Management", model.SeverityHigh, 5, 2, false},
+	{"kad-cfg-064", "gPLink Points to a GPO Outside the Domain or to a Missing GPO", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
+	{"kad-cfg-065", "GPO File Path Redirected Outside the Domain SYSVOL (gPCFileSysPath)", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
 	{"kad-cfg-032", "Enrollable Certificate Templates with Weak Key Size", "Policy and Configuration Management", model.SeverityModerate, 2, 2, false},
 	{"kad-cfg-033", "Non-Default SMB Share Readable Without Credentials", "Policy and Configuration Management", model.SeverityCritical, 10, 1, true},
 	{"kad-cfg-034", "BitLocker Recovery Passwords Readable by Non-Tier0 Principal", "Policy and Configuration Management", model.SeverityHigh, 5, 2, true},
