@@ -21,3 +21,7 @@ Portions of the attack-path logic were informed by other open-source projects:
   idea as PingCastle's DC RPC check (malformed requests that fail before the
   method runs). It was written from Microsoft's protocol documentation; no
   PingCastle code is included.
+- The patch-level table (internal/patchlevel) follows NetExec's enum_cve
+  module, Copyright (c) 2025, Marshall-Hallenbeck, NeffIsBack, zblurx,
+  mpgn_x64 and Copyright (c) 2022, byt3bl33d3r, BSD 2-Clause License; the
+  full notice is in THIRD_PARTY_NOTICES.
