@@ -642,6 +642,10 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	data.DomainGPLinks, data.SiteGPLinks = domLinks, siteLinks
 	data.GPLinkScopeCollected = linkErr == nil && ouErr == nil
 
+	adSites, siteErr := c.CollectADSites()
+	failed("AD sites", "AD site permissions could not be read; GPO-link rights on sites were not evaluated.", siteErr)
+	data.ADSites, data.ADSitesCollected = adSites, siteErr == nil
+
 	trusts, trustErr := c.CollectTrusts()
 	failed("trusts", "Domain trusts could not be read; trust checks were not evaluated.", trustErr)
 	data.Trusts = trusts
@@ -694,6 +698,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		failed("SYSVOL", "SYSVOL policy files could not be read.", svErr)
 		if sv != nil {
 			gpos = collector.ApplyToGPOs(gpos, sv)
+			data.SysvolOrphanFolders, data.SysvolListed = sv.OrphanFolders, sv.Listed
 			cov.Sysvol = sv.GPOsFound > 0 && sv.FilesParsed > 0
 			if !cov.Sysvol {
 				cov.Notes = append(cov.Notes, "No GPO policy files were found under the SYSVOL path; GPO file settings were not read.")
@@ -782,6 +787,13 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 			cov.Notes = append(cov.Notes, "No domain controller answered the network probes; DC wire and registry checks were not evaluated.")
 		} else if probed < colRealDCs(data.DCs) {
 			cov.Notes = append(cov.Notes, fmt.Sprintf("%d of %d domain controllers could not be probed.", colRealDCs(data.DCs)-probed, colRealDCs(data.DCs)))
+		}
+		if len(data.DNSZones) > 0 {
+			var zonesProbed int
+			data.DNSZones, zonesProbed = c.RunDNSZoneTransferProbes(data.DNSZones, data.DCs)
+			if zonesProbed == 0 {
+				cov.Notes = append(cov.Notes, "No domain controller answered the DNS zone transfer probe; zone transfer exposure was not evaluated.")
+			}
 		}
 		if len(data.CAs) > 0 {
 			var reached int
