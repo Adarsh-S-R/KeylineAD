@@ -30,18 +30,30 @@ func defaultProbeConfig() ProbeConfig {
 
 // RunProbes executes all network probes against each DC and updates DomainControllers in-place.
 func (c *Client) RunProbes(dcs []model.DomainController, cfg model.ScanConfig) []model.DomainController {
+	dcs, _ = c.RunDCProbes(dcs, cfg)
+	return dcs
+}
+
+// RunDCProbes is RunProbes that also returns how many DCs were reached and probed. A DC whose
+// own hostname does not answer is probed through --server only when --server is that same DC;
+// otherwise its probe fields stay nil (not probed) rather than carrying another DC's results.
+func (c *Client) RunDCProbes(dcs []model.DomainController, cfg model.ScanConfig) ([]model.DomainController, int) {
 	pcfg := defaultProbeConfig()
+	probed := 0
 	for i := range dcs {
-		host := resolveProbeHost(dcs[i].Hostname, c.server, "445", pcfg.Timeout)
+		if dcs[i].AzureADKerberos {
+			continue // Entra Kerberos server object, not a reachable DC
+		}
+		host := resolveProbeHost(dcs[i].Hostname, c.server, "445", pcfg.Timeout, c.domainFQDN)
 		if host == "" {
-			host = resolveProbeHost(dcs[i].Hostname, c.server, "389", pcfg.Timeout)
+			host = resolveProbeHost(dcs[i].Hostname, c.server, "389", pcfg.Timeout, c.domainFQDN)
 		}
 		if host == "" {
 			continue
 		}
 		dcs[i].LDAPSigningEnforced = probeLDAPSigning(host, cfg, pcfg)
 		dcs[i].LDAPSChannelBinding = probeLDAPSChannelBinding(host, cfg, pcfg)
-		dcs[i].LDAPNullBaseAllowed = probeLDAPNullBase(host, pcfg)
+		dcs[i].LDAPNullBaseAllowed = probeLDAPNullBase(host, c.baseDN, pcfg)
 		dcs[i].SMBSigningRequired = probeSMBSigning(host, pcfg)
 		dcs[i].SupportsSMB1 = probeSMBv1(host, pcfg)
 		dcs[i].GuestReadableShares, dcs[i].GuestWritableShares = probeGuestShares(host, pcfg)
@@ -50,8 +62,12 @@ func (c *Client) RunProbes(dcs []model.DomainController, cfg model.ScanConfig) [
 			dcs[i].NetSessionEnumOpen = probeAnonymousNetSession(host, pcfg)
 		}
 		dcs[i].LDAPSCertNotAfter = probeLDAPSCertExpiry(host, pcfg)
+		if dcs[i].SMBSigningRequired != nil || dcs[i].LDAPSigningEnforced != nil ||
+			dcs[i].LDAPNullBaseAllowed != nil || dcs[i].LDAPSCertNotAfter != nil {
+			probed++
+		}
 	}
-	return dcs
+	return dcs, probed
 }
 
 // probeLDAPSCertExpiry dials port 636 and returns the leaf certificate's NotAfter time.
@@ -80,7 +96,12 @@ func dialCertNotAfter(addr, serverName string, pcfg ProbeConfig) *time.Time {
 	return &notAfter
 }
 
-func resolveProbeHost(preferred, fallback, port string, timeout time.Duration) string {
+// resolveProbeHost picks the address to probe a host by: its own name when that answers on
+// port, else fallback (normally --server) but only when fallback is the same machine (same name,
+// same short name, one of fallbackNames such as the bound DC's dnsHostName, or the same IP). A
+// different machine's answers must never be recorded as this host's. Returns "" when the host
+// cannot be probed.
+func resolveProbeHost(preferred, fallback, port string, timeout time.Duration, fallbackNames ...string) string {
 	preferred = strings.TrimSpace(preferred)
 	fallback = strings.TrimSpace(fallback)
 	if preferred != "" {
@@ -89,16 +110,69 @@ func resolveProbeHost(preferred, fallback, port string, timeout time.Duration) s
 			return preferred
 		}
 	}
-	if fallback != "" && !strings.EqualFold(fallback, preferred) {
-		if conn, err := net.DialTimeout("tcp", net.JoinHostPort(fallback, port), timeout); err == nil {
-			conn.Close()
-			return fallback
+	if fallback == "" || strings.EqualFold(fallback, preferred) {
+		return ""
+	}
+	if preferred != "" && !colSameHost(preferred, fallback, fallbackNames...) {
+		return ""
+	}
+	if conn, err := net.DialTimeout("tcp", net.JoinHostPort(fallback, port), timeout); err == nil {
+		conn.Close()
+		return fallback
+	}
+	return ""
+}
+
+// colLookupHost is net.LookupHost; a variable so tests need no DNS.
+var colLookupHost = net.LookupHost
+
+// colSameHost reports whether name and fallback denote the same machine.
+func colSameHost(name, fallback string, fallbackNames ...string) bool {
+	short := func(h string) string {
+		h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+		if net.ParseIP(h) != nil {
+			return h
+		}
+		if i := strings.IndexByte(h, '.'); i > 0 {
+			return h[:i]
+		}
+		return h
+	}
+	cands := append([]string{fallback}, fallbackNames...)
+	for _, c := range cands {
+		if c == "" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSuffix(c, "."), strings.TrimSuffix(name, ".")) {
+			return true
+		}
+		// Short-name match only when one side is unqualified (a bare NetBIOS-style name).
+		if (!strings.Contains(c, ".") || !strings.Contains(name, ".")) && net.ParseIP(c) == nil && short(c) == short(name) {
+			return true
 		}
 	}
-	if preferred != "" {
-		return preferred
+	nameIPs, err := colLookupHost(name)
+	if err != nil || len(nameIPs) == 0 {
+		return false
 	}
-	return fallback
+	want := map[string]bool{}
+	for _, ip := range nameIPs {
+		want[ip] = true
+	}
+	fbIPs := []string{fallback}
+	if net.ParseIP(fallback) == nil {
+		if ips, err := colLookupHost(fallback); err == nil {
+			fbIPs = ips
+		} else {
+			fbIPs = nil
+		}
+	}
+	for _, ip := range fbIPs {
+		if want[ip] {
+			return true
+		}
+	}
+	return false
 }
 
 func dialAuthSMB(host string, cfg model.ScanConfig, timeout time.Duration) (*smb2.Session, error) {
@@ -114,10 +188,11 @@ func dialAuthSMB(host string, cfg model.ScanConfig, timeout time.Duration) (*smb
 		init.Hash = hexDecode(h)
 		init.Password = ""
 	}
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), timeout)
+	raw, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), timeout)
 	if err != nil {
 		return nil, err
 	}
+	conn := colWrapDeadline(raw, colOpTimeout(timeout), colHostBudget)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	sess, err := (&smb2.Dialer{Initiator: init}).DialConn(ctx, conn, net.JoinHostPort(host, "445"))
@@ -235,15 +310,30 @@ func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 		cli.closeKey(schKey)
 	}
 
+	// OS build and update revision (UBR) tell whether the February 2021 Netlogon enforcement
+	// update is installed; from then on secure RPC is enforced whatever the registry says.
+	if cvKey, err := cli.openKey(hklm, `SOFTWARE\Microsoft\Windows NT\CurrentVersion`); err == nil {
+		build := dc.OSBuild
+		if _, raw, rc, err := cli.queryValue(cvKey, "CurrentBuildNumber"); err == nil && rc == 0 {
+			if b := strings.TrimSpace(decodeUTF16SZ(raw)); b != "" {
+				build = b
+			}
+		}
+		if ubr, rc, err := cli.queryDword(cvKey, "UBR"); err == nil && rc == 0 && build != "" {
+			dc.OSBuild = fmt.Sprintf("%s.%d", strings.SplitN(build, ".", 2)[0], ubr)
+		} else if build != "" && dc.OSBuild == "" {
+			dc.OSBuild = build
+		}
+		cli.closeKey(cvKey)
+	}
+
 	if netlogonKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Services\Netlogon\Parameters`); err == nil {
 		if val, rc, err := cli.queryDword(netlogonKey, "FullSecureChannelProtection"); err == nil {
 			switch rc {
 			case 0:
-				b := val != 0
-				dc.ZerologonEnforced = &b
+				dc.ZerologonEnforced = colZerologonEnforced(true, val, dc.OSBuild)
 			case errFileFound:
-				b := false // unset means not enforced via this (pre-Feb-2021-patch) registry flag
-				dc.ZerologonEnforced = &b
+				dc.ZerologonEnforced = colZerologonEnforced(false, 0, dc.OSBuild)
 			}
 		}
 		cli.closeKey(netlogonKey)
@@ -332,11 +422,16 @@ func srvsvcACLAllowsNonAdmin(aces []model.ACE) bool {
 	return false
 }
 
-// probeLDAPNullBase performs an unauthenticated RootDSE base search for namingContexts.
-func probeLDAPNullBase(host string, cfg ProbeConfig) *bool {
-	var conn *ldap.Conn
-	var err error
-	conn, err = ldap.DialURL(
+// probeLDAPNullBase tests whether an anonymous (unbound) client can read the domain naming
+// context. Anonymous rootDSE reads are allowed on every DC by design, so they prove nothing;
+// what matters is an anonymous base (then one-level) search of domainDN, which AD refuses
+// unless dSHeuristics fLDAPBlockAnonOps allows anonymous operations. Returns nil when the probe
+// could not run (dial/transport failure, unknown error).
+func probeLDAPNullBase(host, domainDN string, cfg ProbeConfig) *bool {
+	if strings.TrimSpace(domainDN) == "" {
+		return nil
+	}
+	conn, err := ldap.DialURL(
 		fmt.Sprintf("ldap://%s", net.JoinHostPort(host, "389")),
 		ldap.DialWithDialer(&net.Dialer{Timeout: cfg.Timeout}),
 	)
@@ -344,7 +439,7 @@ func probeLDAPNullBase(host string, cfg ProbeConfig) *bool {
 		conn, err = ldap.DialURL(
 			fmt.Sprintf("ldaps://%s", net.JoinHostPort(host, "636")),
 			ldap.DialWithDialer(&net.Dialer{Timeout: cfg.Timeout}),
-			ldap.DialWithTLSConfig(&tls.Config{InsecureSkipVerify: true}), //nolint:gosec // probing unauthenticated RootDSE
+			ldap.DialWithTLSConfig(&tls.Config{InsecureSkipVerify: true}), //nolint:gosec // probing anonymous access
 		)
 		if err != nil {
 			return nil
@@ -352,24 +447,55 @@ func probeLDAPNullBase(host string, cfg ProbeConfig) *bool {
 	}
 	defer conn.Close()
 	conn.SetTimeout(cfg.Timeout)
+	return colAnonDomainRead(func(scope int) (int, error) {
+		sr, err := conn.Search(ldap.NewSearchRequest(domainDN, scope, ldap.NeverDerefAliases,
+			1, int(cfg.Timeout.Seconds()), false, "(objectClass=*)", []string{"distinguishedName"}, nil))
+		if err != nil {
+			return 0, err
+		}
+		return len(sr.Entries), nil
+	})
+}
 
-	sr, err := conn.Search(ldap.NewSearchRequest(
-		"",
-		ldap.ScopeBaseObject,
-		ldap.NeverDerefAliases,
-		1,
-		int(cfg.Timeout.Seconds()),
-		false,
-		"(objectClass=*)",
-		[]string{"namingContexts"},
-		nil,
-	))
-	if err != nil {
-		denied := false
-		return &denied
+// colAnonDomainRead runs an anonymous base search and then a one-level search of the domain
+// NC. Any entry returned means anonymous reads work (true). A refusal (operationsError
+// 000004DC "a successful bind must be completed", insufficientAccessRights, noSuchObject,
+// strongerAuthRequired, or an empty answer) means they are blocked (false). Anything else is
+// unknown (nil).
+func colAnonDomainRead(search func(scope int) (int, error)) *bool {
+	refused := 0
+	for _, scope := range []int{ldap.ScopeBaseObject, ldap.ScopeSingleLevel} {
+		n, err := search(scope)
+		if err == nil {
+			if n > 0 {
+				t := true
+				return &t
+			}
+			refused++
+			continue
+		}
+		var le *ldap.Error
+		if errors.As(err, &le) {
+			switch le.ResultCode {
+			case ldap.LDAPResultOperationsError, ldap.LDAPResultInsufficientAccessRights,
+				ldap.LDAPResultNoSuchObject, ldap.LDAPResultStrongAuthRequired,
+				ldap.LDAPResultInappropriateAuthentication, ldap.LDAPResultConfidentialityRequired,
+				ldap.LDAPResultUnwillingToPerform:
+				refused++
+				continue
+			}
+		}
+		if strings.Contains(err.Error(), "000004DC") {
+			refused++
+			continue
+		}
+		return nil
 	}
-	allowed := len(sr.Entries) > 0 && len(sr.Entries[0].GetAttributeValues("namingContexts")) > 0
-	return &allowed
+	if refused == 2 {
+		f := false
+		return &f
+	}
+	return nil
 }
 
 // probeAnonymousNetSession tests whether an unauthenticated SMB session can open the srvsvc pipe.
@@ -401,6 +527,8 @@ func probeAnonymousNetSession(host string, cfg ProbeConfig) *bool {
 }
 
 // RunWSUSProbes checks HTTPS WUServer URLs configured in GPOs for weak TLS (<= TLS 1.1).
+// probed is true only when at least one WSUS server accepted a TCP connection; a server that
+// could not be reached says nothing either way.
 func RunWSUSProbes(gpos []model.GPO) (probed bool, weak []string) {
 	seen := map[string]bool{}
 	pcfg := defaultProbeConfig()
@@ -411,30 +539,63 @@ func RunWSUSProbes(gpos []model.GPO) (probed bool, weak []string) {
 			continue
 		}
 		u := strings.TrimSpace(raw)
-		low := strings.ToLower(u)
-		if !strings.HasPrefix(low, "https://") || seen[low] {
+		hostPort, ok := colWSUSHostPort(u)
+		if !ok || seen[strings.ToLower(hostPort)] {
 			continue
 		}
-		seen[low] = true
-		hostPort := strings.TrimPrefix(low, "https://")
-		if idx := strings.IndexByte(hostPort, '/'); idx >= 0 {
-			hostPort = hostPort[:idx]
-		}
-		if _, _, err := net.SplitHostPort(hostPort); err != nil {
-			hostPort = net.JoinHostPort(hostPort, "8531")
+		seen[strings.ToLower(hostPort)] = true
+		reached, isWeak := colProbeWeakTLS(hostPort, pcfg.Timeout)
+		if !reached {
+			continue
 		}
 		probed = true
-		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: pcfg.Timeout}, "tcp", hostPort, &tls.Config{
-			MinVersion:         tls.VersionSSL30, //nolint:gosec // probing weak TLS support
-			MaxVersion:         tls.VersionTLS11, //nolint:gosec // probing weak TLS support
-			InsecureSkipVerify: true,             //nolint:gosec // probing self-signed WSUS
-		})
-		if err == nil {
-			_ = conn.Close()
+		if isWeak {
 			weak = append(weak, u)
 		}
 	}
 	return probed, weak
+}
+
+// colWSUSHostPort returns host:port of an https:// WSUS URL; a URL without a port uses 443
+// (WSUS's own 8531 is only used when the URL says so).
+func colWSUSHostPort(u string) (string, bool) {
+	low := strings.ToLower(strings.TrimSpace(u))
+	if !strings.HasPrefix(low, "https://") {
+		return "", false
+	}
+	hostPort := strings.TrimSpace(u)[len("https://"):]
+	if idx := strings.IndexAny(hostPort, "/?#"); idx >= 0 {
+		hostPort = hostPort[:idx]
+	}
+	if hostPort == "" {
+		return "", false
+	}
+	if _, _, err := net.SplitHostPort(hostPort); err != nil {
+		hostPort = net.JoinHostPort(strings.Trim(hostPort, "[]"), "443")
+	}
+	return hostPort, true
+}
+
+// colProbeWeakTLS connects to addr and offers only TLS 1.0/1.1. reached is false when the TCP
+// connect failed; weak is true when the server completed a <= TLS 1.1 handshake.
+func colProbeWeakTLS(addr string, timeout time.Duration) (reached, weak bool) {
+	raw, err := net.DialTimeout("tcp", addr, timeout)
+	if err != nil {
+		return false, false
+	}
+	defer raw.Close()
+	_ = raw.SetDeadline(time.Now().Add(timeout))
+	host, _, _ := net.SplitHostPort(addr)
+	tc := tls.Client(raw, &tls.Config{
+		MinVersion:         tls.VersionTLS10, //nolint:gosec // probing weak TLS support
+		MaxVersion:         tls.VersionTLS11, //nolint:gosec // probing weak TLS support
+		InsecureSkipVerify: true,             //nolint:gosec // probing self-signed WSUS
+		ServerName:         host,
+	})
+	if err := tc.Handshake(); err != nil {
+		return true, false
+	}
+	return true, true
 }
 
 // defaultShares are present on every DC and carry no extra risk by themselves.
@@ -454,6 +615,7 @@ func dialNoCredsSMB(ctx context.Context, host string, timeout time.Duration) (*s
 		if err != nil {
 			return nil, err
 		}
+		conn = colWrapDeadline(conn, colOpTimeout(timeout), colHostBudget)
 		init := &smb2.NTLMInitiator{User: user, Password: ""}
 		// A fresh TCP connection per attempt: DialConn's own docs say a connection that has
 		// already negotiated a session cannot be renegotiated for another one.
@@ -535,11 +697,23 @@ func probeShareWritable(share *smb2.Share) bool {
 
 // RunCAProbes probes each Enterprise CA for Web Enrollment (ESC8) and MS-RRP CA configuration (ESC6/11/16).
 func RunCAProbes(cas []model.CertificateAuthority, cfg model.ScanConfig) []model.CertificateAuthority {
+	cas, _ = RunCAProbesCount(cas, cfg)
+	return cas
+}
+
+// RunCAProbesCount is RunCAProbes that also returns how many CAs were reached. A CA is probed
+// only at its own dNSHostName, or at --server when --server is the same machine; it is never
+// probed through an unrelated DC (that would read as "no web enrollment", a false-safe ESC8).
+func RunCAProbesCount(cas []model.CertificateAuthority, cfg model.ScanConfig) ([]model.CertificateAuthority, int) {
 	pcfg := defaultProbeConfig()
+	reached := 0
 	for i := range cas {
 		host := resolveProbeHost(cas[i].DNSName, cfg.Server, "445", pcfg.Timeout)
 		if host == "" {
-			host = strings.TrimSpace(cas[i].DNSName)
+			host = resolveProbeHost(cas[i].DNSName, cfg.Server, "80", pcfg.Timeout)
+		}
+		if host == "" {
+			host = resolveProbeHost(cas[i].DNSName, cfg.Server, "443", pcfg.Timeout)
 		}
 		if host == "" {
 			continue
@@ -548,8 +722,11 @@ func RunCAProbes(cas []model.CertificateAuthority, cfg model.ScanConfig) []model
 		cas[i].WebEnrollmentNTLMNoBinding = noBind
 		cas[i].WebEnrollmentNTLMWithBinding = withBind
 		probeCAWinReg(host, cfg, pcfg, &cas[i])
+		if noBind != nil || withBind != nil || cas[i].RegistryCollected || cas[i].CASecurityCollected {
+			reached++
+		}
 	}
-	return cas
+	return cas, reached
 }
 
 func probeCAWinReg(host string, cfg model.ScanConfig, pcfg ProbeConfig, ca *model.CertificateAuthority) {
@@ -586,6 +763,8 @@ func probeCAWinReg(host string, cfg model.ScanConfig, pcfg ProbeConfig, ca *mode
 			const ifEnforceEncryptICertRequest = 0x00000200
 			unenc := (ifFlags & ifEnforceEncryptICertRequest) == 0
 			ca.RPCInterfaceUnencrypted = &unenc
+			ca.InterfaceFlagsCollected = true
+			ca.RegistryCollected = true
 		}
 		// The CA's own security descriptor decides who may enroll (0x200),
 		// manage the CA (0x1) or approve requests (0x2).
@@ -597,21 +776,45 @@ func probeCAWinReg(host string, cfg model.ScanConfig, pcfg ProbeConfig, ca *mode
 		cli.closeKey(caKey)
 	}
 
-	policyPath := caKeyPath + `\PolicyModules\CertificateAuthority_MicrosoftDefault.Policy`
-	polKey, err := cli.openKey(hklm, policyPath)
+	// The active policy module is named by PolicyModules\Active; the Microsoft default is the
+	// usual one.
+	policyModule := "CertificateAuthority_MicrosoftDefault.Policy"
+	if pmKey, err := cli.openKey(hklm, caKeyPath+`\PolicyModules`); err == nil {
+		if _, raw, rc, qerr := cli.queryValue(pmKey, "Active"); qerr == nil && rc == 0 {
+			if name := strings.TrimSpace(decodeUTF16SZ(raw)); name != "" && !strings.ContainsAny(name, `\/`) {
+				policyModule = name
+			}
+		}
+		cli.closeKey(pmKey)
+	}
+	polKey, err := cli.openKey(hklm, caKeyPath+`\PolicyModules\`+policyModule)
 	if err != nil {
 		return
 	}
 	defer cli.closeKey(polKey)
+	colReadCAPolicy(cli, polKey, ca)
+}
 
+// colCAPolicyReader is the subset of the RRP client the CA policy reader needs.
+type colCAPolicyReader interface {
+	queryDword(key [20]byte, name string) (uint32, uint32, error)
+	queryMultiSZ(key [20]byte, name string) ([]string, uint32, error)
+}
+
+// colReadCAPolicy reads EditFlags (ESC6), DisableExtensionList (ESC16) and RequestDisposition
+// from the CA policy module key. Each value has its own Collected flag, set only when that
+// value was really read (or, for DisableExtensionList, confirmed absent = nothing disabled).
+func colReadCAPolicy(cli colCAPolicyReader, polKey [20]byte, ca *model.CertificateAuthority) {
 	if editFlags, rc, qerr := cli.queryDword(polKey, "EditFlags"); qerr == nil && rc == 0 {
 		const editfAttributeSAN2 = 0x00040000
 		ca.ArbitrarySANAllowed = (editFlags & editfAttributeSAN2) != 0
+		ca.EditFlagsCollected = true
 		ca.RegistryCollected = true
 	}
 	if extList, rc, qerr := cli.queryMultiSZ(polKey, "DisableExtensionList"); qerr == nil {
 		if rc == errFileFound {
 			ca.SIDSecurityExtensionDisabled = false
+			ca.DisableExtCollected = true
 			ca.RegistryCollected = true
 		} else if rc == 0 {
 			disabled := false
@@ -622,8 +825,16 @@ func probeCAWinReg(host string, cfg model.ScanConfig, pcfg ProbeConfig, ca *mode
 				}
 			}
 			ca.SIDSecurityExtensionDisabled = disabled
+			ca.DisableExtCollected = true
 			ca.RegistryCollected = true
 		}
+	}
+	// RequestDisposition: low byte 0 = REQDISP_PENDING, 1 = issue; 0x100 = REQDISP_PENDINGFIRST.
+	// Either pending form means every request waits for a CA manager, like manager approval.
+	if disp, rc, qerr := cli.queryDword(polKey, "RequestDisposition"); qerr == nil && rc == 0 {
+		ca.RequestDisposition = int(disp)
+		ca.RequestDispositionCollected = true
+		ca.RegistryCollected = true
 	}
 }
 
@@ -683,12 +894,13 @@ func probeLDAPSigning(host string, cfg model.ScanConfig, pcfg ProbeConfig) *bool
 	if cfg.NTHash == "" && !cfg.InsecureLDAP {
 		return nil
 	}
-	conn, err := ldap.DialURL(fmt.Sprintf("ldap://%s:389", host),
+	conn, err := ldap.DialURL(fmt.Sprintf("ldap://%s", net.JoinHostPort(host, "389")),
 		ldap.DialWithDialer(&net.Dialer{Timeout: pcfg.Timeout}))
 	if err != nil {
 		return nil
 	}
 	defer conn.Close()
+	conn.SetTimeout(pcfg.Timeout)
 
 	if cfg.NTHash != "" {
 		h, err := normalizeNTHash(cfg.NTHash)
@@ -731,7 +943,7 @@ func probeLDAPSChannelBinding(host string, cfg model.ScanConfig, pcfg ProbeConfi
 		ServerName:         host,
 	}
 	conn, err := ldap.DialURL(
-		fmt.Sprintf("ldaps://%s:636", host),
+		fmt.Sprintf("ldaps://%s", net.JoinHostPort(host, "636")),
 		ldap.DialWithDialer(&net.Dialer{Timeout: pcfg.Timeout}),
 		ldap.DialWithTLSConfig(tlsCfg),
 	)
@@ -739,6 +951,7 @@ func probeLDAPSChannelBinding(host string, cfg model.ScanConfig, pcfg ProbeConfi
 		return nil
 	}
 	defer conn.Close()
+	conn.SetTimeout(pcfg.Timeout)
 
 	if cfg.NTHash != "" {
 		h, err := normalizeNTHash(cfg.NTHash)
@@ -804,14 +1017,28 @@ func probeSMBSigning(host string, cfg ProbeConfig) *bool {
 	return nil
 }
 
-// probeSMBv1 sends a SMBv1 Negotiate and checks if the server responds.
+// probeSMBv1 reports whether the server still speaks SMB1. It sends an SMB1 NEGOTIATE that
+// offers only "NT LM 0.12": true only when the server answers in SMB1 and picks that dialect.
+// When it does not (reset, no answer, or "no dialect" 0xFFFF), the host is checked with an SMB2
+// negotiate: if SMB2 answers, SMB1 is off (false); if nothing answers, unknown (nil).
 func probeSMBv1(host string, cfg ProbeConfig) *bool {
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:445", host), cfg.Timeout)
+	if picked := probeSMB1Negotiate(host, cfg); picked != nil && *picked {
+		return picked
+	}
+	if probeSMBSigning(host, cfg) != nil {
+		f := false
+		return &f
+	}
+	return nil
+}
+
+func probeSMB1Negotiate(host string, cfg ProbeConfig) *bool {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), cfg.Timeout)
 	if err != nil {
 		return nil
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(cfg.Timeout))
+	_ = conn.SetDeadline(time.Now().Add(cfg.Timeout))
 
 	// Minimal SMBv1 NEGOTIATE request
 	smb1Neg := []byte{
@@ -833,16 +1060,30 @@ func probeSMBv1(host string, cfg ProbeConfig) *bool {
 	if _, err := conn.Write(smb1Neg); err != nil {
 		return nil
 	}
-
-	buf := make([]byte, 128)
-	n, err := conn.Read(buf)
-	if err != nil || n < 8 {
+	buf := make([]byte, 256)
+	n, err := io.ReadAtLeast(conn, buf, 39)
+	if err != nil && n < 39 {
 		return nil
 	}
+	return colSMB1PickedNTLM(buf[:n])
+}
 
-	// SMBv1 response has \xffSMB at offset 4
-	v1 := n >= 8 && buf[4] == 0xff && buf[5] == 'S' && buf[6] == 'M' && buf[7] == 'B'
-	return &v1
+// colSMB1PickedNTLM parses an SMB1 NEGOTIATE response: NetBIOS header (4), SMB header (32),
+// WordCount (1), DialectIndex (2). true when the server answered in SMB1 with dialect index 0
+// (the only one offered, "NT LM 0.12"); false for an SMB1 answer with no usable dialect; nil for
+// anything that is not an SMB1 negotiate response.
+func colSMB1PickedNTLM(resp []byte) *bool {
+	if len(resp) < 39 || resp[4] != 0xff || resp[5] != 'S' || resp[6] != 'M' || resp[7] != 'B' || resp[8] != 0x72 {
+		return nil
+	}
+	if binary.LittleEndian.Uint32(resp[9:13]) != 0 { // NT status
+		f := false
+		return &f
+	}
+	wordCount := resp[36]
+	idx := binary.LittleEndian.Uint16(resp[37:39])
+	picked := wordCount > 0 && idx == 0
+	return &picked
 }
 
 // SMB2 Negotiate request builder
