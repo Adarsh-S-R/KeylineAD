@@ -88,3 +88,28 @@ func (c *Client) CollectAllObjectACLs(have []model.ObjectACL) ([]model.ObjectACL
 	}
 	return out, nil
 }
+
+// CollectGPLinkScope reads the gPLink attribute of the domain root and of every
+// AD site, so checks can tell which GPOs are linked (and enabled) anywhere.
+// OU links are read by CollectOUs.
+func (c *Client) CollectGPLinkScope() (domain []model.GPLink, sites []model.SiteGPLinks, err error) {
+	root, err := c.searchBase(c.baseDN, []string{"gPLink"})
+	if err != nil {
+		return nil, nil, err
+	}
+	if root != nil {
+		if v := root.GetAttributeValue("gPLink"); v != "" {
+			domain = parseGPLink(v)
+		}
+	}
+	entries, err := c.search("CN=Sites,"+c.configDN, "(&(objectClass=site)(gPLink=*))", []string{"distinguishedName", "gPLink"})
+	if err != nil {
+		return domain, nil, err
+	}
+	for _, e := range entries {
+		if links := parseGPLink(e.GetAttributeValue("gPLink")); len(links) > 0 {
+			sites = append(sites, model.SiteGPLinks{SiteDN: e.GetAttributeValue("distinguishedName"), Links: links})
+		}
+	}
+	return domain, sites, nil
+}

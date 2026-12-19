@@ -142,14 +142,23 @@ type parsedMatch struct {
 	rel         *relSpec
 	right       *nodeSpec
 	whereClause string
+	where       *whereExpr
 	returnItems []string
 	limit       int
+	// countCol is set when RETURN is a single count(...) aggregate; it holds
+	// the result column name.
+	countCol string
 }
+
+// maxCountRows bounds how many matches a count() query will enumerate.
+const maxCountRows = 100000
 
 var (
 	reLimit = regexp.MustCompile(`(?i)\bLIMIT\s+(\d+)\s*$`)
 	reFull  = regexp.MustCompile(`(?is)^\s*MATCH\s+(.*?)(?:\s+WHERE\s+(.*?))?\s+RETURN\s+(.*?)\s*$`)
 	reNode  = regexp.MustCompile(`^\(\s*([A-Za-z0-9_]*)\s*(?::([A-Za-z0-9_]+))?\s*(?:\{([^}]*)\})?\s*\)$`)
+	reCount = regexp.MustCompile(`(?i)^count\s*\(\s*(\*|[A-Za-z_][A-Za-z0-9_]*)\s*\)(?:\s+AS\s+([A-Za-z_][A-Za-z0-9_]*))?$`)
+	reFunc  = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 )
 
 // ExecuteCypher parses and executes a BloodHound-style Cypher subset query against g.
@@ -181,10 +190,17 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 		nodeMap[n.ID] = n
 	}
 
+	// count() has to see every match, not just the first LIMIT rows.
+	rowCap := pm.limit
+	if pm.countCol != "" {
+		rowCap = maxCountRows
+	}
+
 	keepNodes := map[string]bool{}
 	keepEdges := map[string]bool{}
 	paths := []AttackPath{}
 	rows := []map[string]any{}
+	var matchedNodes []string
 
 	// Case 1: single-node MATCH (u:User ...)
 	if pm.rel == nil {
@@ -197,17 +213,18 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 			if !matchNodeSpec(n, pm.left) {
 				continue
 			}
-			if pm.whereClause != "" && !evalWhere(pm.whereClause, map[string]*Node{pm.left.alias: &n}, nil) {
+			if !pm.where.eval(map[string]*Node{pm.left.alias: &n}, nil) {
 				continue
 			}
 			keepNodes[n.ID] = true
+			matchedNodes = append(matchedNodes, n.ID)
 			rows = append(rows, map[string]any{
 				col:     n.Name,
 				"kind":  n.Kind,
 				"tier0": n.IsTier0,
 				"owned": n.IsOwned,
 			})
-			if len(rows) >= pm.limit {
+			if len(rows) >= rowCap {
 				break
 			}
 		}
@@ -232,12 +249,12 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 
 		res.Columns = []string{"source", "path", "target", "hops"}
 		for _, start := range starts {
-			if len(paths) >= pm.limit {
+			if len(paths) >= rowCap {
 				break
 			}
 			foundForStart := bfsCypherPaths(start, pm, nodeMap, adj, func(nodeSeq []string, edgeSeq []Edge) bool {
 				endNode := nodeMap[nodeSeq[len(nodeSeq)-1]]
-				if pm.whereClause != "" {
+				if pm.where != nil {
 					var relEdge *Edge
 					if len(edgeSeq) == 1 {
 						relEdge = &edgeSeq[0]
@@ -250,7 +267,7 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 					if pm.rel.alias != "" && relEdge != nil {
 						envEdges = map[string]*Edge{pm.rel.alias: relEdge}
 					}
-					if !evalWhere(pm.whereClause, envNodes, envEdges) {
+					if !pm.where.eval(envNodes, envEdges) {
 						return false
 					}
 				}
@@ -283,10 +300,37 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 					"target": endNode.Name,
 					"hops":   len(edgeSeq),
 				})
-				return len(paths) >= pm.limit
+				return len(paths) >= rowCap
 			})
 			_ = foundForStart
 		}
+	}
+
+	if pm.countCol != "" {
+		total := len(rows)
+		// Keep the graph view to the usual LIMIT so a large count stays drawable.
+		if pm.rel == nil {
+			keepNodes = map[string]bool{}
+			for i, n := range matchedNodes {
+				if i >= pm.limit {
+					break
+				}
+				keepNodes[n] = true
+			}
+		} else if len(paths) > pm.limit {
+			paths = paths[:pm.limit]
+			keepNodes, keepEdges = map[string]bool{}, map[string]bool{}
+			for _, p := range paths {
+				for _, nid := range p.NodeIDs {
+					keepNodes[nid] = true
+				}
+				for _, eid := range p.EdgeIDs {
+					keepEdges[eid] = true
+				}
+			}
+		}
+		res.Columns = []string{pm.countCol}
+		rows = []map[string]any{{pm.countCol: total}}
 	}
 
 	for _, n := range g.Nodes {
@@ -376,6 +420,58 @@ func bfsCypherPaths(
 }
 
 func parseCypher(raw string) (parsedMatch, error) {
+	pm, err := parseCypherPattern(raw)
+	if err != nil {
+		return pm, err
+	}
+
+	// Variables WHERE can filter on: node and relationship aliases. The path
+	// variable has no properties, so it is only valid inside count().
+	aliases := map[string]bool{}
+	if pm.left.alias != "" {
+		aliases[pm.left.alias] = true
+	}
+	if pm.right != nil && pm.right.alias != "" {
+		aliases[pm.right.alias] = true
+	}
+	if pm.rel != nil && pm.rel.alias != "" {
+		aliases[pm.rel.alias] = true
+	}
+
+	where, err := parseWhere(pm.whereClause, aliases)
+	if err != nil {
+		return pm, err
+	}
+	pm.where = where
+	if pm.pathVar != "" {
+		aliases[pm.pathVar] = true
+	}
+
+	for _, item := range pm.returnItems {
+		if m := reCount.FindStringSubmatch(item); m != nil {
+			if len(pm.returnItems) > 1 {
+				return pm, fmt.Errorf("unsupported RETURN: count() must be the only RETURN item (grouping is not supported)")
+			}
+			if m[1] != "*" && !aliases[m[1]] {
+				return pm, fmt.Errorf("invalid RETURN: unknown variable %q in count()", m[1])
+			}
+			pm.countCol = "count(" + m[1] + ")"
+			if m[2] != "" {
+				pm.countCol = m[2]
+			}
+			continue
+		}
+		if m := reFunc.FindStringSubmatch(item); m != nil {
+			if strings.EqualFold(m[1], "count") {
+				return pm, fmt.Errorf("unsupported RETURN %s: count() takes a single variable or * (DISTINCT is not supported)", item)
+			}
+			return pm, fmt.Errorf("unsupported RETURN function %s(): only count() is supported", m[1])
+		}
+	}
+	return pm, nil
+}
+
+func parseCypherPattern(raw string) (parsedMatch, error) {
 	pm := parsedMatch{limit: 120}
 	q := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), ";"))
 	if m := reLimit.FindStringSubmatch(q); len(m) == 2 {
@@ -574,61 +670,6 @@ func matchRelKinds(kind string, allowed []string) bool {
 	return false
 }
 
-func evalWhere(clause string, nodes map[string]*Node, edges map[string]*Edge) bool {
-	// Support OR at top level, then AND
-	for _, orPart := range splitKeyword(clause, "OR") {
-		andOK := true
-		for _, cond := range splitKeyword(orPart, "AND") {
-			if !evalCond(strings.TrimSpace(cond), nodes, edges) {
-				andOK = false
-				break
-			}
-		}
-		if andOK {
-			return true
-		}
-	}
-	return false
-}
-
-func evalCond(cond string, nodes map[string]*Node, edges map[string]*Edge) bool {
-	if cond == "" {
-		return true
-	}
-	if strings.HasPrefix(strings.ToUpper(cond), "NOT ") {
-		return !evalCond(strings.TrimSpace(cond[4:]), nodes, edges)
-	}
-	for _, op := range []string{"<>", "!=", "=", " CONTAINS ", " STARTS WITH ", "=~"} {
-		idx := indexCaseInsensitive(cond, op)
-		if idx < 0 {
-			continue
-		}
-		lhs := strings.TrimSpace(cond[:idx])
-		rhs := parseLiteral(strings.TrimSpace(cond[idx+len(op):]))
-		val, ok := resolveVarExpr(lhs, nodes, edges)
-		if !ok {
-			return false
-		}
-		switch strings.TrimSpace(strings.ToUpper(op)) {
-		case "=":
-			return valuesEqual(val, rhs)
-		case "<>", "!=":
-			return !valuesEqual(val, rhs)
-		case "CONTAINS":
-			return strings.Contains(strings.ToLower(fmt.Sprint(val)), strings.ToLower(fmt.Sprint(rhs)))
-		case "STARTS WITH":
-			return strings.HasPrefix(strings.ToLower(fmt.Sprint(val)), strings.ToLower(fmt.Sprint(rhs)))
-		case "=~":
-			re, err := regexp.Compile("(?i)" + fmt.Sprint(rhs))
-			if err != nil {
-				return false
-			}
-			return re.MatchString(fmt.Sprint(val))
-		}
-	}
-	return true
-}
-
 func resolveVarExpr(expr string, nodes map[string]*Node, edges map[string]*Edge) (any, bool) {
 	parts := strings.SplitN(expr, ".", 2)
 	if len(parts) != 2 {
@@ -726,13 +767,4 @@ func splitTopLevel(s string, sep byte) []string {
 	}
 	out = append(out, s[start:])
 	return out
-}
-
-func splitKeyword(s, kw string) []string {
-	re := regexp.MustCompile(`(?i)\s+` + kw + `\s+`)
-	return re.Split(s, -1)
-}
-
-func indexCaseInsensitive(s, sub string) int {
-	return strings.Index(strings.ToUpper(s), strings.ToUpper(sub))
 }

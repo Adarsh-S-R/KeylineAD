@@ -3,8 +3,10 @@ package collector
 import (
 	"crypto/ecdsa"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
@@ -575,10 +577,11 @@ func (c *Client) CollectOUs() ([]model.OU, error) {
 			Name:              e.GetAttributeValue("name"),
 			BlocksInheritance: attrInt(e, "gPOptions")&1 != 0,
 		}
-		// Parse gPLink for linked GPO GUIDs
-		gplink := e.GetAttributeValue("gPLink")
-		if gplink != "" {
-			ou.LinkedGPOs = parseGPLink(gplink)
+		// Parse gPLink: keep every link with its options, but only enabled
+		// links count as LinkedGPOs (a disabled link applies nowhere).
+		if gplink := e.GetAttributeValue("gPLink"); gplink != "" {
+			ou.GPLinks = parseGPLink(gplink)
+			ou.LinkedGPOs = enabledGPLinkGUIDs(ou.GPLinks)
 		}
 		// Parse nTSecurityDescriptor + explicit DENY Delete/DeleteTree on Everyone (S-1-1-0)
 		ou.ProtectedFromDeletion = strings.Contains(
@@ -642,7 +645,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		"CN=Enrollment Services,"+pkiBase,
 		"(objectClass=pKIEnrollmentService)",
 		[]string{
-			"cn", "distinguishedName", "dNSHostName", "cACertificateDN",
+			"cn", "distinguishedName", "dNSHostName", "cACertificateDN", "cACertificate",
 			"certificateTemplates", "flags", "nTSecurityDescriptor",
 		},
 	)
@@ -672,19 +675,26 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 			}
 		}
 		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+		thumbs := certThumbprints(e.GetRawAttributeValues("cACertificate"))
 		if ca, ok := caMap[cn]; ok {
 			ca.DNSName = e.GetAttributeValue("dNSHostName")
 			ca.EnabledTemplates = enabledTpls
+			ca.CertThumbprints = thumbs
 			if len(aces) > 0 {
 				ca.ACEs = aces
 			}
 		} else {
+			sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
 			caMap[cn] = &model.CertificateAuthority{
-				Name:             cn,
-				DN:               e.GetAttributeValue("distinguishedName"),
-				DNSName:          e.GetAttributeValue("dNSHostName"),
-				EnabledTemplates: enabledTpls,
-				ACEs:             aces,
+				Name:               cn,
+				DN:                 e.GetAttributeValue("distinguishedName"),
+				DNSName:            e.GetAttributeValue("dNSHostName"),
+				EnabledTemplates:   enabledTpls,
+				ACEs:               aces,
+				CertThumbprints:    thumbs,
+				SignatureAlgorithm: sigAlg,
+				PublicKeyAlgorithm: keyAlg,
+				PublicKeyBits:      keyBits,
 			}
 		}
 	}
@@ -779,7 +789,7 @@ func (c *Client) CollectGPOs() ([]model.GPO, error) {
 	entries, err := c.searchWithSDFlags(
 		"CN=Policies,CN=System,"+c.baseDN,
 		"(objectClass=groupPolicyContainer)",
-		[]string{"cn", "distinguishedName", "displayName", "gPCFileSysPath", "nTSecurityDescriptor"},
+		[]string{"cn", "distinguishedName", "displayName", "gPCFileSysPath", "flags", "nTSecurityDescriptor"},
 	)
 	if err != nil {
 		return nil, err
@@ -793,6 +803,7 @@ func (c *Client) CollectGPOs() ([]model.GPO, error) {
 			Name:        e.GetAttributeValue("displayName"),
 			DN:          e.GetAttributeValue("distinguishedName"),
 			FileSysPath: e.GetAttributeValue("gPCFileSysPath"),
+			Flags:       attrInt(e, "flags"),
 			ACEs:        gpoACEs,
 		}
 		gpos = append(gpos, gpo)
@@ -1022,6 +1033,38 @@ func isWeakCAPublicKey(alg string, bits int) bool {
 	return bits < 2048
 }
 
+// certThumbprints returns the SHA-1 thumbprint (upper-case hex, as certutil
+// shows it) of each DER certificate value.
+func certThumbprints(blobs [][]byte) []string {
+	var out []string
+	for _, raw := range blobs {
+		if len(raw) == 0 {
+			continue
+		}
+		sum := sha1.Sum(raw)
+		out = append(out, strings.ToUpper(hex.EncodeToString(sum[:])))
+	}
+	return out
+}
+
+// CollectNTAuth reads the thumbprints of the certificates in the NTAuth store
+// (CN=NTAuthCertificates). DCs only accept smart-card / PKINIT / Schannel logon
+// certificates issued by a CA in this store.
+func (c *Client) CollectNTAuth() ([]string, error) {
+	e, err := c.searchBase("CN=NTAuthCertificates,CN=Public Key Services,CN=Services,"+c.configDN, []string{"cACertificate"})
+	if err != nil {
+		return nil, err
+	}
+	if e == nil {
+		return []string{}, nil
+	}
+	thumbs := certThumbprints(e.GetRawAttributeValues("cACertificate"))
+	if thumbs == nil {
+		thumbs = []string{}
+	}
+	return thumbs, nil
+}
+
 // parseCACertInfo inspects DER-encoded cACertificate values and returns the weakest signature
 // algorithm, and the key algorithm/bit length of whichever cert is weakest by its own
 // algorithm-specific threshold (or the first parsed cert if none are weak).
@@ -1249,14 +1292,39 @@ func decodeEncTypes(mask int) []string {
 	return types
 }
 
-func parseGPLink(gplink string) []string {
-	var guids []string
-	parts := strings.Split(gplink, "][")
-	for _, p := range parts {
+// parseGPLink splits a gPLink value into its entries, keeping each link's
+// options (;0 enabled, ;1 disabled, ;2 enforced, ;3 enforced+disabled) and its
+// link order. Windows prepends new links, so the last entry is link order 1.
+func parseGPLink(gplink string) []model.GPLink {
+	var links []model.GPLink
+	for _, p := range strings.Split(gplink, "][") {
+		p = strings.Trim(strings.TrimSpace(p), "[]")
 		start := strings.Index(p, "{")
 		end := strings.Index(p, "}")
-		if start >= 0 && end > start {
-			guids = append(guids, p[start:end+1])
+		if start < 0 || end <= start {
+			continue
+		}
+		l := model.GPLink{GUID: p[start : end+1]}
+		if semi := strings.LastIndex(p, ";"); semi > end {
+			if opt, err := strconv.Atoi(strings.TrimSpace(p[semi+1:])); err == nil {
+				l.Disabled = opt&1 != 0
+				l.Enforced = opt&2 != 0
+			}
+		}
+		links = append(links, l)
+	}
+	for i := range links {
+		links[i].Order = len(links) - i
+	}
+	return links
+}
+
+// enabledGPLinkGUIDs returns the GUIDs of links that are not disabled.
+func enabledGPLinkGUIDs(links []model.GPLink) []string {
+	var guids []string
+	for _, l := range links {
+		if !l.Disabled {
+			guids = append(guids, l.GUID)
 		}
 	}
 	return guids

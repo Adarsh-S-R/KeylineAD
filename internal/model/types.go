@@ -105,6 +105,11 @@ type Computer struct {
 	AutoLogonUser      string
 	AutoLogonPassword  *string
 	SMBSigningRequired *bool
+	// WebClientRunning: the WebClient (WebDAV) service pipe is open, so the host
+	// can be coerced into NTLM over HTTP (relayable to LDAP/LDAPS). nil = not probed.
+	WebClientRunning *bool
+	// Coercion: which authentication-coercion RPC methods answer (nil = not probed).
+	Coercion *CoercionSurface
 	// VNCOpen and SNMPPublicCommunity come from --sweep-hosts TCP/UDP probes against this host.
 	// nil = not probed; non-nil = probed (false means checked and not found).
 	VNCOpen             *bool
@@ -146,6 +151,7 @@ type DomainController struct {
 	OSBuild                string
 	SpoolerRunning         *bool
 	WebClientRunning       *bool
+	Coercion               *CoercionSurface // nil = not probed
 	SysvolReady            *bool
 	// SCHANNEL / LSA from registry
 	LMCompatibilityLevel *int
@@ -196,6 +202,21 @@ type DomainController struct {
 	SSHOutdatedOrWeak   *bool
 }
 
+// CoercionSurface records which authentication-coercion RPC interfaces a host
+// answers on (MS-EFSR, MS-RPRN, MS-DFSNM, MS-FSRVP, MS-EVEN). It is found with
+// deliberately malformed requests that the RPC runtime rejects before the
+// method runs, so no authentication is ever triggered.
+type CoercionSurface struct {
+	// Reachable lists "PROTOCOL Method (\\pipe\\name)" entries whose call reached
+	// the interface (the server answered RPC_X_BAD_STUB_DATA).
+	Reachable []string
+	// Protocols lists the protocols with at least one reachable method.
+	Protocols []string
+	// Blocked lists protocols whose methods were refused (access denied), for
+	// example by an RPC filter.
+	Blocked []string
+}
+
 type Group struct {
 	ID             string
 	SAMAccountName string
@@ -211,8 +232,26 @@ type OU struct {
 	Name                  string
 	ProtectedFromDeletion bool
 	BlocksInheritance     bool // gPOptions bit 0
-	LinkedGPOs            []string
-	ACEs                  []ACE
+	// LinkedGPOs lists the GUIDs of enabled links only (disabled links never apply).
+	LinkedGPOs []string
+	// GPLinks keeps every gPLink entry with its options and order; nil for data
+	// that predates link-option collection (e.g. older JSON, BloodHound imports).
+	GPLinks []GPLink
+	ACEs    []ACE
+}
+
+// GPLink is one entry of a container's gPLink attribute ([LDAP://cn={GUID},...;N]).
+type GPLink struct {
+	GUID     string // as written in gPLink, braces included
+	Disabled bool   // option bit 0: link disabled, the GPO does not apply here
+	Enforced bool   // option bit 1: link enforced (No Override), survives Block Inheritance
+	Order    int    // link order within the container; 1 = highest precedence
+}
+
+// SiteGPLinks holds the gPLink entries of one AD site.
+type SiteGPLinks struct {
+	SiteDN string
+	Links  []GPLink
 }
 
 type Trust struct {
@@ -248,6 +287,14 @@ type CertificateAuthority struct {
 	SignatureAlgorithm           string
 	PublicKeyAlgorithm           string // "RSA" or "ECDSA"; empty when not collected
 	PublicKeyBits                int    // RSA modulus bit length, or ECDSA curve bit size
+	// CertThumbprints are the SHA-1 thumbprints (upper-case hex) of the CA's own
+	// certificate(s) from its pKIEnrollmentService cACertificate attribute.
+	CertThumbprints []string
+	// CASecurityACEs is the CA's own security descriptor, read over MS-RRP from
+	// CertSvc\Configuration\<CA>\Security. Its access mask is CA-specific:
+	// 0x1 ManageCA, 0x2 ManageCertificates, 0x100 Read, 0x200 Enroll.
+	CASecurityACEs      []ACE
+	CASecurityCollected bool
 }
 
 type CertTemplate struct {
@@ -281,7 +328,10 @@ type GPO struct {
 	Name        string
 	DN          string
 	FileSysPath string
-	ACEs        []ACE
+	// Flags is the GPO's flags attribute: bit 0 = user settings disabled,
+	// bit 1 = computer settings disabled (3 = whole GPO disabled).
+	Flags int
+	ACEs  []ACE
 	// GptTmpl.inf parsed fields
 	PasswordPolicy   *PasswordPolicy
 	LockoutPolicy    *LockoutPolicy
@@ -422,15 +472,27 @@ type ScanData struct {
 	CertTemplates               []CertTemplate
 	OIDLinksCollected           bool
 	PublishedTemplatesCollected bool
-	GPOs                        []GPO
-	FGPPs                       []FineGrainedPasswordPolicy
-	FGPPsCollected              bool // false = the LDAP query failed/was skipped, not "no PSOs exist"
-	DNSZones                    []DNSZone
-	ACLs                        []ObjectACL
-	GMSAs                       []ManagedServiceAccount
-	GMSAsCollected              bool // false = the LDAP query failed/was skipped, not "no gMSAs exist"
-	DSHeuristics                string
-	DisplaySpecifiers           []DisplaySpecifier
+	// NTAuthThumbprints are the SHA-1 thumbprints of the certificates in
+	// CN=NTAuthCertificates. Only CAs in this store can issue certificates that
+	// DCs accept for Kerberos PKINIT / Schannel logon.
+	NTAuthThumbprints []string
+	NTAuthCollected   bool
+	GPOs              []GPO
+	// DomainGPLinks / SiteGPLinks hold gPLink entries on the domain root and on
+	// AD sites. GPLinkScopeCollected is true only when domain, site and OU link
+	// options were all read, so checks can tell which GPOs actually apply.
+	DomainGPLinks         []GPLink
+	SiteGPLinks           []SiteGPLinks
+	GPLinkScopeCollected  bool
+	FGPPs                 []FineGrainedPasswordPolicy
+	FGPPsCollected        bool // false = the LDAP query failed/was skipped, not "no PSOs exist"
+	DNSZones              []DNSZone
+	ACLs                  []ObjectACL
+	GMSAs                 []ManagedServiceAccount
+	GMSAsCollected        bool // false = the LDAP query failed/was skipped, not "no gMSAs exist"
+	DSHeuristics          string
+	DSHeuristicsCollected bool // true when the dSHeuristics read succeeded (an empty value then means "not set")
+	DisplaySpecifiers     []DisplaySpecifier
 	// BitLockerRecoveryACLs holds the DACL of each msFVE-RecoveryInformation object found
 	// under a computer account. nil = not collected; empty = collected, none found.
 	BitLockerRecoveryACLs []ObjectACL

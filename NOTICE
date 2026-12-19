@@ -9,3 +9,15 @@ under its own license. See go.mod for the full dependency list.
 
 Authorized use only: run KeylineAD solely against Active Directory
 environments you own or have explicit written permission to assess.
+
+Portions of the attack-path logic were informed by other open-source projects:
+
+- The NTLM coerce-and-relay path conditions (internal/relay) and the owner
+  rights model (internal/acl/owner.go) follow BloodHound Community Edition,
+  Copyright 2024 Specter Ops, Inc., licensed under the Apache License,
+  Version 2.0 (packages/go/analysis/ad/ntlm.go and owns.go). The logic was
+  reimplemented for KeylineAD's data model; edge names match BloodHound CE.
+- The coercion surface probe (internal/collector/coercion.go) uses the same
+  idea as PingCastle's DC RPC check (malformed requests that fail before the
+  method runs). It was written from Microsoft's protocol documentation; no
+  PingCastle code is included.

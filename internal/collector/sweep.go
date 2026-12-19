@@ -84,6 +84,8 @@ type hostAccessData struct {
 	mongoUnauth         *bool
 	sshBanner           string
 	sshOutdatedOrWeak   *bool
+	webClient           *bool
+	coercion            *model.CoercionSurface
 }
 
 // SweepHosts connects to enabled domain computers and DCs over SMB (445/tcp) to collect active
@@ -155,6 +157,12 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 					dcs[tgt.idx].CanPSRemote = mergeUniqueStrings(dcs[tgt.idx].CanPSRemote, res.psremote)
 					dcs[tgt.idx].ExecuteDCOM = mergeUniqueStrings(dcs[tgt.idx].ExecuteDCOM, res.dcom)
 					dcs[tgt.idx].ActiveSessions = mergeUniqueStrings(dcs[tgt.idx].ActiveSessions, res.sessions)
+					if res.webClient != nil && dcs[tgt.idx].WebClientRunning == nil {
+						dcs[tgt.idx].WebClientRunning = res.webClient
+					}
+					if res.coercion != nil && dcs[tgt.idx].Coercion == nil {
+						dcs[tgt.idx].Coercion = res.coercion
+					}
 					if res.autoLogonPassword != nil {
 						dcs[tgt.idx].AutoLogonUser = res.autoLogonUser
 						dcs[tgt.idx].AutoLogonPassword = res.autoLogonPassword
@@ -190,6 +198,12 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 					if res.autoLogonPassword != nil {
 						computers[tgt.idx].AutoLogonUser = res.autoLogonUser
 						computers[tgt.idx].AutoLogonPassword = res.autoLogonPassword
+					}
+					if res.webClient != nil {
+						computers[tgt.idx].WebClientRunning = res.webClient
+					}
+					if res.coercion != nil {
+						computers[tgt.idx].Coercion = res.coercion
 					}
 					if res.smbSigningRequired != nil {
 						computers[tgt.idx].SMBSigningRequired = res.smbSigningRequired
@@ -312,6 +326,12 @@ func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration, h
 		} else {
 			_ = f.Close()
 		}
+	}
+	// WebClient (WebDAV) running: the host can be coerced over HTTP, which is
+	// relayable to LDAP/LDAPS. Only the pipe's existence is checked.
+	out.webClient = probeNamedPipe(share, "DAV RPC SERVICE")
+	if cfg.Profile == model.ProfileFull {
+		out.coercion = probeCoercionSurface(sharePipeOpener(share))
 	}
 	if user, pass, ok := queryAutoLogonCreds(share); ok {
 		out.autoLogonUser = user

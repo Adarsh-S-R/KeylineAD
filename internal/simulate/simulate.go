@@ -47,11 +47,14 @@ type Result struct {
 
 // findingEdgeKinds links a fixed check to the graph edges it generates.
 var findingEdgeKinds = map[string][]string{
-	"kad-adcs-esc1": {"ESC1"},
-	"kad-adcs-esc2": {"ESC2"},
-	"kad-adcs-esc3": {"ESC3"},
-	"kad-adcs-esc6": {"ESC6"},
-	"kad-adcs-esc8": {"ESC8"},
+	"kad-adcs-esc1":  {"ESC1"},
+	"kad-adcs-esc2":  {"ESC2"},
+	"kad-adcs-esc3":  {"ESC3"},
+	"kad-adcs-esc6":  {"ESC6"},
+	"kad-adcs-esc8":  {"ESC8", "CoerceAndRelayNTLMToADCS"},
+	"kad-adcs-esc11": {"ESC11", "CoerceAndRelayNTLMToADCSRPC"},
+	// Fixing every coerce-and-relay path (signing, channel binding, EPA, coercion filters).
+	"kad-cfg-048": {"CoerceAndRelayNTLMToSMB", "CoerceAndRelayNTLMToLDAP", "CoerceAndRelayNTLMToLDAPS", "CoerceAndRelayNTLMToADCS", "CoerceAndRelayNTLMToADCSRPC"},
 }
 
 // Run applies the request to copies of the scan's checks and graph.

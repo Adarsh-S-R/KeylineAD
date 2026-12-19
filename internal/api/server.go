@@ -35,11 +35,19 @@ import (
 // Server provides the local REST API and embedded KeylineAD Web UI.
 type Server struct {
 	store *store.Store
+	hosts hostAllowlist
 }
 
-// NewServer creates an API+UI server backed by s.
-func NewServer(s *store.Store) *Server {
-	return &Server{store: s}
+// NewServer creates an API+UI server backed by s. Requests are only served
+// when their Host header is a loopback address, "localhost", or one of
+// allowedHosts (used when kad ui is bound to a non-loopback address).
+func NewServer(s *store.Store, allowedHosts ...string) *Server {
+	return &Server{store: s, hosts: newHostAllowlist(allowedHosts)}
+}
+
+// AllowedHosts lists the non-loopback Host names this server accepts.
+func (s *Server) AllowedHosts() []string {
+	return s.hosts.list()
 }
 
 // Handler returns the HTTP router for API endpoints and static UI assets.
@@ -84,7 +92,7 @@ func (s *Server) Handler() http.Handler {
 		fileServer := http.FileServer(http.FS(sub))
 		mux.Handle("GET /", fileServer)
 	}
-	return rejectCrossOriginMutations(mux)
+	return requireAllowedHost(s.hosts, rejectCrossOriginMutations(mux))
 }
 
 // rejectCrossOriginMutations blocks a classic browser CSRF: json.Decode reads the request body
@@ -94,6 +102,8 @@ func (s *Server) Handler() http.Handler {
 // browser to load the form while kad ui happens to be running. A browser always sends Origin on a
 // cross-origin state-changing request; reject one that disagrees with the request's own Host.
 // There is no Origin on same-origin requests from the embedded UI's own fetch calls, so those pass.
+// This check alone does not stop DNS rebinding (Origin and Host both carry the attacker's name);
+// requireAllowedHost, which wraps this handler, covers that.
 func rejectCrossOriginMutations(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
