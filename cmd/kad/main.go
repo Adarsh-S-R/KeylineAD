@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/adexplorer"
 	"github.com/Adarsh-S-R/KeylineAD/internal/api"
 	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
 	"github.com/Adarsh-S-R/KeylineAD/internal/collector"
@@ -62,6 +63,7 @@ func rootCmd() *cobra.Command {
 	root.AddCommand(scanCmd())
 	root.AddCommand(analyzeCmd())
 	root.AddCommand(importCmd())
+	root.AddCommand(snapshotCmd())
 	root.AddCommand(uiCmd())
 	root.AddCommand(scansCmd())
 	root.AddCommand(reportCmd())
@@ -219,65 +221,127 @@ func analyzeCmd() *cobra.Command {
 			} else if err := json.Unmarshal(b, &data); err != nil {
 				return fmt.Errorf("parse ScanData/ScanResult JSON: %w", err)
 			}
-			acl.ResolveScanPrincipals(&data)
-			results := checks.RunAll(&data)
-			score, scoreOK := scoring.Evaluate(results)
-			summary := scoring.Summarize(results)
-
-			dom := "unknown.local"
-			if data.Domain != nil && data.Domain.FQDN != "" {
-				dom = data.Domain.FQDN
-			}
-			sr := &model.ScanResult{
-				ScanID:         newScanID("KL"),
-				ScannedAt:      time.Now().UTC(),
-				Domain:         dom,
-				Score:          score,
-				ScoreAvailable: scoreOK,
-				Summary:        summary,
-				Checks:         results,
-				ScanData:       &data,
-			}
-			g := graph.Build(&data)
-			fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
-
-			if dbPath != "" {
-				st, err := store.Open(dbPath)
-				if err != nil {
-					return err
-				}
-				if err := st.SaveScan(sr, g, "analyzed", "cli-analyze"); err != nil {
-					_ = st.Close()
-					return err
-				}
-				_ = st.Close()
-				fmt.Fprintf(os.Stderr, "[+] Scan %s saved to %s\n", sr.ScanID, dbPath)
-			}
-
-			if outFile == "" {
-				if dbPath != "" {
-					return nil
-				}
-				// Nothing stored and no output named: write the HTML report rather than
-				// silently discarding the analysis.
-				outFile = "report.html"
-				format = "html"
-			}
-			switch strings.ToLower(format) {
-			case "bloodhound", "bh":
-				return output.WriteBloodHound(&data, outFile)
-			case "pdf":
-				return output.WritePDF(sr, &data, g, outFile)
-			case "json":
-				return output.WriteJSON(sr, outFile)
-			default:
-				return output.WriteHTML(sr, &data, g, outFile)
-			}
+			return analyzeScanData(&data, dbPath, outFile, format, "analyzed", "cli-analyze")
 		},
 	}
 	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to skip storing; then -o defaults to report.html)")
 	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
+	return cmd
+}
+
+// analyzeScanData runs rules, scoring and the graph on data, prints the summary, stores the
+// scan when dbPath is set and writes the requested export (an HTML report when nothing is
+// stored and no output was named).
+func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, origin string) error {
+	acl.ResolveScanPrincipals(data)
+	results := checks.RunAll(data)
+	score, scoreOK := scoring.Evaluate(results)
+	summary := scoring.Summarize(results)
+
+	dom := "unknown.local"
+	if data.Domain != nil && data.Domain.FQDN != "" {
+		dom = data.Domain.FQDN
+	}
+	sr := &model.ScanResult{
+		ScanID:         newScanID("KL"),
+		ScannedAt:      time.Now().UTC(),
+		Domain:         dom,
+		Score:          score,
+		ScoreAvailable: scoreOK,
+		Summary:        summary,
+		Checks:         results,
+		ScanData:       data,
+	}
+	g := graph.Build(data)
+	fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
+
+	if dbPath != "" {
+		st, err := store.Open(dbPath)
+		if err != nil {
+			return err
+		}
+		if err := st.SaveScan(sr, g, source, origin); err != nil {
+			_ = st.Close()
+			return err
+		}
+		_ = st.Close()
+		fmt.Fprintf(os.Stderr, "[+] Scan %s saved to %s\n", sr.ScanID, dbPath)
+	}
+
+	if outFile == "" {
+		if dbPath != "" {
+			return nil
+		}
+		// Nothing stored and no output named: write the HTML report rather than
+		// silently discarding the analysis.
+		outFile = "report.html"
+		format = "html"
+	}
+	switch strings.ToLower(format) {
+	case "bloodhound", "bh":
+		return output.WriteBloodHound(data, outFile)
+	case "pdf":
+		return output.WritePDF(sr, data, g, outFile)
+	case "json":
+		return output.WriteJSON(sr, outFile)
+	default:
+		return output.WriteHTML(sr, data, g, outFile)
+	}
+}
+
+func snapshotCmd() *cobra.Command {
+	var dbPath, outFile, format, sysvol, saveData string
+	cmd := &cobra.Command{
+		Use:   "snapshot [adexplorer.dat]",
+		Short: "Audit an offline Sysinternals AD Explorer snapshot (no network access)",
+		Long: "Reads an AD Explorer snapshot (.dat) and runs every LDAP collector against it offline, " +
+			"then evaluates rules and the attack graph like a scan. Nothing is sent over the network. " +
+			"Constructed attributes (replication metadata) and wire probes are not in snapshots, so those " +
+			"rules report NotEvaluable. Add --sysvol with a copy of SYSVOL for GPO file checks.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
+			snap, err := adexplorer.ReadFile(args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "[*] Snapshot of %s taken %s: %d objects, %d attribute definitions\n",
+				snap.Header.Server, snap.Header.Taken.Format(time.RFC3339), len(snap.Entries), len(snap.Properties))
+			c, err := collector.NewSnapshotClient(snap)
+			if err != nil {
+				return err
+			}
+			cfg := &model.ScanConfig{Domain: c.DomainFQDN(), Profile: model.ProfilePassive, SysvolPath: sysvol}
+			data, err := collect(c, cfg)
+			if err != nil {
+				return err
+			}
+			if !snap.Header.Taken.IsZero() {
+				data.RunDate = snap.Header.Taken
+			}
+			if data.Coverage != nil {
+				data.Coverage.Source = "adexplorer"
+				data.Coverage.Notes = append(data.Coverage.Notes, "Data comes from an AD Explorer snapshot: replication metadata, DC/CA wire probes and host sweeps are not available.")
+			}
+			if saveData != "" {
+				b, err := json.MarshalIndent(data, "", "  ")
+				if err != nil {
+					return err
+				}
+				if err := os.WriteFile(saveData, b, 0o600); err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "[+] ScanData written to %s\n", saveData)
+			}
+			return analyzeScanData(data, dbPath, outFile, format, "adexplorer", "cli-snapshot")
+		},
+	}
+	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to skip storing; then -o defaults to report.html)")
+	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
+	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
+	cmd.Flags().StringVar(&sysvol, "sysvol", "", "Local copy of SYSVOL\\<domain> for GPO file checks")
+	cmd.Flags().StringVar(&saveData, "save-scandata", "", "Also write the collected ScanData JSON here (for kad analyze)")
 	return cmd
 }
 

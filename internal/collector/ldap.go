@@ -21,8 +21,15 @@ import (
 )
 
 // Client wraps an authenticated LDAP connection with domain context.
+// ldapSearcher is the part of an LDAP connection the collectors use: a live *ldap.Conn, or an
+// in-memory directory loaded from an AD Explorer snapshot (snapshot.go).
+type ldapSearcher interface {
+	Search(*ldap.SearchRequest) (*ldap.SearchResult, error)
+	Close() error
+}
+
 type Client struct {
-	conn       *ldap.Conn
+	conn       ldapSearcher
 	baseDN     string
 	domainFQDN string
 	configDN   string
