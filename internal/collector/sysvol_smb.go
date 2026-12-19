@@ -41,6 +41,12 @@ var sysvolFiles = []string{
 	"Machine/Preferences/DataSources/DataSources.xml",
 	"Machine/Preferences/Drives/Drives.xml",
 	"Machine/Preferences/Printers/Printers.xml",
+	"User/Preferences/Groups/Groups.xml",
+	"User/Preferences/Services/Services.xml",
+	"User/Preferences/ScheduledTasks/ScheduledTasks.xml",
+	"User/Preferences/DataSources/DataSources.xml",
+	"User/Preferences/Drives/Drives.xml",
+	"User/Preferences/Printers/Printers.xml",
 }
 
 var sysvolScriptDirs = []string{"Machine/Scripts", "User/Scripts"}
@@ -151,6 +157,11 @@ func fetchSYSVOLFrom(fs remoteFS, domain string, gpos []model.GPO, dest string) 
 		}
 		rBase := path.Join(base, "Policies", guid)
 		lBase := filepath.Join(dest, "Policies", guid)
+		// Record that the GPO folder exists even when it holds none of the wanted files, so the
+		// walker can tell "GPO sets nothing we parse" from "GPO folder missing".
+		if infos, err := fs.ReadDir(rBase); err == nil && len(infos) > 0 {
+			_ = os.MkdirAll(lBase, 0o700)
+		}
 		for _, rel := range sysvolFiles {
 			save(path.Join(rBase, rel), filepath.Join(lBase, filepath.FromSlash(rel)))
 		}

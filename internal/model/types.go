@@ -346,9 +346,9 @@ type CertTemplate struct {
 	// RAApplicationPolicies is msPKI-RA-Application-Policies (the EKU an enrollment agent's
 	// signing certificate must carry when AuthorizedSignatures > 0; ESC3 target templates).
 	RAApplicationPolicies []string `json:"raApplicationPolicies,omitempty"`
-	LinkedGroups   []string // DNs from msDS-OIDToGroupLink (ESC13)
-	PublishedOnCAs []string // Enterprise CA names publishing this template
-	ACEs           []ACE
+	LinkedGroups          []string // DNs from msDS-OIDToGroupLink (ESC13)
+	PublishedOnCAs        []string // Enterprise CA names publishing this template
+	ACEs                  []ACE
 }
 
 // GPO
@@ -388,12 +388,18 @@ type PasswordPolicy struct {
 	HistoryCount         int
 	ComplexityEnabled    bool
 	ReversibleEncryption bool
+	// NeverExpires is true when the policy says passwords never expire (maxPwdAge "never",
+	// GptTmpl MaximumPasswordAge -1 or 0); MaxAge is then 0.
+	NeverExpires bool `json:"neverExpires,omitempty"`
 }
 
 type LockoutPolicy struct {
 	Threshold         int
 	Duration          int // minutes
-	ObservationWindow int
+	ObservationWindow int // minutes
+	// UntilAdminUnlock is true when locked accounts stay locked until an administrator
+	// unlocks them (lockoutDuration "forever", GptTmpl LockoutDuration -1); Duration is then 0.
+	UntilAdminUnlock bool `json:"untilAdminUnlock,omitempty"`
 }
 
 type FineGrainedPasswordPolicy struct {
