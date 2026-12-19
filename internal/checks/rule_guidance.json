@@ -327,13 +327,13 @@
   {
     "id": "kad-auth-024",
     "name": "Legacy Authentication Protocols Detected",
-    "description": "Protocols like NTLMv1, SMBv1, and LM are vulnerable to relay and cracking attacks. Their presence allows attackers to bypass modern authentication protections.",
+    "description": "Protocols like NTLMv1 and LM are vulnerable to relay and cracking attacks. Their presence allows attackers to bypass modern authentication protections. KeylineAD reads DC Security logs exported with --evtx and lists logons (event 4624) whose LmPackageName is NTLM V1 or LM, grouped by account and source workstation.",
     "hacker_insight": "Attackers use Responder or NTLM relay tools to capture and relay hashes. The blast radius includes lateral movement and privilege escalation.",
-    "verification_cmd": "Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol",
+    "verification_cmd": "Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4624} | Where-Object { $_.Properties[14].Value -in 'NTLM V1','LM' }",
     "remediation_summary": "Disable legacy protocols and enforce Kerberos-only authentication via Group Policy.",
     "remediation_cli": "Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force",
     "remediation_gui": "1. Open GPMC. 2. Edit the Default Domain Policy. 3. Navigate to Computer Configuration > Windows Settings > Security Settings > Local Policies > Security Options.",
-    "validation_cmd": "Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol",
+    "validation_cmd": "No 4624 events with LmPackageName NTLM V1 or LM; rescan with fresh --evtx logs",
     "references": [
       "MITRE ATT&CK T1558.004",
       "Microsoft Learn: Restricting NTLM"
@@ -2812,6 +2812,38 @@
     "references": [
       "Microsoft Learn: Win32_OperatingSystem ProductType",
       "Microsoft Learn: WMI filtering in Group Policy"
+    ]
+  },
+  {
+    "id": "kad-auth-032",
+    "name": "Clients Bind to LDAP Without Signing or Channel Binding (Events 2889, 2887, 3039)",
+    "description": "Domain controllers log LDAP binds that are not protected: event 2889 names each client that made an unsigned SASL bind or a simple bind without TLS (when LDAP Interface Events diagnostic logging is 2 or higher), event 2887 gives the daily count, and event 3039 names clients that bound to LDAPS without channel binding. KeylineAD reads these from Directory Service logs exported with --evtx and lists the clients and accounts.",
+    "hacker_insight": "Unsigned LDAP is what makes NTLM relay to LDAP work, and simple binds without TLS send the password in cleartext. The clients listed here are the ones that will break when signing and channel binding are enforced, so they are also the list to fix before enforcing.",
+    "verification_cmd": "Get-WinEvent -FilterHashtable @{LogName='Directory Service'; Id=2887,2889,3039} | Select TimeCreated,Id,Message",
+    "remediation_summary": "Fix or reconfigure each listed client to use signed SASL binds or LDAPS with channel binding, then require LDAP signing and LDAPS channel binding on all DCs.",
+    "remediation_cli": "reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Diagnostics /v \"16 LDAP Interface Events\" /t REG_DWORD /d 2 /f   # to log client details",
+    "remediation_gui": "1. Enable LDAP Interface Events logging (2) on DCs for a week. 2. Fix each client in event 2889/3039. 3. GPO: Domain controller: LDAP server signing requirements = Require signing; LDAP server channel binding token requirements = Always.",
+    "validation_cmd": "No new 2889/3039 events; rescan with fresh --evtx logs",
+    "references": [
+      "Microsoft Learn: How to enable LDAP signing in Windows Server",
+      "Microsoft KB4520412: LDAP channel binding and LDAP signing requirements",
+      "MITRE ATT&CK T1557"
+    ]
+  },
+  {
+    "id": "kad-auth-033",
+    "name": "KDC Logged RC4 Kerberos Use or Accounts Without AES Keys (KDCSVC Events 201-209)",
+    "description": "With the 2026 Kerberos RC4 deprecation updates, domain controllers log events 201 to 209 (source Kerberos-Key-Distribution-Center, System log) when RC4 is requested or issued, or when an account or service has no AES keys. KeylineAD reads these from System logs exported with --evtx and lists each account, service and event.",
+    "hacker_insight": "RC4 service tickets are what make Kerberoasting cheap, and accounts that only have RC4 keys keep RC4 alive in the domain. Once RC4 is disabled by default these accounts and services fail, so the list is both a risk and a migration to-do.",
+    "verification_cmd": "Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kerberos-Key-Distribution-Center'; Id=201..209}",
+    "remediation_summary": "Reset the password of each listed account so it gets AES keys, set msDS-SupportedEncryptionTypes to AES on service accounts, fix clients that request only RC4, then disable RC4 on the DCs.",
+    "remediation_cli": "Set-ADUser <account> -KerberosEncryptionType AES128,AES256 ; Set-ADAccountPassword -Identity <account> -Reset",
+    "remediation_gui": "1. For each listed account, tick the AES 128/256 options on the Account tab and reset its password. 2. Update clients that only offer RC4. 3. Then set the KDC's default encryption types to AES only.",
+    "validation_cmd": "No new KDCSVC 201-209 events; rescan with fresh --evtx logs",
+    "references": [
+      "Microsoft KB5073381: Kerberos RC4 disablement",
+      "Microsoft Learn: Detect and remediate RC4 usage in Kerberos",
+      "MITRE ATT&CK T1558.003"
     ]
   }
 ]

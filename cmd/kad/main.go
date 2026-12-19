@@ -24,6 +24,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
 	"github.com/Adarsh-S-R/KeylineAD/internal/simulate"
 	"github.com/Adarsh-S-R/KeylineAD/internal/store"
+	"github.com/Adarsh-S-R/KeylineAD/internal/telemetry"
 	"github.com/spf13/cobra"
 )
 
@@ -72,6 +73,7 @@ func rootCmd() *cobra.Command {
 
 func scanCmd() *cobra.Command {
 	cfg := &model.ScanConfig{}
+	var evtxPaths []string
 	var (
 		outFile   string
 		format    string
@@ -110,6 +112,9 @@ func scanCmd() *cobra.Command {
 				return fmt.Errorf("collect: %w", err)
 			}
 
+			if err := attachEvtx(data, evtxPaths); err != nil {
+				return err
+			}
 			acl.ResolveScanPrincipals(data)
 
 			fmt.Fprintf(os.Stderr, "[*] Running %d checks...\n", len(checks.Registry))
@@ -188,12 +193,14 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&cfg.SweepHosts, "sweep-hosts", false, "Sweep reachable computers over SMB (445/tcp) for active sessions, local Admin/RDP/WinRM/DCOM groups, and cleartext AutoLogon registry credentials; also probes VNC (5900/tcp), SNMP default community (161/udp), FTP anonymous login (21/tcp), Telnet (23/tcp), outdated/weak SSH banners (22/tcp), and unauthenticated Redis (6379/tcp) / MongoDB (27017/tcp) reachability - these unauthenticated protocol probes run even with no domain credential supplied")
 	cmd.Flags().BoolVar(&cfg.RevealSecrets, "reveal-secrets", false, "Store the real plaintext AutoLogon password found by --sweep-hosts in the scan data/exports instead of a redacted placeholder (handle the resulting .db/.json/.html/.pdf as highly sensitive)")
 	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", true, "Verify the DC's TLS certificate on LDAPS (disable only against a lab DC with a self-signed/untrusted cert)")
+	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
 	cmd.Flags().BoolVar(&cfg.InsecureLDAP, "insecure-ldap", false, "Allow a password bind to fall back to plaintext LDAP:389 (and --profile full's signing probe to bind with a password over it) when LDAPS:636 is unreachable; without this, those paths fail instead of sending the password unencrypted")
 	_ = cmd.MarkFlagRequired("domain")
 	return cmd
 }
 
 func analyzeCmd() *cobra.Command {
+	var evtxPaths []string
 	var (
 		dbPath  string
 		outFile string
@@ -221,12 +228,16 @@ func analyzeCmd() *cobra.Command {
 			} else if err := json.Unmarshal(b, &data); err != nil {
 				return fmt.Errorf("parse ScanData/ScanResult JSON: %w", err)
 			}
+			if err := attachEvtx(&data, evtxPaths); err != nil {
+				return err
+			}
 			return analyzeScanData(&data, dbPath, outFile, format, "analyzed", "cli-analyze")
 		},
 	}
 	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to skip storing; then -o defaults to report.html)")
 	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
+	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
 	return cmd
 }
 
@@ -290,8 +301,25 @@ func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, orig
 	}
 }
 
+const evtxFlagHelp = "Exported DC event logs (.evtx files or folders, repeatable) for the NTLMv1, LDAP binding and Kerberos RC4 rules; read locally"
+
+// attachEvtx reads event logs into data.Events (no-op without paths).
+func attachEvtx(data *model.ScanData, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	t, err := telemetry.Load(paths)
+	if err != nil {
+		return fmt.Errorf("--evtx: %w", err)
+	}
+	data.Events = t
+	fmt.Fprintf(os.Stderr, "[+] Read %d event(s) from %d log file(s)\n", t.Events, t.Files)
+	return nil
+}
+
 func snapshotCmd() *cobra.Command {
 	var dbPath, outFile, format, sysvol, saveData string
+	var evtxPaths []string
 	cmd := &cobra.Command{
 		Use:   "snapshot [adexplorer.dat]",
 		Short: "Audit an offline Sysinternals AD Explorer snapshot (no network access)",
@@ -334,6 +362,9 @@ func snapshotCmd() *cobra.Command {
 				}
 				fmt.Fprintf(os.Stderr, "[+] ScanData written to %s\n", saveData)
 			}
+			if err := attachEvtx(data, evtxPaths); err != nil {
+				return err
+			}
 			return analyzeScanData(data, dbPath, outFile, format, "adexplorer", "cli-snapshot")
 		},
 	}
@@ -341,6 +372,7 @@ func snapshotCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
 	cmd.Flags().StringVar(&sysvol, "sysvol", "", "Local copy of SYSVOL\\<domain> for GPO file checks")
+	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
 	cmd.Flags().StringVar(&saveData, "save-scandata", "", "Also write the collected ScanData JSON here (for kad analyze)")
 	return cmd
 }
