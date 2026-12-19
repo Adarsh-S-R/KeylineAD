@@ -2263,5 +2263,67 @@
       "CWE-306: Missing Authentication for Critical Function",
       "CWE-284: Improper Access Control"
     ]
+  },
+  {
+    "id": "kad-dir-032",
+    "name": "GPOs That Apply Nowhere (Unlinked, Disabled Links, or All Settings Disabled)",
+    "description": "These GPOs are not linked anywhere, are linked only through disabled links, or have both their user and computer settings disabled. Their settings never reach a machine, so a hardening GPO in this state protects nothing while still looking like it is in place.",
+    "hacker_insight": "Attackers read gPLink options before trusting a GPO: a disabled link (;1 in gPLink) or a GPO with flags=3 means the control it seems to provide (LDAP signing, NTLM restrictions, audit policy) is not active. Unused GPOs that low-privileged users can edit are also a quiet place to stage a malicious policy and link it later.",
+    "verification_cmd": "Get-GPO -All | ForEach-Object { [xml]$r = Get-GPOReport -Guid $_.Id -ReportType Xml; [pscustomobject]@{Name=$_.DisplayName; Status=$_.GpoStatus; Links=($r.GPO.LinksTo | ForEach-Object { $_.SOMPath + ' enabled=' + $_.Enabled }) -join '; '} }",
+    "remediation_summary": "For each listed GPO, either enable the intended link (and computer settings) so the policy applies, or delete or archive the GPO if it is no longer needed.",
+    "remediation_cli": "Set-GPLink -Guid <GPO-GUID> -Target '<OU or domain DN>' -LinkEnabled Yes ; (Get-GPO -Guid <GPO-GUID>).GpoStatus = 'AllSettingsEnabled' ; or Remove-GPO -Guid <GPO-GUID> after a Backup-GPO",
+    "remediation_gui": "1. Open Group Policy Management. 2. For an intended policy, right-click its link and tick Link Enabled, and on the GPO's Details tab set GPO Status to Enabled. 3. For a GPO that is no longer needed, back it up and delete it.",
+    "validation_cmd": "Get-GPInheritance -Target '<OU DN>' | Select-Object -ExpandProperty GpoLinks",
+    "references": [
+      "Microsoft Learn: Group Policy processing and precedence",
+      "MS-GPOL 2.2.2: gPLink and gPOptions attributes"
+    ]
+  },
+  {
+    "id": "kad-cfg-046",
+    "name": "Owner Implicit Rights on Computer Objects Not Blocked (BlockOwnerImplicitRights)",
+    "description": "The owner of an AD object implicitly holds READ_CONTROL and WRITE_DAC, so owning an object means being able to grant yourself full control of it. Computer accounts are usually owned by whoever created them, including ordinary users through MachineAccountQuota. The BlockOwnerImplicitRights setting (dSHeuristics character 29 = 1, added with KB5008383) removes these implicit rights for owners of computer, MSA and gMSA objects who are not Domain or Enterprise Admins.",
+    "hacker_insight": "A user who joined a machine, or created one through MachineAccountQuota, still owns it. As owner they can rewrite its DACL at any time and then set up resource-based constrained delegation or shadow credentials, even after explicit ACEs were cleaned up. BloodHound CE shows these as Owns edges unless BlockOwnerImplicitRights is enforced.",
+    "verification_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics ; Get-ADComputer -Filter * -Properties nTSecurityDescriptor | Select-Object Name,@{n='Owner';e={$_.nTSecurityDescriptor.Owner}}",
+    "remediation_summary": "Set the computer owners to Domain Admins, set MachineAccountQuota to 0, and plan enforcing BlockOwnerImplicitRights by setting the 29th character of dSHeuristics to 1 after testing.",
+    "remediation_cli": "Set-ADDomain -Identity <domain> -Replace @{'ms-DS-MachineAccountQuota'=0} ; $c = Get-ADComputer <name> -Properties nTSecurityDescriptor; $c.nTSecurityDescriptor.SetOwner([System.Security.Principal.NTAccount]'<DOMAIN>\\Domain Admins'); Set-ADComputer <name> -Replace @{nTSecurityDescriptor=$c.nTSecurityDescriptor}",
+    "remediation_gui": "1. In ADSI Edit, open CN=Directory Service,CN=Windows NT,CN=Services in the Configuration partition. 2. Edit dSHeuristics so that character 29 is 1, keeping the existing characters (pad unused positions with 0; positions 10 and 20 must hold the check digits 1 and 2). 3. Change the owner of user-created computer accounts to Domain Admins on the Security > Advanced tab.",
+    "validation_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics.Substring(28,1)",
+    "references": [
+      "Microsoft KB5008383: Active Directory permissions updates (CVE-2021-42291)",
+      "BloodHound CE documentation: Owns and WriteOwner edges, BlockOwnerImplicitRights"
+    ]
+  },
+  {
+    "id": "kad-cfg-047",
+    "name": "Authentication Coercion RPC Interfaces Reachable on Domain Controllers",
+    "description": "These DCs answer on RPC methods that can be abused to make the DC authenticate to an arbitrary host: MS-EFSR (PetitPotam), MS-RPRN (PrinterBug), MS-DFSNM (DFSCoerce), MS-FSRVP (ShadowCoerce) or MS-EVEN (CheeseOunce). kad finds this with deliberately malformed requests that the RPC runtime rejects before the method runs, so no authentication is triggered during the scan.",
+    "hacker_insight": "Any domain user can call these methods with a UNC path to their own host, capture the DC machine account's NTLM authentication and relay it to AD CS web enrollment (ESC8), LDAP without signing or another server without SMB signing. Coercion is the first step of most 2021 to 2026 domain takeovers.",
+    "verification_cmd": "coercer scan -t <dc> -u '<user>' -p '<pass>' -d <domain>   (or: rpcdump.py <dc> | findstr /i \"MS-EFSR MS-RPRN MS-DFSNM MS-FSRVP MS-EVEN\")",
+    "remediation_summary": "Block the coercion methods on DCs with RPC filters (netsh rpc filter) for MS-EFSR, MS-DFSNM, MS-FSRVP and MS-EVEN, disable the Print Spooler service on DCs, and make relaying useless by enforcing SMB signing, LDAP signing, LDAPS channel binding and EPA on AD CS.",
+    "remediation_cli": "netsh rpc filter add rule layer=um actiontype=block ; netsh rpc filter add condition field=if_uuid matchtype=equal data=c681d488-d850-11d0-8c52-00c04fd90f7e ; netsh rpc filter add filter   (repeat for df1941c5-fe89-4e79-bf10-463657acf44d, 4fc742e0-4a10-11cf-8273-00aa004ae673, a8e0653c-2744-4389-a61d-7373df8b2292, 82273fdc-e32a-18c3-3f78-827929dc23ea) ; Stop-Service Spooler; Set-Service Spooler -StartupType Disabled",
+    "remediation_gui": "1. On each DC, stop and disable the Print Spooler service. 2. Deploy RPC filters for the listed interface UUIDs (by script or GPO startup script). 3. Make sure the matching hardening is in place: SMB signing required, LDAP signing and channel binding enforced, EPA on Certificate Services web enrollment.",
+    "validation_cmd": "netsh rpc filter show filter ; Get-Service Spooler -ComputerName <dc>",
+    "references": [
+      "MITRE ATT&CK T1187: Forced Authentication",
+      "Microsoft KB5005413: Mitigating NTLM relay attacks on Active Directory Certificate Services",
+      "PingCastle healthcheck: DC coercion (RPC firewall) check"
+    ]
+  },
+  {
+    "id": "kad-cfg-048",
+    "name": "NTLM Coerce-and-Relay Paths to Computer Takeover",
+    "description": "Any authenticated user can take over these computers by coercing a machine account into NTLM authentication and relaying it: to a host that does not require SMB signing where the coerced computer is local admin (SMB), to a DC without LDAP signing or LDAPS channel binding when the victim runs WebClient (LDAP/LDAPS), or to an AD CS CA that accepts NTLM web or unencrypted RPC enrollment (ADCS). Each affected computer lists the relay type and where it relays. DCs in the list mean a direct path to domain compromise.",
+    "hacker_insight": "The usual chain is: coerce with PetitPotam or PrinterBug, run ntlmrelayx against the listed target, then use the result: a machine certificate (PKINIT as the victim), resource-based constrained delegation or shadow credentials written over LDAP, or a local admin SMB session. BloodHound CE shows the same paths as CoerceAndRelayNTLMTo* edges.",
+    "verification_cmd": "nxc smb <subnet> --gen-relay-list nosigning.txt ; nxc ldap <dc> -u '<user>' -p '<pass>' -M ldap-checker ; certipy find -u '<user>' -p '<pass>' -dc-ip <dc> -vulnerable ; nxc smb <host> -u '<user>' -p '<pass>' -M webdav",
+    "remediation_summary": "Break each path at its relay target: require SMB signing everywhere, enforce LDAP signing and LDAPS channel binding on every DC, require EPA (or disable NTLM) on AD CS web enrollment and enable IF_ENFORCEENCRYPTICERTREQUEST on CAs. Then reduce coercion: stop WebClient where it is not needed, block coercion RPC methods on DCs, remove computer accounts from local Administrators groups, and add sensitive servers to Protected Users where supported.",
+    "remediation_cli": "Set-SmbServerConfiguration -RequireSecuritySignature $true -Force ; reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters /v LDAPServerIntegrity /t REG_DWORD /d 2 /f ; reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters /v LdapEnforceChannelBinding /t REG_DWORD /d 2 /f ; certutil -setreg CA\\InterfaceFlags +IF_ENFORCEENCRYPTICERTREQUEST ; Stop-Service WebClient; Set-Service WebClient -StartupType Disabled",
+    "remediation_gui": "1. In Group Policy, set 'Microsoft network server: Digitally sign communications (always)' to Enabled for all computers. 2. For DCs, set 'Domain controller: LDAP server signing requirements' to Require signing and 'LDAP server channel binding token requirements' to Always. 3. In IIS on the CA, enable Extended Protection on CertSrv and require SSL, or remove Web Enrollment. 4. Disable the WebClient service by GPO on servers.",
+    "validation_cmd": "Re-run kad with --profile full --sweep-hosts and confirm kad-cfg-048 is Secure",
+    "references": [
+      "BloodHound CE documentation: CoerceAndRelayNTLMToSMB, ToLDAP, ToLDAPS, ToADCS edges",
+      "Microsoft KB5005413: Mitigating NTLM relay attacks on AD CS",
+      "Microsoft ADV190023: LDAP channel binding and signing"
+    ]
   }
 ]

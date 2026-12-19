@@ -20,7 +20,7 @@ type CheckMeta struct {
 }
 
 var CheckCatalog = []CheckMeta{
-	// Authentication and Authorization (25)
+	// Authentication and Authorization (26)
 	{"kad-auth-001", "AS-REP Roastable Accounts", "Authentication and Authorization", model.SeverityCritical, 10, 3, true},
 	{"kad-auth-002", "Accounts with Blank Passwords", "Authentication and Authorization", model.SeverityCritical, 10, 2, true},
 	{"kad-auth-003", "Default Administrator Account in Use", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
@@ -47,7 +47,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-auth-024", "Legacy Authentication Protocols Detected", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
 	{"kad-auth-025", "Pre-Created Computer Accounts with Default Password", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
 	{"kad-auth-026", "Accounts with Cleartext Passwords or Credential Hints in AD Attributes", "Authentication and Authorization", model.SeverityHigh, 5, 1, true},
-	// Directory Services Issues (31)
+	// Directory Services Issues (32)
 	{"kad-dir-001", "AD Recycle Bin Not Enabled", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-002", "Accidental Deletion Protection Not on OUs", "Directory Services Issues", model.SeverityLow, 1, 2, true},
 	{"kad-dir-003", "Legacy Domain Functional Level Detected", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
@@ -79,7 +79,8 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-029", "LDAP Null Base Search Allowed", "Directory Services Issues", model.SeverityLow, 1, 1, false},
 	{"kad-dir-030", "Replication Failure Detected", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
 	{"kad-dir-031", "Non-Privileged Principal Can Create DNS Records in an AD-Integrated Zone", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
-	// Policy and Configuration Management (61)
+	{"kad-dir-032", "GPOs That Apply Nowhere (Unlinked, Disabled Links, or All Settings Disabled)", "Directory Services Issues", model.SeverityLow, 1, 1, true},
+	// Policy and Configuration Management (64)
 	{"kad-adcs-esc1", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc2", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc3", "Misconfigured Enrollment Agent Templates in ADCS (ESC3)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
@@ -141,7 +142,10 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-043", "Outdated or Weak SSH Version Detected", "Policy and Configuration Management", model.SeverityModerate, 2, 1, false},
 	{"kad-cfg-044", "Redis Unauthenticated Access", "Policy and Configuration Management", model.SeverityCritical, 8, 1, true},
 	{"kad-cfg-045", "MongoDB Unauthenticated Access", "Policy and Configuration Management", model.SeverityCritical, 8, 1, true},
-	// Privileged Access Management (39)
+	{"kad-cfg-046", "Owner Implicit Rights on Computer Objects Not Blocked (BlockOwnerImplicitRights)", "Policy and Configuration Management", model.SeverityLow, 2, 2, true},
+	{"kad-cfg-047", "Authentication Coercion RPC Interfaces Reachable on Domain Controllers", "Policy and Configuration Management", model.SeverityHigh, 5, 2, false},
+	{"kad-cfg-048", "NTLM Coerce-and-Relay Paths to Computer Takeover", "Policy and Configuration Management", model.SeverityHigh, 8, 3, false},
+	// Privileged Access Management (40)
 	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
 	{"kad-pam-003", "High Number of Privileged Users", "Privileged Access Management", model.SeverityHigh, 5, 3, false},

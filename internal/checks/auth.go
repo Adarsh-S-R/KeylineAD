@@ -206,7 +206,7 @@ func registerAuthChecks() {
 			return vulnerable(1)
 		}
 		gpoSeen := false
-		for _, gpo := range data.GPOs {
+		for _, gpo := range domainPolicyGPOs(data) {
 			if gpo.LockoutPolicy == nil {
 				continue
 			}

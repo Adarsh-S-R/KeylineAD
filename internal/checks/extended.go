@@ -267,7 +267,7 @@ func registerExtendedChecks() {
 			}
 		}
 		const schannelBase = `system\currentcontrolset\control\securityproviders\schannel\protocols\`
-		for _, g := range data.GPOs {
+		for _, g := range appliedGPOs(data) {
 			for _, proto := range []string{"ssl 2.0", "ssl 3.0", "tls 1.0", "tls 1.1"} {
 				if v, ok := gpoRegDWORD(g, schannelBase+proto+`\server\enabled`); ok {
 					evaluated = true
@@ -348,7 +348,7 @@ func registerExtendedChecks() {
 		if evaluated {
 			return secure()
 		}
-		for _, g := range data.GPOs {
+		for _, g := range appliedGPOs(data) {
 			if g.SecurityOptions == nil {
 				continue
 			}
@@ -433,7 +433,7 @@ func registerExtendedChecks() {
 		if evaluated {
 			return secure()
 		}
-		for _, g := range data.GPOs {
+		for _, g := range appliedGPOs(data) {
 			if g.SecurityOptions == nil {
 				continue
 			}

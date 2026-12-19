@@ -369,7 +369,7 @@ func uiCmd() *cobra.Command {
 			}
 			defer st.Close()
 
-			srv := api.NewServer(st)
+			srv := api.NewServer(st, api.AllowedHostsForListen(listen)...)
 			httpSrv := &http.Server{
 				Addr:              listen,
 				Handler:           srv.Handler(),
@@ -380,6 +380,9 @@ func uiCmd() *cobra.Command {
 
 			fmt.Fprintf(os.Stderr, "[+] KeylineAD UI + API listening on http://%s (db=%s)\n", listen, dbPath)
 			fmt.Fprintf(os.Stderr, "[*] Over SSH jumpbox, forward locally: ssh -L 8080:%s <user>@<jumpbox>\n", listen)
+			if hosts := srv.AllowedHosts(); len(hosts) > 0 {
+				fmt.Fprintf(os.Stderr, "[*] Accepting Host headers: loopback, %s\n", strings.Join(hosts, ", "))
+			}
 			return httpSrv.ListenAndServe()
 		},
 	}
@@ -571,6 +574,10 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	if data.OUs, err = c.CollectOUs(); err != nil {
 		return nil, fmt.Errorf("OUs: %w", err)
 	}
+	domLinks, siteLinks, linkErr := c.CollectGPLinkScope()
+	logWarn("GPO link scope (domain/site gPLink)", linkErr)
+	data.DomainGPLinks, data.SiteGPLinks = domLinks, siteLinks
+	data.GPLinkScopeCollected = linkErr == nil
 	if data.Trusts, err = c.CollectTrusts(); err != nil {
 		return nil, fmt.Errorf("trusts: %w", err)
 	}
@@ -578,6 +585,11 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	cas, templates, oidLinks, pubTpls, adcsErr := c.CollectADCS()
 	logWarn("ADCS (no CA?)", adcsErr)
 	data.CAs, data.CertTemplates, data.OIDLinksCollected, data.PublishedTemplatesCollected = cas, templates, oidLinks, pubTpls
+	if len(cas) > 0 {
+		ntauth, ntErr := c.CollectNTAuth()
+		logWarn("NTAuth store", ntErr)
+		data.NTAuthThumbprints, data.NTAuthCollected = ntauth, ntErr == nil
+	}
 
 	gpos, gpoErr := c.CollectGPOs()
 	logWarn("GPOs", gpoErr)
@@ -628,6 +640,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	dsh, dshErr := c.GetDSHeuristics()
 	logWarn("dSHeuristics", dshErr)
 	data.DSHeuristics = dsh
+	data.DSHeuristicsCollected = dshErr == nil
 
 	dispSpecs, dsErr := c.CollectDisplaySpecifiers()
 	logWarn("display specifiers", dsErr)
