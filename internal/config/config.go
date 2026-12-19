@@ -82,6 +82,11 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-030", "Replication Failure Detected", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
 	{"kad-dir-031", "Non-Privileged Principal Can Create DNS Records in an AD-Integrated Zone", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-032", "GPOs That Apply Nowhere (Unlinked, Disabled Links, or All Settings Disabled)", "Directory Services Issues", model.SeverityLow, 1, 1, true},
+	{"kad-dir-033", "UPN Collides with Another Account's Name (sAMAccountName, Implicit UPN or UPN)", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
+	{"kad-dir-034", "SPNs or Account Names Contain Invisible or Bidirectional Unicode Characters", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
+	{"kad-dir-035", "Accounts Can Change Their Own userPrincipalName (SELF Write)", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
+	{"kad-dir-036", "Possible Ghost SPNs (HOST/CIFS SPN Hosts Matching No Computer)", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
+	{"kad-dir-037", "Deleted Objects Container Readable by Non-Tier-0 Principals", "Directory Services Issues", model.SeverityLow, 1, 1, true},
 	// Policy and Configuration Management (67)
 	{"kad-adcs-esc1", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc2", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
@@ -147,6 +152,8 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-046", "Owner Implicit Rights on Computer Objects Not Blocked (BlockOwnerImplicitRights)", "Policy and Configuration Management", model.SeverityLow, 2, 2, true},
 	{"kad-cfg-047", "Authentication Coercion RPC Interfaces Reachable on Domain Controllers", "Policy and Configuration Management", model.SeverityHigh, 5, 2, false},
 	{"kad-cfg-048", "NTLM Coerce-and-Relay Paths to Computer Takeover", "Policy and Configuration Management", model.SeverityHigh, 8, 3, false},
+	{"kad-cfg-059", "CA Chases Client DC (EDITF_ENABLECHASECLIENTDC, Certighost CVE-2026-54121)", "Policy and Configuration Management", model.SeverityCritical, 10, 1, true},
+	{"kad-cfg-060", "Certificate Authority Auditing Not Fully Enabled (AuditFilter)", "Policy and Configuration Management", model.SeverityModerate, 2, 1, true},
 	{"kad-cfg-049", "Domain Controllers Missing AD Security Updates", "Policy and Configuration Management", model.SeverityCritical, 10, 2, true},
 	{"kad-cfg-050", "Certificate Authority Servers Missing AD CS Security Updates", "Policy and Configuration Management", model.SeverityCritical, 10, 2, true},
 	{"kad-cfg-051", "Domain Controllers or CA Servers on End-of-Support Windows Server", "Policy and Configuration Management", model.SeverityHigh, 5, 4, false},
@@ -191,6 +198,11 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-038", "Nested Groups Inside Privileged Groups", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
 	{"kad-pam-039", "Privileged Accounts with Active Sessions on Non-DC Hosts", "Privileged Access Management", model.SeverityCritical, 8, 2, true},
 	{"kad-pam-040", "Cleartext AutoLogon Credentials in Host Registry", "Privileged Access Management", model.SeverityCritical, 9, 1, true},
+	{"kad-pam-041", "BadSuccessor: Non-Tier-0 Principals Can Create or Take Over dMSAs", "Privileged Access Management", model.SeverityCritical, 10, 2, false},
+	{"kad-pam-042", "dMSA Linked to a Privileged Account (msDS-ManagedAccountPrecededByLink)", "Privileged Access Management", model.SeverityCritical, 10, 1, true},
+	{"kad-pam-043", "Non-Tier-0 Principals Can Read KDS Root Keys (Golden gMSA / Golden dMSA)", "Privileged Access Management", model.SeverityCritical, 10, 2, true},
+	{"kad-pam-044", "Credential Roaming Data Stored in Active Directory", "Privileged Access Management", model.SeverityModerate, 2, 2, true},
+	{"kad-pam-045", "Logon Scripts Run from Shares Outside SYSVOL/NETLOGON", "Privileged Access Management", model.SeverityModerate, 2, 2, true},
 }
 
 // AllChecks returns every rule in the catalog.

@@ -108,4 +108,13 @@ func ResolveScanPrincipals(data *model.ScanData) {
 	for i := range data.CertTemplates {
 		resolveList(data.CertTemplates[i].ACEs)
 	}
+	for i := range data.DMSAs {
+		resolveList(data.DMSAs[i].ACEs)
+	}
+	for i := range data.KDSRootKeys {
+		resolveList(data.KDSRootKeys[i].ACEs)
+	}
+	if data.DeletedObjectsACL != nil {
+		resolveList(data.DeletedObjectsACL.ACEs)
+	}
 }
