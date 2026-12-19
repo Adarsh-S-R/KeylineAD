@@ -614,6 +614,10 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	}
 	// lastLogonTimestamp, pwdLastSet and whenCreated are read with every account and computer.
 	cov.LogonTimestamps = true
+	cov.LogonScripts = true // scriptPath is read with every account
+	if cfg != nil {
+		cov.ScanAccount = collector.FDScanAccount(cfg.Username)
+	}
 	if data.Computers, err = c.CollectComputers(); err != nil {
 		return nil, fmt.Errorf("computers: %w", err)
 	}
@@ -717,6 +721,28 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	failed("gMSAs", "Group managed service accounts could not be read.", gmsaErr)
 	data.GMSAs = gmsas
 	data.GMSAsCollected = gmsaErr == nil
+
+	dmsas, dmsaErr := c.CollectDMSAs()
+	failed("dMSAs", "Delegated managed service accounts (dMSAs) could not be read.", dmsaErr)
+	data.DMSAs, data.DMSAsCollected = dmsas, dmsaErr == nil
+
+	kdsKeys, kdsErr := c.CollectKDSRootKeys()
+	failed("KDS root keys", "KDS root key objects could not be read.", kdsErr)
+	data.KDSRootKeys, data.KDSRootKeysCollected = kdsKeys, kdsErr == nil
+
+	if delACL, delErr := c.CollectDeletedObjectsACL(); delErr == nil {
+		data.DeletedObjectsACL = delACL
+	} else {
+		// Expected for non-admin scans: the container is not readable to ordinary users.
+		logWarn("Deleted Objects container (needs an administrative account)", delErr)
+	}
+
+	roamDNs, roamErr := c.CollectCredentialRoamingDNs()
+	failed("credential roaming attributes", "Credential roaming attributes could not be searched.", roamErr)
+	if roamErr == nil {
+		collector.FDMarkCredentialRoaming(data.Accounts, roamDNs)
+		cov.CredentialRoaming = true
+	}
 
 	zones, dnsErr := c.CollectDNSZones()
 	failed("DNS zones", "AD-integrated DNS zones could not be fully read.", dnsErr)
