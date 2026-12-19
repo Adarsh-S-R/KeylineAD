@@ -90,6 +90,16 @@ func TestHardenTruncationStats(t *testing.T) {
 	if !v.Truncated {
 		t.Fatal("tier0 view should report truncation")
 	}
+	// An owned principal far down the name order keeps its path when the list is capped.
+	for i := range g.Nodes {
+		if g.Nodes[i].Name == "U399@CORP.LOCAL" {
+			g.Nodes[i].IsOwned = true
+		}
+	}
+	Analyze(g)
+	if v := QueryView(g, "owned", ""); len(v.Paths) != 1 {
+		t.Fatalf("owned view lost the owned principal's path: %d paths", len(v.Paths))
+	}
 }
 
 // Two helpdesk groups both hold WriteDacl on Domain Admins: removing either edge breaks nothing.
