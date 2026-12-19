@@ -106,3 +106,32 @@ func TestUIFindingsSearchByRuleID(t *testing.T) {
 		t.Fatalf("search by rule ID should find kad-auth-001 only, got %d results", len(list))
 	}
 }
+
+// The coverage card reads collection flags for data kept outside model.Coverage (WMI filters,
+// SYSVOL ACLs, SCCM, event logs) from envSummary.
+func TestUIScanDetailExtraCollectionFlags(t *testing.T) {
+	ts := apServer(t)
+	body := `{"scanId": "ui-2", "scanData": {
+ "Domain": {"FQDN": "corp.local", "SID": "S-1-5-21-10-20-30"},
+ "wmiFilters": [{"id": "abc", "name": "Workstations only", "queries": ["SELECT * FROM Win32_OperatingSystem WHERE ProductType = 1"]}],
+ "wmiFiltersCollected": true,
+ "sccm": {"containerExists": true, "sites": [{"name": "PS1", "siteCode": "PS1"}], "managementPoints": [{"name": "SCCM01"}]},
+ "events": {"files": 2, "events": 40}
+}}`
+	if code, _ := apDo(t, http.MethodPost, ts.URL+"/api/v1/analyze", body); code != http.StatusCreated {
+		t.Fatalf("analyze: %d", code)
+	}
+	code, out := apDo(t, http.MethodGet, ts.URL+"/api/v1/scans/ui-2", "")
+	if code != http.StatusOK {
+		t.Fatalf("get: %d", code)
+	}
+	env, _ := out["envSummary"].(map[string]any)
+	if env["wmiFiltersCollected"] != true || env["sccmCollected"] != true || env["sysvolAclsCollected"] != false {
+		t.Errorf("collection flags: %v", env)
+	}
+	for k, want := range map[string]float64{"wmiFilters": 1, "sccmSites": 1, "sccmManagementPoints": 1, "eventFiles": 2} {
+		if got, _ := env[k].(float64); got != want {
+			t.Errorf("envSummary[%s] = %v, want %v", k, env[k], want)
+		}
+	}
+}

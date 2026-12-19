@@ -284,13 +284,18 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
             <tbody>
               <tr>
                 <td class="mono">kad scan</td>
-                <td class="mono">-d, --domain; -s, --server; -u, --username; -p, --password; --nthash; --ccache; --profile (passive|standard|full); --sysvol; --all-acls; --sweep-hosts; --reveal-secrets; --tls-verify (default true); --insecure-ldap; --db; -f, --format (html|pdf|json|bloodhound|sqlite); -o, --output</td>
-                <td>Connect to a DC over LDAP/LDAPS, collect AD/ADCS/ACL data (plus SYSVOL fetched over SMB automatically (password or <code>--nthash</code>; <code>--sysvol</code> overrides it with a local copy) and DC probes with <code>--profile full</code>), score checks, build the attack graph, persist to SQLite, and write a report. <code>-f sqlite</code> stores the scan without writing a report file.</td>
+                <td class="mono">-d, --domain; -s, --server; -u, --username; -p, --password; --nthash; --ccache; --profile (passive|standard|full); --sysvol; --all-acls; --sweep-hosts; --evtx; --reveal-secrets; --tls-verify (default true); --insecure-ldap; --db; -f, --format (html|pdf|json|bloodhound|sqlite); -o, --output</td>
+                <td>Connect to a DC over LDAP/LDAPS, collect AD/ADCS/ACL data, replication metadata, SCCM and hybrid identity objects and GPO WMI filters (plus SYSVOL fetched over SMB automatically (password or <code>--nthash</code>; <code>--sysvol</code> overrides it with a local copy) and DC probes with <code>--profile full</code>), score checks, build the attack graph, persist to SQLite, and write a report. <code>-f sqlite</code> stores the scan without writing a report file.</td>
               </tr>
               <tr>
                 <td class="mono">kad analyze &lt;file.json&gt;</td>
-                <td class="mono">--db, -f (html|json|bloodhound), -o</td>
+                <td class="mono">--db, -f (html|json|bloodhound), -o, --evtx</td>
                 <td>Re-evaluate rules, ACE SIDs, scoring, and Tier-0 graph paths offline from a raw <code>ScanData</code> JSON capture.</td>
+              </tr>
+              <tr>
+                <td class="mono">kad snapshot &lt;adexplorer.dat&gt;</td>
+                <td class="mono">--db, -f, -o, --sysvol, --evtx, --save-scandata</td>
+                <td>Audit a Sysinternals AD Explorer snapshot offline: runs the LDAP collectors against the file, then rules and the attack graph like a scan. Replication metadata and wire probes are not in snapshots, so those rules report Not evaluable.</td>
               </tr>
               <tr>
                 <td class="mono">kad import &lt;bh.zip|.json&gt;</td>
@@ -391,8 +396,10 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
         <div class="docs-callout" style="margin-top: 4px;">
           <div class="meta-label">Tier-0 Solver Scope (Triage, Not Exhaustive Enumeration)</div>
           <ul class="docs-ul">
-            <li>Stops at the <strong>first</strong> shortest path found per starting (non-Tier-0) principal, not every path from it</li>
-            <li>Searches at most <strong>6 hops</strong> deep per path, and caps the overall result at <strong>250 paths</strong></li>
+            <li>Keeps the <strong>most likely</strong> route per starting (non-Tier-0) principal, plus up to <strong>3 other routes</strong> from it (k-shortest paths by likelihood). Fewer hops break ties.</li>
+            <li>Every edge carries an estimate (0 to 1) of how reliably an attacker can take that step with ordinary tools; a route's likelihood is the product of its steps. These are KeylineAD's own judgement, used to rank paths, not measured probabilities.</li>
+            <li><strong>Exposure</strong> adds up every principal's most likely route. It falls when a fix makes routes harder even if they still exist, so compare it before and after a fix. Choke points report the principals they cut off and those whose best route they weaken.</li>
+            <li>Searches at most <strong>6 hops</strong> deep per path, and caps the overall result at <strong>250 paths</strong> (owned footholds first)</li>
             <li>The on-demand <code>shortestPath</code> Cypher query and right-click &quot;Path to Tier-0&quot; allow up to <strong>8 hops</strong></li>
           </ul>
         </div>

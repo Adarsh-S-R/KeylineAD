@@ -512,6 +512,101 @@ function renderCypherTable(cols, rows) {
 
 const PATH_LIST_STEP = 60;
 
+// likelihoodText formats a 0-1 estimate as a percentage ("95%"), or "" when the scan predates it.
+export function likelihoodText(l) {
+  return typeof l === "number" && l > 0 ? `${Math.round(l * 100)}%` : "";
+}
+
+function likelihoodPill(l) {
+  const t = likelihoodText(l);
+  if (!t) return null;
+  const tone = l >= 0.8 ? "lk-high" : l >= 0.5 ? "lk-mid" : "lk-low";
+  const pill = el("span", `lk-pill tnum ${tone}`, `${t} likely`);
+  pill.title = "KeylineAD's estimate of how reliably an attacker can take this route with ordinary tools (the product of each step's estimate). It ranks paths; it is not a measured probability.";
+  return pill;
+}
+
+function selectPathEdges(p, item) {
+  document.querySelectorAll(".path-item").forEach((x) => x.classList.remove("active"));
+  if (item) item.classList.add("active");
+  state.selectedPathEdgeIds = new Set(p.edgeIds || []);
+  const pathNodeIds = new Set();
+  state.graphEdges.forEach((e) => {
+    if (state.selectedPathEdgeIds.has(e.id)) {
+      pathNodeIds.add(e.source);
+      pathNodeIds.add(e.target);
+    }
+  });
+  const focusNodes = state.graphLayout.filter((n) => pathNodeIds.has(n.id));
+  fitGraphToView(true, focusNodes.length > 0 ? focusNodes : null);
+  renderPathDetails(p);
+}
+
+// showAlternative highlights another route from the same start. Alternatives are not part of the
+// Tier-0 view, so when the view lacks its edges the pathfinder loads every route between the two
+// nodes and the matching one is selected.
+async function showAlternative(p, alt, item) {
+  const route = { ...alt, startId: p.startId, startName: p.startName, isAlternative: true };
+  const have = new Set(state.graphEdges.map((e) => e.id));
+  if ((alt.edgeIds || []).every((id) => have.has(id))) {
+    selectPathEdges(route, item);
+    return;
+  }
+  qs("pfFrom").value = p.startName;
+  qs("pfTo").value = alt.endName;
+  await runPathfind("all");
+  const want = (alt.edgeIds || []).join("|");
+  const match = (state.graphView?.paths || []).find((x) => (x.edgeIds || []).join("|") === want);
+  if (match) {
+    const btn = document.querySelector(`.path-item[data-path-id="${CSS.escape(match.id)}"]`);
+    selectPathEdges({ ...match, likelihood: match.likelihood || alt.likelihood }, btn);
+  }
+}
+
+function pathItem(p) {
+  const wrap = el("div", "path-entry");
+  const item = el("button", "path-item");
+  item.type = "button";
+  if (p.id) item.dataset.pathId = p.id;
+  item.title = `${p.startName} to ${p.endName}, ${p.length} hop(s)`;
+  const meta = el("div", "path-meta");
+  if (p.riskRank) meta.appendChild(el("span", "path-rank tnum", `#${p.riskRank}`));
+  const pill = likelihoodPill(p.likelihood);
+  if (pill) meta.appendChild(pill);
+  meta.appendChild(el("span", "path-hops tnum", `${p.length} hop${p.length === 1 ? "" : "s"}`));
+  item.appendChild(meta);
+  item.appendChild(el("div", "path-summary mono", p.summary));
+  item.addEventListener("click", () => selectPathEdges(p, item));
+  wrap.appendChild(item);
+
+  const alts = p.alternatives || [];
+  if (alts.length > 0) {
+    const toggle = el("button", "path-alt-toggle", `${alts.length} other route${alts.length === 1 ? "" : "s"} from ${displayName({ name: p.startName })}${p.alternativesTruncated ? " (search stopped early)" : ""}`);
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", "false");
+    const list = el("div", "path-alts hidden");
+    alts.forEach((a) => {
+      const ab = el("button", "path-item path-alt");
+      ab.type = "button";
+      const am = el("div", "path-meta");
+      const ap = likelihoodPill(a.likelihood);
+      if (ap) am.appendChild(ap);
+      am.appendChild(el("span", "path-hops tnum", `${a.length} hop${a.length === 1 ? "" : "s"}`));
+      ab.appendChild(am);
+      ab.appendChild(el("div", "path-summary mono", a.summary));
+      ab.addEventListener("click", () => showAlternative(p, a, ab));
+      list.appendChild(ab);
+    });
+    toggle.addEventListener("click", () => {
+      const open = list.classList.toggle("hidden") === false;
+      toggle.setAttribute("aria-expanded", String(open));
+    });
+    wrap.appendChild(toggle);
+    wrap.appendChild(list);
+  }
+  return wrap;
+}
+
 function renderPathList(paths, shown = PATH_LIST_STEP) {
   const st = state.graphView?.stats || {};
   const truncatedTotal = st.pathsTruncated && st.totalPaths > paths.length ? st.totalPaths : 0;
@@ -523,32 +618,16 @@ function renderPathList(paths, shown = PATH_LIST_STEP) {
     box.appendChild(el("div", "meta-sub", state.activeScanId ? "No Tier-0 paths in this view. Paths show in the Tier-0, Owned, ADCS and pathfinder views." : "No scan loaded"));
     return;
   }
+  const ranked = paths.some((p) => p.riskRank);
+  const sorted = ranked ? [...paths].sort((a, b) => (a.riskRank || 1e9) - (b.riskRank || 1e9)) : paths;
   if (truncatedTotal) {
-    box.appendChild(el("div", "path-note", `${truncatedTotal} principals can reach Tier-0. KeylineAD keeps the ${paths.length} shortest paths, so this list and the graph show those only.`));
+    box.appendChild(el("div", "path-note", `${truncatedTotal} principals can reach Tier-0. KeylineAD keeps a path for ${paths.length} of them (owned footholds first), so this list and the graph show those only.`));
+  } else if (ranked) {
+    box.appendChild(el("div", "path-note", "Most likely first. Each path is the start's most likely route to Tier-0; open the other routes under it to compare."));
   }
-  paths.slice(0, shown).forEach((p) => {
-    const item = el("button", "path-item mono", p.summary);
-    item.type = "button";
-    item.title = `${p.startName} to ${p.endName}, ${p.length} hop(s)`;
-    item.addEventListener("click", () => {
-      document.querySelectorAll(".path-item").forEach((x) => x.classList.remove("active"));
-      item.classList.add("active");
-      state.selectedPathEdgeIds = new Set(p.edgeIds || []);
-      const pathNodeIds = new Set();
-      state.graphEdges.forEach((e) => {
-        if (state.selectedPathEdgeIds.has(e.id)) {
-          pathNodeIds.add(e.source);
-          pathNodeIds.add(e.target);
-        }
-      });
-      const focusNodes = state.graphLayout.filter((n) => pathNodeIds.has(n.id));
-      fitGraphToView(true, focusNodes.length > 0 ? focusNodes : null);
-      renderPathDetails(p);
-    });
-    box.appendChild(item);
-  });
-  if (paths.length > shown) {
-    const more = el("button", "btn btn-sm path-more", `Show ${Math.min(PATH_LIST_STEP, paths.length - shown)} more (${paths.length - shown} not listed)`);
+  sorted.slice(0, shown).forEach((p) => box.appendChild(pathItem(p)));
+  if (sorted.length > shown) {
+    const more = el("button", "btn btn-sm path-more", `Show ${Math.min(PATH_LIST_STEP, sorted.length - shown)} more (${sorted.length - shown} not listed)`);
     more.type = "button";
     more.addEventListener("click", () => renderPathList(paths, shown + PATH_LIST_STEP));
     box.appendChild(more);
@@ -560,7 +639,8 @@ function renderPathDetails(p) {
   const box = qs("graphSelectionInfo");
   box.innerHTML = "";
   const head = el("div", "bh-entity-head");
-  head.appendChild(el("div", "meta-label", `Attack Chain · ${p.length} hop(s)`));
+  const lk = likelihoodText(p.likelihood);
+  head.appendChild(el("div", "meta-label", `${p.isAlternative ? "Other route" : "Attack chain"} · ${p.length} hop(s)${lk ? ` · ${lk} likely` : ""}${p.riskRank ? ` · rank #${p.riskRank}` : ""}`));
   head.appendChild(el("div", "bh-entity-name", `${p.startName} → ${p.endName}`));
   box.appendChild(head);
 
@@ -576,6 +656,8 @@ function renderPathDetails(p) {
     const row = el("div", "bh-rel-row");
     const left = el("div");
     left.appendChild(el("div", "choke-title", `${idx + 1}. ${src} → ${tgt}`));
+    const lk = likelihoodText(e.likelihood);
+    if (lk) left.appendChild(el("div", "choke-sub tnum", `Step estimate ${lk}`));
     row.appendChild(left);
     row.appendChild(edgeChip(e));
     row.tabIndex = 0;
@@ -1795,7 +1877,7 @@ export function setupCanvasEvents() {
           btn.appendChild(nameEl);
           const meta = el("span", "bh-search-item-meta");
           meta.appendChild(el("span", "", nodeDisplayKind(n)));
-          if (n.isTier0) meta.appendChild(el("span", "tag sev-critical", "Tier-0"));
+          if (n.isTier0) meta.appendChild(el("span", "tag tag-tier0", "Tier-0"));
           if (n.isOwned) meta.appendChild(el("span", "tag sev-high", "Owned"));
           btn.appendChild(meta);
           btn.addEventListener("click", () => {
@@ -1994,8 +2076,12 @@ function renderNodeDetails(details) {
   head.appendChild(titleRow);
 
   const badges = el("div", "bh-entity-badges");
-  badges.appendChild(el("span", "tag out-NotEvaluable mono", nodeDisplayKind(n)));
-  if (n.isTier0) badges.appendChild(el("span", "tag sev-critical", "Tier-0"));
+  badges.appendChild(el("span", "tag out-NotEvaluable", nodeDisplayKind(n)));
+  if (n.isTier0) badges.appendChild(el("span", "tag tag-tier0", "Tier-0"));
+  const np = n.props || {};
+  if (np.entraConnectServer) badges.appendChild(el("span", "tag tag-role", "Entra Connect server"));
+  else if (np.hybridRole) badges.appendChild(el("span", "tag tag-role", String(np.hybridRole)));
+  if (np.sccmRole) badges.appendChild(el("span", "tag tag-role", `SCCM ${np.sccmRole}`));
   if (n.isOwned) badges.appendChild(el("span", "tag sev-high", "Owned"));
   badges.appendChild(el("span", `tag ${n.enabled ? "out-Secure" : "out-NotEvaluable"}`, n.enabled ? "Enabled" : "Disabled"));
   head.appendChild(badges);
@@ -2162,6 +2248,8 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
   tags.appendChild(el("span", `tag ${isDangerEdge(edge.kind) ? "sev-critical" : "out-NotEvaluable"}`, EDGE_FAMILIES[edgeFamily(edge.kind)] || "Edge"));
   if (edge.inherited) tags.appendChild(el("span", "tag out-NotEvaluable", "Inherited"));
   if (/from GPO /.test(edge.proof || "")) tags.appendChild(el("span", "tag tag-custom", "From GPO setting"));
+  const lkPill = likelihoodPill(edge.likelihood);
+  if (lkPill) tags.appendChild(lkPill);
   head.appendChild(tags);
   box.appendChild(head);
 
