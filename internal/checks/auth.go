@@ -497,6 +497,12 @@ func registerAuthChecks() {
 		if len(data.Accounts) == 0 {
 			return notEvaluable("accounts not collected")
 		}
+		// userPassword/unixUserPassword/description are LDAP-only attributes; BloodHound/
+		// SharpHound never collects them, so every account would read as clean and this would
+		// report a false Secure instead of saying the data was never gathered.
+		if fromBloodHound(data) {
+			return notEvaluable("LDAP attribute collection (userPassword, unixUserPassword, description) not available from a BloodHound import")
+		}
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if !a.IsEnabled {

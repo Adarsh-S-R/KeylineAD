@@ -454,7 +454,7 @@ func registerExtraChecks() {
 			if !access.Implicit && !ownerGrantsControl(access.Limited) {
 				continue
 			}
-			affected = append(affected, model.AffectedObject{ID: o.OwnerSID, Type: o.ObjectType, DisplayName: acl.WellKnownSIDName(o.OwnerSID) + " owns " + o.ObjectDN, DN: o.ObjectDN})
+			affected = append(affected, model.AffectedObject{ID: o.OwnerSID, Type: o.ObjectType, DisplayName: ownerDisplayName(o) + " owns " + o.ObjectDN, DN: o.ObjectDN})
 		}
 		if len(affected) == 0 {
 			return secure()
