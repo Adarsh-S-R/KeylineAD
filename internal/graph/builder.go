@@ -510,10 +510,46 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
-	// Helper to emit ACL attack edges from parsed ACEs
-	emitACLAttackEdges := func(targetID, targetName, targetKind string, aces []model.ACE) {
+	// Owner rights: BlockOwnerImplicitRights (dSHeuristics char 29) and OWNER
+	// RIGHTS ACEs decide what an owner, or someone who can take ownership, gets.
+	blockOwnerImplicit := acl.BlockOwnerImplicitRights(data.DSHeuristics)
+	ownerKind := func(targetID, targetKind string) string {
+		if n := nodeMap[targetID]; n != nil {
+			if n.Kind == "Computer" {
+				return "computer"
+			}
+			if gm, _ := n.Props["isGmsa"].(bool); gm {
+				return "gmsa"
+			}
+		}
+		return targetKind
+	}
+	// limitedKinds lists the abusable edge kinds that OWNER RIGHTS grants give.
+	limitedKinds := func(targetKind, targetName, srcName string, grants []model.ACE) []string {
+		seen := map[string]bool{}
+		var kinds []string
+		for _, a := range grants {
+			if k, _, _ := classifyACE(targetKind, targetName, srcName, a); k != "" && k != "WriteOwner" && !seen[k] {
+				seen[k] = true
+				kinds = append(kinds, k)
+			}
+		}
+		return kinds
+	}
+	skipPrincipal := func(sid string) bool {
+		switch sid {
+		case acl.OwnerRightsSID, "S-1-3-0", "S-1-5-18": // OWNER RIGHTS, CREATOR OWNER, SYSTEM are not attackers
+			return true
+		}
+		return sid == "" || dcSIDs[sid] || isPrivPrincipalSID(sid, domainSID)
+	}
+
+	// Helper to emit ACL attack edges from parsed ACEs, plus the owner's edge
+	// when ownerSID is known.
+	emitACLAttackEdges := func(targetID, targetName, targetKind string, aces []model.ACE, ownerSID string) {
+		objKind := ownerKind(targetID, targetKind)
 		for _, ace := range aces {
-			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPrivPrincipalSID(ace.PrincipalSID, domainSID) {
+			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) {
 				continue
 			}
 			// CA host computer account owns/manages its CA service by default.
@@ -527,7 +563,43 @@ func Build(data *model.ScanData) *Graph {
 				continue
 			}
 			proof := fmt.Sprintf("%s ACE (%s) on %s", strings.Join(ace.Rights, "|"), ace.ObjectType, targetName)
+			if kind == "WriteOwner" {
+				ok, limited := acl.WriteOwnerLeadsToControl(objKind, aces, blockOwnerImplicit)
+				if !ok {
+					continue // taking ownership gives nothing here
+				}
+				if limited != nil {
+					kinds := limitedKinds(targetKind, targetName, srcName, limited)
+					if len(kinds) == 0 {
+						continue
+					}
+					kind = "WriteOwnerLimitedRights"
+					proof += "; as owner it would only get the OWNER RIGHTS grants: " + strings.Join(kinds, ", ")
+				}
+			}
 			addEdge(srcID, targetID, kind, true, ace.IsInherited, proof, poc, rem)
+		}
+		if ownerSID == "" || skipPrincipal(ownerSID) {
+			return
+		}
+		if n := nodeMap[ownerSID]; n != nil && n.IsTier0 {
+			return
+		}
+		access := acl.EffectiveOwnerAccess(objKind, aces, blockOwnerImplicit, false)
+		srcID := ensurePrincipalNode(ownerSID, "", "")
+		srcName := nodeMap[srcID].Name
+		if access.Implicit {
+			addEdge(srcID, targetID, "Owns", true, false,
+				"Owner of "+targetName+": implicit READ_CONTROL and WRITE_DAC (can grant itself full control)",
+				fmt.Sprintf("bloodyAD -u '%s' -p <pass> add genericAll '%s' '%s'", srcName, targetName, srcName),
+				"Set the owner of "+targetName+" to Domain Admins; for computers, consider enforcing BlockOwnerImplicitRights")
+			return
+		}
+		if kinds := limitedKinds(targetKind, targetName, srcName, access.Limited); len(kinds) > 0 {
+			addEdge(srcID, targetID, "OwnsLimitedRights", true, false,
+				"Owner of "+targetName+" but "+access.Reason+"; the owner still gets: "+strings.Join(kinds, ", "),
+				fmt.Sprintf("Abuse the OWNER RIGHTS grant on '%s' (%s)", targetName, strings.Join(kinds, ", ")),
+				"Remove or narrow the OWNER RIGHTS ACE on "+targetName+" and set a Tier-0 owner")
 		}
 	}
 
@@ -555,7 +627,7 @@ func Build(data *model.ScanData) *Graph {
 		} else if n, ok := nodeMap[tgtID]; ok {
 			tgtName = n.Name
 		}
-		emitACLAttackEdges(tgtID, tgtName, objACL.ObjectType, objACL.ACEs)
+		emitACLAttackEdges(tgtID, tgtName, objACL.ObjectType, objACL.ACEs, objACL.OwnerSID)
 	}
 
 	for _, dc := range data.DCs {
@@ -563,7 +635,7 @@ func Build(data *model.ScanData) *Graph {
 		if id == "" {
 			id = "DC:" + strings.ToUpper(dc.Hostname)
 		}
-		emitACLAttackEdges(id, dc.Hostname, "computer", dc.ACEs)
+		emitACLAttackEdges(id, dc.Hostname, "computer", dc.ACEs, "")
 	}
 
 	// Host-level access & active session edges (AdminTo, CanRDP, CanPSRemote, ExecuteDCOM, HasSession)
@@ -645,11 +717,11 @@ func Build(data *model.ScanData) *Graph {
 	}
 	for _, ou := range data.OUs {
 		id := "OU:" + strings.ToUpper(ou.DN)
-		emitACLAttackEdges(id, ou.Name, "ou", ou.ACEs)
+		emitACLAttackEdges(id, ou.Name, "ou", ou.ACEs, "")
 	}
 	for _, gpo := range data.GPOs {
 		id := "GPO:" + strings.Trim(strings.ToUpper(gpo.GUID), "{}")
-		emitACLAttackEdges(id, gpo.Name, "gpo", gpo.ACEs)
+		emitACLAttackEdges(id, gpo.Name, "gpo", gpo.ACEs, "")
 	}
 
 	// BitLocker recovery password exposure edges (msFVE-RecoveryInformation -> owning Computer)
@@ -769,7 +841,7 @@ func Build(data *model.ScanData) *Graph {
 			},
 		})
 		caIDs = append(caIDs, caID)
-		emitACLAttackEdges(caID, ca.Name, "ca", ca.ACEs)
+		emitACLAttackEdges(caID, ca.Name, "ca", ca.ACEs, "")
 
 		// CA-level ESCs end in domain logon with the issued certificate, which
 		// DCs only accept from CAs in the NTAuth store.
@@ -834,7 +906,7 @@ func Build(data *model.ScanData) *Graph {
 				"publishedOnCAs":          tmpl.PublishedOnCAs,
 			},
 		})
-		emitACLAttackEdges(tmplID, tmpl.Name, "template", tmpl.ACEs)
+		emitACLAttackEdges(tmplID, tmpl.Name, "template", tmpl.ACEs, tmpl.OwnerSID)
 
 		if data.PublishedTemplatesCollected && len(tmpl.PublishedOnCAs) == 0 {
 			continue

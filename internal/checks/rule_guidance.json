@@ -2278,5 +2278,20 @@
       "Microsoft Learn: Group Policy processing and precedence",
       "MS-GPOL 2.2.2: gPLink and gPOptions attributes"
     ]
+  },
+  {
+    "id": "kad-cfg-046",
+    "name": "Owner Implicit Rights on Computer Objects Not Blocked (BlockOwnerImplicitRights)",
+    "description": "The owner of an AD object implicitly holds READ_CONTROL and WRITE_DAC, so owning an object means being able to grant yourself full control of it. Computer accounts are usually owned by whoever created them, including ordinary users through MachineAccountQuota. The BlockOwnerImplicitRights setting (dSHeuristics character 29 = 1, added with KB5008383) removes these implicit rights for owners of computer, MSA and gMSA objects who are not Domain or Enterprise Admins.",
+    "hacker_insight": "A user who joined a machine, or created one through MachineAccountQuota, still owns it. As owner they can rewrite its DACL at any time and then set up resource-based constrained delegation or shadow credentials, even after explicit ACEs were cleaned up. BloodHound CE shows these as Owns edges unless BlockOwnerImplicitRights is enforced.",
+    "verification_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics ; Get-ADComputer -Filter * -Properties nTSecurityDescriptor | Select-Object Name,@{n='Owner';e={$_.nTSecurityDescriptor.Owner}}",
+    "remediation_summary": "Set the computer owners to Domain Admins, set MachineAccountQuota to 0, and plan enforcing BlockOwnerImplicitRights by setting the 29th character of dSHeuristics to 1 after testing.",
+    "remediation_cli": "Set-ADDomain -Identity <domain> -Replace @{'ms-DS-MachineAccountQuota'=0} ; $c = Get-ADComputer <name> -Properties nTSecurityDescriptor; $c.nTSecurityDescriptor.SetOwner([System.Security.Principal.NTAccount]'<DOMAIN>\\Domain Admins'); Set-ADComputer <name> -Replace @{nTSecurityDescriptor=$c.nTSecurityDescriptor}",
+    "remediation_gui": "1. In ADSI Edit, open CN=Directory Service,CN=Windows NT,CN=Services in the Configuration partition. 2. Edit dSHeuristics so that character 29 is 1, keeping the existing characters (pad unused positions with 0; positions 10 and 20 must hold the check digits 1 and 2). 3. Change the owner of user-created computer accounts to Domain Admins on the Security > Advanced tab.",
+    "validation_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics.Substring(28,1)",
+    "references": [
+      "Microsoft KB5008383: Active Directory permissions updates (CVE-2021-42291)",
+      "BloodHound CE documentation: Owns and WriteOwner edges, BlockOwnerImplicitRights"
+    ]
   }
 ]

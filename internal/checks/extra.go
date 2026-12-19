@@ -425,10 +425,19 @@ func registerExtraChecks() {
 		}
 		priv := privilegedSIDs(data)
 		var affected []model.AffectedObject
+		blockOwner := acl.BlockOwnerImplicitRights(data.DSHeuristics)
 		for _, o := range objs {
-			if o.OwnerSID != "" && untrustedPrincipal(o.OwnerSID, priv) {
-				affected = append(affected, model.AffectedObject{ID: o.OwnerSID, Type: o.ObjectType, DisplayName: acl.WellKnownSIDName(o.OwnerSID) + " owns " + o.ObjectDN, DN: o.ObjectDN})
+			if o.OwnerSID == "" || !untrustedPrincipal(o.OwnerSID, priv) || o.OwnerSID == acl.OwnerRightsSID {
+				continue
 			}
+			// An owner whose implicit rights are blocked (BlockOwnerImplicitRights
+			// on computer objects) or replaced by OWNER RIGHTS ACEs that grant no
+			// write access cannot take control through ownership.
+			access := acl.EffectiveOwnerAccess(o.ObjectType, o.ACEs, blockOwner, false)
+			if !access.Implicit && !ownerGrantsControl(access.Limited) {
+				continue
+			}
+			affected = append(affected, model.AffectedObject{ID: o.OwnerSID, Type: o.ObjectType, DisplayName: acl.WellKnownSIDName(o.OwnerSID) + " owns " + o.ObjectDN, DN: o.ObjectDN})
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -494,4 +503,15 @@ func registerExtraChecks() {
 		}
 		return vulnerable(len(affected), affected...)
 	}
+}
+
+// ownerGrantsControl reports whether OWNER RIGHTS grants still give the owner a
+// way to change the object (write, DACL, owner, extended rights or full control).
+func ownerGrantsControl(grants []model.ACE) bool {
+	for _, a := range grants {
+		if a.AccessMask&(aceGenericAll|aceGenericWrit|aceWriteDacl|aceWriteOwner|aceWriteProp|aceExtRight) != 0 {
+			return true
+		}
+	}
+	return false
 }

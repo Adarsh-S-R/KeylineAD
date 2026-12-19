@@ -95,3 +95,57 @@ func TestESCEdgesNeedCAEnrollmentAndNTAuth(t *testing.T) {
 		t.Fatal("HelpDesk cannot enroll at the CA: no ESC1 edge")
 	}
 }
+
+func TestOwnsEdgesHonourBlockOwnerImplicitRights(t *testing.T) {
+	const dom = "S-1-5-21-1-2-3"
+	bob := dom + "-1105"
+	compDN := "CN=WS01,OU=Workstations,DC=corp,DC=local"
+	userDN := "CN=carol,DC=corp,DC=local"
+	data := &model.ScanData{
+		Domain:    &model.DomainInfo{FQDN: "corp.local", SID: dom},
+		Accounts:  []model.Account{{SAMAccountName: "bob", SID: bob, DN: "CN=bob,DC=corp,DC=local", IsEnabled: true}, {SAMAccountName: "carol", SID: dom + "-1106", DN: userDN, IsEnabled: true}},
+		Computers: []model.Computer{{Name: "WS01$", SID: dom + "-2001", DN: compDN, IsEnabled: true}},
+		ACLs: []model.ObjectACL{
+			{ObjectDN: compDN, ObjectType: "computer", OwnerSID: bob},
+			{ObjectDN: userDN, ObjectType: "user", OwnerSID: bob,
+				ACEs: []model.ACE{{PrincipalSID: dom + "-1107", PrincipalType: "User", IsAllow: true, AccessMask: 0x80000}}},
+		},
+	}
+	g := Build(data)
+	if !hasEdge(g, bob, "Owns", dom+"-2001") || !hasEdge(g, bob, "Owns", dom+"-1106") {
+		t.Fatal("without BlockOwnerImplicitRights, owners get Owns edges")
+	}
+	// Enforce BlockOwnerImplicitRights (dSHeuristics char 29 = 1).
+	data.DSHeuristics = strings.Repeat("0", 9) + "1" + strings.Repeat("0", 9) + "2" + strings.Repeat("0", 8) + "1"
+	g = Build(data)
+	if hasEdge(g, bob, "Owns", dom+"-2001") {
+		t.Fatal("BlockOwnerImplicitRights: no Owns edge on a computer")
+	}
+	if !hasEdge(g, bob, "Owns", dom+"-1106") || !hasEdge(g, dom+"-1107", "WriteOwner", dom+"-1106") {
+		t.Fatal("users are not affected by BlockOwnerImplicitRights")
+	}
+	// OWNER RIGHTS limited to read: no Owns, no WriteOwner edge to the user.
+	data.ACLs[1].ACEs = append(data.ACLs[1].ACEs, model.ACE{PrincipalSID: "S-1-3-4", IsAllow: true, AccessMask: 0x20000})
+	g = Build(data)
+	if hasEdge(g, bob, "Owns", dom+"-1106") || hasEdge(g, dom+"-1107", "WriteOwner", dom+"-1106") {
+		t.Fatal("OWNER RIGHTS read-only grant: owner and WriteOwner holder get nothing")
+	}
+	if g.nodeByID("S-1-3-4") {
+		t.Fatal("OWNER RIGHTS must not become an attacker node")
+	}
+	// OWNER RIGHTS granting WriteDacl: limited edges.
+	data.ACLs[1].ACEs[1].AccessMask = 0x40000
+	g = Build(data)
+	if !hasEdge(g, bob, "OwnsLimitedRights", dom+"-1106") || !hasEdge(g, dom+"-1107", "WriteOwnerLimitedRights", dom+"-1106") {
+		t.Fatal("OWNER RIGHTS WriteDacl grant: want OwnsLimitedRights and WriteOwnerLimitedRights")
+	}
+}
+
+func (g *Graph) nodeByID(id string) bool {
+	for _, n := range g.Nodes {
+		if n.ID == id {
+			return true
+		}
+	}
+	return false
+}
