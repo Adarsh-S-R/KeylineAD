@@ -1771,7 +1771,7 @@
   {
     "id": "kad-pam-022",
     "name": "Privileged Groups Missing from RODC Denied List",
-    "description": "Tier-0 groups (Domain/Enterprise/Schema Admins, Administrators, Key Admins, Account/Server/Backup Operators) must be kept off RODCs, either through the Denied RODC Password Replication Group (directly or nested) or through every RODC's msDS-NeverRevealGroup list, where Administrators and the operator groups sit by default. Domain Controllers, Read-only Domain Controllers, Print Operators and Replicator are not required.",
+    "description": "Tier-0 groups (Domain/Enterprise/Schema Admins, Administrators, Account/Server/Backup Operators) must be kept off RODCs, either through the Denied RODC Password Replication Group (directly or nested) or through every RODC's msDS-NeverRevealGroup list, where Administrators and the operator groups sit by default. Domain Controllers, Read-only Domain Controllers, Key Admins, Enterprise Key Admins, Print Operators and Replicator are not required here (privileged members of any group are still covered by kad-pam-024).",
     "hacker_insight": "If a RODC is compromised, credentials of users in privileged groups cached on it can be extracted.",
     "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity 'RODC_Name' -Allowed",
     "remediation_summary": "Add sensitive groups to the RODC Denied RODC Password Replication Group.",

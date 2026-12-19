@@ -431,8 +431,8 @@ func registerRemainingChecks() {
 	// Denied RODC Password Replication Group: every Tier-0 group must be kept off RODCs, either
 	// through the Denied RODC Password Replication Group (transitively) or through the
 	// msDS-NeverRevealGroup list of every RODC (where Administrators and the operator groups sit by
-	// default). Domain Controllers / Read-only DCs and the low-value Print Operators / Replicator
-	// groups are not required.
+	// default). Domain Controllers / Read-only DCs, Key Admins / Enterprise Key Admins and the
+	// low-value Print Operators / Replicator groups are not required.
 	Registry["kad-pam-022"] = func(data *model.ScanData) model.CheckResult {
 		rs := rodcs(data)
 		if len(rs) == 0 {
@@ -469,7 +469,10 @@ func registerRemainingChecks() {
 			}
 			switch {
 			case strings.HasSuffix(g.SID, "-516"), strings.HasSuffix(g.SID, "-521"),
-				g.SID == "S-1-5-32-550", g.SID == "S-1-5-32-552":
+				g.SID == "S-1-5-32-550", g.SID == "S-1-5-32-552",
+				// Key Admins / Enterprise Key Admins are not on the default deny lists and are
+				// usually empty; their members are still covered by kad-pam-024.
+				strings.HasSuffix(g.SID, "-526"), strings.HasSuffix(g.SID, "-527"):
 				continue
 			}
 			dn := strings.ToLower(g.DN)
