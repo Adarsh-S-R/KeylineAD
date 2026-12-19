@@ -82,6 +82,9 @@ func parseDACL(b []byte) ([]model.ACE, error) {
 func parseACE(aceType, aceFlags byte, b []byte) (ace model.ACE, ok bool) {
 	ace = model.ACE{
 		IsInherited: aceFlags&0x10 != 0,
+		InheritOnly: aceFlags&0x08 != 0,
+		// OBJECT_INHERIT (0x01) / CONTAINER_INHERIT (0x02) make the ACE flow to children.
+		Inheritable: aceFlags&0x03 != 0,
 	}
 
 	switch aceType {
@@ -123,7 +126,13 @@ func parseACE(aceType, aceFlags byte, b []byte) (ace model.ACE, ok bool) {
 			offset += 16
 		}
 		if objFlags&0x02 != 0 && len(b) >= offset+16 {
-			offset += 16 // skip InheritedObjectType
+			g := formatGUID(b[offset : offset+16])
+			if name, ok := ClassNames[g]; ok {
+				ace.InheritedObjectType = name
+			} else {
+				ace.InheritedObjectType = g
+			}
+			offset += 16
 		}
 	}
 
