@@ -246,7 +246,11 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 func resolveSweepHost(dnsName, shortName, fallbackServer, domain string) string {
 	if h := strings.TrimSpace(dnsName); h != "" {
 		if fallbackServer != "" {
-			return resolveProbeHost(h, fallbackServer, "445", 2*time.Second)
+			// --server is used only when it is this same machine (resolveProbeHost); otherwise
+			// the host is swept at its own name and simply comes back unreachable.
+			if r := resolveProbeHost(h, fallbackServer, "445", 2*time.Second); r != "" {
+				return r
+			}
 		}
 		return h
 	}
@@ -442,6 +446,11 @@ func parseNetrSessionEnum10(resp []byte) ([]string, error) {
 	if int(maxCount) < count {
 		count = int(maxCount)
 	}
+	// Each SESSION_INFO_10 entry is 16 bytes on the wire: never allocate for more entries than
+	// the reply can hold (a hostile or broken server can claim 2^32).
+	if remaining := (len(resp) - off) / 16; count > remaining {
+		return nil, errors.New("SESSION_INFO_10 count exceeds reply size")
+	}
 	type sessRef struct {
 		cnameRef uint32
 		userRef  uint32
@@ -606,6 +615,10 @@ func parseSamrAliasMembers(resp []byte) ([]string, error) {
 	n := int(count)
 	if int(maxCount) < n {
 		n = int(maxCount)
+	}
+	// Each SID pointer is 4 bytes: cap the allocation by what the reply can actually hold.
+	if remaining := (len(resp) - off) / 4; n > remaining {
+		return nil, errors.New("SAMPR_PSID_ARRAY count exceeds reply size")
 	}
 	ptrs := make([]uint32, n)
 	for i := 0; i < n; i++ {

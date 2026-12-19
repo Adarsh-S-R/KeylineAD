@@ -69,10 +69,13 @@ func FetchSYSVOL(cfg *model.ScanConfig, host string, gpos []model.GPO) (root str
 		init.Hash = hexDecode(h)
 		init.Password = ""
 	}
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), 10*time.Second)
+	raw, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), 10*time.Second)
 	if err != nil {
 		return "", nil, fmt.Errorf("SMB connect: %w", err)
 	}
+	// Each read/write must finish within 60s and the whole fetch within 20 minutes, so a DC
+	// that stalls mid-transfer cannot hang the scan.
+	conn := colWrapDeadline(raw, 60*time.Second, 20*time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	sess, err := (&smb2.Dialer{Initiator: init}).DialConn(ctx, conn, net.JoinHostPort(host, "445"))
