@@ -14,6 +14,10 @@ let wheelTarget = null;
 let dragVel = { vx: 0, vy: 0, ts: 0 };
 let searchTimer = null;
 let contextTargetNode = null;
+// Keyboard-focused node, distinct from mouse hover/click selection: arrow keys move this pointer
+// so a keyboard-only user can tell which node is "current" without a mouse. Drawn as its own ring.
+let kbFocusNodeId = null;
+let lastA11yText = "";
 
 function cancelCameraMotions() {
   if (camAnimFrame) {
@@ -338,6 +342,24 @@ function updateHud() {
       chip.classList.add("hidden");
     }
   }
+  announceGraphStatus(n, e, allE);
+}
+
+// A screen-reader user gets no equivalent of the HUD pill otherwise (canvas drawing has no text
+// content). Only write to the live region when the announced text actually changes - this runs on
+// every draw, including pan/zoom frames, and re-announcing identical text on every frame would be
+// unusable with a screen reader.
+function announceGraphStatus(nodeCount, edgeCount, allEdgeCount) {
+  const live = qs("graphA11yStatus");
+  if (!live) return;
+  const activeId = kbFocusNodeId || state.selectedNodeId || state.hoveredNodeId;
+  const activeNode = activeId ? state.graphLayout.find((x) => x.id === activeId) : null;
+  const edgeText = state.edgeLayer === "all" ? `${edgeCount} edges` : `${edgeCount} of ${allEdgeCount} edges`;
+  const focusText = activeNode ? ` Current node: ${displayName(activeNode)}, ${nodeDisplayKind(activeNode)}.` : "";
+  const text = `${nodeCount} nodes, ${edgeText} in view.${focusText}`;
+  if (text === lastA11yText) return;
+  lastA11yText = text;
+  live.textContent = text;
 }
 
 // viewPathText says how many Tier-0 paths a view holds, and when the backend kept only part of
@@ -1013,13 +1035,20 @@ function nodeRadius(n) {
   return n.isTier0 ? NODE_R_T0 : NODE_R;
 }
 
-// hitNode returns the node under a world point (radius plus a small margin).
+// hitNode returns the node under a world point (radius plus a small margin). The margin itself
+// is in world units, so at low zoom a node's clickable area was shrinking along with its drawn
+// size - a node that's a few pixels across on screen became nearly impossible to click. Floor the
+// hit radius at a fixed screen-pixel size (converted to world units for the current zoom) so nodes
+// stay clickable when zoomed far out.
+const MIN_HIT_R_SCREEN = 12;
 function hitNode(pt) {
   let best = null;
   let bestD = Infinity;
+  const minR = MIN_HIT_R_SCREEN / (state.cam.zoom || 1);
   for (const n of state.graphLayout) {
     const d = Math.hypot(n.x - pt.x, n.y - pt.y);
-    if (d < nodeRadius(n) + 5 && d < bestD) {
+    const r = Math.max(nodeRadius(n) + 5, minR);
+    if (d < r && d < bestD) {
       best = n;
       bestD = d;
     }
@@ -1039,26 +1068,39 @@ function cubicAt(g, t) {
 
 function hitEdge(pt) {
   const tol = Math.max(6, 7 / state.cam.zoom);
+  // An edge touching the selected/hovered node is what the user is almost certainly trying to
+  // click when paths overlap - give it a wider tolerance and let it win over a nearer but
+  // unrelated edge, instead of always taking the single closest curve regardless of relevance.
+  const activeId = state.selectedNodeId || state.hoveredNodeId;
   let best = null;
   let bestD = tol;
+  let bestTouch = null;
+  let bestTouchD = tol * 1.8;
   for (const e of visibleEdges()) {
     const g = e._g;
     if (!g) continue;
-    const minX = Math.min(g[0], g[2], g[4], g[6]) - tol;
-    const maxX = Math.max(g[0], g[2], g[4], g[6]) + tol;
-    const minY = Math.min(g[1], g[3], g[5], g[7]) - tol;
-    const maxY = Math.max(g[1], g[3], g[5], g[7]) + tol;
+    const touching = activeId && (e.source === activeId || e.target === activeId);
+    const edgeTol = touching ? bestTouchD : tol;
+    const minX = Math.min(g[0], g[2], g[4], g[6]) - edgeTol;
+    const maxX = Math.max(g[0], g[2], g[4], g[6]) + edgeTol;
+    const minY = Math.min(g[1], g[3], g[5], g[7]) - edgeTol;
+    const maxY = Math.max(g[1], g[3], g[5], g[7]) + edgeTol;
     if (pt.x < minX || pt.x > maxX || pt.y < minY || pt.y > maxY) continue;
     for (let i = 1; i <= 15; i++) {
       const p = cubicAt(g, i / 16);
       const d = Math.hypot(p.x - pt.x, p.y - pt.y);
-      if (d < bestD) {
+      if (touching) {
+        if (d < bestTouchD) {
+          bestTouchD = d;
+          bestTouch = e;
+        }
+      } else if (d < bestD) {
         bestD = d;
         best = e;
       }
     }
   }
-  return best;
+  return bestTouch || best;
 }
 
 // displayName drops the scan's own domain suffix ("DOMAIN ADMINS@CORP.LOCAL" -> "DOMAIN ADMINS",
@@ -1302,6 +1344,10 @@ export function drawGraph() {
   const cAccent = themeVar("--accent", "#1c4bd9");
   const cCrit = themeVar("--sev-crit", "#e5484d");
   const cTier0 = themeVar("--tier0", "#f59e0b");
+  // --tier0 is ~3.2:1 against light-theme card backgrounds - fine for a ring/line accent (>=3:1)
+  // but short of WCAG AA for text. Column-header labels below are the one place this page draws
+  // it as text, so darken it there only; the ring/crown/dot uses of cTier0 are untouched.
+  const cTier0Text = light ? "#9a5b0a" : cTier0;
   const cNeutralEdge = light ? "rgba(17,24,39,0.28)" : "rgba(238,240,245,0.26)";
   const pillBg = light ? "rgba(255,255,255,0.94)" : "rgba(17,20,28,0.92)";
   const edges = visibleEdges();
@@ -1333,7 +1379,7 @@ export function drawGraph() {
       ctx.textAlign = "center";
       ctx.textBaseline = "top";
       if (!col.label) return;
-      ctx.fillStyle = col.tier0 ? cTier0 : cMuted;
+      ctx.fillStyle = col.tier0 ? cTier0Text : cMuted;
       ctx.fillText(col.label, (col.x0 + col.x1) / 2, top);
     });
   }
@@ -1366,6 +1412,12 @@ export function drawGraph() {
   ensureEdgeCurves(edges);
   const flow = state.graphLayoutMode === "tier0";
   const labelQueue = [];
+  // A dense view (hundreds of edges, e.g. "Edges: All" on a large focus/full-graph view) paints
+  // every bulk Membership/GPO/Trust line at near-full opacity, so they visually dominate and bury
+  // the attack-relevant edges (ACL/credential/relay/ADCS) in a solid starburst. Fade and thin just
+  // the bulk families as count grows; real attack edges keep full contrast regardless of density.
+  const edgeCount = edges.length;
+  const densityFade = edgeCount > 300 ? Math.max(0.3, 300 / edgeCount) : 1;
 
   for (const e of edges) {
     const a = byId.get(e.source);
@@ -1402,11 +1454,12 @@ export function drawGraph() {
 
     const fam = edgeFamily(e.kind);
     const danger = isDangerEdge(e.kind);
+    const bulkFam = fam === "member" || fam === "gpo" || fam === "trust";
     const famColor = EDGE_FAMILY_COLORS[fam] || cNeutralEdge;
     const color = highlight ? cAccent : famColor;
-    ctx.globalAlpha = dimOthers && !highlight && !touching ? 0.12 : (fam === "member" || fam === "gpo" || fam === "trust" ? 0.8 : 0.9);
+    ctx.globalAlpha = dimOthers && !highlight && !touching ? 0.12 : (bulkFam ? 0.8 * densityFade : 0.9);
     ctx.strokeStyle = color;
-    ctx.lineWidth = px(highlight ? 3 : touching ? 2.2 : danger ? 1.8 : 1.2);
+    ctx.lineWidth = px(highlight ? 3 : touching ? 2.2 : danger ? 1.8 : bulkFam ? 1.2 * Math.max(0.5, densityFade) : 1.2);
     ctx.setLineDash(e.inherited && !highlight ? [px(5), px(4)] : []);
     ctx.beginPath();
     ctx.moveTo(g[0], g[1]);
@@ -1432,7 +1485,12 @@ export function drawGraph() {
     // Edge labels only for the edge under the pointer, the selected path and the edges of the
     // hovered or selected node, so the canvas never fills with overlapping names.
     if (highlight || touching) {
-      labelQueue.push({ text: highlight ? e.kind : shortEdgeLabel(e.kind), x: mid.x, y: mid.y, color: highlight ? cAccent : (EDGE_FAMILY_COLORS[fam] || cMuted) });
+      // Text colour is always the high-contrast theme text/accent colour (>=6:1 in both themes);
+      // the family colour - several of which sit at ~3.5-4:1 on the pill background, short of
+      // WCAG AA for 11px bold text - is kept only as the pill's border, so the edge kind is still
+      // colour-coded without the label text itself failing contrast.
+      const border = highlight ? cAccent : (EDGE_FAMILY_COLORS[fam] || cMuted);
+      labelQueue.push({ text: highlight ? e.kind : shortEdgeLabel(e.kind), x: mid.x, y: mid.y, textColor: highlight ? cAccent : cText, borderColor: border, highlight });
     }
   }
   ctx.globalAlpha = 1;
@@ -1444,7 +1502,7 @@ export function drawGraph() {
   for (const n of state.graphLayout) {
     const hovered = state.hoveredNodeId === n.id;
     const selected = state.selectedNodeId === n.id;
-    if (!hovered && !selected && (n.x < wx0 || n.x > wx1 || n.y < wy0 || n.y > wy1)) continue;
+    if (!hovered && !selected && kbFocusNodeId !== n.id && (n.x < wx0 || n.x > wx1 || n.y < wy0 || n.y > wy1)) continue;
     const inFocus = !dimOthers || activeNodeIds.has(n.id) || focusNodeIds.has(n.id);
     ctx.globalAlpha = inFocus ? (n.enabled === false ? 0.55 : 1) : 0.22;
     const rad = nodeRadius(n);
@@ -1472,6 +1530,17 @@ export function drawGraph() {
       ctx.lineWidth = 2.6;
       ctx.stroke();
     }
+    // Keyboard focus ring: dashed and a bit larger than the hover/selection ring above, so a
+    // keyboard user can tell "this is where arrow keys will move from" apart from mouse hover.
+    if (kbFocusNodeId === n.id) {
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, rad + (n.isTier0 ? 11 : 8), 0, Math.PI * 2);
+      ctx.strokeStyle = cAccent;
+      ctx.lineWidth = px(2);
+      ctx.setLineDash([px(3), px(3)]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
 
     ctx.beginPath();
     ctx.arc(n.x, n.y, rad, 0, Math.PI * 2);
@@ -1486,7 +1555,7 @@ export function drawGraph() {
     if (n.isTier0) drawCrownBadge(ctx, n.x + rad * 0.78, n.y - rad * 0.78, cTier0, "#0b0d14", cCard);
     if (n.isOwned) drawOwnedBadge(ctx, n.x - rad * 0.78, n.y - rad * 0.78, cCrit, "#ffffff", cCard);
 
-    const important = n.isTier0 || n.isOwned || hovered || selected || activeNodeIds.has(n.id) || (focusId && focusNodeIds.has(n.id));
+    const important = n.isTier0 || n.isOwned || hovered || selected || kbFocusNodeId === n.id || activeNodeIds.has(n.id) || (focusId && focusNodeIds.has(n.id));
     if (showAllNodeLabels || important) {
       const rank = (hovered || selected) ? 0 : (focusId && focusNodeIds.has(n.id)) || activeNodeIds.has(n.id) ? 1 : (n.isTier0 || n.isOwned) ? 2 : 3;
       nodeLabels.push({ n, rad, rank, hovered, selected, important, alpha: ctx.globalAlpha });
@@ -1525,9 +1594,28 @@ export function drawGraph() {
   }
   ctx.globalAlpha = 1;
 
-  // Edge labels go last so nodes never cover them.
-  ctx.font = `600 ${px(11)}px ${themeVar("--font-mono", "monospace")}`;
-  labelQueue.forEach((l) => drawPillLabel(ctx, l.text, l.x, l.y, pillBg, l.color, `600 ${px(11)}px ${themeVar("--font-mono", "monospace")}`, l.color, zoom));
+  // Edge labels go last so nodes never cover them. A "touching" (non-highlight) edge is any edge
+  // of the hovered/selected/focused node - with hundreds of edges converging on one or two hub
+  // nodes in a focus view, nearly all of them qualify, so without overlap avoidance every one
+  // draws its own "GenericAll" pill on top of the others into one unreadable mass. Reuse the same
+  // placed-rects collision check node labels already use: a real highlight (hover/selected path)
+  // always wins a slot, everything else is first-come, skipped once its spot is taken.
+  const edgeFont = `600 ${px(11)}px ${themeVar("--font-mono", "monospace")}`;
+  ctx.font = edgeFont;
+  const edgeLabelRect = (l) => {
+    const w = ctx.measureText(l.text).width + 12 * k;
+    const hgt = 18 * k;
+    return { x0: l.x - w / 2, x1: l.x + w / 2, y0: l.y - hgt / 2, y1: l.y + hgt / 2 };
+  };
+  labelQueue
+    .slice()
+    .sort((a, b) => (a.highlight === b.highlight ? 0 : a.highlight ? -1 : 1))
+    .forEach((l) => {
+      const rect = edgeLabelRect(l);
+      if (!l.highlight && overlaps(rect)) return;
+      placed.push(rect);
+      drawPillLabel(ctx, l.text, l.x, l.y, pillBg, l.textColor, edgeFont, l.borderColor, zoom);
+    });
   ctx.restore();
 }
 
@@ -1540,6 +1628,75 @@ function canvasToWorld(clientX, clientY) {
     x: (sx - (r.width / 2 + state.cam.x)) / state.cam.zoom + r.width / 2,
     y: (sy - (r.height / 2 + state.cam.y)) / state.cam.zoom + r.height / 2
   };
+}
+
+// Inverse of canvasToWorld, in canvas-local (not page) coordinates - used only to tell whether the
+// keyboard-focused node is still on screen after moving focus.
+function worldToScreen(pt, rect) {
+  return {
+    x: (pt.x - rect.width / 2) * state.cam.zoom + rect.width / 2 + state.cam.x,
+    y: (pt.y - rect.height / 2) * state.cam.zoom + rect.height / 2 + state.cam.y
+  };
+}
+
+function ensureNodeVisible(n) {
+  const canvas = qs("graphCanvas");
+  const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const s = worldToScreen(n, rect);
+  const margin = 44;
+  if (s.x < margin || s.x > rect.width - margin || s.y < margin || s.y > rect.height - margin) {
+    animateCameraTo({
+      zoom: state.cam.zoom,
+      x: (rect.width / 2 - n.x) * state.cam.zoom,
+      y: (rect.height / 2 - n.y) * state.cam.zoom
+    });
+  }
+}
+
+// moveKeyboardFocus steps the keyboard focus pointer to the nearest node roughly in the direction
+// of (dx, dy) (screen-ish axes: +x right, +y down) from the current keyboard/hover/selected node,
+// or from the node nearest the viewport centre if nothing is focused yet. "Roughly in the
+// direction" = the node must have a positive projection onto (dx, dy); among those, the one with
+// the smallest combined forward distance + lateral deviation wins, which is the common heuristic
+// for directional focus movement (favouring nodes straight ahead over ones far off to the side).
+function moveKeyboardFocus(dx, dy) {
+  const nodes = state.graphLayout;
+  if (!nodes.length) return;
+  let cur = nodes.find((n) => n.id === kbFocusNodeId) || nodes.find((n) => n.id === state.selectedNodeId) || nodes.find((n) => n.id === state.hoveredNodeId);
+  if (!cur) {
+    const canvas = qs("graphCanvas");
+    const rect = canvas.getBoundingClientRect();
+    // World point currently under the viewport centre.
+    const center = {
+      x: (rect.width / 2 - (rect.width / 2 + state.cam.x)) / state.cam.zoom + rect.width / 2,
+      y: (rect.height / 2 - (rect.height / 2 + state.cam.y)) / state.cam.zoom + rect.height / 2
+    };
+    cur = nodes.reduce((best, n) => {
+      const d = Math.hypot(n.x - center.x, n.y - center.y);
+      return !best || d < best.d ? { n, d } : best;
+    }, null)?.n;
+  }
+  if (!cur) return;
+  let best = null;
+  let bestScore = Infinity;
+  for (const n of nodes) {
+    if (n === cur) continue;
+    const ddx = n.x - cur.x;
+    const ddy = n.y - cur.y;
+    const forward = ddx * dx + ddy * dy;
+    if (forward <= 0) continue;
+    const lateral = Math.abs(ddx * dy - ddy * dx);
+    const score = forward + lateral * 2.2;
+    if (score < bestScore) {
+      bestScore = score;
+      best = n;
+    }
+  }
+  if (!best) return;
+  kbFocusNodeId = best.id;
+  ensureNodeVisible(best);
+  scheduleDraw();
 }
 
 function hideContextMenu() {
@@ -1819,6 +1976,25 @@ export function setupCanvasEvents() {
       }
     }
     if (editing) return;
+    // Arrow-key node navigation and Enter/Space activation only take over when the canvas itself
+    // has focus, so they don't fight with arrow/Enter handling already wired up on other focusable
+    // graph-tab widgets (the search results list, path list buttons, etc).
+    const canvasFocused = document.activeElement === c;
+    if (canvasFocused && (ev.key === "ArrowRight" || ev.key === "ArrowLeft" || ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
+      ev.preventDefault();
+      moveKeyboardFocus(ev.key === "ArrowRight" ? 1 : ev.key === "ArrowLeft" ? -1 : 0, ev.key === "ArrowDown" ? 1 : ev.key === "ArrowUp" ? -1 : 0);
+      return;
+    }
+    if (canvasFocused && (ev.key === "Enter" || ev.key === " ") && kbFocusNodeId) {
+      ev.preventDefault();
+      const n = state.graphLayout.find((x) => x.id === kbFocusNodeId);
+      if (n) {
+        state.selectedNodeId = n.id;
+        loadNodeDetails(n.id, n);
+        scheduleDraw();
+      }
+      return;
+    }
     if (ev.key === "+" || ev.key === "=") {
       ev.preventDefault();
       zoomAroundCenter(1.22);
