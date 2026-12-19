@@ -116,6 +116,11 @@ function renderEnvFacts(d) {
     ["MAQ", dom.MachineAccountQuota !== undefined ? String(dom.MachineAccountQuota) : "-"],
     ["Recycle Bin", dom.IsRecycleBinEnabled === undefined ? "-" : (dom.IsRecycleBinEnabled ? "Enabled" : "Disabled")]
   ];
+  // Newer collectors: only shown when the scan has the data, so older scans keep ten tiles.
+  if (es.sccmCollected) facts.push(["SCCM sites / MPs", `${es.sccmSites || 0} / ${es.sccmManagementPoints || 0}`]);
+  if (dom.EntraIDSyncDetected) facts.push(["Entra Connect", "Detected"]);
+  if (es.wmiFiltersCollected) facts.push(["GPO WMI filters", String(es.wmiFilters || 0)]);
+  if (es.eventFiles) facts.push(["DC event logs", `${es.eventFiles} file${es.eventFiles === 1 ? "" : "s"}`]);
   facts.forEach(([k, v]) => {
     const box = el("div", "env-fact");
     box.appendChild(el("div", "env-fact-k", k));
@@ -211,17 +216,52 @@ function renderSurfaceChart(d) {
 }
 
 // renderExposure fills the foot of the choke-point card with the Tier-0 numbers they act on.
+// chokeImpact says what removing a choke point does: principals cut off from Tier-0, or (when
+// they keep a worse route) principals whose best route gets less likely, plus the exposure drop.
+export function chokeImpact(cp) {
+  const box = el("div", "choke-impact");
+  const cuts = cp.pathsCount || 0;
+  const weak = cp.pathsWeakened || 0;
+  const main = el("div", "choke-count tnum", cuts > 0
+    ? `cuts ${plural(cuts, "principal", "principals")}`
+    : weak > 0 ? `weakens ${plural(weak, "route", "routes")}` : "cuts 0 principals");
+  main.title = cuts > 0
+    ? "Measured: principals that lose every route to Tier-0 when this edge is removed"
+    : "Measured: principals that keep a route to Tier-0 without this edge, but a less likely one";
+  box.appendChild(main);
+  const extra = [];
+  if (cuts > 0 && weak > 0) extra.push(`weakens ${weak}`);
+  if (cp.exposureReduction > 0) extra.push(`exposure \u2212${fmtExposure(cp.exposureReduction)}`);
+  if (extra.length) {
+    const sub = el("div", "choke-count-sub tnum", extra.join(" · "));
+    sub.title = "Exposure is the sum, over every principal, of its most likely route's success estimate. Lower is better.";
+    box.appendChild(sub);
+  }
+  return box;
+}
+
+export function fmtExposure(v) {
+  const n = Number(v) || 0;
+  return n >= 10 ? n.toFixed(0) : n.toFixed(1).replace(/\.0$/, "");
+}
+
 function renderExposure(gs) {
   const box = qs("exposureStrip");
   if (!box) return;
   box.innerHTML = "";
-  [
-    ["Principals with a Tier-0 path", pathCountText(gs), "tier0"],
-    ["Tier-0 objects", String(gs.tier0Nodes || 0), "tier0"],
-    ["Through ADCS", String(gs.adcsPaths || 0), "adcs"]
-  ].forEach(([k, v, mode]) => {
+  const hasExposure = typeof gs.exposure === "number" || typeof gs.likelyPaths === "number";
+  const cells = [["Principals with a Tier-0 path", pathCountText(gs), "tier0", "Principals that can reach a Tier-0 object through the attack graph"]];
+  if (hasExposure) {
+    cells.push(["Exposure", fmtExposure(gs.exposure || 0), "tier0",
+      `Sum over every principal of its most likely route's success estimate (lower is better). ${gs.likelyPaths || 0} principal(s) have a likely route.`]);
+  } else {
+    cells.push(["Tier-0 objects", String(gs.tier0Nodes || 0), "tier0", "Objects treated as Tier-0"]);
+  }
+  cells.push(["Through ADCS", String(gs.adcsPaths || 0), "adcs", "Tier-0 paths that go through certificate services"]);
+  cells.forEach(([k, v, mode, tip]) => {
     const b = el("button", "exposure-cell");
     b.type = "button";
+    b.title = tip;
     b.appendChild(el("span", "exposure-k", k));
     b.appendChild(el("span", "exposure-v tnum", v));
     b.addEventListener("click", () => {
@@ -318,7 +358,7 @@ export function renderOverview(d) {
   const nChoke = (d.chokePoints || []).length;
   qs("chokeSub").textContent = nChoke === 0
     ? "Single fixes that cut the most Tier-0 paths"
-    : `${nChoke} single fix${nChoke === 1 ? "" : "es"} that cut${nChoke === 1 ? "s" : ""} the most Tier-0 paths`;
+    : `${nChoke} single fix${nChoke === 1 ? "" : "es"} that cut or weaken${nChoke === 1 ? "s" : ""} the most Tier-0 paths`;
   renderExposure(gs);
   if (qs("heroAuditMeta")) qs("heroAuditMeta").textContent = scoreOK ? gradeBand(d.score || 0) : "Not assessed";
   const cats = {};
@@ -370,15 +410,20 @@ export function renderOverview(d) {
   if (chokes.length === 0) {
     cpBox.appendChild(el("div", "meta-sub", "No Tier-0 choke points detected in this scan"));
   } else {
-    chokes.slice(0, 5).forEach((cp) => {
+    // Three on the Overview keeps the card level with the score; the graph's choke point view
+    // lists them all.
+    chokes.slice(0, 3).forEach((cp) => {
       const item = el("div", "choke-item");
       const left = el("div");
       left.appendChild(el("div", "choke-title", `${cp.sourceName} · ${cp.edgeKind} → ${cp.targetName}`));
-      left.appendChild(el("div", "choke-sub", cp.remediation || cp.proof || ""));
+      const fix = cp.remediation || cp.proof || "";
+      if (fix) {
+        const sub = el("div", "choke-sub choke-fix", fix);
+        sub.title = fix;
+        left.appendChild(sub);
+      }
       item.appendChild(left);
-      const cut = el("div", "choke-count tnum", `cuts ${plural(cp.pathsCount, "principal", "principals")}`);
-      cut.title = "Measured: principals that lose every route to Tier-0 when this edge is removed";
-      item.appendChild(cut);
+      item.appendChild(chokeImpact(cp));
       makeActivatable(item, () => {
         state.graphMode = "chokepoints";
         hooks.syncGraphModeBtns();
@@ -386,6 +431,16 @@ export function renderOverview(d) {
       });
       cpBox.appendChild(item);
     });
+    if (chokes.length > 3) {
+      const more = el("button", "btn btn-sm choke-more", `See all ${chokes.length} in the graph`);
+      more.type = "button";
+      more.addEventListener("click", () => {
+        state.graphMode = "chokepoints";
+        hooks.syncGraphModeBtns();
+        document.querySelector('.nav-item[data-tab="graph"]').click();
+      });
+      cpBox.appendChild(more);
+    }
   }
 
   const qwBox = qs("quickWinsList");
@@ -499,7 +554,16 @@ function renderCoverage(d) {
   const src = qs("coverageSource");
   if (!body) return;
   body.innerHTML = "";
-  const cov = d.coverage;
+  const env = d.envSummary || {};
+  // Some steps are recorded on the scan data rather than in coverage; fold them in.
+  const cov = d.coverage ? {
+    ...d.coverage,
+    replMetadata: d.coverage.replMetadata === true || env.replMetadataCollected === true,
+    wmiFilters: env.wmiFiltersCollected === true,
+    sysvolAcls: env.sysvolAclsCollected === true,
+    sccm: env.sccmCollected === true,
+    eventLogs: (env.eventFiles || 0) > 0
+  } : null;
   const sum = d.summary || {};
   const ne = (d.checks || []).filter((c) => c.Outcome === "NotEvaluable");
   if (src) src.textContent = cov ? sourceLabel(cov.source) : "not recorded";
@@ -576,6 +640,7 @@ function sourceLabel(src) {
     case "ldap": return "Live LDAP scan";
     case "bloodhound": return "SharpHound import";
     case "json": return "JSON analyze";
+    case "adexplorer": return "AD Explorer snapshot";
     default: return src || "unknown source";
   }
 }
@@ -646,6 +711,10 @@ export function renderSimDelta(res) {
   const rows = [
     ["Score", scoreText(b.score, b.scoreAvailable), scoreText(a.score, a.scoreAvailable), (a.scoreAvailable === false || b.scoreAvailable === false) ? 0 : a.score - b.score, true],
     ["Principals with a Tier-0 path", b.tier0Paths, a.tier0Paths, (a.tier0Paths || 0) - (b.tier0Paths || 0), false],
+    ...(typeof b.exposure === "number" ? [
+      ["Exposure", fmtExposure(b.exposure), fmtExposure(a.exposure), Math.round(((a.exposure || 0) - (b.exposure || 0)) * 100) / 100, false],
+      ["Principals with a likely route", b.likelyPaths, a.likelyPaths, (a.likelyPaths || 0) - (b.likelyPaths || 0), false]
+    ] : []),
     ["ADCS paths", b.adcsPaths, a.adcsPaths, (a.adcsPaths || 0) - (b.adcsPaths || 0), false],
     ["Vulnerable rules", b.vulnerable, a.vulnerable, (a.vulnerable || 0) - (b.vulnerable || 0), false],
     ["Critical", b.critical, a.critical, (a.critical || 0) - (b.critical || 0), false]
@@ -663,12 +732,16 @@ export function renderSimDelta(res) {
     tr.appendChild(el("td", "num mono", String(before ?? "-")));
     tr.appendChild(el("td", "num mono", String(after ?? "-")));
     const good = higherIsBetter ? delta > 0 : delta < 0;
-    const td = el("td", `num mono ${delta === 0 ? "" : good ? "sim-good" : "sim-bad"}`, delta === 0 ? "0" : (delta > 0 ? `+${delta}` : String(delta)));
+    const dTxt = Number.isInteger(delta) ? String(Math.abs(delta)) : fmtExposure(Math.abs(delta));
+    const td = el("td", `num mono ${delta === 0 ? "" : good ? "sim-good" : "sim-bad"}`, delta === 0 ? "0" : (delta > 0 ? `+${dTxt}` : `\u2212${dTxt}`));
     tr.appendChild(td);
     tbody.appendChild(tr);
   });
   table.appendChild(tbody);
   wrap.appendChild(table);
+  if (typeof b.exposure === "number") {
+    wrap.appendChild(el("div", "meta-sub sim-note", "Exposure adds up each principal's most likely route to Tier-0 (each scored 0 to 1). It drops when a fix makes routes harder, even if a route still exists."));
+  }
 
   const removed = res.removedEdges || [];
   if (removed.length > 0) {
