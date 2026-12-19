@@ -3,8 +3,10 @@ package collector
 import (
 	"crypto/ecdsa"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
@@ -643,7 +645,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		"CN=Enrollment Services,"+pkiBase,
 		"(objectClass=pKIEnrollmentService)",
 		[]string{
-			"cn", "distinguishedName", "dNSHostName", "cACertificateDN",
+			"cn", "distinguishedName", "dNSHostName", "cACertificateDN", "cACertificate",
 			"certificateTemplates", "flags", "nTSecurityDescriptor",
 		},
 	)
@@ -673,19 +675,26 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 			}
 		}
 		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+		thumbs := certThumbprints(e.GetRawAttributeValues("cACertificate"))
 		if ca, ok := caMap[cn]; ok {
 			ca.DNSName = e.GetAttributeValue("dNSHostName")
 			ca.EnabledTemplates = enabledTpls
+			ca.CertThumbprints = thumbs
 			if len(aces) > 0 {
 				ca.ACEs = aces
 			}
 		} else {
+			sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
 			caMap[cn] = &model.CertificateAuthority{
-				Name:             cn,
-				DN:               e.GetAttributeValue("distinguishedName"),
-				DNSName:          e.GetAttributeValue("dNSHostName"),
-				EnabledTemplates: enabledTpls,
-				ACEs:             aces,
+				Name:               cn,
+				DN:                 e.GetAttributeValue("distinguishedName"),
+				DNSName:            e.GetAttributeValue("dNSHostName"),
+				EnabledTemplates:   enabledTpls,
+				ACEs:               aces,
+				CertThumbprints:    thumbs,
+				SignatureAlgorithm: sigAlg,
+				PublicKeyAlgorithm: keyAlg,
+				PublicKeyBits:      keyBits,
 			}
 		}
 	}
@@ -1022,6 +1031,38 @@ func isWeakCAPublicKey(alg string, bits int) bool {
 		return bits < 224 // weaker than P-224; P-256/P-384/P-521 are all strong
 	}
 	return bits < 2048
+}
+
+// certThumbprints returns the SHA-1 thumbprint (upper-case hex, as certutil
+// shows it) of each DER certificate value.
+func certThumbprints(blobs [][]byte) []string {
+	var out []string
+	for _, raw := range blobs {
+		if len(raw) == 0 {
+			continue
+		}
+		sum := sha1.Sum(raw)
+		out = append(out, strings.ToUpper(hex.EncodeToString(sum[:])))
+	}
+	return out
+}
+
+// CollectNTAuth reads the thumbprints of the certificates in the NTAuth store
+// (CN=NTAuthCertificates). DCs only accept smart-card / PKINIT / Schannel logon
+// certificates issued by a CA in this store.
+func (c *Client) CollectNTAuth() ([]string, error) {
+	e, err := c.searchBase("CN=NTAuthCertificates,CN=Public Key Services,CN=Services,"+c.configDN, []string{"cACertificate"})
+	if err != nil {
+		return nil, err
+	}
+	if e == nil {
+		return []string{}, nil
+	}
+	thumbs := certThumbprints(e.GetRawAttributeValues("cACertificate"))
+	if thumbs == nil {
+		thumbs = []string{}
+	}
+	return thumbs, nil
 }
 
 // parseCACertInfo inspects DER-encoded cACertificate values and returns the weakest signature

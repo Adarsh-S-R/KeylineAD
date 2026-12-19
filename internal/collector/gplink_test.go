@@ -42,3 +42,11 @@ func TestParseGPLinkMissingOptionDefaultsEnabled(t *testing.T) {
 		t.Fatal("blank gPLink should give no links")
 	}
 }
+
+func TestCertThumbprints(t *testing.T) {
+	got := certThumbprints([][]byte{[]byte("abc"), nil})
+	// SHA-1("abc")
+	if len(got) != 1 || got[0] != "A9993E364706816ABA3E25717850C26C9CD0D89D" {
+		t.Fatalf("got %v", got)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -770,21 +771,24 @@ func Build(data *model.ScanData) *Graph {
 		caIDs = append(caIDs, caID)
 		emitACLAttackEdges(caID, ca.Name, "ca", ca.ACEs)
 
-		if ca.ArbitrarySANAllowed && domTargetID != "" {
+		// CA-level ESCs end in domain logon with the issued certificate, which
+		// DCs only accept from CAs in the NTAuth store.
+		ntauth := adcs.NTAuthTrusted(data, ca)
+		if ca.ArbitrarySANAllowed && ntauth && domTargetID != "" {
 			lowPriv := firstLowPrivGroup(domainSID)
 			addEdge(lowPriv, caID, "ESC6", true, false,
 				"CA sets EDITF_ATTRIBUTESUBJECTALTNAME2 allowing arbitrary SAN",
 				fmt.Sprintf("certipy req -u user@%s -p pass -ca '%s' -template User -upn Administrator@%s", domainFQDN, ca.Name, domainFQDN),
 				"Disable EDITF_ATTRIBUTESUBJECTALTNAME2 on CA policy EditFlags")
 		}
-		if ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding && domTargetID != "" {
+		if ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding && ntauth && domTargetID != "" {
 			lowPriv := firstLowPrivGroup(domainSID)
 			addEdge(lowPriv, caID, "ESC8", false, false,
 				"HTTP/HTTPS /certsrv/ allows NTLM without EPA",
 				fmt.Sprintf("impacket-ntlmrelayx -t http://%s/certsrv/certfnsh.asp -smb2support --adcs", ca.DNSName),
 				"Disable Web Enrollment or enforce HTTPS + EPA")
 		}
-		if ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted && domTargetID != "" {
+		if ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted && ntauth && domTargetID != "" {
 			lowPriv := firstLowPrivGroup(domainSID)
 			addEdge(lowPriv, caID, "ESC11", false, false,
 				"CA ICPR RPC interface allows unencrypted requests (IF_ENFORCEENCRYPTICERTREQUEST disabled)",
@@ -793,6 +797,25 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
+	groupsOf := adcs.GroupClosure(data)
+	// lowPrivEnrollers: non-Tier-0 principals holding an enrollment right on the template.
+	lowPrivEnrollers := func(tmpl model.CertTemplate) (map[string]string, map[string]model.ACE) {
+		names := map[string]string{}
+		aces := map[string]model.ACE{}
+		for _, ace := range tmpl.ACEs {
+			sid := ace.PrincipalSID
+			if !adcs.EnrollRight(ace) || sid == "" || dcSIDs[sid] || isPrivPrincipalSID(sid, domainSID) {
+				continue
+			}
+			switch sid {
+			case "S-1-5-10", "S-1-3-0", "S-1-3-4", "S-1-5-9", "S-1-5-18":
+				continue
+			}
+			names[sid] = ace.PrincipalName
+			aces[sid] = ace
+		}
+		return names, aces
+	}
 	for _, tmpl := range data.CertTemplates {
 		tmplID := "TMPL:" + strings.ToUpper(tmpl.Name)
 		addNode(Node{
@@ -867,20 +890,23 @@ func Build(data *model.ScanData) *Graph {
 				} else if !isESC1 && isESC3 {
 					escKind = "ESC3"
 				}
-				for _, ace := range tmpl.ACEs {
-					if !ace.IsAllow || isPrivPrincipalSID(ace.PrincipalSID, domainSID) {
-						continue
-					}
-					if isEnrollACE(ace) {
-						srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
-						addEdge(srcID, tmplID, "Enroll", true, ace.IsInherited,
-							"Certificate-Enrollment right on template "+tmpl.Name, "", "")
-						for _, caID := range targetCAIDs {
-							addEdge(tmplID, caID, escKind, false, false,
-								fmt.Sprintf("%s: template %s can mint privileged auth cert", escKind, tmpl.Name),
-								fmt.Sprintf("certipy req -u user@%s -p pass -ca %s -template '%s'%s -upn Administrator@%s", domainFQDN, caNameArg, tmpl.Name, keySizeFlag, domainFQDN),
-								"Disable EnrolleeSuppliesSubject, enable Manager Approval, or restrict Enroll ACL")
-						}
+				// Only principals that can enroll in the template AND at a
+				// publishing CA in NTAuth get an edge, and only to those CAs.
+				names, aces := lowPrivEnrollers(tmpl)
+				allowed, cas := adcs.Enrollment(data, tmpl, true, names, groupsOf)
+				escCAIDs := caIDsFor(cas, targetCAIDs)
+				for sid := range allowed {
+					ace := aces[sid]
+					srcID := ensurePrincipalNode(sid, ace.PrincipalName, ace.PrincipalType)
+					addEdge(srcID, tmplID, "Enroll", true, ace.IsInherited,
+						"Certificate-Enrollment right on template "+tmpl.Name+" and at CA "+strings.Join(cas, ", "), "", "")
+				}
+				if len(allowed) > 0 {
+					for _, caID := range escCAIDs {
+						addEdge(tmplID, caID, escKind, false, false,
+							fmt.Sprintf("%s: template %s can mint privileged auth cert", escKind, tmpl.Name),
+							fmt.Sprintf("certipy req -u user@%s -p pass -ca %s -template '%s'%s -upn Administrator@%s", domainFQDN, caNameArg, tmpl.Name, keySizeFlag, domainFQDN),
+							"Disable EnrolleeSuppliesSubject, enable Manager Approval, or restrict Enroll ACL")
 					}
 				}
 			}
@@ -888,11 +914,11 @@ func Build(data *model.ScanData) *Graph {
 
 		// Detect ESC13 - issuance policy linked to AD group (msDS-OIDToGroupLink)
 		if len(tmpl.LinkedGroups) > 0 && !tmpl.RequiresManagerApproval && hasAuthEKU(tmpl.EKUs) {
-			for _, ace := range tmpl.ACEs {
-				if !ace.IsAllow || isPrivPrincipalSID(ace.PrincipalSID, domainSID) || !isEnrollACE(ace) {
-					continue
-				}
-				srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
+			names, aces := lowPrivEnrollers(tmpl)
+			allowed, _ := adcs.Enrollment(data, tmpl, true, names, groupsOf)
+			for sid := range allowed {
+				ace := aces[sid]
+				srcID := ensurePrincipalNode(sid, ace.PrincipalName, ace.PrincipalType)
 				addEdge(srcID, tmplID, "Enroll", true, ace.IsInherited,
 					"Certificate-Enrollment right on ESC13 template "+tmpl.Name, "", "")
 				for _, grpDN := range tmpl.LinkedGroups {
@@ -1022,6 +1048,18 @@ func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, p
 			"Remove non-Tier0 CreateChild ACE from OU " + targetName
 	}
 	return "", "", ""
+}
+
+// caIDsFor maps CA names to graph IDs; with no names it keeps the fallback list.
+func caIDsFor(names, fallback []string) []string {
+	if len(names) == 0 {
+		return fallback
+	}
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		out = append(out, "CA:"+strings.ToUpper(n))
+	}
+	return out
 }
 
 func isEnrollACE(ace model.ACE) bool {

@@ -41,9 +41,9 @@ func registerADCSChecks() {
 			if t.EnrolleeSuppliesSubject &&
 				!t.RequiresManagerApproval &&
 				t.AuthorizedSignatures == 0 &&
-				templateAllowsLowPrivEnrollment(t) &&
-				templateHasAuthEKU(t) {
-				affected = append(affected, certTemplateObj(t))
+				templateHasAuthEKU(t) &&
+				templateEnrollableByLowPriv(data, t, true) {
+				affected = append(affected, escTemplateObj(data, t, true))
 			}
 		}
 		if len(affected) == 0 {
@@ -65,9 +65,9 @@ func registerADCSChecks() {
 			if !templatePublished(data, t) {
 				continue
 			}
-			if !t.RequiresManagerApproval && templateAllowsLowPrivEnrollment(t) {
-				if len(t.EKUs) == 0 || hasEKU(t.EKUs, ekuAnyPurpose) {
-					affected = append(affected, certTemplateObj(t))
+			if !t.RequiresManagerApproval && (len(t.EKUs) == 0 || hasEKU(t.EKUs, ekuAnyPurpose)) {
+				if templateEnrollableByLowPriv(data, t, true) {
+					affected = append(affected, escTemplateObj(data, t, true))
 				}
 			}
 		}
@@ -93,8 +93,8 @@ func registerADCSChecks() {
 			if hasEKU(t.EKUs, ekuEnrollmentAgent) &&
 				!t.RequiresManagerApproval &&
 				t.AuthorizedSignatures == 0 &&
-				templateAllowsLowPrivEnrollment(t) {
-				affected = append(affected, certTemplateObj(t))
+				templateEnrollableByLowPriv(data, t, true) {
+				affected = append(affected, escTemplateObj(data, t, true))
 			}
 		}
 		if len(affected) == 0 {
@@ -179,7 +179,7 @@ func registerADCSChecks() {
 			if ca.RegistryCollected {
 				anyRegistry = true
 			}
-			if ca.ArbitrarySANAllowed {
+			if ca.ArbitrarySANAllowed && caNTAuthTrusted(data, ca) {
 				affected = append(affected, model.AffectedObject{
 					Type:        "ca",
 					DisplayName: ca.Name,
@@ -201,12 +201,24 @@ func registerADCSChecks() {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
-		if len(data.CAs) > 0 && len(data.CAs[0].ACEs) == 0 {
+		anySD := false
+		for _, ca := range data.CAs {
+			if ca.CASecurityCollected || len(ca.ACEs) > 0 {
+				anySD = true
+			}
+		}
+		if !anySD {
 			return notEvaluable("CA ACLs not collected")
 		}
 		var affected []model.AffectedObject
 		for _, ca := range data.CAs {
-			for _, ace := range ca.ACEs {
+			// ManageCA / ManageCertificates live in the CA's own security
+			// descriptor (registry). Without it, fall back to the AD object DACL.
+			aces := ca.ACEs
+			if ca.CASecurityCollected {
+				aces = ca.CASecurityACEs
+			}
+			for _, ace := range aces {
 				if !ace.IsAllow || isNonAttackerADCSSID(ace.PrincipalSID) || ace.PrincipalType == "Computer" {
 					// the CA host's own computer account holds full control by default
 					continue
@@ -240,7 +252,7 @@ func registerADCSChecks() {
 				continue
 			}
 			probed = true
-			if *ca.WebEnrollmentNTLMNoBinding {
+			if *ca.WebEnrollmentNTLMNoBinding && caNTAuthTrusted(data, ca) {
 				affected = append(affected, model.AffectedObject{
 					Type:        "ca",
 					DisplayName: ca.Name,
@@ -271,8 +283,8 @@ func registerADCSChecks() {
 				continue
 			}
 			if t.EnrollmentFlag&0x80000 != 0 { // CT_FLAG_NO_SECURITY_EXTENSION
-				if templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
-					affected = append(affected, certTemplateObj(t))
+				if !t.RequiresManagerApproval && templateEnrollableByLowPriv(data, t, true) {
+					affected = append(affected, escTemplateObj(data, t, true))
 				}
 			}
 		}
@@ -286,6 +298,10 @@ func registerADCSChecks() {
 	Registry["kad-adcs-esc10"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.CAs) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
+		}
+		if !anyCANTAuthTrusted(data) {
+			// No CA is in NTAuth, so no certificate can be used for DC logon at all.
+			return secure()
 		}
 		probed := false
 		var affected []model.AffectedObject
@@ -333,7 +349,7 @@ func registerADCSChecks() {
 				continue
 			}
 			probed = true
-			if *ca.RPCInterfaceUnencrypted {
+			if *ca.RPCInterfaceUnencrypted && caNTAuthTrusted(data, ca) {
 				affected = append(affected, model.AffectedObject{
 					Type:        "ca",
 					DisplayName: ca.Name,
@@ -364,8 +380,8 @@ func registerADCSChecks() {
 				continue
 			}
 			hasLinkedGroup := len(t.LinkedGroups) > 0 || (!data.OIDLinksCollected && len(t.IssuanceOIDs) > 0)
-			if hasLinkedGroup && templateHasAuthEKU(t) && templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
-				affected = append(affected, certTemplateObj(t))
+			if hasLinkedGroup && templateHasAuthEKU(t) && !t.RequiresManagerApproval && templateEnrollableByLowPriv(data, t, true) {
+				affected = append(affected, escTemplateObj(data, t, true))
 			}
 		}
 		if len(affected) == 0 {
@@ -443,8 +459,8 @@ func registerADCSChecks() {
 				continue
 			}
 			if t.SchemaVersion == 1 && len(t.ApplicationPolicies) > 0 &&
-				templateAllowsLowPrivEnrollment(t) && !t.RequiresManagerApproval {
-				affected = append(affected, certTemplateObj(t))
+				!t.RequiresManagerApproval && templateEnrollableByLowPriv(data, t, true) {
+				affected = append(affected, escTemplateObj(data, t, true))
 			}
 		}
 		if len(affected) == 0 {
@@ -464,7 +480,7 @@ func registerADCSChecks() {
 			if ca.RegistryCollected {
 				anyRegistry = true
 			}
-			if ca.SIDSecurityExtensionDisabled {
+			if ca.SIDSecurityExtensionDisabled && caNTAuthTrusted(data, ca) {
 				affected = append(affected, model.AffectedObject{
 					Type:        "ca",
 					DisplayName: ca.Name,
@@ -495,8 +511,8 @@ func registerADCSChecks() {
 				continue
 			}
 			if t.EnrolleeSuppliesSubject && !t.RequiresManagerApproval &&
-				hasEKU(t.EKUs, ekuServerAuth) && templateAllowsLowPrivEnrollment(t) {
-				affected = append(affected, certTemplateObj(t))
+				hasEKU(t.EKUs, ekuServerAuth) && templateEnrollableByLowPriv(data, t, false) {
+				affected = append(affected, escTemplateObj(data, t, false))
 			}
 		}
 		if len(affected) == 0 {
@@ -524,34 +540,6 @@ func templateHasAuthEKU(t model.CertTemplate) bool {
 	}
 	for _, e := range authEKUs {
 		if hasEKU(t.EKUs, e) {
-			return true
-		}
-	}
-	return false
-}
-
-// templateAllowsLowPrivEnrollment checks if Domain Users/Computers/Authenticated Users
-// has Certificate-Enrollment or GenericAll right on the template ACL.
-// Callers must first gate on templateACLsCollected.
-func templateAllowsLowPrivEnrollment(t model.CertTemplate) bool {
-	lowPrivSIDs := map[string]bool{
-		"S-1-5-11": true, // Authenticated Users
-		"S-1-1-0":  true, // Everyone
-	}
-	enrollGUID := "0e10c968-78fb-11d2-90d4-00c04f79dc55" // Certificate-Enrollment
-	for _, ace := range t.ACEs {
-		if !ace.IsAllow {
-			continue
-		}
-		if !lowPrivSIDs[ace.PrincipalSID] && !strings.HasSuffix(ace.PrincipalSID, "-513") &&
-			!strings.HasSuffix(ace.PrincipalSID, "-515") {
-			// Not Domain Users (-513) or Domain Computers (-515)
-			continue
-		}
-		if ace.AccessMask&0x10000000 != 0 { // GenericAll
-			return true
-		}
-		if ace.AccessMask&0x100 != 0 && strings.Contains(ace.ObjectType, enrollGUID) {
 			return true
 		}
 	}

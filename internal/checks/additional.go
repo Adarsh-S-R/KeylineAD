@@ -184,8 +184,8 @@ func registerAdditionalChecks() {
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
 			if t.MinKeySize > 0 && t.MinKeySize < 2048 && !t.RequiresManagerApproval &&
-				templateHasAuthEKU(t) && templateAllowsLowPrivEnrollment(t) {
-				affected = append(affected, certTemplateObj(t))
+				templateHasAuthEKU(t) && templateEnrollableByLowPriv(data, t, false) {
+				affected = append(affected, escTemplateObj(data, t, false))
 			}
 		}
 		if len(affected) == 0 {

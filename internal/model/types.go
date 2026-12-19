@@ -266,6 +266,14 @@ type CertificateAuthority struct {
 	SignatureAlgorithm           string
 	PublicKeyAlgorithm           string // "RSA" or "ECDSA"; empty when not collected
 	PublicKeyBits                int    // RSA modulus bit length, or ECDSA curve bit size
+	// CertThumbprints are the SHA-1 thumbprints (upper-case hex) of the CA's own
+	// certificate(s) from its pKIEnrollmentService cACertificate attribute.
+	CertThumbprints []string
+	// CASecurityACEs is the CA's own security descriptor, read over MS-RRP from
+	// CertSvc\Configuration\<CA>\Security. Its access mask is CA-specific:
+	// 0x1 ManageCA, 0x2 ManageCertificates, 0x100 Read, 0x200 Enroll.
+	CASecurityACEs      []ACE
+	CASecurityCollected bool
 }
 
 type CertTemplate struct {
@@ -443,7 +451,12 @@ type ScanData struct {
 	CertTemplates               []CertTemplate
 	OIDLinksCollected           bool
 	PublishedTemplatesCollected bool
-	GPOs                        []GPO
+	// NTAuthThumbprints are the SHA-1 thumbprints of the certificates in
+	// CN=NTAuthCertificates. Only CAs in this store can issue certificates that
+	// DCs accept for Kerberos PKINIT / Schannel logon.
+	NTAuthThumbprints []string
+	NTAuthCollected   bool
+	GPOs              []GPO
 	// DomainGPLinks / SiteGPLinks hold gPLink entries on the domain root and on
 	// AD sites. GPLinkScopeCollected is true only when domain, site and OU link
 	// options were all read, so checks can tell which GPOs actually apply.
