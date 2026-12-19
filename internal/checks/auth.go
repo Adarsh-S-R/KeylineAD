@@ -1,11 +1,60 @@
 package checks
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
+
+// Kerberos encryption type bits (msDS-SupportedEncryptionTypes).
+const (
+	r1EncDES = 0x1 | 0x2 // DES-CBC-CRC, DES-CBC-MD5
+	r1EncRC4 = 0x4
+	r1EncAES = 0x8 | 0x10 // AES128, AES256
+)
+
+// r1EncTypesCollected: msDS-SupportedEncryptionTypes was read. Nearly every Windows computer
+// since Windows 7 writes it, so data where no account or computer carries it was collected by
+// something that never asked for it (older kad JSON, BloodHound).
+func r1EncTypesCollected(data *model.ScanData) bool {
+	for _, a := range data.Accounts {
+		if a.EncTypesSet {
+			return true
+		}
+	}
+	for _, c := range data.Computers {
+		if c.EncTypesSet {
+			return true
+		}
+	}
+	return false
+}
+
+// r1DESOnly: USE_DES_KEY_ONLY, or an msDS-SupportedEncryptionTypes value with DES bits only.
+func r1DESOnly(a model.Account) bool {
+	if a.UAC&0x200000 != 0 {
+		return true
+	}
+	et := a.SupportedEncTypes
+	return a.EncTypesSet && et&r1EncDES != 0 && et&(r1EncRC4|r1EncAES) == 0
+}
+
+func r1Annotated(a model.Account, note string) model.AffectedObject {
+	o := accountObj(a)
+	if note != "" {
+		o.DisplayName = a.SAMAccountName + " (" + note + ")"
+	}
+	return o
+}
+
+func r1Date(t *time.Time) string {
+	if t == nil {
+		return "never"
+	}
+	return t.UTC().Format("2006-01-02")
+}
 
 func registerAuthChecks() {
 	// AS-REP Roastable: no preauth required (UAC 0x400000)
@@ -25,14 +74,17 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Accounts with blank passwords (UAC 0x20 = PASSWD_NOTREQD + no lockout risk)
+	// Privileged accounts with PASSWD_NOTREQD (UAC 0x20). The flag lets the account hold an
+	// empty or policy-violating password; on a Tier-0 account that is a domain takeover with
+	// one guess. kad-auth-007 covers every enabled account; this rule is its critical subset.
 	Registry["kad-auth-002"] = func(data *model.ScanData) model.CheckResult {
+		isPriv := r1PrivAccounts(data)
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if !a.IsEnabled {
+			if !a.IsEnabled || !(a.PasswordNotRequired || a.UAC&0x20 != 0) {
 				continue
 			}
-			if a.PasswordNotRequired && a.UAC&0x20 != 0 {
+			if isPriv(a) {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -42,14 +94,25 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Default Administrator account in use (last logon within 30d)
+	// Default (RID 500) Administrator account in routine use: enabled and logged on in the last
+	// 30 days. Matched by RID, so a renamed account is still found and an impostor named
+	// "Administrator" is not.
 	Registry["kad-auth-003"] = func(data *model.ScanData) model.CheckResult {
+		if !r1HasLastLogon(data) {
+			return notEvaluable("lastLogonTimestamp not collected")
+		}
+		found := false
 		for _, a := range data.Accounts {
-			if strings.EqualFold(a.SAMAccountName, "Administrator") {
-				if a.IsEnabled && a.LastLogon != nil && time.Since(*a.LastLogon) < 30*24*time.Hour {
-					return vulnerable(1, accountObj(a))
-				}
+			if !r1DomainRID(data, a.SID, 500) {
+				continue
 			}
+			found = true
+			if a.IsEnabled && a.LastLogon != nil && time.Since(*a.LastLogon) < 30*r1Day {
+				return vulnerable(1, r1Annotated(a, "RID 500, last logon "+r1Date(a.LastLogon)))
+			}
+		}
+		if !found {
+			return notEvaluable("built-in Administrator (RID 500) not among the collected accounts")
 		}
 		return secure()
 	}
@@ -61,21 +124,12 @@ func registerAuthChecks() {
 		// SPN (that's their purpose), so without this exclusion every gMSA imported into Accounts
 		// (BloodHound CE's Users export is not always strictly limited to human/service accounts
 		// with a crackable password) looks like a Kerberoastable finding.
-		gmsa := map[string]bool{}
-		for _, g := range data.GMSAs {
-			if g.DN != "" {
-				gmsa[strings.ToLower(g.DN)] = true
-			}
-		}
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if !a.IsEnabled {
+			if !a.IsEnabled || r1DomainRID(data, a.SID, 502) || strings.EqualFold(a.SAMAccountName, "krbtgt") {
 				continue
 			}
-			if strings.EqualFold(a.SAMAccountName, "krbtgt") {
-				continue
-			}
-			if gmsa[strings.ToLower(a.DN)] || strings.Contains(strings.ToLower(a.DN), "cn=managed service accounts,") {
+			if r1IsGMSA(data, a) {
 				continue
 			}
 			if len(a.SPNs) > 0 {
@@ -88,15 +142,29 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Weak Kerberos encryption (DES/RC4 only, no AES - UAC 0x200000 = USE_DES_KEY_ONLY)
+	// Weak Kerberos encryption: enabled user accounts whose keys stop at RC4 (no AES).
+	//   - msDS-SupportedEncryptionTypes set without the AES bits (0x8/0x10) but with RC4 (0x4);
+	//   - attribute unset on an account with an SPN: service tickets for it fall back to the
+	//     DC default, RC4-HMAC on every DC without the 2025+ AES-only default, which makes
+	//     Kerberoasting cheap.
+	// DES-only accounts are kad-auth-020's.
 	Registry["kad-auth-005"] = func(data *model.ScanData) model.CheckResult {
+		if !r1EncTypesCollected(data) {
+			return notEvaluable("msDS-SupportedEncryptionTypes not collected")
+		}
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if !a.IsEnabled {
+			if !a.IsEnabled || r1DomainRID(data, a.SID, 502) || r1IsGMSA(data, a) || r1DESOnly(a) {
 				continue
 			}
-			if a.UAC&0x200000 != 0 { // USE_DES_KEY_ONLY
-				affected = append(affected, accountObj(a))
+			et := a.SupportedEncTypes
+			switch {
+			case a.EncTypesSet && et != 0:
+				if et&r1EncAES == 0 && et&r1EncRC4 != 0 {
+					affected = append(affected, r1Annotated(a, fmt.Sprintf("RC4 only, msDS-SupportedEncryptionTypes=0x%X", et)))
+				}
+			case len(a.SPNs) > 0:
+				affected = append(affected, r1Annotated(a, "SPN, no msDS-SupportedEncryptionTypes: RC4 service tickets"))
 			}
 		}
 		if len(affected) == 0 {
@@ -110,24 +178,39 @@ func registerAuthChecks() {
 		if data.Domain == nil {
 			return notEvaluable("domain info not collected")
 		}
-		age := data.Domain.KRBTGTPasswordAge
-		if age == 0 {
-			return notEvaluable("krbtgt account not found")
+		age := -1
+		if ps := data.Domain.KRBTGTPasswordLastSet; ps != nil && !ps.IsZero() {
+			age = int(time.Since(*ps).Hours() / 24)
+		} else if data.Domain.KRBTGTPasswordAge > 0 {
+			age = data.Domain.KRBTGTPasswordAge
 		}
-		if age > 180 {
-			return vulnerable(1)
+		if age < 0 {
+			return notEvaluable("krbtgt pwdLastSet not collected")
 		}
-		return secure()
+		if age <= 180 {
+			return secure()
+		}
+		obj := r1DomainObj(data)
+		obj.Type = "account"
+		obj.DisplayName = fmt.Sprintf("krbtgt (password age %d days)", age)
+		for _, a := range data.Accounts {
+			if r1DomainRID(data, a.SID, 502) {
+				obj = r1Annotated(a, fmt.Sprintf("password age %d days", age))
+				break
+			}
+		}
+		return vulnerable(1, obj)
 	}
 
-	// Accounts with password not required
+	// Accounts with password not required (every enabled account; kad-auth-002 is the
+	// privileged subset)
 	Registry["kad-auth-007"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if !a.IsEnabled {
 				continue
 			}
-			if a.PasswordNotRequired {
+			if a.PasswordNotRequired || a.UAC&0x20 != 0 {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -137,19 +220,19 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Inactive user accounts (enabled, last logon > 90d or never)
+	// Inactive user accounts: enabled accounts that have logged on before but not in the last
+	// 90 days (+14 days lastLogonTimestamp lag). Never-used accounts are kad-auth-017's.
 	Registry["kad-auth-008"] = func(data *model.ScanData) model.CheckResult {
+		if !r1HasLastLogon(data) {
+			return notEvaluable("lastLogonTimestamp not collected")
+		}
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if !a.IsEnabled {
+			if !a.IsEnabled || r1IsSystemAccount(data, a) || r1IsGMSA(data, a) {
 				continue
 			}
-			if strings.EqualFold(a.SAMAccountName, "krbtgt") ||
-				strings.EqualFold(a.SAMAccountName, "Guest") {
-				continue
-			}
-			if a.IsStaleLogin || a.NeverLoggedOn {
-				affected = append(affected, accountObj(a))
+			if r1Older(a.LastLogon, 90, r1ReplSlack) {
+				affected = append(affected, r1Annotated(a, "last logon "+r1Date(a.LastLogon)))
 			}
 		}
 		if len(affected) == 0 {
@@ -158,15 +241,23 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Stale user account passwords (pwdLastSet > 365d, enabled, non-service)
+	// Stale user account passwords: enabled accounts whose password is over a year old,
+	// password-never-expires accounts included (they are the ones that keep old passwords).
 	Registry["kad-auth-009"] = func(data *model.ScanData) model.CheckResult {
+		if !r1HasPwdLastSet(data, false) {
+			return notEvaluable("pwdLastSet not collected")
+		}
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if !a.IsEnabled || a.PasswordNeverExpires {
+			if !a.IsEnabled || r1IsSystemAccount(data, a) || r1IsGMSA(data, a) {
 				continue
 			}
-			if a.IsPasswordStale {
-				affected = append(affected, accountObj(a))
+			if r1Older(a.PasswordLastSet, 365, 0) {
+				note := "password set " + r1Date(a.PasswordLastSet)
+				if a.PasswordNeverExpires || a.UAC&0x10000 != 0 {
+					note += ", never expires"
+				}
+				affected = append(affected, r1Annotated(a, note))
 			}
 		}
 		if len(affected) == 0 {
@@ -175,14 +266,20 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Users with password never expires
+	// Users with password never expires (UAC 0x10000), or a domain policy with no maximum
+	// password age, which makes every account's password never expire.
 	Registry["kad-auth-010"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
+		if data.Domain != nil && data.Domain.PasswordPolicy != nil && data.Domain.PasswordPolicy.MaxAge <= 0 {
+			obj := r1DomainObj(data)
+			obj.DisplayName += " (domain maxPwdAge: passwords never expire)"
+			affected = append(affected, obj)
+		}
 		for _, a := range data.Accounts {
-			if !a.IsEnabled {
+			if !a.IsEnabled || r1IsGMSA(data, a) || a.UAC&0x800 != 0 {
 				continue
 			}
-			if a.PasswordNeverExpires {
+			if a.PasswordNeverExpires || a.UAC&0x10000 != 0 {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -192,59 +289,78 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Account lockout policy not configured (threshold == 0)
+	// Account lockout policy not configured. The domain root's lockoutThreshold is the policy
+	// for every account without a PSO, so it decides; a PSO only covers its msDS-PSOAppliesTo
+	// targets and can never make the domain Secure. PSOs that set threshold 0 are listed too.
 	Registry["kad-auth-011"] = func(data *model.ScanData) model.CheckResult {
-		for _, f := range data.FGPPs {
-			if f.LockoutPolicy.Threshold > 0 {
-				return secure()
-			}
-		}
+		var affected []model.AffectedObject
+		decided := false
 		if data.Domain != nil && data.Domain.LockoutPolicy != nil {
-			if data.Domain.LockoutPolicy.Threshold > 0 {
-				return secure()
+			decided = true
+			if data.Domain.LockoutPolicy.Threshold == 0 {
+				obj := r1DomainObj(data)
+				obj.DisplayName += " (lockoutThreshold = 0)"
+				affected = append(affected, obj)
 			}
-			return vulnerable(1)
-		}
-		gpoSeen := false
-		for _, gpo := range domainPolicyGPOs(data) {
-			if gpo.LockoutPolicy == nil {
-				continue
-			}
-			gpoSeen = true
-			if gpo.LockoutPolicy.Threshold > 0 {
-				return secure()
-			}
-		}
-		if gpoSeen {
-			return vulnerable(1)
-		}
-		return notEvaluable("domain lockout policy not collected")
-	}
-
-	// Accounts with SID history
-	Registry["kad-auth-016"] = func(data *model.ScanData) model.CheckResult {
-		var affected []model.AffectedObject
-		for _, a := range data.Accounts {
-			if len(a.SIDHistory) > 0 {
-				affected = append(affected, accountObj(a))
-			}
-		}
-		if len(affected) == 0 {
-			return secure()
-		}
-		return vulnerable(len(affected), affected...)
-	}
-
-	// Stale accounts - never logged on + enabled
-	Registry["kad-auth-017"] = func(data *model.ScanData) model.CheckResult {
-		var affected []model.AffectedObject
-		for _, a := range data.Accounts {
-			if a.IsEnabled && a.NeverLoggedOn {
-				if !strings.EqualFold(a.SAMAccountName, "krbtgt") &&
-					!strings.EqualFold(a.SAMAccountName, "Guest") {
-					affected = append(affected, accountObj(a))
+		} else {
+			// SYSVOL-only data: the highest-precedence domain-linked GPO that sets a threshold
+			// decides. A GPO that sets only the duration carries Threshold 0 and must not decide.
+			var first *model.GPO
+			gpos := domainPolicyGPOs(data)
+			for i := range gpos {
+				lp := gpos[i].LockoutPolicy
+				if lp == nil {
+					continue
+				}
+				if first == nil {
+					first = &gpos[i]
+				}
+				if lp.Threshold > 0 {
+					first = nil
+					decided = true
+					break
 				}
 			}
+			if first != nil {
+				decided = true
+				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: first.Name + " (LockoutBadCount 0 or not set)", DN: first.DN})
+			}
+		}
+		for _, f := range data.FGPPs {
+			if f.Threshold == 0 && len(f.AppliesTo) > 0 {
+				affected = append(affected, model.AffectedObject{Type: "fgpp", DisplayName: f.Name + " (PSO lockout threshold 0)", DN: f.DN})
+			}
+		}
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if !decided {
+			return notEvaluable("domain lockout policy not collected")
+		}
+		return secure()
+	}
+
+	// Accounts with SID history (enabled accounts)
+	Registry["kad-auth-016"] = func(data *model.ScanData) model.CheckResult {
+		live := map[string]string{}
+		for _, a := range data.Accounts {
+			if a.SID != "" {
+				live[a.SID] = a.SAMAccountName
+			}
+		}
+		var affected []model.AffectedObject
+		for _, a := range data.Accounts {
+			if !a.IsEnabled || len(a.SIDHistory) == 0 {
+				continue
+			}
+			note := fmt.Sprintf("%d SID history entries", len(a.SIDHistory))
+			for _, sh := range a.SIDHistory {
+				if other, ok := live[sh]; ok && sh != a.SID {
+					note += ", one is the live SID of " + other
+					break
+				}
+			}
+			affected = append(affected, r1Annotated(a, note))
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -252,11 +368,35 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Reversible password encryption on user accounts (UAC 0x80)
+	// Stale accounts - enabled, never logged on, and not created in the last 30 days
+	Registry["kad-auth-017"] = func(data *model.ScanData) model.CheckResult {
+		if !r1HasLastLogon(data) {
+			return notEvaluable("lastLogonTimestamp not collected")
+		}
+		var affected []model.AffectedObject
+		for _, a := range data.Accounts {
+			if !a.IsEnabled || r1IsSystemAccount(data, a) || r1IsGMSA(data, a) {
+				continue
+			}
+			if r1NeverLoggedOn(a) {
+				note := ""
+				if a.WhenCreated != nil {
+					note = "created " + r1Date(a.WhenCreated)
+				}
+				affected = append(affected, r1Annotated(a, note))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Reversible password encryption on enabled user accounts (UAC 0x80)
 	Registry["kad-auth-018"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if a.UAC&0x80 != 0 {
+			if a.IsEnabled && a.UAC&0x80 != 0 {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -266,11 +406,12 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Accounts with DES encryption only
+	// Enabled accounts with DES encryption only (USE_DES_KEY_ONLY, or DES bits only in
+	// msDS-SupportedEncryptionTypes)
 	Registry["kad-auth-020"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if a.UAC&0x200000 != 0 {
+			if a.IsEnabled && r1DESOnly(a) {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -280,12 +421,55 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Entra ID sync account detected (informational / stale password check)
+	// Entra ID (Azure AD) Connect accounts present: the MSOL_ AD DS connector account holds
+	// DCSync rights and AZUREADSSOACC$'s key can forge Seamless SSO tickets. Listed so they
+	// get Tier-0 protection; Secure when no such account exists.
 	Registry["kad-auth-021"] = func(data *model.ScanData) model.CheckResult {
-		if data.Domain == nil || !data.Domain.EntraIDSyncDetected {
-			return notEvaluable("no Entra ID sync account found in domain")
+		if data.Domain == nil {
+			return notEvaluable("domain info not collected")
 		}
-		return secure()
+		if len(data.Accounts) == 0 && len(data.Computers) == 0 {
+			return notEvaluable("accounts not collected")
+		}
+		var affected []model.AffectedObject
+		seen := map[string]bool{}
+		add := func(o model.AffectedObject, key string) {
+			key = strings.ToUpper(strings.TrimSuffix(key, "$"))
+			if !seen[key] {
+				seen[key] = true
+				affected = append(affected, o)
+			}
+		}
+		for _, a := range data.Accounts {
+			sam := strings.ToUpper(a.SAMAccountName)
+			if strings.HasPrefix(sam, "MSOL_") || (a.SAMAccountName != "" && strings.EqualFold(a.SAMAccountName, data.Domain.MSOnlineAccount)) {
+				add(r1Annotated(a, "Entra Connect AD DS connector account"), a.SAMAccountName)
+			} else if strings.HasPrefix(sam, "AZUREADSSOACC") {
+				add(r1Annotated(a, "Seamless SSO computer account"), a.SAMAccountName)
+			}
+		}
+		for _, c := range data.Computers {
+			if strings.HasPrefix(strings.ToUpper(c.Name), "AZUREADSSOACC") {
+				o := computerObj(c)
+				o.DisplayName = c.Name + " (Seamless SSO computer account)"
+				add(o, c.Name)
+			}
+		}
+		for _, g := range data.GMSAs {
+			if strings.HasPrefix(strings.ToLower(g.SAMAccountName), "provagentgmsa") {
+				add(model.AffectedObject{Type: "gmsa", DisplayName: g.SAMAccountName + " (Entra Cloud Sync agent gMSA)", DN: g.DN}, g.SAMAccountName)
+			}
+		}
+		if n := data.Domain.MSOnlineAccount; n != "" {
+			add(model.AffectedObject{Type: "account", DisplayName: n + " (Entra Connect AD DS connector account)"}, n)
+		}
+		if n := data.Domain.EntraIDSSOAccount; n != "" {
+			add(model.AffectedObject{Type: "computer", DisplayName: n + " (Seamless SSO computer account)"}, n)
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
 	}
 
 	// Accounts with Cleartext Passwords or Credential Hints in AD Attributes
