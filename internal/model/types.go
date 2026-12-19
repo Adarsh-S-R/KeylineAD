@@ -630,4 +630,7 @@ type ScanResult struct {
 	Summary   ScanSummary
 	Checks    []CheckResult
 	ScanData  *ScanData
+	// ScoreAvailable is false when no rule could be evaluated: Score is then meaningless and is
+	// shown as "N/A" (results saved before this field existed: see scoring.Available).
+	ScoreAvailable bool `json:"ScoreAvailable,omitempty"`
 }
