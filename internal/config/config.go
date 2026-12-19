@@ -22,7 +22,7 @@ type CheckMeta struct {
 var CheckCatalog = []CheckMeta{
 	// Authentication and Authorization (26)
 	{"kad-auth-001", "AS-REP Roastable Accounts", "Authentication and Authorization", model.SeverityCritical, 10, 3, true},
-	{"kad-auth-002", "Accounts with Blank Passwords", "Authentication and Authorization", model.SeverityCritical, 10, 2, true},
+	{"kad-auth-002", "Privileged Accounts with Password Not Required", "Authentication and Authorization", model.SeverityCritical, 10, 2, true},
 	{"kad-auth-003", "Default Administrator Account in Use", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
 	{"kad-auth-004", "Kerberoastable Service Accounts", "Authentication and Authorization", model.SeverityCritical, 10, 3, true},
 	{"kad-auth-005", "Weak Kerberos Encryption on User Accounts", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
@@ -63,7 +63,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-013", "Single DC Forest", "Directory Services Issues", model.SeverityModerate, 2, 4, false},
 	{"kad-dir-014", "Bidirectional Trust Misconfiguration", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
 	{"kad-dir-015", "External Trust Without SID Filtering", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
-	{"kad-dir-016", "Forest Trust Without SID Filtering", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
+	{"kad-dir-016", "Forest Trust with SID History Enabled", "Directory Services Issues", model.SeverityHigh, 5, 2, true},
 	{"kad-dir-017", "RODC Configuration Issues", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
 	{"kad-dir-018", "Duplicate SPN Detected", "Directory Services Issues", model.SeverityLow, 1, 2, false},
 	{"kad-dir-019", "AD DS Audit Policy Not Configured", "Directory Services Issues", model.SeverityLow, 1, 2, true},
@@ -162,7 +162,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-014", "Unconstrained Delegations Detected", "Privileged Access Management", model.SeverityHigh, 5, 5, false},
 	{"kad-pam-015", "gMSA Password Readable by Unprivileged Principals", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
 	{"kad-pam-016", "Administrator Accounts with Email Addresses", "Privileged Access Management", model.SeverityModerate, 2, 3, false},
-	{"kad-pam-017", "Built-In Administrator Account Used Recently", "Privileged Access Management", model.SeverityModerate, 2, 2, false},
+	{"kad-pam-017", "Built-In Administrator Account Password Not Rotated", "Privileged Access Management", model.SeverityModerate, 2, 2, false},
 	{"kad-pam-018", "Computer Account Detected in Privileged Group", "Privileged Access Management", model.SeverityModerate, 2, 1, true},
 	{"kad-pam-019", "Disabled Privileged Accounts", "Privileged Access Management", model.SeverityModerate, 2, 1, true},
 	{"kad-pam-020", "Inactive Privileged Users", "Privileged Access Management", model.SeverityModerate, 2, 4, false},
