@@ -1031,7 +1031,7 @@ export function drawGraph() {
     }
     const curveOffset = e._curveOffset || 0;
 
-    const dangerEdge = e.kind.startsWith("ESC") || e.kind === "DCSync" || e.kind === "GenericAll" || e.kind === "WriteDacl";
+    const dangerEdge = e.kind.startsWith("ESC") || e.kind === "DCSync" || e.kind === "GenericAll" || e.kind === "WriteDacl" || e.kind === "BadSuccessor";
     ctx.globalAlpha = hasActivePath && !highlight ? 0.2 : 1;
     ctx.strokeStyle = highlight ? cAccent : (dangerEdge ? cHigh : cEdge);
     ctx.lineWidth = highlight ? 2.5 : 1.4;
@@ -1548,7 +1548,7 @@ export function renderExploreSummary() {
     const list = el("div", "bh-rel-list");
     edgeEntries.forEach(([k, v]) => {
       const row = el("div", "bh-rel-row");
-      row.appendChild(el("span", `bh-rel-edge ${k === "DCSync" || k.startsWith("ESC") || k === "GenericAll" ? "danger" : ""}`, k));
+      row.appendChild(el("span", `bh-rel-edge ${k === "DCSync" || k.startsWith("ESC") || k === "GenericAll" || k === "BadSuccessor" ? "danger" : ""}`, k));
       row.appendChild(el("span", "mono", `${v} edge(s)`));
       row.addEventListener("click", () => {
         runCypher(`MATCH p = (s)-[r:${k}]->(t) RETURN p LIMIT 100`);
