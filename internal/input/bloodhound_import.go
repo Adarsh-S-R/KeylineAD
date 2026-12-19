@@ -68,6 +68,58 @@ func (l *bhList[T]) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// parseBHNodeArray unmarshals a JSON array of nodes, falling back to per-element parsing when
+// the bulk unmarshal fails. A single record elsewhere in the file (an unexpected field shape,
+// a vendor-specific extension) would otherwise fail the whole array and silently drop every
+// other, perfectly valid record in the file with it.
+func parseBHNodeArray(raw json.RawMessage) (items []bhRawNode, skipped int) {
+	if err := json.Unmarshal(raw, &items); err == nil {
+		return items, 0
+	}
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal(raw, &rawItems); err != nil {
+		return nil, 0
+	}
+	items = make([]bhRawNode, 0, len(rawItems))
+	for _, ri := range rawItems {
+		var n bhRawNode
+		if err := json.Unmarshal(ri, &n); err != nil {
+			skipped++
+			continue
+		}
+		items = append(items, n)
+	}
+	return items, skipped
+}
+
+// bhSIDRefList accepts BloodHound's two HasSIDHistory shapes: a plain SID-string array (common
+// in SharpHound/third-party exports) or an array of {ObjectIdentifier,ObjectType} objects. A
+// single record in a fixed-typed []bhPrincipalRef would fail json.Unmarshal for the whole
+// surrounding array, silently dropping every other record in the file with it.
+type bhSIDRefList []string
+
+func (l *bhSIDRefList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var asStrings []string
+	if err := json.Unmarshal(data, &asStrings); err == nil {
+		*l = asStrings
+		return nil
+	}
+	var asRefs []bhPrincipalRef
+	if err := json.Unmarshal(data, &asRefs); err != nil {
+		return err
+	}
+	out := make([]string, 0, len(asRefs))
+	for _, r := range asRefs {
+		out = append(out, r.ObjectIdentifier)
+	}
+	*l = out
+	return nil
+}
+
 type bhRawNode struct {
 	ObjectIdentifier string           `json:"ObjectIdentifier"`
 	Properties       map[string]any   `json:"Properties"`
@@ -87,7 +139,7 @@ type bhRawNode struct {
 	} `json:"Trusts"`
 	AllowedToDelegate    []bhPrincipalRef       `json:"AllowedToDelegate"`
 	AllowedToAct         []bhPrincipalRef       `json:"AllowedToAct"`
-	HasSIDHistory        []bhPrincipalRef       `json:"HasSIDHistory"`
+	HasSIDHistory        bhSIDRefList           `json:"HasSIDHistory"`
 	EnabledCertTemplates *[]bhPrincipalRef      `json:"EnabledCertTemplates"`
 	Sessions             bhList[bhSessionRef]   `json:"Sessions"`
 	PrivilegedSessions   bhList[bhSessionRef]   `json:"PrivilegedSessions"`
@@ -119,6 +171,7 @@ func ImportBloodHoundZip(r io.ReaderAt, size int64) (*model.ScanData, error) {
 	}
 
 	buckets := map[string][]bhRawNode{}
+	var parseIssues []string
 	var totalBytes int64
 	entryCount := 0
 	for _, f := range zr.File {
@@ -155,9 +208,12 @@ func ImportBloodHoundZip(r io.ReaderAt, size int64) (*model.ScanData, error) {
 			if kind == "" {
 				kind = inferBHTypeFromName(f.Name)
 			}
-			var items []bhRawNode
-			if err := json.Unmarshal(env.Data, &items); err == nil && kind != "" {
+			if kind != "" {
+				items, skipped := parseBHNodeArray(env.Data)
 				buckets[kind] = append(buckets[kind], items...)
+				if skipped > 0 {
+					parseIssues = append(parseIssues, fmt.Sprintf("%s: %d of %d record(s) did not match the expected schema and were skipped", f.Name, skipped, skipped+len(items)))
+				}
 			}
 		} else {
 			// Also support KeylineAD WriteBloodHound JSON map format
@@ -168,29 +224,46 @@ func ImportBloodHoundZip(r io.ReaderAt, size int64) (*model.ScanData, error) {
 					if kind == "" {
 						kind = inferBHTypeFromName(fname)
 					}
-					var items []bhRawNode
-					if err := json.Unmarshal(sub.Data, &items); err == nil && kind != "" {
+					if kind != "" {
+						items, skipped := parseBHNodeArray(sub.Data)
 						buckets[kind] = append(buckets[kind], items...)
+						if skipped > 0 {
+							parseIssues = append(parseIssues, fmt.Sprintf("%s (%s): %d of %d record(s) did not match the expected schema and were skipped", f.Name, fname, skipped, skipped+len(items)))
+						}
 					}
 				}
 			}
 		}
 	}
 
-	return hydrateScanData(buckets)
+	data, err := hydrateScanData(buckets)
+	if err == nil && data != nil && data.Coverage != nil {
+		data.Coverage.Notes = append(data.Coverage.Notes, parseIssues...)
+	}
+	return data, err
 }
 
 // ImportBloodHoundJSON parses either a single BloodHound CE JSON file or a KeylineAD multi-file JSON map.
 func ImportBloodHoundJSON(raw []byte) (*model.ScanData, error) {
 	buckets := map[string][]bhRawNode{}
+	var parseIssues []string
+	withNotes := func(data *model.ScanData, err error) (*model.ScanData, error) {
+		if err == nil && data != nil && data.Coverage != nil {
+			data.Coverage.Notes = append(data.Coverage.Notes, parseIssues...)
+		}
+		return data, err
+	}
 	var env bhGenericEnvelope
 	if err := json.Unmarshal(raw, &env); err == nil && len(env.Data) > 0 && env.Meta.Type != "" {
-		var items []bhRawNode
-		if err := json.Unmarshal(env.Data, &items); err != nil {
-			return nil, err
+		items, skipped := parseBHNodeArray(env.Data)
+		if items == nil && skipped == 0 {
+			return nil, fmt.Errorf("unrecognized BloodHound JSON record shape")
+		}
+		if skipped > 0 {
+			parseIssues = append(parseIssues, fmt.Sprintf("%d of %d record(s) did not match the expected schema and were skipped", skipped, skipped+len(items)))
 		}
 		buckets[strings.ToLower(env.Meta.Type)] = items
-		return hydrateScanData(buckets)
+		return withNotes(hydrateScanData(buckets))
 	}
 
 	var mapFmt map[string]bhGenericEnvelope
@@ -200,12 +273,15 @@ func ImportBloodHoundJSON(raw []byte) (*model.ScanData, error) {
 			if kind == "" {
 				kind = inferBHTypeFromName(fname)
 			}
-			var items []bhRawNode
-			if err := json.Unmarshal(sub.Data, &items); err == nil && kind != "" {
+			if kind != "" {
+				items, skipped := parseBHNodeArray(sub.Data)
 				buckets[kind] = append(buckets[kind], items...)
+				if skipped > 0 {
+					parseIssues = append(parseIssues, fmt.Sprintf("%s: %d of %d record(s) did not match the expected schema and were skipped", fname, skipped, skipped+len(items)))
+				}
 			}
 		}
-		return hydrateScanData(buckets)
+		return withNotes(hydrateScanData(buckets))
 	}
 	return nil, fmt.Errorf("unrecognized BloodHound JSON format")
 }
@@ -391,10 +467,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		} else if len(delTargets) > 0 {
 			delType = "constrained"
 		}
-		var sidHist []string
-		for _, sh := range u.HasSIDHistory {
-			sidHist = append(sidHist, sh.ObjectIdentifier)
-		}
+		sidHist := append([]string(nil), u.HasSIDHistory...)
 		adminCnt := 0
 		if propBool(u.Properties, "admincount") || propInt(u.Properties, "admincount") > 0 {
 			adminCnt = 1
@@ -475,6 +548,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 
 	// Computers & DCs
 	compHost := map[string]string{} // computer SID -> DNS host name, for delegation SPNs
+	var unverifiedDCNames []string  // looks like a DC by name/OS, but isdc/OU DN was never set
 	for _, c := range buckets["computers"] {
 		name := propStr(c.Properties, "name", "samaccountname")
 		short := strings.TrimSuffix(strings.Split(name, ".")[0], "$")
@@ -483,6 +557,9 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			dn = "CN=" + short + ",CN=Computers"
 		}
 		isDC := propBool(c.Properties, "isdc") || strings.Contains(strings.ToLower(dn), "ou=domain controllers,")
+		if !isDC && dcRoleSuspected(name, propStr(c.Properties, "operatingsystem")) {
+			unverifiedDCNames = append(unverifiedDCNames, name)
+		}
 		objACL := fromBHACL(c.Aces)
 		if len(c.Aces) > 0 {
 			cov.AllACLs = true
@@ -577,6 +654,11 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			appendACL(dn, "computer", objACL)
 		}
 		ensureDomainFallback(data, propStr(c.Properties, "domain"), propStr(c.Properties, "domainsid"))
+	}
+	if len(unverifiedDCNames) > 0 {
+		cov.Notes = append(cov.Notes, fmt.Sprintf(
+			"DC role unverified (no isdc/OU DN) for %d computer(s) that look like domain controllers by name/OS: %s. The DC count above may undercount them.",
+			len(unverifiedDCNames), strings.Join(unverifiedDCNames, ", ")))
 	}
 	// Delegation targets given as computer SIDs become host SPNs the graph can resolve.
 	toSPN := func(list []string) []string {
@@ -937,6 +1019,23 @@ func propBool(m map[string]any, key string) bool {
 		}
 	}
 	return false
+}
+
+// dcRoleSuspected flags a computer that looks like a domain controller by hostname/OS so a
+// partial or synthetic export (no isdc, no distinguishedname) doesn't silently report 0 DCs
+// with no explanation. It never sets isDC itself: only a note, never an invented DC count.
+func dcRoleSuspected(name, operatingSystem string) bool {
+	short := strings.ToUpper(strings.TrimSuffix(strings.Split(name, ".")[0], "$"))
+	if !strings.HasPrefix(short, "DC") {
+		return false
+	}
+	rest := strings.TrimPrefix(short, "DC")
+	for _, r := range rest {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return strings.Contains(strings.ToLower(operatingSystem), "server")
 }
 
 func propBoolDefault(m map[string]any, key string, def bool) bool {

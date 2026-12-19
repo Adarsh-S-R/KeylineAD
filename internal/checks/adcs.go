@@ -661,6 +661,19 @@ func r2PrincipalName(a model.ACE) string {
 	return acl.WellKnownSIDName(a.PrincipalSID)
 }
 
+// ownerDisplayName prefers the name ResolveScanPrincipals already resolved for an ACL's
+// owner (OwnerName) over a well-known-RID-only lookup, which misses every ordinary domain
+// object (a real user/group outside BUILTIN) and leaves the raw owner SID in the report.
+func ownerDisplayName(o model.ObjectACL) string {
+	if o.OwnerName != "" {
+		return o.OwnerName
+	}
+	if n := acl.WellKnownSIDName(o.OwnerSID); n != "" {
+		return n
+	}
+	return o.OwnerSID
+}
+
 // r2TemplateControl reports whether an Allow ACE on a template lets its holder
 // reconfigure the template (ESC4): full control, generic write, DACL/owner
 // change, or a write to all properties or to an attribute that decides how the

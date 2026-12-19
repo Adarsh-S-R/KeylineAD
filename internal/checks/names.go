@@ -412,7 +412,7 @@ func fdCheckDeletedObjectsReadable(data *model.ScanData) model.CheckResult {
 	}
 	if d.OwnerSID != "" && untrustedPrincipal(d.OwnerSID, priv) && !seen[d.OwnerSID] {
 		out = append(out, model.AffectedObject{ID: d.OwnerSID, Type: "container", DN: d.ObjectDN,
-			DisplayName: acl.WellKnownSIDName(d.OwnerSID) + " owns Deleted Objects"})
+			DisplayName: ownerDisplayName(*d) + " owns Deleted Objects"})
 	}
 	if len(out) == 0 {
 		return secure()

@@ -317,6 +317,17 @@ func Analyze(g *Graph) {
 			continue
 		}
 		e := r.edges[ei]
+		remediation := e.Remediation
+		if remediation == "" {
+			// Every edge reaching this point already proved it breaks or weakens a real
+			// Tier-0 path; a generic fallback beats an empty "Recommended Fix" cell, which
+			// member-of edges into a group with no hardcoded SID/rule left blank before.
+			if e.Kind == "MemberOf" {
+				remediation = fmt.Sprintf("Remove %s from %s", s.nodes[e.Source].Name, s.nodes[e.Target].Name)
+			} else {
+				remediation = fmt.Sprintf("Remove the %s right %s holds on %s", e.Kind, s.nodes[e.Source].Name, s.nodes[e.Target].Name)
+			}
+		}
 		chokes = append(chokes, ChokePoint{
 			EdgeID:            e.ID,
 			SourceID:          e.Source,
@@ -327,7 +338,7 @@ func Analyze(g *Graph) {
 			PathsCount:        broken,
 			PathsThrough:      hits[id],
 			Proof:             e.Proof,
-			Remediation:       e.Remediation,
+			Remediation:       remediation,
 			Likelihood:        e.Likelihood,
 			PathsWeakened:     weakened,
 			ExposureReduction: roundLikelihood(reduction),
