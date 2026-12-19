@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -538,12 +539,23 @@ func reportCmd() *cobra.Command {
 }
 
 // collect runs all LDAP collectors (plus probes on full profile) and returns ScanData.
+// ScanData.Coverage records which steps ran and succeeded, so checks can tell "not collected"
+// from "collected, nothing found"; failed optional steps are listed in plain words in Notes.
 func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error) {
-	data := &model.ScanData{RunDate: time.Now().UTC(), Version: version}
+	cov := &model.Coverage{Source: "ldap"}
+	data := &model.ScanData{RunDate: time.Now().UTC(), Version: version, Coverage: cov}
 	logWarn := func(label string, err error) {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[!] %s: %v\n", label, err)
 		}
+	}
+	// failed logs a failed optional step and records it for the report's scope section.
+	failed := func(label, note string, err error) {
+		if err == nil {
+			return
+		}
+		logWarn(label, err)
+		cov.Notes = append(cov.Notes, note)
 	}
 
 	var err error
@@ -553,9 +565,12 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	}
 	data.Domain = di
 	if pp, lp, ppErr := c.CollectPasswordPolicy(); ppErr != nil {
-		logWarn("domain password policy", ppErr)
+		failed("domain password policy", "The domain password and lockout policy could not be read.", ppErr)
 	} else {
 		di.PasswordPolicy, di.LockoutPolicy = pp, lp
+	}
+	if !di.Pre2kCollected {
+		cov.Notes = append(cov.Notes, "The Pre-Windows 2000 Compatible Access group could not be read.")
 	}
 
 	c.CollectForestSettings(di)
@@ -565,45 +580,73 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	if data.Accounts, err = c.CollectAccounts(); err != nil {
 		return nil, fmt.Errorf("accounts: %w", err)
 	}
+	// lastLogonTimestamp, pwdLastSet and whenCreated are read with every account and computer.
+	cov.LogonTimestamps = true
 	if data.Computers, err = c.CollectComputers(); err != nil {
 		return nil, fmt.Errorf("computers: %w", err)
 	}
-	if data.Groups, err = c.CollectGroups(); err != nil {
-		return nil, fmt.Errorf("groups: %w", err)
+	groups, grpErr := c.CollectGroups()
+	switch {
+	case grpErr == nil:
+		cov.GroupMembers = true
+	case errors.Is(grpErr, collector.ErrGroupMembersIncomplete):
+		failed("group members", "Some large groups' member lists could not be read in full; their membership may be incomplete.", grpErr)
+	default:
+		return nil, fmt.Errorf("groups: %w", grpErr)
 	}
-	if data.OUs, err = c.CollectOUs(); err != nil {
-		return nil, fmt.Errorf("OUs: %w", err)
-	}
+	data.Groups = groups
+
+	ous, ouErr := c.CollectOUs()
+	failed("OUs", "Organizational units could not be read; OU delegation and deletion-protection checks were not evaluated.", ouErr)
+	data.OUs = ous
+	cov.OUs = ouErr == nil
+
 	domLinks, siteLinks, linkErr := c.CollectGPLinkScope()
-	logWarn("GPO link scope (domain/site gPLink)", linkErr)
+	failed("GPO link scope (domain/site gPLink)", "GPO links on the domain root and sites could not be read; GPO scope is approximate.", linkErr)
 	data.DomainGPLinks, data.SiteGPLinks = domLinks, siteLinks
-	data.GPLinkScopeCollected = linkErr == nil
-	if data.Trusts, err = c.CollectTrusts(); err != nil {
-		return nil, fmt.Errorf("trusts: %w", err)
-	}
+	data.GPLinkScopeCollected = linkErr == nil && ouErr == nil
+
+	trusts, trustErr := c.CollectTrusts()
+	failed("trusts", "Domain trusts could not be read; trust checks were not evaluated.", trustErr)
+	data.Trusts = trusts
+	cov.Trusts = trustErr == nil
 
 	cas, templates, oidLinks, pubTpls, adcsErr := c.CollectADCS()
 	logWarn("ADCS (no CA?)", adcsErr)
 	data.CAs, data.CertTemplates, data.OIDLinksCollected, data.PublishedTemplatesCollected = cas, templates, oidLinks, pubTpls
+	if adcsErr == nil {
+		// Templates were read; their ACLs count as collected when at least one DACL came back
+		// (or there are no templates at all).
+		cov.TemplateACLs = len(templates) == 0 || colAnyTemplateACL(templates)
+		if !cov.TemplateACLs {
+			cov.Notes = append(cov.Notes, "Certificate template permissions could not be read; template enrollment checks were not evaluated.")
+		}
+	} else if len(cas) > 0 {
+		cov.Notes = append(cov.Notes, "Certificate templates could not be read; ADCS template checks were not evaluated.")
+	}
 	if len(cas) > 0 {
 		ntauth, ntErr := c.CollectNTAuth()
-		logWarn("NTAuth store", ntErr)
+		failed("NTAuth store", "The NTAuth certificate store could not be read.", ntErr)
 		data.NTAuthThumbprints, data.NTAuthCollected = ntauth, ntErr == nil
 	}
 
 	gpos, gpoErr := c.CollectGPOs()
-	logWarn("GPOs", gpoErr)
+	failed("GPOs", "Group Policy objects could not be read.", gpoErr)
 	sysvolRoot := ""
 	if cfg != nil {
-		sysvolRoot = cfg.SysvolPath
-		if sysvolRoot == "" && cfg.Profile != model.ProfilePassive && cfg.CCachePath == "" && cfg.Username != "" && len(gpos) > 0 {
+		if cfg.SysvolPath != "" {
+			root, rootErr := collector.ResolveSysvolRoot(cfg.SysvolPath, di.FQDN)
+			failed("--sysvol", "The --sysvol path does not hold a SYSVOL Policies folder; GPO file settings were not read.", rootErr)
+			sysvolRoot = root
+		} else if cfg.Profile != model.ProfilePassive && cfg.CCachePath == "" && cfg.Username != "" && len(gpos) > 0 {
 			host := cfg.Server
 			if host == "" {
 				host = cfg.Domain
 			}
 			fmt.Fprintf(os.Stderr, "[*] Fetching SYSVOL policy files over SMB from %s...\n", host)
 			root, cleanup, fetchErr := collector.FetchSYSVOL(cfg, host, gpos)
-			logWarn("SYSVOL over SMB (use --sysvol with a mounted copy as a fallback)", fetchErr)
+			failed("SYSVOL over SMB (use --sysvol with a mounted copy as a fallback)",
+				"SYSVOL could not be fetched over SMB; GPO file settings (GPP passwords, security templates, Registry.pol) were not read.", fetchErr)
 			if fetchErr == nil {
 				defer cleanup()
 				sysvolRoot = root
@@ -612,55 +655,83 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	}
 	if sysvolRoot != "" {
 		sv, svErr := collector.WalkSYSVOL(sysvolRoot, gpos)
-		logWarn("SYSVOL", svErr)
+		failed("SYSVOL", "SYSVOL policy files could not be read.", svErr)
 		if sv != nil {
 			gpos = collector.ApplyToGPOs(gpos, sv)
+			cov.Sysvol = sv.GPOsFound > 0 && sv.FilesParsed > 0
+			if !cov.Sysvol {
+				cov.Notes = append(cov.Notes, "No GPO policy files were found under the SYSVOL path; GPO file settings were not read.")
+			} else if missing := len(gpos) - sv.GPOsFound; missing > 0 {
+				cov.Notes = append(cov.Notes, fmt.Sprintf("%d GPO folder(s) were missing from SYSVOL.", missing))
+			}
+			for _, e := range sv.Errors {
+				logWarn("SYSVOL file", errors.New(e))
+			}
+			if len(sv.Errors) > 0 {
+				cov.Notes = append(cov.Notes, fmt.Sprintf("%d SYSVOL policy file(s) could not be parsed.", len(sv.Errors)))
+			}
 		}
+	} else if cfg != nil && cfg.Profile == model.ProfilePassive && cfg.SysvolPath == "" {
+		cov.Notes = append(cov.Notes, "SYSVOL was not read (passive profile without --sysvol).")
 	}
 	data.GPOs = gpos
 
 	fgpps, fgppErr := c.CollectFGPPs()
-	logWarn("FGPPs", fgppErr)
+	failed("FGPPs", "Fine-grained password policies could not be read.", fgppErr)
 	data.FGPPs = fgpps
 	data.FGPPsCollected = fgppErr == nil
 
 	gmsas, gmsaErr := c.CollectGMSAs()
-	logWarn("gMSAs", gmsaErr)
+	failed("gMSAs", "Group managed service accounts could not be read.", gmsaErr)
 	data.GMSAs = gmsas
 	data.GMSAsCollected = gmsaErr == nil
 
 	zones, dnsErr := c.CollectDNSZones()
-	logWarn("DNS zones", dnsErr)
+	failed("DNS zones", "AD-integrated DNS zones could not be fully read.", dnsErr)
 	data.DNSZones = zones
+	cov.DNSZones = dnsErr == nil
 
 	bitlockerACLs, bitlockerErr := c.CollectBitLockerRecovery()
-	logWarn("BitLocker recovery objects", bitlockerErr)
+	failed("BitLocker recovery objects", "BitLocker recovery object permissions could not be read.", bitlockerErr)
 	data.BitLockerRecoveryACLs = bitlockerACLs
 
 	dsh, dshErr := c.GetDSHeuristics()
-	logWarn("dSHeuristics", dshErr)
+	failed("dSHeuristics", "The forest dSHeuristics setting could not be read.", dshErr)
 	data.DSHeuristics = dsh
 	data.DSHeuristicsCollected = dshErr == nil
 
 	dispSpecs, dsErr := c.CollectDisplaySpecifiers()
-	logWarn("display specifiers", dsErr)
+	failed("display specifiers", "Display specifiers could not be read.", dsErr)
 	data.DisplaySpecifiers = dispSpecs
 
 	acls, aclErr := c.CollectCriticalACLs()
-	logWarn("ACLs", aclErr)
+	failed("ACLs", "Permissions on critical directory objects could not be read.", aclErr)
 	data.ACLs = acls
 	if cfg != nil && cfg.AllACLs {
 		fmt.Fprintf(os.Stderr, "[*] Collecting DACLs for all users, groups and computers...\n")
 		more, moreErr := c.CollectAllObjectACLs(data.ACLs)
-		logWarn("all-object ACLs", moreErr)
+		failed("all-object ACLs", "Permissions on all users, groups and computers (--all-acls) could not be read.", moreErr)
 		data.ACLs = append(data.ACLs, more...)
+		cov.AllACLs = moreErr == nil
 	}
 
 	if cfg != nil && cfg.Profile == model.ProfileFull {
 		fmt.Fprintf(os.Stderr, "[*] Running DC network probes...\n")
-		data.DCs = c.RunProbes(data.DCs, *cfg)
+		var probed int
+		data.DCs, probed = c.RunDCProbes(data.DCs, *cfg)
+		cov.DCProbes = probed > 0
+		if probed == 0 && colRealDCs(data.DCs) > 0 {
+			cov.Notes = append(cov.Notes, "No domain controller answered the network probes; DC wire and registry checks were not evaluated.")
+		} else if probed < colRealDCs(data.DCs) {
+			cov.Notes = append(cov.Notes, fmt.Sprintf("%d of %d domain controllers could not be probed.", colRealDCs(data.DCs)-probed, colRealDCs(data.DCs)))
+		}
 		if len(data.CAs) > 0 {
-			data.CAs = collector.RunCAProbes(data.CAs, *cfg)
+			var reached int
+			data.CAs, reached = collector.RunCAProbesCount(data.CAs, *cfg)
+			cov.CAProbes = reached > 0
+			if reached < len(data.CAs) {
+				cov.Notes = append(cov.Notes, fmt.Sprintf("%d of %d certificate authorities could not be probed.", len(data.CAs)-reached, len(data.CAs)))
+			}
 		}
 		if data.Domain != nil && len(data.GPOs) > 0 {
 			data.Domain.WSUSTLSProbed, data.Domain.WSUSWeakTLS = collector.RunWSUSProbes(data.GPOs)
@@ -673,10 +744,35 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		data.Computers, data.DCs, sw = collector.SweepHosts(data.Computers, data.DCs, *cfg)
 		fmt.Fprintf(os.Stderr, "[+] Host sweep: %d/%d reachable (%d sessions, %d local-group memberships)\n",
 			sw.Reachable, sw.Attempted, sw.Sessions, sw.LocalGroups)
+		cov.HostSweep = sw.Reachable > 0
+		if sw.Attempted > 0 && sw.Reachable < sw.Attempted {
+			cov.Notes = append(cov.Notes, fmt.Sprintf("Host sweep reached %d of %d hosts.", sw.Reachable, sw.Attempted))
+		}
 	}
 
 	fmt.Fprintf(os.Stderr, "[+] Collected: %d users, %d computers, %d groups, %d GPOs, %d CAs\n",
 		len(data.Accounts), len(data.Computers), len(data.Groups), len(data.GPOs), len(data.CAs))
 
 	return data, nil
+}
+
+// colAnyTemplateACL reports whether at least one certificate template's DACL was read.
+func colAnyTemplateACL(ts []model.CertTemplate) bool {
+	for _, t := range ts {
+		if len(t.ACEs) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// colRealDCs counts DC entries that are real DCs (not the Entra Kerberos server object).
+func colRealDCs(dcs []model.DomainController) int {
+	n := 0
+	for _, dc := range dcs {
+		if !dc.AzureADKerberos {
+			n++
+		}
+	}
+	return n
 }

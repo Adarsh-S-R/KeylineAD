@@ -577,14 +577,14 @@ func (c *Client) CollectGroups() ([]model.Group, error) {
 		groups = append(groups, g)
 	}
 	if len(rangeErrs) > 0 {
-		return groups, fmt.Errorf("%w: %d group(s): %s", errGroupMembersIncomplete, len(rangeErrs), strings.Join(rangeErrs, "; "))
+		return groups, fmt.Errorf("%w: %d group(s): %s", ErrGroupMembersIncomplete, len(rangeErrs), strings.Join(rangeErrs, "; "))
 	}
 	return groups, nil
 }
 
-// errGroupMembersIncomplete: groups were collected but some large groups' members could not
+// ErrGroupMembersIncomplete: groups were collected but some large groups' members could not
 // be fully read (range retrieval failed part-way).
-var errGroupMembersIncomplete = errors.New("group membership incomplete")
+var ErrGroupMembersIncomplete = errors.New("group membership incomplete")
 
 // OUs
 func (c *Client) CollectOUs() ([]model.OU, error) {
