@@ -689,6 +689,62 @@ type ScanData struct {
 	KDSRootKeysCollected bool         `json:"kdsRootKeysCollected,omitempty"`
 	// DeletedObjectsACL is the DACL of CN=Deleted Objects; nil when it could not be read.
 	DeletedObjectsACL *ObjectACL `json:"deletedObjectsACL,omitempty"`
+
+	// ReplMetadata holds msDS-ReplAttributeMetaData (when each attribute last changed at its
+	// originating DC) for the domain root, AdminSDHolder and sensitive accounts, computers,
+	// groups and GPOs. ReplMetadataCollected is false when the step failed or did not run.
+	ReplMetadata          []ReplObjectMeta `json:"replMetadata,omitempty"`
+	ReplMetadataCollected bool             `json:"replMetadataCollected,omitempty"`
+}
+
+// ReplAttrMeta is one value of msDS-ReplAttributeMetaData (a DS_REPL_ATTR_META_DATA entry).
+type ReplAttrMeta struct {
+	Attribute             string     `json:"attribute"`
+	Version               int        `json:"version,omitempty"`
+	LastOriginatingChange *time.Time `json:"lastOriginatingChange,omitempty"`
+	// OriginatingDSA is the DN of the NTDS Settings object of the DC where the change was made.
+	OriginatingDSA string `json:"originatingDsa,omitempty"`
+}
+
+// ReplObjectMeta is the replication metadata of one object.
+type ReplObjectMeta struct {
+	DN   string `json:"dn"`
+	SID  string `json:"sid,omitempty"`
+	Kind string `json:"kind"` // domain | adminsdholder | account | computer | group | gpo
+	Name string `json:"name,omitempty"`
+	// Tier0 is true for objects KeylineAD treats as Tier-0 (privileged accounts and groups,
+	// DCs, the domain root, AdminSDHolder, krbtgt and Entra Connect accounts).
+	Tier0      bool           `json:"tier0,omitempty"`
+	Attributes []ReplAttrMeta `json:"attributes"`
+}
+
+// Attr returns the metadata entry for an attribute (case-insensitive), or nil.
+func (o ReplObjectMeta) Attr(name string) *ReplAttrMeta {
+	for i := range o.Attributes {
+		if equalFoldASCII(o.Attributes[i].Attribute, name) {
+			return &o.Attributes[i]
+		}
+	}
+	return nil
+}
+
+func equalFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		x, y := a[i], b[i]
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
 }
 
 // Coverage says which collection steps ran and succeeded. Rules must treat a false field as
@@ -717,6 +773,8 @@ type Coverage struct {
 	LogonScripts bool `json:"logonScripts,omitempty"`
 	// CredentialRoaming is true when the credential roaming attribute search ran.
 	CredentialRoaming bool `json:"credentialRoaming,omitempty"`
+	// ReplMetadata is true when msDS-ReplAttributeMetaData was read for the sensitive objects.
+	ReplMetadata bool `json:"replMetadata,omitempty"`
 }
 
 // Check result types

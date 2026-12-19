@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -204,8 +205,15 @@ func registerRemainingChecks() {
 			if strings.TrimSuffix(strings.ToLower(c.Name), "$") != want {
 				continue
 			}
-			if c.PasswordLastSet == nil || time.Since(*c.PasswordLastSet) > 30*24*time.Hour {
-				return vulnerable(1, computerObj(c))
+			// Prefer unicodePwd's replication metadata: it shows when the Kerberos key really
+			// rolled over, which a refreshed pwdLastSet would hide.
+			set, real := rmPasswordSetTime(data, c.DN, c.SID, c.PasswordLastSet)
+			if set == nil || time.Since(*set) > 30*24*time.Hour {
+				o := computerObj(c)
+				if real && set != nil {
+					o.DisplayName = fmt.Sprintf("%s (key last rolled over %s, from replication metadata)", c.Name, set.Format("2006-01-02"))
+				}
+				return vulnerable(1, o)
 			}
 			return secure()
 		}
