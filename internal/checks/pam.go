@@ -1,8 +1,9 @@
 package checks
 
 import (
+	"fmt"
+	"sort"
 	"strings"
-	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -16,26 +17,82 @@ const (
 	ridGroupPolicyCreator = "-520"
 )
 
+// isPrivilegedAccount reports Account.IsPrivileged (effective membership of a protected group,
+// set by acl.MarkPrivileged). adminCount is not a privilege signal: SDProp never clears it.
+// Rules that may run before MarkPrivileged use r1PrivAccounts instead.
 func isPrivilegedAccount(a model.Account) bool {
-	return a.IsPrivileged || a.AdminCount > 0
+	return a.IsPrivileged
+}
+
+// Replication extended rights.
+const (
+	r1GUIDGetChanges         = "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"
+	r1GUIDGetChangesAll      = "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"
+	r1GUIDGetChangesFiltered = "89e95b76-444d-4c62-991a-0facbeda640c"
+)
+
+// r1Tier0SID: SIDs that put whoever carries them (in sIDHistory, for example) at Tier 0:
+// the AdminSDHolder-protected groups, the RID-500 account, Domain Controllers, Enterprise
+// and read-only DC groups, Key Admins and the operator groups.
+func r1Tier0SID(sid string) bool {
+	if sid == "" {
+		return false
+	}
+	if acl.IsProtectedGroupSID(sid) || strings.HasSuffix(sid, "-500") || r1BuiltinSID(sid, "S-1-5-9") {
+		return true
+	}
+	return strings.Contains(sid, "-21-") && strings.HasSuffix(sid, "-521") // Read-only Domain Controllers
+}
+
+// r1Pre2kMembers returns the members (SIDs or DNs) of Pre-Windows 2000 Compatible Access
+// (S-1-5-32-554), found by SID. ok=false when the group was not read.
+func r1Pre2kMembers(data *model.ScanData) ([]string, bool) {
+	if data.Domain != nil && data.Domain.Pre2kCollected {
+		return data.Domain.Pre2kMembers, true
+	}
+	for _, g := range data.Groups {
+		if r1BuiltinSID(g.SID, "S-1-5-32-554") {
+			return g.Members, true
+		}
+	}
+	return nil, false
+}
+
+// r1GroupMembersList renders the effective (non-group) members of the groups in closure.
+func r1MemberNames(data *model.ScanData, members map[string]bool) []string {
+	var names []string
+	for dn := range members {
+		names = append(names, r1MemberName(data, dn))
+	}
+	sort.Strings(names)
+	return names
+}
+
+func r1Join(names []string, max int) string {
+	if len(names) > max {
+		return strings.Join(names[:max], ", ") + fmt.Sprintf(" and %d more", len(names)-max)
+	}
+	return strings.Join(names, ", ")
 }
 
 func registerPAMChecks() {
 
-	// Privileged Users Allowed to Be Delegated
-	// Unconstrained delegation on accounts with adminCount=1
+	// Privileged Users Allowed to Be Delegated: enabled privileged accounts without "Account
+	// is sensitive and cannot be delegated" (NOT_DELEGATED, UAC 0x100000) and not in Protected
+	// Users (RID 525, nested membership included). Any service trusted for delegation can then
+	// impersonate them.
 	Registry["kad-pam-009"] = func(data *model.ScanData) model.CheckResult {
+		isPriv := r1PrivAccounts(data)
+		protected := r1Members(data, r1GroupClosure(data, func(g model.Group) bool { return r1DomainRID(data, g.SID, 525) }))
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if !a.IsEnabled || !isPrivilegedAccount(a) {
+			if !a.IsEnabled || !isPriv(a) || r1DomainRID(data, a.SID, 502) {
 				continue
 			}
-			if a.DelegationType == "unconstrained" && !(a.UAC&0x400000 != 0) {
-				// NOT_DELEGATED flag (0x100000) would protect them
-				if a.UAC&0x100000 == 0 {
-					affected = append(affected, accountObj(a))
-				}
+			if a.UAC&0x100000 != 0 || a.IsProtectedUser || protected[strings.ToLower(a.DN)] {
+				continue
 			}
+			affected = append(affected, accountObj(a))
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -43,29 +100,34 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// DNS Admins Group Not Empty
+	// DNS Admins Group Not Empty (effective members, nested groups expanded)
 	Registry["kad-pam-002"] = func(data *model.ScanData) model.CheckResult {
-		for _, g := range data.Groups {
-			if strings.EqualFold(g.SAMAccountName, "DnsAdmins") {
-				if len(g.Members) > 0 {
-					return vulnerable(len(g.Members))
-				}
-			}
+		if len(data.Groups) == 0 {
+			return notEvaluable("groups not collected")
 		}
-		return secure()
+		closure := r1GroupClosure(data, func(g model.Group) bool { return strings.EqualFold(g.SAMAccountName, "DnsAdmins") })
+		var affected []model.AffectedObject
+		for dn := range r1Members(data, closure) {
+			affected = append(affected, r1MemberObj(data, dn))
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		sort.Slice(affected, func(i, j int) bool { return affected[i].DisplayName < affected[j].DisplayName })
+		return vulnerable(len(affected), affected...)
 	}
 
-	// High Number of Privileged Users (> 5 enabled users with direct or transitive privileged group membership)
+	// High Number of Privileged Users: more than 5 enabled accounts with effective membership
+	// of a protected group (nested groups and primary group included), the RID-500 account and
+	// krbtgt not counted.
 	Registry["kad-pam-003"] = func(data *model.ScanData) model.CheckResult {
-		_, privAccDNs := effectivePrivilegedPrincipals(data)
+		isPriv := r1PrivAccounts(data)
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if !a.IsEnabled ||
-				strings.EqualFold(a.SAMAccountName, "Administrator") ||
-				strings.EqualFold(a.SAMAccountName, "krbtgt") {
+			if !a.IsEnabled || r1DomainRID(data, a.SID, 500) || r1DomainRID(data, a.SID, 502) {
 				continue
 			}
-			if isPrivilegedAccount(a) || (a.DN != "" && privAccDNs[strings.ToLower(a.DN)]) {
+			if isPriv(a) {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -75,26 +137,34 @@ func registerPAMChecks() {
 		return secure()
 	}
 
-	// LAPS Not in Use - enabled non-DC computers missing LAPS (legacy ms-Mcs or Windows msLAPS)
+	// LAPS Not in Use - enabled Windows member computers missing LAPS (legacy ms-Mcs or Windows
+	// msLAPS), or whose LAPS password expired over 30 days ago while the computer is still
+	// logging on (the LAPS client is not rotating). Cluster name objects are skipped.
 	Registry["kad-pam-004"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Computers) == 0 {
 			return notEvaluable("no computers found in domain")
 		}
-		dcDNs := map[string]bool{}
-		for _, dc := range data.DCs {
-			if dc.DN != "" {
-				dcDNs[strings.ToLower(dc.DN)] = true
-			}
-		}
+		dcDNs := r1DCDNs(data)
 		var nonDCs int
 		var missing []model.AffectedObject
 		for _, c := range data.Computers {
-			if !c.IsEnabled || (c.DN != "" && dcDNs[strings.ToLower(c.DN)]) || c.UAC&0x2000 != 0 {
+			if !c.IsEnabled || r1IsDCComputer(dcDNs, c) {
+				continue
+			}
+			if c.OperatingSystem != "" && !strings.Contains(strings.ToLower(c.OperatingSystem), "windows") {
+				continue // Linux, macOS, appliances: no Windows LAPS client
+			}
+			if r1IsClusterObject(c) {
 				continue
 			}
 			nonDCs++
-			if !c.HasLAPS {
+			switch {
+			case !c.HasLAPS:
 				missing = append(missing, computerObj(c))
+			case c.LAPSExpiry != nil && r1Older(c.LAPSExpiry, 30, 0) && c.LastLogon != nil && !r1Older(c.LastLogon, 30, r1ReplSlack):
+				o := computerObj(c)
+				o.DisplayName = c.Name + " (LAPS password expired " + r1Date(c.LAPSExpiry) + ", not rotating)"
+				missing = append(missing, o)
 			}
 		}
 		if nonDCs == 0 {
@@ -106,38 +176,79 @@ func registerPAMChecks() {
 		return secure()
 	}
 
-	// Non-Administrative Users Can Add Computer Accounts (ms-DS-MachineAccountQuota > 0)
+	// Non-Administrative Users Can Add Computer Accounts (ms-DS-MachineAccountQuota > 0, with
+	// SeMachineAccountPrivilege still granted to a broad group on the DCs).
 	Registry["kad-pam-005"] = func(data *model.ScanData) model.CheckResult {
-		if data.Domain != nil && data.Domain.MachineAccountQuota > 0 {
-			return vulnerable(1)
+		if data.Domain == nil {
+			return notEvaluable("domain info not collected")
 		}
-		return secure()
-	}
-
-	// Possible DCShadow Activity - look for stale/unauthorized DC objects outside DC OU
-	Registry["kad-pam-006"] = func(data *model.ScanData) model.CheckResult {
-		dcOU := strings.ToLower("OU=Domain Controllers")
-		for _, c := range data.Computers {
-			// Server trust bit (0x2000) set but not in DC OU
-			if c.UAC&0x2000 != 0 && !strings.Contains(strings.ToLower(c.DN), dcOU) {
-				return vulnerable(1, computerObj(c))
+		maq := data.Domain.MachineAccountQuota
+		if maq == 0 && fromBloodHound(data) {
+			return notEvaluable("ms-DS-MachineAccountQuota not in the BloodHound export")
+		}
+		if maq <= 0 {
+			return secure()
+		}
+		holders, known := r1DCPrivilegeHolders(data, "SeMachineAccountPrivilege")
+		if known {
+			broad := false
+			for _, sid := range holders {
+				if r1IsBroadSID(data, sid) {
+					broad = true
+					break
+				}
+			}
+			if !broad {
+				return secure() // MAQ is moot: only the listed (non-broad) principals may add machines
 			}
 		}
-		return secure()
+		obj := r1DomainObj(data)
+		obj.DisplayName += fmt.Sprintf(" (ms-DS-MachineAccountQuota = %d)", maq)
+		return vulnerable(1, obj)
 	}
 
-	// Privileged SIDs in sIDHistory
-	Registry["kad-pam-008"] = func(data *model.ScanData) model.CheckResult {
+	// Possible DCShadow Activity: DC objects (SERVER_TRUST_ACCOUNT 0x2000) outside
+	// OU=Domain Controllers, and non-DC computers that carry the DRS replication or GC SPN -
+	// DCShadow registers both to make a workstation look like a DC.
+	Registry["kad-pam-006"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.Computers) == 0 && len(data.DCs) == 0 {
+			return notEvaluable("computers not collected")
+		}
+		inDCOU := func(dn string) bool {
+			l := strings.ToLower(dn)
+			return strings.Contains(l, ",ou=domain controllers,")
+		}
+		dcDNs := r1DCDNs(data)
 		var affected []model.AffectedObject
-		for _, a := range data.Accounts {
-			for _, sh := range a.SIDHistory {
-				// Check for well-known high-value SIDs (DA, EA, BA, Schema)
-				if strings.HasSuffix(sh, ridDomainAdmins) ||
-					strings.HasSuffix(sh, ridEnterpriseAdmins) ||
-					strings.HasSuffix(sh, ridSchemaAdmins) ||
-					strings.HasSuffix(sh, "-500") || // built-in Admin
-					sh == "S-1-5-32-544" { // BUILTIN\Administrators
-					affected = append(affected, accountObj(a))
+		seen := map[string]bool{}
+		for _, dc := range data.DCs {
+			if dc.DN != "" && dc.UAC&0x2000 != 0 && !inDCOU(dc.DN) && !seen[strings.ToLower(dc.DN)] {
+				seen[strings.ToLower(dc.DN)] = true
+				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (DC object outside OU=Domain Controllers)", DN: dc.DN})
+			}
+		}
+		for _, c := range data.Computers {
+			key := strings.ToLower(c.DN)
+			if seen[key] {
+				continue
+			}
+			if c.UAC&0x2000 != 0 && !inDCOU(c.DN) {
+				seen[key] = true
+				o := computerObj(c)
+				o.DisplayName = c.Name + " (SERVER_TRUST_ACCOUNT outside OU=Domain Controllers)"
+				affected = append(affected, o)
+				continue
+			}
+			if r1IsDCComputer(dcDNs, c) {
+				continue
+			}
+			for _, spn := range c.SPNs {
+				u := strings.ToUpper(spn)
+				if strings.HasPrefix(u, "E3514235-4B06-11D1-AB04-00C04FC2DCD2/") || strings.HasPrefix(u, "GC/") {
+					seen[key] = true
+					o := computerObj(c)
+					o.DisplayName = c.Name + " (non-DC with DC replication SPN " + spn + ")"
+					affected = append(affected, o)
 					break
 				}
 			}
@@ -148,27 +259,37 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Unconstrained Delegations Detected (computers + accounts, excluding DCs)
-	Registry["kad-pam-014"] = func(data *model.ScanData) model.CheckResult {
+	// Privileged SIDs in sIDHistory (any Tier-0 SID, from this or another domain)
+	Registry["kad-pam-008"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
-		for _, c := range data.Computers {
-			// Skip actual DCs
-			isDC := false
-			for _, dc := range data.DCs {
-				if strings.EqualFold(c.DN, dc.DN) {
-					isDC = true
+		for _, a := range data.Accounts {
+			for _, sh := range a.SIDHistory {
+				if r1Tier0SID(sh) {
+					affected = append(affected, r1Annotated(a, "sIDHistory "+sh))
 					break
 				}
 			}
-			if isDC {
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Unconstrained Delegations Detected (enabled computers + accounts, excluding DCs and RODCs)
+	Registry["kad-pam-014"] = func(data *model.ScanData) model.CheckResult {
+		dcDNs := r1DCDNs(data)
+		var affected []model.AffectedObject
+		for _, c := range data.Computers {
+			if !c.IsEnabled || r1IsDCComputer(dcDNs, c) {
 				continue
 			}
-			if c.DelegationType == "unconstrained" {
+			if c.DelegationType == "unconstrained" || c.UAC&0x80000 != 0 {
 				affected = append(affected, computerObj(c))
 			}
 		}
 		for _, a := range data.Accounts {
-			if a.IsEnabled && a.DelegationType == "unconstrained" {
+			if a.IsEnabled && (a.DelegationType == "unconstrained" || a.UAC&0x80000 != 0) {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -178,63 +299,53 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Risky DCSync Permissions - non-admin accounts with DS-Replication-Get-Changes-All or GenericAll
+	// Risky DCSync Permissions: a principal that, from the domain root's ACL, ends up holding
+	// both DS-Replication-Get-Changes and DS-Replication-Get-Changes-All (or -In-Filtered-Set),
+	// or full control / all extended rights, which include both. Rights are combined per
+	// principal across the groups it belongs to. DCs, Enterprise DCs, Administrators, Domain
+	// Admins and Enterprise Admins hold this by design and are skipped.
 	Registry["kad-pam-012"] = func(data *model.ScanData) model.CheckResult {
-		// Requires ACL collection; mark as NotEvaluable if no ACLs
-		for _, a := range data.ACLs {
-			if strings.Contains(strings.ToLower(a.ObjectDN), "dc=") && a.ObjectType == "domain" {
-				var affected []model.AffectedObject
-				for _, ace := range a.ACEs {
-					if !ace.IsAllow || isWellKnownPrivSID(ace.PrincipalSID) || acl.IsPrivilegedSID(ace.PrincipalSID) {
-						continue
-					}
-					isDCSync := strings.Contains(ace.ObjectType, "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2") ||
-						strings.Contains(ace.ObjectType, "DS-Replication-Get-Changes-All") ||
-						ace.AccessMask&0x10000000 != 0 // GenericAll
-					if isDCSync {
-						name := ace.PrincipalName
-						if name == "" {
-							name = ace.PrincipalSID
-						}
-						affected = append(affected, model.AffectedObject{
-							ID:          ace.PrincipalSID,
-							Type:        ace.PrincipalType,
-							DisplayName: name,
-							DN:          a.ObjectDN,
-						})
-					}
-				}
-				if len(affected) > 0 {
-					return vulnerable(len(affected), affected...)
-				}
-				return secure()
-			}
+		root := r1DomainRootACL(data)
+		if root == nil {
+			return notEvaluable("domain object ACL not collected")
 		}
-		return notEvaluable("domain object ACL not collected")
+		return r1DCSync(data, root)
 	}
 
-	// Schema Admins Group Not Empty
+	// Schema Admins Group Not Empty (RID 518, nested membership expanded, enabled members)
 	Registry["kad-pam-032"] = func(data *model.ScanData) model.CheckResult {
-		enabledByDN := make(map[string]bool, len(data.Accounts))
+		if len(data.Groups) == 0 {
+			return notEvaluable("groups not collected")
+		}
+		found := false
+		closure := r1GroupClosure(data, func(g model.Group) bool {
+			if r1DomainRID(data, g.SID, 518) || (g.SID != "" && strings.Contains(g.SID, "-21-") && strings.HasSuffix(g.SID, "-518")) {
+				found = true
+				return true
+			}
+			return false
+		})
+		if !found {
+			return notEvaluable("Schema Admins (RID 518) not found: it lives in the forest root domain")
+		}
+		disabled := map[string]bool{}
 		for _, a := range data.Accounts {
-			if a.IsEnabled && a.DN != "" {
-				enabledByDN[strings.ToLower(a.DN)] = true
+			if !a.IsEnabled {
+				disabled[strings.ToLower(a.DN)] = true
 			}
 		}
-		for _, g := range data.Groups {
-			if strings.EqualFold(g.SAMAccountName, "Schema Admins") {
-				enabled := 0
-				for _, m := range g.Members {
-					if enabledByDN[strings.ToLower(m)] {
-						enabled++
-					}
-				}
-				if enabled > 0 {
-					return vulnerable(enabled)
-				}
+		var affected []model.AffectedObject
+		for dn := range r1Members(data, closure) {
+			if disabled[dn] {
+				continue
 			}
+			affected = append(affected, r1MemberObj(data, dn))
 		}
-		return secure()
+		if len(affected) == 0 {
+			return secure()
+		}
+		sort.Slice(affected, func(i, j int) bool { return affected[i].DisplayName < affected[j].DisplayName })
+		return vulnerable(len(affected), affected...)
 	}
 
 	// gMSAs Not in Use
@@ -243,12 +354,16 @@ func registerPAMChecks() {
 			if !data.GMSAsCollected {
 				return notEvaluable("the gMSA LDAP query failed or was not reached")
 			}
-			return vulnerable(0)
+			obj := r1DomainObj(data)
+			obj.DisplayName += " (no group managed service accounts)"
+			return vulnerable(1, obj)
 		}
 		return secure()
 	}
 
-	// gMSA with Stale Password (> 30d)
+	// gMSA with Stale Password: pwdLastSet older than its msDS-ManagedPasswordInterval (30
+	// days by default) plus 7 days. The password is only recomputed when next requested after
+	// the interval, so a few days over is normal.
 	Registry["kad-pam-027"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GMSAs) == 0 {
 			return notEvaluable("no gMSAs found in domain")
@@ -260,10 +375,14 @@ func registerPAMChecks() {
 				continue
 			}
 			hasTimestamp = true
-			if time.Since(*g.PasswordLastSet) > 30*24*time.Hour {
+			interval := g.PasswordIntervalDays
+			if interval <= 0 {
+				interval = 30
+			}
+			if r1Older(g.PasswordLastSet, interval+7, 0) {
 				affected = append(affected, model.AffectedObject{
 					Type:        "account",
-					DisplayName: g.SAMAccountName,
+					DisplayName: fmt.Sprintf("%s (password set %s, interval %d days)", g.SAMAccountName, r1Date(g.PasswordLastSet), interval),
 					DN:          g.DN,
 				})
 			}
@@ -277,32 +396,37 @@ func registerPAMChecks() {
 		return secure()
 	}
 
-	// Built-In Administrator Account Used Recently (last logon < 90d)
+	// Built-In Administrator Account Password Not Rotated: the enabled RID-500 account's
+	// password is older than 180 days. (Routine use of the account is kad-auth-003.)
 	Registry["kad-pam-017"] = func(data *model.ScanData) model.CheckResult {
-		for _, a := range data.Accounts {
-			// RID 500 = built-in Administrator
-			if strings.HasSuffix(a.SID, "-500") {
-				if a.LastLogon != nil && time.Since(*a.LastLogon) < 90*24*time.Hour {
-					return vulnerable(1, accountObj(a))
-				}
-			}
+		if !r1HasPwdLastSet(data, false) {
+			return notEvaluable("pwdLastSet not collected")
 		}
-		return secure()
+		for _, a := range data.Accounts {
+			if !r1DomainRID(data, a.SID, 500) {
+				continue
+			}
+			if a.IsEnabled && r1Older(a.PasswordLastSet, 180, 0) {
+				return vulnerable(1, r1Annotated(a, "RID 500, password set "+r1Date(a.PasswordLastSet)))
+			}
+			return secure()
+		}
+		return notEvaluable("built-in Administrator (RID 500) not among the collected accounts")
 	}
 
-	// Computer Account Detected in Privileged Group
+	// Computer Account Detected in Privileged Group (effective membership, DCs excluded)
 	Registry["kad-pam-018"] = func(data *model.ScanData) model.CheckResult {
-		privGroups := map[string]bool{}
-		for _, g := range data.Groups {
-			if g.IsPrivileged {
-				for _, m := range g.Members {
-					privGroups[strings.ToLower(m)] = true
-				}
-			}
+		if len(data.Groups) == 0 {
+			return notEvaluable("groups not collected")
 		}
+		members := r1Members(data, acl.PrivilegedGroupDNs(data))
+		dcDNs := r1DCDNs(data)
 		var affected []model.AffectedObject
 		for _, c := range data.Computers {
-			if privGroups[strings.ToLower(c.DN)] {
+			if r1IsDCComputer(dcDNs, c) {
+				continue
+			}
+			if c.DN != "" && members[strings.ToLower(c.DN)] {
 				affected = append(affected, computerObj(c))
 			}
 		}
@@ -321,33 +445,31 @@ func registerPAMChecks() {
 			return notEvaluable("no gMSAs found in domain")
 		}
 		priv := privilegedSIDs(data)
-		privGroupByDN := map[string]string{}
-		privGroupMembers := map[string]string{} // lowercase member DN -> group name
+		closure := acl.PrivilegedGroupDNs(data)
+		inPriv := r1Members(data, closure)
+		groupName := map[string]string{} // lowercase member DN -> a privileged group naming it
 		for _, g := range data.Groups {
-			if !g.IsPrivileged {
+			// Groups without a DN (some imports) cannot be in the closure; take their members
+			// directly when the group itself is privileged.
+			if !closure[strings.ToLower(g.DN)] && !(g.DN == "" && (g.IsPrivileged || acl.IsProtectedGroupSID(g.SID))) {
 				continue
 			}
-			if g.DN != "" {
-				privGroupByDN[strings.ToLower(g.DN)] = g.SAMAccountName
-			}
 			for _, m := range g.Members {
-				privGroupMembers[strings.ToLower(m)] = g.SAMAccountName
+				groupName[strings.ToLower(m)] = g.SAMAccountName
+				inPriv[strings.ToLower(m)] = true
 			}
 		}
 		for _, a := range data.Accounts {
-			if a.DN == "" {
-				continue
-			}
 			for _, m := range a.MemberOf {
-				if gname, ok := privGroupByDN[strings.ToLower(m)]; ok {
-					privGroupMembers[strings.ToLower(a.DN)] = gname
+				if closure[strings.ToLower(m)] {
+					groupName[strings.ToLower(a.DN)] = r1MemberName(data, m)
 				}
 			}
 		}
 		var affected []model.AffectedObject
 		for _, gmsa := range data.GMSAs {
-			groupName, inPrivGroup := privGroupMembers[strings.ToLower(gmsa.DN)]
-			if !inPrivGroup {
+			dn := strings.ToLower(gmsa.DN)
+			if !inPriv[dn] {
 				continue
 			}
 			readableBy := false
@@ -360,10 +482,14 @@ func registerPAMChecks() {
 			if !readableBy {
 				continue
 			}
+			gname := groupName[dn]
+			if gname == "" {
+				gname = "privileged group"
+			}
 			affected = append(affected, model.AffectedObject{
 				ID:          gmsa.DN,
 				Type:        "gmsa",
-				DisplayName: gmsa.SAMAccountName + " -> " + groupName,
+				DisplayName: gmsa.SAMAccountName + " -> " + gname,
 				DN:          gmsa.DN,
 			})
 		}
@@ -397,17 +523,12 @@ func registerPAMChecks() {
 
 	// Privileged Accounts with Active Sessions on Non-DC Hosts
 	Registry["kad-pam-039"] = func(data *model.ScanData) model.CheckResult {
-		dcDNs := map[string]bool{}
-		for _, dc := range data.DCs {
-			if dc.DN != "" {
-				dcDNs[strings.ToLower(dc.DN)] = true
-			}
-		}
-		_, privAccDNs := effectivePrivilegedPrincipals(data)
+		dcDNs := r1DCDNs(data)
+		isPriv := r1PrivAccounts(data)
 		privBySID := map[string]model.Account{}
 		privBySAM := map[string]model.Account{}
 		for _, a := range data.Accounts {
-			if isPrivilegedAccount(a) || (a.DN != "" && privAccDNs[strings.ToLower(a.DN)]) {
+			if isPriv(a) {
 				if a.SID != "" {
 					privBySID[a.SID] = a
 				}
@@ -420,7 +541,7 @@ func registerPAMChecks() {
 		anySessions := false
 		var affected []model.AffectedObject
 		for _, c := range data.Computers {
-			if !c.IsEnabled || (c.DN != "" && dcDNs[strings.ToLower(c.DN)]) || c.UAC&0x2000 != 0 {
+			if !c.IsEnabled || r1IsDCComputer(dcDNs, c) {
 				continue
 			}
 			if len(c.ActiveSessions) > 0 {
@@ -451,7 +572,7 @@ func registerPAMChecks() {
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
-		if !anySessions {
+		if !anySessions && !(covKnown(data) && data.Coverage.HostSweep) {
 			return notEvaluable("host session telemetry not collected (use --sweep-hosts or import SharpHound sessions)")
 		}
 		return secure()
@@ -496,14 +617,17 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Disabled Privileged Accounts (cleanup hygiene - disabled accounts in priv groups; krbtgt is disabled by AD design)
+	// Disabled Privileged Accounts (cleanup hygiene - disabled accounts still in privileged
+	// groups; krbtgt is disabled by AD design)
 	Registry["kad-pam-019"] = func(data *model.ScanData) model.CheckResult {
+		isPriv := r1PrivAccounts(data)
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if strings.HasSuffix(a.SID, "-502") || strings.EqualFold(a.SAMAccountName, "krbtgt") {
+			// RID 500 is excluded: disabling the built-in Administrator is a recommended hardening.
+			if r1IsSystemAccount(data, a) || r1DomainRID(data, a.SID, 500) || strings.EqualFold(a.SAMAccountName, "krbtgt") {
 				continue
 			}
-			if !a.IsEnabled && isPrivilegedAccount(a) {
+			if !a.IsEnabled && isPriv(a) {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -513,52 +637,25 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Inactive Privileged Users (enabled priv users, last logon > 90d)
+	// Inactive Privileged Users: enabled privileged accounts not logged on for 90 days (+14 days
+	// lastLogonTimestamp lag), or never logged on and older than 30 days.
 	Registry["kad-pam-020"] = func(data *model.ScanData) model.CheckResult {
+		if !r1HasLastLogon(data) {
+			return notEvaluable("lastLogonTimestamp not collected")
+		}
+		isPriv := r1PrivAccounts(data)
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if a.IsEnabled && isPrivilegedAccount(a) {
-				if a.IsStaleLogin || a.NeverLoggedOn {
-					affected = append(affected, accountObj(a))
-				}
-			}
-		}
-		if len(affected) == 0 {
-			return secure()
-		}
-		return vulnerable(len(affected), affected...)
-	}
-
-	// Privileged Group Contains Foreign Security Principal
-	Registry["kad-pam-021"] = func(data *model.ScanData) model.CheckResult {
-		for _, g := range data.Groups {
-			if !g.IsPrivileged {
+			// RID 500 is a break-glass account (kad-auth-003 reports routine use); idle is its
+			// intended state.
+			if !a.IsEnabled || !isPriv(a) || r1IsSystemAccount(data, a) || r1DomainRID(data, a.SID, 500) {
 				continue
 			}
-			for _, m := range g.Members {
-				if strings.Contains(strings.ToLower(m), "cn=foreignsecurityprincipals") {
-					return vulnerable(1, groupObj(g))
-				}
-			}
-		}
-		return secure()
-	}
-
-	// Possible Duplicated Accounts - same SID in sIDHistory as another account's objectSid
-	Registry["kad-pam-031"] = func(data *model.ScanData) model.CheckResult {
-		sidSet := map[string]bool{}
-		for _, a := range data.Accounts {
-			if a.SID != "" {
-				sidSet[a.SID] = true
-			}
-		}
-		var affected []model.AffectedObject
-		for _, a := range data.Accounts {
-			for _, sh := range a.SIDHistory {
-				if sidSet[sh] {
-					affected = append(affected, accountObj(a))
-					break
-				}
+			switch {
+			case r1Older(a.LastLogon, 90, r1ReplSlack):
+				affected = append(affected, r1Annotated(a, "last logon "+r1Date(a.LastLogon)))
+			case r1NeverLoggedOn(a):
+				affected = append(affected, r1Annotated(a, "never logged on"))
 			}
 		}
 		if len(affected) == 0 {
@@ -567,33 +664,126 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Over-Permissioned Pre-Windows 2000 Compatible Access group
-	Registry["kad-pam-030"] = func(data *model.ScanData) model.CheckResult {
-		if data.Domain != nil && data.Domain.Pre2kGroupPermissive {
-			return vulnerable(1)
+	// Privileged Group Contains Foreign Security Principal: every protected group (and group
+	// nested in one) with a member from another domain or forest, one entry per group.
+	Registry["kad-pam-021"] = func(data *model.ScanData) model.CheckResult {
+		if len(data.Groups) == 0 {
+			return notEvaluable("groups not collected")
 		}
-		return secure()
-	}
-
-	// Custom Pre-Windows 2000 Compatible Access group membership
-	Registry["kad-pam-028"] = func(data *model.ScanData) model.CheckResult {
-		if data.Domain != nil && data.Domain.PreAuth2kGroup != "" {
-			for _, g := range data.Groups {
-				if strings.Contains(strings.ToLower(g.SAMAccountName), "pre-windows 2000") {
-					if len(g.Members) > 0 {
-						return vulnerable(len(g.Members))
-					}
+		closure := acl.PrivilegedGroupDNs(data)
+		var affected []model.AffectedObject
+		for _, g := range data.Groups {
+			if !closure[strings.ToLower(g.DN)] {
+				continue
+			}
+			var fsps []string
+			for _, m := range g.Members {
+				if strings.Contains(strings.ToLower(m), "cn=foreignsecurityprincipals") {
+					fsps = append(fsps, r1MemberName(data, m))
 				}
 			}
+			if len(fsps) > 0 {
+				o := groupObj(g)
+				o.DisplayName = g.SAMAccountName + " <- " + r1Join(fsps, 5)
+				affected = append(affected, o)
+			}
 		}
-		return secure()
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Possible Duplicated Accounts: replication-conflict objects (CNF: in the RDN) and
+	// sAMAccountName collisions renamed by AD ($DUPLICATE-...). Both mean two objects were
+	// created for one name and the "loser" may still hold rights or group membership.
+	Registry["kad-pam-031"] = func(data *model.ScanData) model.CheckResult {
+		isDup := func(dn, sam string) bool {
+			return strings.Contains(strings.ToUpper(dn), "CNF:") || strings.HasPrefix(strings.ToUpper(sam), "$DUPLICATE-")
+		}
+		var affected []model.AffectedObject
+		for _, a := range data.Accounts {
+			if isDup(a.DN, a.SAMAccountName) {
+				affected = append(affected, accountObj(a))
+			}
+		}
+		for _, c := range data.Computers {
+			if isDup(c.DN, c.Name) {
+				affected = append(affected, computerObj(c))
+			}
+		}
+		for _, g := range data.Groups {
+			if isDup(g.DN, g.SAMAccountName) {
+				affected = append(affected, groupObj(g))
+			}
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Over-Permissioned Pre-Windows 2000 Compatible Access group (S-1-5-32-554): Everyone or
+	// ANONYMOUS LOGON as a member grants anonymous read of users and groups; Authenticated
+	// Users grants every account read of attributes the group's ACEs expose.
+	Registry["kad-pam-030"] = func(data *model.ScanData) model.CheckResult {
+		members, ok := r1Pre2kMembers(data)
+		if !ok {
+			if data.Domain != nil && data.Domain.Pre2kGroupPermissive {
+				return vulnerable(1, model.AffectedObject{Type: "group", DisplayName: "Pre-Windows 2000 Compatible Access (Authenticated Users)"})
+			}
+			return notEvaluable("Pre-Windows 2000 Compatible Access (S-1-5-32-554) membership not collected")
+		}
+		var affected []model.AffectedObject
+		for _, m := range members {
+			sid := r1MemberSID(data, m)
+			var why string
+			switch {
+			case r1BuiltinSID(sid, "S-1-1-0"):
+				why = "Everyone: anonymous read of the directory"
+			case r1BuiltinSID(sid, "S-1-5-7"):
+				why = "ANONYMOUS LOGON: anonymous read of the directory"
+			case r1BuiltinSID(sid, "S-1-5-11"):
+				why = "Authenticated Users"
+			default:
+				continue
+			}
+			affected = append(affected, model.AffectedObject{ID: sid, Type: "group", DisplayName: "Pre-Windows 2000 Compatible Access <- " + why, DN: m})
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
+	}
+
+	// Custom Pre-Windows 2000 Compatible Access group membership: members other than the
+	// defaults (Authenticated Users, or Everyone/ANONYMOUS LOGON in pre-2000 mode - those are
+	// kad-pam-030's - and Enterprise Domain Controllers).
+	Registry["kad-pam-028"] = func(data *model.ScanData) model.CheckResult {
+		members, ok := r1Pre2kMembers(data)
+		if !ok {
+			return notEvaluable("Pre-Windows 2000 Compatible Access (S-1-5-32-554) membership not collected")
+		}
+		var affected []model.AffectedObject
+		for _, m := range members {
+			sid := r1MemberSID(data, m)
+			if r1BuiltinSID(sid, "S-1-5-11") || r1BuiltinSID(sid, "S-1-1-0") || r1BuiltinSID(sid, "S-1-5-7") || r1BuiltinSID(sid, "S-1-5-9") {
+				continue
+			}
+			affected = append(affected, model.AffectedObject{ID: sid, Type: "member", DisplayName: r1MemberName(data, m), DN: m})
+		}
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
 	}
 
 	// Administrator Accounts with Email Addresses
 	Registry["kad-pam-016"] = func(data *model.ScanData) model.CheckResult {
+		isPriv := r1PrivAccounts(data)
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if isPrivilegedAccount(a) && a.Email != "" {
+			if a.Email != "" && isPriv(a) {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -603,17 +793,36 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Operator Groups in Use (Backup Operators, Print Operators, etc. have members)
+	// Operator Groups in Use: Account, Server, Print or Backup Operators (S-1-5-32-548..551)
+	// with any effective member, one entry per group.
 	Registry["kad-pam-029"] = func(data *model.ScanData) model.CheckResult {
-		opGroups := []string{"Backup Operators", "Print Operators", "Server Operators", "Account Operators"}
+		if len(data.Groups) == 0 {
+			return notEvaluable("groups not collected")
+		}
+		var affected []model.AffectedObject
 		for _, g := range data.Groups {
-			for _, op := range opGroups {
-				if strings.EqualFold(g.SAMAccountName, op) && len(g.Members) > 0 {
-					return vulnerable(len(g.Members), groupObj(g))
+			isOp := false
+			for _, wk := range []string{"S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551"} {
+				if r1BuiltinSID(g.SID, wk) {
+					isOp = true
 				}
 			}
+			if !isOp || g.DN == "" {
+				continue
+			}
+			gdn := strings.ToLower(g.DN)
+			names := r1MemberNames(data, r1Members(data, r1GroupClosure(data, func(x model.Group) bool { return strings.ToLower(x.DN) == gdn })))
+			if len(names) == 0 {
+				continue
+			}
+			o := groupObj(g)
+			o.DisplayName = fmt.Sprintf("%s (%d members: %s)", g.SAMAccountName, len(names), r1Join(names, 5))
+			affected = append(affected, o)
 		}
-		return secure()
+		if len(affected) == 0 {
+			return secure()
+		}
+		return vulnerable(len(affected), affected...)
 	}
 }
 
@@ -630,15 +839,22 @@ type nestedGroupLink struct {
 	rootPrivName string
 }
 
-// effectivePrivilegedPrincipals walks Group.Members (and Account.MemberOf) from privileged groups
-// to return every non-privileged nested group inside a privileged group and every effective
-// privileged user DN (both direct and transitive).
+// effectivePrivilegedPrincipals walks Group.Members (and Account.MemberOf, primaryGroupID) from
+// the protected groups (by SID, acl.IsProtectedGroupSID) to return every non-protected group
+// nested inside one and every effective privileged principal DN (direct and transitive).
+// adminCount plays no part: SDProp stamps it on nested groups too, which used to hide them.
 func effectivePrivilegedPrincipals(data *model.ScanData) ([]nestedGroupLink, map[string]bool) {
 	groupByDN := map[string]model.Group{}
 	for _, g := range data.Groups {
 		if g.DN != "" {
 			groupByDN[strings.ToLower(g.DN)] = g
 		}
+	}
+	isRoot := func(g model.Group) bool {
+		if g.SID == "" {
+			return g.IsPrivileged
+		}
+		return acl.IsProtectedGroupSID(g.SID)
 	}
 
 	type qItem struct {
@@ -647,21 +863,18 @@ func effectivePrivilegedPrincipals(data *model.ScanData) ([]nestedGroupLink, map
 	}
 	var queue []qItem
 	visitedGroup := map[string]bool{}
-	privAccountDNs := map[string]bool{}
 	allPrivGroupDNs := map[string]bool{}
 	nestedSeen := map[string]bool{}
 	var nested []nestedGroupLink
 
 	for _, g := range data.Groups {
-		if g.DN == "" {
+		if g.DN == "" || !isRoot(g) {
 			continue
 		}
-		if g.IsPrivileged || acl.IsPrivilegedSID(g.SID) {
-			dn := strings.ToLower(g.DN)
-			visitedGroup[dn] = true
-			allPrivGroupDNs[dn] = true
-			queue = append(queue, qItem{dn: dn, rootName: g.SAMAccountName})
-		}
+		dn := strings.ToLower(g.DN)
+		visitedGroup[dn] = true
+		allPrivGroupDNs[dn] = true
+		queue = append(queue, qItem{dn: dn, rootName: g.SAMAccountName})
 	}
 
 	for head := 0; head < len(queue); head++ {
@@ -672,36 +885,273 @@ func effectivePrivilegedPrincipals(data *model.ScanData) ([]nestedGroupLink, map
 		}
 		for _, m := range grp.Members {
 			ml := strings.ToLower(m)
-			if ml == "" {
+			child, isGroup := groupByDN[ml]
+			if ml == "" || !isGroup {
 				continue
 			}
-			if child, isGroup := groupByDN[ml]; isGroup {
-				allPrivGroupDNs[ml] = true
-				if !child.IsPrivileged && !acl.IsPrivilegedSID(child.SID) && !nestedSeen[ml] {
-					nestedSeen[ml] = true
-					nested = append(nested, nestedGroupLink{child: child, rootPrivName: cur.rootName})
-				}
-				if !visitedGroup[ml] {
-					visitedGroup[ml] = true
-					queue = append(queue, qItem{dn: ml, rootName: cur.rootName})
-				}
-			} else {
-				privAccountDNs[ml] = true
+			allPrivGroupDNs[ml] = true
+			if !isRoot(child) && !nestedSeen[ml] {
+				nestedSeen[ml] = true
+				nested = append(nested, nestedGroupLink{child: child, rootPrivName: cur.rootName})
+			}
+			if !visitedGroup[ml] {
+				visitedGroup[ml] = true
+				queue = append(queue, qItem{dn: ml, rootName: cur.rootName})
 			}
 		}
 	}
+	return nested, r1Members(data, allPrivGroupDNs)
+}
 
+// r1MemberObj builds an AffectedObject for a member DN (account, computer or FSP).
+func r1MemberObj(data *model.ScanData, dn string) model.AffectedObject {
 	for _, a := range data.Accounts {
-		if a.DN == "" {
+		if strings.EqualFold(a.DN, dn) {
+			return accountObj(a)
+		}
+	}
+	for _, c := range data.Computers {
+		if strings.EqualFold(c.DN, dn) {
+			return computerObj(c)
+		}
+	}
+	return model.AffectedObject{ID: r1MemberSID(data, dn), Type: "member", DisplayName: r1MemberName(data, dn), DN: dn}
+}
+
+// r1IsClusterObject: failover-cluster name objects (CNO/VCO) carry no LAPS client.
+func r1IsClusterObject(c model.Computer) bool {
+	for _, spn := range c.SPNs {
+		u := strings.ToUpper(spn)
+		if strings.HasPrefix(u, "MSCLUSTERVIRTUALSERVER/") || strings.HasPrefix(u, "MSSERVERCLUSTERMGMTAPI/") {
+			return true
+		}
+	}
+	return false
+}
+
+// r1DCPrivilegeHolders returns the SIDs granted a user right (e.g. SeMachineAccountPrivilege)
+// by the GPO that wins for the DCs. known=false when no DC-applied GPO sets it (the DC
+// default then applies) or link data is missing.
+func r1DCPrivilegeHolders(data *model.ScanData, right string) ([]string, bool) {
+	var gpos []model.GPO
+	if perDC, ok := dcEffectiveGPOs(data); ok {
+		// Use the first DC's chain: user rights for DCs come from the DC OU's policy.
+		if len(perDC) > 0 {
+			gpos = perDC[0]
+		}
+	} else if g, ok := r1DCLinkedGPOs(data); ok {
+		gpos = g
+	}
+	for _, g := range gpos {
+		vals, ok := g.PrivilegeRights[right]
+		if !ok {
 			continue
 		}
-		for _, m := range a.MemberOf {
-			if allPrivGroupDNs[strings.ToLower(m)] {
-				privAccountDNs[strings.ToLower(a.DN)] = true
+		var out []string
+		for _, v := range vals {
+			v = strings.TrimPrefix(strings.TrimSpace(v), "*")
+			if v != "" {
+				out = append(out, v)
+			}
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// r1DomainRootACL returns the domain naming context's ACL.
+func r1DomainRootACL(data *model.ScanData) *model.ObjectACL {
+	for i, a := range data.ACLs {
+		if a.ObjectType == "domain" && strings.HasPrefix(strings.ToLower(a.ObjectDN), "dc=") {
+			return &data.ACLs[i]
+		}
+	}
+	return nil
+}
+
+type r1RepRights struct {
+	getChanges, getChangesAll, full bool
+	via                             []string
+}
+
+func (r *r1RepRights) dcsync() bool { return r.full || (r.getChanges && r.getChangesAll) }
+
+func (r *r1RepRights) merge(o *r1RepRights) {
+	r.getChanges = r.getChanges || o.getChanges
+	r.getChangesAll = r.getChangesAll || o.getChangesAll
+	r.full = r.full || o.full
+}
+
+// r1DCSyncExcluded: principals that replicate by design.
+func r1DCSyncExcluded(sid string) bool {
+	if r1BuiltinSID(sid, "S-1-5-9") || r1BuiltinSID(sid, "S-1-5-32-544") || r1BuiltinSID(sid, "S-1-5-18") {
+		return true
+	}
+	if !strings.Contains(sid, "-21-") {
+		return false
+	}
+	for _, rid := range []string{"-516", "-512", "-519", "-498"} { // DCs, DA, EA, Enterprise RODCs
+		if strings.HasSuffix(sid, rid) {
+			return true
+		}
+	}
+	return false
+}
+
+func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
+	grants := map[string]*r1RepRights{}
+	names := map[string]string{}
+	for _, ace := range root.ACEs {
+		if !ace.IsAllow || ace.InheritOnly || ace.PrincipalSID == "" {
+			continue
+		}
+		r := &r1RepRights{}
+		m := ace.AccessMask
+		ot := strings.ToLower(ace.ObjectType)
+		if m&0x10000000 != 0 || m&0xF01FF == 0xF01FF {
+			r.full = true
+		}
+		if m&0x100 != 0 {
+			switch {
+			case ot == "":
+				r.full = true // all extended rights
+			case strings.Contains(ot, r1GUIDGetChangesAll) || strings.Contains(ot, r1GUIDGetChangesFiltered):
+				r.getChangesAll = true
+			case strings.Contains(ot, r1GUIDGetChanges):
+				r.getChanges = true
+			}
+		}
+		if !r.full && !r.getChanges && !r.getChangesAll {
+			continue
+		}
+		g, ok := grants[ace.PrincipalSID]
+		if !ok {
+			g = &r1RepRights{}
+			grants[ace.PrincipalSID] = g
+		}
+		g.merge(r)
+		if ace.PrincipalName != "" {
+			names[ace.PrincipalSID] = ace.PrincipalName
+		}
+	}
+
+	msol := func(sam string) bool {
+		return strings.HasPrefix(strings.ToUpper(sam), "MSOL_") ||
+			(sam != "" && data.Domain != nil && strings.EqualFold(sam, data.Domain.MSOnlineAccount))
+	}
+	accBySID := map[string]model.Account{}
+	for _, a := range data.Accounts {
+		if a.SID != "" {
+			accBySID[a.SID] = a
+		}
+	}
+	nameOf := func(sid string) string {
+		if n := names[sid]; n != "" && n != sid {
+			return n
+		}
+		if a, ok := accBySID[sid]; ok {
+			return a.SAMAccountName
+		}
+		return r1MemberName(data, sid)
+	}
+
+	var affected []model.AffectedObject
+	reported := map[string]bool{}
+	memberRights := map[string]*r1RepRights{} // lowercase member DN -> rights inherited from groups
+
+	sids := make([]string, 0, len(grants))
+	for sid := range grants {
+		sids = append(sids, sid)
+	}
+	sort.Strings(sids)
+	for _, sid := range sids {
+		r := grants[sid]
+		if r1DCSyncExcluded(sid) {
+			continue
+		}
+		var grp *model.Group
+		for i := range data.Groups {
+			if data.Groups[i].SID == sid {
+				grp = &data.Groups[i]
 				break
 			}
 		}
+		var members map[string]bool
+		if grp != nil && grp.DN != "" {
+			gdn := strings.ToLower(grp.DN)
+			members = r1Members(data, r1GroupClosure(data, func(g model.Group) bool { return strings.ToLower(g.DN) == gdn }))
+			for dn := range members {
+				if r.dcsync() {
+					break // the group alone is reported, with its members
+				}
+				mr, ok := memberRights[dn]
+				if !ok {
+					mr = &r1RepRights{}
+					memberRights[dn] = mr
+				}
+				mr.merge(r)
+				mr.via = append(mr.via, nameOf(sid))
+			}
+		}
+		if !r.dcsync() {
+			continue
+		}
+		reported[sid] = true
+		label := nameOf(sid)
+		typ := "principal"
+		if a, ok := accBySID[sid]; ok {
+			typ = "account"
+			if msol(a.SAMAccountName) {
+				label += " (Entra Connect sync account: expected if it is the active AD Connect service account)"
+			}
+		} else if grp != nil {
+			typ = "group"
+			if len(members) > 0 {
+				label += " (members: " + r1Join(r1MemberNames(data, members), 5) + ")"
+			}
+		}
+		affected = append(affected, model.AffectedObject{ID: sid, Type: typ, DisplayName: label, DN: root.ObjectDN})
 	}
-
-	return nested, privAccountDNs
+	// Principals that only reach DCSync by combining grants (e.g. Get-Changes through one group,
+	// Get-Changes-All through another or directly).
+	dcDNs := r1DCDNs(data)
+	for _, a := range data.Accounts {
+		mr := memberRights[strings.ToLower(a.DN)]
+		if mr == nil || reported[a.SID] || r1DCSyncExcluded(a.SID) {
+			continue
+		}
+		combined := *mr
+		via := append([]string(nil), mr.via...)
+		if own, ok := grants[a.SID]; ok {
+			combined.merge(own)
+			via = append(via, "a direct grant")
+		}
+		if !combined.dcsync() {
+			continue
+		}
+		label := a.SAMAccountName + " (combined via " + strings.Join(via, ", ") + ")"
+		if msol(a.SAMAccountName) {
+			label += " (Entra Connect sync account: expected if it is the active AD Connect service account)"
+		}
+		reported[a.SID] = true
+		affected = append(affected, model.AffectedObject{ID: a.SID, Type: "account", DisplayName: label, DN: a.DN})
+	}
+	for _, c := range data.Computers {
+		mr := memberRights[strings.ToLower(c.DN)]
+		if mr == nil || reported[c.SID] || r1IsDCComputer(dcDNs, c) {
+			continue
+		}
+		combined := *mr
+		if own, ok := grants[c.SID]; ok {
+			combined.merge(own)
+		}
+		if combined.dcsync() {
+			reported[c.SID] = true
+			affected = append(affected, model.AffectedObject{ID: c.SID, Type: "computer", DisplayName: c.Name + " (combined via " + strings.Join(mr.via, ", ") + ")", DN: c.DN})
+		}
+	}
+	if len(affected) == 0 {
+		return secure()
+	}
+	return vulnerable(len(affected), affected...)
 }

@@ -16,28 +16,29 @@
   },
   {
     "id": "kad-auth-002",
-    "name": "Accounts with Blank Passwords",
-    "description": "Accounts with blank passwords allow unauthorized access without authentication. This is a critical vulnerability that bypasses standard security controls.",
-    "hacker_insight": "Attackers use password spraying or direct login attempts with empty strings to gain immediate access to accounts. This often leads to rapid lateral movement.",
-    "verification_cmd": "Get-ADUser -Filter 'Enabled -eq $true' -Properties PasswordNotRequired | Where-Object {$_.PasswordNotRequired -eq $true}",
-    "remediation_summary": "Assign a strong, complex password to all accounts and disable those that are not required.",
-    "remediation_cli": "Set-ADAccountPassword -Identity <Username> -NewPassword (Read-Host -AsSecureString)",
-    "remediation_gui": "1. Open ADUC. 2. Right-click user. 3. Select 'Reset Password'. 4. Set a strong password.",
-    "validation_cmd": "Test-ADAccountPassword -Identity <Username>",
+    "name": "Privileged Accounts with Password Not Required",
+    "description": "Enabled privileged accounts (effective members of Domain Admins, Enterprise Admins, Administrators, the operator groups or another AdminSDHolder-protected group, or the RID-500 account) carry PASSWD_NOTREQD (userAccountControl 0x20). The flag lets the account hold an empty password or one that ignores the domain policy, so a single blank-password guess can hand over the domain. kad-auth-007 lists every enabled account with the flag; this rule is its critical, Tier-0 subset.",
+    "hacker_insight": "Attackers try an empty password against every PASSWD_NOTREQD account (nxc smb <dc> -u <user> -p ''); on a privileged account a hit is immediate domain admin.",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(&(userAccountControl:1.2.840.113556.1.4.803:=32)(adminCount=1))' -Properties userAccountControl,memberOf",
+    "remediation_summary": "Clear PASSWD_NOTREQD on every privileged account and reset its password to a long random value.",
+    "remediation_cli": "Set-ADAccountControl -Identity <Username> -PasswordNotRequired $false; Set-ADAccountPassword -Identity <Username> -Reset",
+    "remediation_gui": "1. Open ADUC with Advanced Features. 2. Open the account > Attribute Editor. 3. Remove the 0x20 bit from userAccountControl. 4. Reset the password.",
+    "validation_cmd": "Get-ADUser -Identity <Username> -Properties PasswordNotRequired | Select-Object PasswordNotRequired",
     "references": [
-      "Microsoft Learn: Password Policy Best Practices"
+      "Microsoft Learn: userAccountControl flags (PASSWD_NOTREQD)",
+      "MITRE ATT&CK T1078.002"
     ]
   },
   {
     "id": "kad-auth-003",
     "name": "Default Administrator Account in Use",
-    "description": "The default Administrator account is a well-known target for attackers. Using it for daily operations increases the risk of credential theft and privilege escalation.",
-    "hacker_insight": "Attackers specifically target the RID 500 account for brute-force and pass-the-hash attacks. Its presence is a primary indicator for privilege escalation paths.",
-    "verification_cmd": "Get-ADUser -Identity Administrator -Properties Enabled | Where-Object {$_.Enabled -eq $true}",
-    "remediation_summary": "Rename the default Administrator account and create unique administrative accounts for daily tasks.",
-    "remediation_cli": "Rename-ADObject -Identity 'CN=Administrator,CN=Users,DC=domain,DC=com' -NewName 'NewAdminName'",
-    "remediation_gui": "1. Open ADUC. 2. Locate Administrator. 3. Right-click and select Rename.",
-    "validation_cmd": "Get-ADUser -Identity <NewName>",
+    "description": "The domain's built-in Administrator account (RID 500, found by SID so a renamed account is still detected) is enabled and has logged on in the last 30 days. It cannot be locked out, is the first account attackers target, and should be kept for break-glass use only, with day-to-day administration done through named admin accounts.",
+    "hacker_insight": "Attackers spray and pass-the-hash against the RID-500 account because it never locks out; if it is used daily its credentials are likely cached on admin workstations and servers.",
+    "verification_cmd": "Get-ADUser -Filter * -Properties LastLogonDate,SID | Where-Object { $_.SID.Value -like '*-500' } | Select-Object SamAccountName,Enabled,LastLogonDate",
+    "remediation_summary": "Stop using the RID-500 account for routine work: give each admin a named account, set a long random password on the built-in one and keep it for break-glass recovery.",
+    "remediation_cli": "Get-ADUser -Filter * | Where-Object { $_.SID.Value -like '*-500' } | Set-ADUser -AccountNotDelegated $true -SmartcardLogonRequired $true",
+    "remediation_gui": "1. Create named admin accounts for each administrator. 2. Reset the built-in Administrator password to a long random value and store it in a vault. 3. Monitor logons of the account (event 4624 with its SID).",
+    "validation_cmd": "Get-ADUser -Filter * -Properties LastLogonDate | Where-Object { $_.SID.Value -like '*-500' } | Select-Object LastLogonDate",
     "references": [
       "Microsoft Learn: Security Best Practices for AD DS"
     ]
@@ -60,12 +61,12 @@
   {
     "id": "kad-auth-005",
     "name": "Weak Kerberos Encryption on User Accounts",
-    "description": "Accounts configured to support legacy DES or RC4 encryption are susceptible to downgrade attacks. Modern environments should enforce AES-128/256 encryption.",
-    "hacker_insight": "Attackers force a downgrade to weaker encryption types to make cracking captured tickets significantly faster. This increases the success rate of offline attacks.",
-    "verification_cmd": "Get-ADUser -Filter * -Properties msDS-SupportedEncryptionTypes | Where-Object {$_.msDS-SupportedEncryptionTypes -ne 24}",
-    "remediation_summary": "Configure accounts to support only AES-128 and AES-256 encryption types.",
-    "remediation_cli": "Set-ADUser -Identity <User> -Replace @{msDS-SupportedEncryptionTypes=24}",
-    "remediation_gui": "1. Open ADUC. 2. Open Attribute Editor. 3. Set msDS-SupportedEncryptionTypes to 24.",
+    "description": "Enabled user accounts whose Kerberos keys stop at RC4: msDS-SupportedEncryptionTypes is set without the AES bits (0x8/0x10) but with RC4 (0x4), or the attribute is unset on an account that has an SPN, so service tickets for it fall back to the DC default, RC4-HMAC on DCs without the newer AES-only default. RC4 tickets crack far faster offline (Kerberoasting) and RC4 is being removed from Windows. DES-only accounts are reported by kad-auth-020.",
+    "hacker_insight": "Attackers request RC4-encrypted service tickets for these accounts (Rubeus kerberoast /rc4opsec or GetUserSPNs.py) and crack them with hashcat -m 13100, which is many times faster than AES (-m 19700).",
+    "verification_cmd": "Get-ADUser -Filter 'Enabled -eq $true' -Properties msDS-SupportedEncryptionTypes,ServicePrincipalName | Where-Object { ($_.'msDS-SupportedEncryptionTypes' -band 0x18) -eq 0 -and ($_.'msDS-SupportedEncryptionTypes' -band 0x4 -or $_.ServicePrincipalName) }",
+    "remediation_summary": "Enable AES on these accounts (msDS-SupportedEncryptionTypes = 0x18, or 0x1C while RC4 clients remain), reset their passwords so AES keys exist, and set DefaultDomainSupportedEncTypes on the DCs to AES.",
+    "remediation_cli": "Set-ADUser -Identity <User> -KerberosEncryptionType AES128,AES256; Set-ADAccountPassword -Identity <User> -Reset",
+    "remediation_gui": "1. Open ADUC > account > Account tab. 2. Tick 'This account supports Kerberos AES 128/256 bit encryption'. 3. Reset the password so AES keys are generated.",
     "validation_cmd": "Get-ADUser -Identity <User> -Properties msDS-SupportedEncryptionTypes",
     "references": [
       "Microsoft Learn: Kerberos Encryption Types"
@@ -102,9 +103,9 @@
   {
     "id": "kad-auth-008",
     "name": "Inactive User Accounts",
-    "description": "Inactive accounts that remain enabled provide an unnecessary attack surface. They are often forgotten and lack monitoring.",
+    "description": "Enabled user accounts that have logged on before but not in the last 90 days (plus 14 days for lastLogonTimestamp replication lag). Forgotten accounts keep their rights and group memberships and are rarely monitored. Accounts that never logged on are reported by kad-auth-017; Guest, krbtgt, DefaultAccount and trust accounts are skipped by RID.",
     "hacker_insight": "Attackers target stale accounts because they are less likely to trigger alerts or be noticed by administrators. They are ideal for maintaining persistence.",
-    "verification_cmd": "Search-ADAccount -AccountInactive -UsersOnly",
+    "verification_cmd": "Search-ADAccount -AccountInactive -UsersOnly -TimeSpan 104.00:00:00 | Where-Object { $_.Enabled }",
     "remediation_summary": "Disable or delete accounts that have been inactive for a defined period (e.g., 90 days).",
     "remediation_cli": "Disable-ADAccount -Identity <User>",
     "remediation_gui": "1. Open ADUC. 2. Right-click user. 3. Select 'Disable Account'.",
@@ -116,13 +117,13 @@
   {
     "id": "kad-auth-009",
     "name": "Stale User Account Passwords",
-    "description": "Accounts with passwords that have not been changed for a long time are at higher risk of compromise. Old passwords may have been leaked in previous breaches.",
+    "description": "Enabled user accounts whose password was last set more than 365 days ago, including accounts whose password never expires (those keep old passwords the longest). Old passwords are more likely to appear in breach corpora and to have been cracked or reused.",
     "hacker_insight": "Attackers use password spraying against accounts with old passwords, as these are more likely to be reused or weak.",
-    "verification_cmd": "Get-ADUser -Filter * -Properties PasswordLastSet | Where-Object {$_.PasswordLastSet -lt (Get-Date).AddDays(-90)}",
+    "verification_cmd": "Get-ADUser -Filter 'Enabled -eq $true' -Properties PasswordLastSet,PasswordNeverExpires | Where-Object { $_.PasswordLastSet -lt (Get-Date).AddDays(-365) }",
     "remediation_summary": "Enforce a password change for accounts with passwords older than the organization's policy.",
     "remediation_cli": "Set-ADUser -Identity <User> -ChangePasswordAtLogon $true",
     "remediation_gui": "1. Open ADUC. 2. Right-click user. 3. Select 'User must change password at next logon'.",
-    "validation_cmd": "Get-ADUser -Identity <User> -Properties PasswordLastSet",
+    "validation_cmd": "Get-ADUser -Identity <User> -Properties PasswordLastSet | Select-Object PasswordLastSet",
     "references": [
       "Microsoft Learn: Password Policy"
     ]
@@ -130,7 +131,7 @@
   {
     "id": "kad-auth-010",
     "name": "Users with Password Never Expires",
-    "description": "The 'Password never expires' flag overrides domain password policies. This allows passwords to remain valid indefinitely, increasing the risk of long-term compromise.",
+    "description": "Enabled accounts with 'Password never expires' (userAccountControl 0x10000), or a domain password policy with no maximum password age, which makes every password non-expiring. Such passwords are rarely changed after a compromise.",
     "hacker_insight": "Attackers prioritize these accounts because they do not need to worry about password rotation invalidating their access.",
     "verification_cmd": "Get-ADUser -Filter 'PasswordNeverExpires -eq $true'",
     "remediation_summary": "Disable the 'Password never expires' flag and ensure accounts follow the domain password policy.",
@@ -144,7 +145,7 @@
   {
     "id": "kad-auth-011",
     "name": "Account Lockout Policy Not Configured",
-    "description": "Without an account lockout policy, attackers can perform unlimited brute-force or password-spraying attacks against domain accounts.",
+    "description": "The domain's account lockout threshold (lockoutThreshold on the domain root, the policy for every account without a PSO) is 0, so there is no lockout. Fine-grained password policies only cover their msDS-PSOAppliesTo targets and cannot make the domain safe; PSOs that themselves set a threshold of 0 are listed as well.",
     "hacker_insight": "Attackers use slow-and-low password spraying to avoid detection while eventually guessing the correct password for an account.",
     "verification_cmd": "Get-ADDefaultDomainPasswordPolicy",
     "remediation_summary": "Configure a domain-wide account lockout policy to mitigate brute-force attacks.",
@@ -228,9 +229,9 @@
   {
     "id": "kad-auth-017",
     "name": "Stale User Accounts Never Logged On",
-    "description": "Accounts that have never logged on are often test accounts or misconfigurations that provide an easy entry point for attackers.",
+    "description": "Enabled accounts that have never logged on and were created more than 30 days ago (newer accounts are skipped: lastLogonTimestamp stays empty until the first logon replicates). These are often test, pre-provisioned or forgotten accounts with initial passwords.",
     "hacker_insight": "Attackers use these accounts to gain a foothold in the domain, as they are often overlooked by security monitoring.",
-    "verification_cmd": "Get-ADUser -Filter 'LastLogonDate -eq $null' -Properties LastLogonDate",
+    "verification_cmd": "Get-ADUser -Filter 'Enabled -eq $true' -Properties LastLogonDate,whenCreated | Where-Object { -not $_.LastLogonDate -and $_.whenCreated -lt (Get-Date).AddDays(-30) }",
     "remediation_summary": "Delete or disable accounts that have never logged on.",
     "remediation_cli": "Disable-ADAccount -Identity <User>",
     "remediation_gui": "1. Open ADUC. 2. Right-click user. 3. Select 'Disable Account'.",
@@ -270,9 +271,9 @@
   {
     "id": "kad-auth-020",
     "name": "Accounts with DES Encryption Only",
-    "description": "DES is an obsolete and insecure encryption algorithm. Accounts restricted to DES are highly vulnerable to decryption attacks.",
+    "description": "Enabled accounts restricted to DES: USE_DES_KEY_ONLY (userAccountControl 0x200000) or an msDS-SupportedEncryptionTypes value with only DES bits. DES is broken and disabled by default since Windows 7/2008 R2, so these accounts either fail Kerberos or force DES to stay enabled.",
     "hacker_insight": "Attackers exploit the weakness of DES to quickly recover cleartext passwords from captured traffic.",
-    "verification_cmd": "Get-ADUser -Filter 'msDS-SupportedEncryptionTypes -band 1'",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(userAccountControl:1.2.840.113556.1.4.803:=2097152)' -Properties msDS-SupportedEncryptionTypes",
     "remediation_summary": "Update accounts to support modern encryption types and remove DES support.",
     "remediation_cli": "Set-ADUser -Identity <User> -Replace @{msDS-SupportedEncryptionTypes=24}",
     "remediation_gui": "1. Open ADUC. 2. Open Attribute Editor. 3. Set msDS-SupportedEncryptionTypes to 24.",
@@ -284,10 +285,10 @@
   {
     "id": "kad-auth-021",
     "name": "Entra ID Sync Account Detected",
-    "description": "The AD Connect sync account is a highly privileged service account used to synchronize on-premises identities to Entra ID. Compromise of this account allows an attacker to modify synchronized objects or escalate privileges in the cloud environment.",
+    "description": "Entra ID (Azure AD) Connect accounts exist in the domain: the MSOL_ AD DS connector account, which holds directory replication (DCSync) rights, the AZUREADSSOACC$ Seamless SSO computer account, whose key can forge Kerberos tickets to Entra ID, and Cloud Sync agent gMSAs. They are Tier-0 assets and are listed so they get Tier-0 protection; Secure means none were found.",
     "hacker_insight": "Attackers target the MSOL_ account to perform DCSync attacks or manipulate cloud-synced attributes. The blast radius includes full control over the hybrid identity bridge.",
     "verification_cmd": "Get-ADUser -Filter 'SamAccountName -like \"MSOL_*\"'",
-    "remediation_summary": "Restrict access to the sync account to only the AD Connect server and monitor its activity for anomalous behavior.",
+    "remediation_summary": "Treat the sync server and these accounts as Tier 0: restrict who can log on to the Entra Connect server, rotate the AZUREADSSOACC$ key regularly (Update-AzureADSSOForest) and monitor the MSOL_ account's logons.",
     "remediation_cli": "Set-ADUser -Identity MSOL_AccountName -AccountDescription 'AD Connect Sync Account - Restricted Access'",
     "remediation_gui": "1. Open ADUC. 2. Locate the MSOL_ account. 3. Restrict permissions to the AD Connect server computer object only.",
     "validation_cmd": "Get-ACL 'AD:\\CN=MSOL_...,CN=Users,DC=domain,DC=com' | Select-Object -ExpandProperty Access",
@@ -439,9 +440,9 @@
   {
     "id": "kad-dir-007",
     "name": "Inactive Trust Detected",
-    "description": "Inactive trusts represent unnecessary attack vectors between domains or forests. Removing them reduces the potential for lateral movement.",
+    "description": "A trust is disabled (trustDirection 0) or idle: its interdomain trust account (FLATNAME$) has not rotated its password for 45 days, although trust passwords change every 30 days while both sides can reach each other. Idle trusts are an unmonitored path between domains.",
     "hacker_insight": "Attackers use trusts to pivot between domains. Inactive trusts are often overlooked and poorly monitored.",
-    "verification_cmd": "Get-ADTrust -Filter *",
+    "verification_cmd": "Get-ADTrust -Filter * | Select-Object Name,Direction; Get-ADUser -LDAPFilter '(userAccountControl:1.2.840.113556.1.4.803:=2048)' -Properties PasswordLastSet",
     "remediation_summary": "Remove all unused or inactive trusts.",
     "remediation_cli": "Remove-ADTrust -Identity 'TrustName'",
     "remediation_gui": "1. Open AD Domains and Trusts. 2. Right-click the domain. 3. Select Properties > Trusts > Remove.",
@@ -551,9 +552,9 @@
   {
     "id": "kad-dir-015",
     "name": "External Trust Without SID Filtering",
-    "description": "External trusts without SID filtering allow users from a trusted domain to inject SIDs into their token, potentially gaining unauthorized privileges in the trusting domain.",
+    "description": "An outbound external trust (this domain trusts a domain outside the forest; not a forest trust and not a parent/child trust inside the forest) has SID filtering (quarantine, trustAttributes 0x4) turned off. Users from the trusted domain can then present any SID in their SID history, including this domain's Domain Admins.",
     "hacker_insight": "Attackers use SID history injection to escalate privileges across domain boundaries. SID filtering is a mandatory defense.",
-    "verification_cmd": "Get-ADTrust -Filter * | Where-Object {$_.SIDFilteringEnabled -eq $false}",
+    "verification_cmd": "Get-ADTrust -Filter * | Where-Object { -not $_.ForestTransitive -and -not $_.IntraForest -and $_.Direction -ne 'Inbound' } | Select-Object Name,SIDFilteringQuarantined",
     "remediation_summary": "Enable SID filtering on all external trusts.",
     "remediation_cli": "Set-ADTrust -Identity 'TrustName' -SIDFilteringEnabled $true",
     "remediation_gui": "1. Open AD Domains and Trusts. 2. Right-click the trust. 3. Select Properties > Enable SID filtering.",
@@ -564,14 +565,14 @@
   },
   {
     "id": "kad-dir-016",
-    "name": "Forest Trust Without SID Filtering",
-    "description": "Forest trusts without SID filtering allow a compromised child or external domain to inject SIDs into the PAC of authentication tokens. This enables privilege escalation across trust boundaries by impersonating high-privileged accounts from the trusted forest. Secure state requires SID filtering to be enabled on all external and forest trusts.",
-    "hacker_insight": "Attackers use SID history injection to gain administrative rights in the target forest by forging SIDs of Domain Admins. The blast radius is full domain or forest compromise.",
-    "verification_cmd": "Get-ADTrust -Filter * | Select-Object Name, SIDFilteringQuarantined",
-    "remediation_summary": "Enable SID filtering on the trust relationship to prevent cross-domain SID injection.",
-    "remediation_cli": "Set-ADTrust -Identity <TrustName> -SIDFilteringQuarantined Enabled",
-    "remediation_gui": "1. Open AD Domains and Trusts. 2. Right-click the domain and select Properties. 3. Select the Trusts tab. 4. Select the trust, click Properties, and ensure SID filtering is enabled.",
-    "validation_cmd": "Get-ADTrust -Identity <TrustName> | Select-Object SIDFilteringQuarantined",
+    "name": "Forest Trust with SID History Enabled",
+    "description": "An outbound forest trust has TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL (trustAttributes 0x40, set by 'netdom trust /enablesidhistory:yes'). Forest trusts filter SIDs strictly by default; this flag relaxes them to external-trust filtering, so SID history entries with RID 1000 or above from the other forest pass through and can grant access to this forest's resources and custom admin groups.",
+    "hacker_insight": "An attacker who controls the trusted forest forges a ticket with SID history of a custom privileged group (RID >= 1000) in this forest and uses it across the trust.",
+    "verification_cmd": "Get-ADTrust -Filter 'ForestTransitive -eq $true' | Select-Object Name,SIDFilteringForestAware,TrustAttributes",
+    "remediation_summary": "Disable SID history on the forest trust unless a migration still needs it.",
+    "remediation_cli": "netdom trust <ThisForest> /domain:<OtherForest> /enablesidhistory:no",
+    "remediation_gui": "There is no GUI switch; run netdom on a DC of the trusting forest.",
+    "validation_cmd": "Get-ADTrust -Identity <TrustName> | Select-Object TrustAttributes",
     "references": [
       "Microsoft Learn: SID Filtering",
       "MITRE ATT&CK T1134"
@@ -1034,9 +1035,9 @@
   {
     "id": "kad-cfg-003",
     "name": "Password Policy Set for Less than 14 Characters",
-    "description": "Short password policies increase the likelihood of successful brute-force and password-spraying attacks. A minimum length of 14 characters is recommended to ensure resistance against modern cracking techniques.",
+    "description": "The domain's minimum password length (minPwdLength on the domain root, which every account without a PSO uses) is below 14 characters, or a fine-grained password policy applied to users sets a shorter minimum. Short passwords fall quickly to spraying and offline cracking.",
     "hacker_insight": "Attackers use tools like Hashcat or John the Ripper to crack captured hashes. Shorter passwords significantly reduce the time required for successful recovery.",
-    "verification_cmd": "net accounts",
+    "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object MinPasswordLength; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,MinPasswordLength",
     "remediation_summary": "Update the Default Domain Policy to enforce a minimum password length of 14 characters.",
     "remediation_cli": "net accounts /minpwlen:14",
     "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Policy. 3. Navigate to Computer Configuration -> Policies -> Windows Settings -> Security Settings -> Account Policies -> Password Policy.",
@@ -1119,7 +1120,7 @@
   {
     "id": "kad-cfg-009",
     "name": "Insecure dSHeuristics Configuration",
-    "description": "The dSHeuristics attribute controls various security settings in AD. Misconfiguration can enable dangerous features like anonymous LDAP enumeration or weak password filtering.",
+    "description": "dSHeuristics enables an insecure behaviour: anonymous LDAP operations (7th character = 2), anonymous NSPI address-book access (8th = 1), operator groups excluded from AdminSDHolder protection (16th character not 0) or UPN/SPN uniqueness checks disabled (21st not 0).",
     "hacker_insight": "Attackers check dSHeuristics to see if they can perform anonymous LDAP queries to map the domain structure.",
     "verification_cmd": "Get-ADObject -Identity 'CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,DC=domain,DC=com' -Properties dSHeuristics",
     "remediation_summary": "Ensure dSHeuristics is configured to secure defaults and does not enable anonymous access.",
@@ -1163,9 +1164,9 @@
   {
     "id": "kad-cfg-012",
     "name": "Password Policy Enables Reversible Encryption",
-    "description": "Storing passwords using reversible encryption allows the system to decrypt them if needed. This is a significant security risk as it exposes cleartext passwords if the database is compromised.",
+    "description": "Passwords are stored with reversible encryption: the domain policy (pwdProperties 0x10 on the domain root), a fine-grained password policy applied to users, or a domain-linked GPO (ClearTextPassword = 1). Anyone who can read the directory database or replicate secrets then gets plaintext passwords.",
     "hacker_insight": "Attackers who gain access to the NTDS.dit file or memory can easily recover passwords stored with reversible encryption, bypassing the need for complex offline cracking.",
-    "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object ReversibleEncryptionEnabled",
+    "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object ReversibleEncryptionEnabled; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,ReversibleEncryptionEnabled",
     "remediation_summary": "Disable the 'Store passwords using reversible encryption' setting in the Default Domain Policy.",
     "remediation_cli": "Set-ADDefaultDomainPasswordPolicy -Identity 'domain.com' -ReversibleEncryptionEnabled $false",
     "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Policy. 3. Navigate to Computer Configuration > Policies > Windows Settings > Security Settings > Account Policies > Password Policy. 4. Set 'Store passwords using reversible encryption' to Disabled.",
@@ -1490,7 +1491,7 @@
   {
     "id": "kad-pam-003",
     "name": "High Number of Privileged Users",
-    "description": "An excessive number of users in privileged groups (Domain Admins, Enterprise Admins, Schema Admins) increases the attack surface. Each privileged account is a potential vector for credential theft. Secure state requires a minimal number of accounts in these groups.",
+    "description": "More than five enabled accounts are effective members of a protected (AdminSDHolder) group: Domain Admins, Enterprise Admins, Schema Admins, Administrators or the operator groups, counting nested groups and primary group, not adminCount. The RID-500 account and krbtgt are not counted. Each privileged account is a credential-theft target.",
     "hacker_insight": "Attackers target the 'weakest link' among privileged users to gain initial high-level access. A large pool of admins makes monitoring and containment significantly harder.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Domain Admins' | Measure-Object",
     "remediation_summary": "Audit and remove unnecessary accounts from privileged groups.",
@@ -1535,7 +1536,7 @@
   {
     "id": "kad-pam-006",
     "name": "Possible DCShadow Activity",
-    "description": "DCShadow allows an attacker to register a rogue Domain Controller and inject changes into the AD database. This bypasses standard logging and security controls. Secure state requires monitoring for unauthorized DC registration and replication events.",
+    "description": "Signs of a rogue domain controller registration: an object with SERVER_TRUST_ACCOUNT (userAccountControl 0x2000) outside OU=Domain Controllers, or a non-DC computer that carries the DRS replication SPN (E3514235-4B06-11D1-AB04-00C04FC2DCD2/...) or a GC/ SPN. DCShadow adds exactly these to push changes through replication without normal logging.",
     "hacker_insight": "Attackers use DCShadow to modify object attributes (like group membership or SIDHistory) without triggering standard audit logs. This is a stealthy persistence mechanism.",
     "verification_cmd": "Get-ADDomainController -Filter * | Select-Object Name, IPv4Address",
     "remediation_summary": "Audit and restrict the 'Replicating Directory Changes' permission to authorized Domain Controllers only.",
@@ -1565,7 +1566,7 @@
   {
     "id": "kad-pam-008",
     "name": "Privileged SIDs in sIDHistory",
-    "description": "The sIDHistory attribute allows for SID migration and can be abused to grant an account the privileges of a different, more powerful account. If an account has a privileged SID in its history, it effectively holds those privileges. Secure state requires clearing unauthorized sIDHistory entries.",
+    "description": "Accounts carry a Tier-0 SID in sIDHistory: Domain/Enterprise/Schema Admins, Administrators, the RID-500 account, Domain Controllers, Enterprise or read-only DC groups, Key Admins or the operator groups, from this or another domain. SID history grants that SID's access at logon.",
     "hacker_insight": "Attackers use sIDHistory to maintain persistence or escalate privileges by injecting the SID of a Domain Admin into a compromised account's history.",
     "verification_cmd": "Get-ADUser -Filter * -Properties sIDHistory | Where-Object {$_.sIDHistory -ne $null}",
     "remediation_summary": "Clear unauthorized sIDHistory entries from all accounts.",
@@ -1580,7 +1581,7 @@
   {
     "id": "kad-pam-009",
     "name": "Privileged Users Allowed to Be Delegated",
-    "description": "Privileged accounts are not marked 'Account is sensitive and cannot be delegated', allowing captured TGTs/S4U transitions to impersonate them. This enables privilege escalation via delegation. Secure state requires marking all privileged accounts as 'Account is sensitive and cannot be delegated'.",
+    "description": "Enabled privileged accounts (effective members of a protected group) are not marked 'Account is sensitive and cannot be delegated' (NOT_DELEGATED, userAccountControl 0x100000) and are not in Protected Users (nested membership counted). Any service trusted for delegation can then impersonate them.",
     "hacker_insight": "Add-ADGroupMember / S4U2Self impersonation when constrained delegation trusts target services. Attackers use this to impersonate admins to access sensitive services.",
     "verification_cmd": "Get-ADUser -Filter 'AccountNotDelegated -eq $false' -Properties AccountNotDelegated",
     "remediation_summary": "Set-ADUser -Identity <user> -AccountNotDelegated $true and add to Protected Users.",
@@ -1625,9 +1626,9 @@
   {
     "id": "kad-pam-012",
     "name": "Risky DCSync Permissions",
-    "description": "Non-privileged principals hold DS-Replication-Get-Changes-All or GenericAll on the domain naming context, allowing full domain credential extraction via DRSUAPI. This is a critical vulnerability. Secure state requires removing these permissions from all non-DC accounts.",
+    "description": "A principal other than the DCs, Enterprise DCs, Administrators, Domain Admins or Enterprise Admins can replicate secrets from the domain: from the domain root's ACL it holds both DS-Replication-Get-Changes and DS-Replication-Get-Changes-All (or -In-Filtered-Set), or full control / all extended rights, which include both. Rights are combined per principal across the groups it belongs to. The Entra Connect MSOL_ account legitimately holds these rights and is labelled as expected if it is the active sync account.",
     "hacker_insight": "secretsdump.py '<domain>/<user>:<pass>@<dc>' -just-dc-ntlm. Attackers use this to dump all domain hashes, effectively gaining full control.",
-    "verification_cmd": "Get-Acl 'AD:\\DC=domain,DC=com' | Select-Object -ExpandProperty Access",
+    "verification_cmd": "(Get-Acl 'AD:\\DC=domain,DC=com').Access | Where-Object { $_.ObjectType -in '1131f6aa-9c07-11d1-f79f-00c04fc2dcd2','1131f6ad-9c07-11d1-f79f-00c04fc2dcd2' -or $_.ActiveDirectoryRights -match 'GenericAll|ExtendedRight' }",
     "remediation_summary": "Remove non-DC/non-Enterprise-Admin replication ACEs on the domain root object ACL.",
     "remediation_cli": "Remove-ADPermission -Identity 'DC=domain,DC=com' -User 'TargetUser' -AccessRights ExtendedRight -ExtendedRights 'DS-Replication-Get-Changes-All'",
     "remediation_gui": "1. Open ADUC. 2. Security on Domain root. 3. Remove replication rights from non-admin users.",
@@ -1699,14 +1700,14 @@
   },
   {
     "id": "kad-pam-017",
-    "name": "Built-In Administrator Account Used Recently",
-    "description": "The built-in Administrator account is a well-known target. Frequent use of this account increases the risk of credential theft. Secure state requires using unique, named administrative accounts and disabling the built-in Administrator account.",
-    "hacker_insight": "Attackers specifically target the built-in Administrator account because it is often the first account they attempt to crack or use for lateral movement.",
-    "verification_cmd": "Get-ADUser -Identity 'Administrator' -Properties LastLogonDate",
-    "remediation_summary": "Disable the built-in Administrator account and use unique, named administrative accounts.",
-    "remediation_cli": "Disable-ADAccount -Identity 'Administrator'",
-    "remediation_gui": "1. Open ADUC. 2. Right-click Administrator > Disable Account.",
-    "validation_cmd": "Get-ADUser -Identity 'Administrator' -Properties Enabled",
+    "name": "Built-In Administrator Account Password Not Rotated",
+    "description": "The enabled built-in Administrator account (RID 500, found by SID) has a password older than 180 days. It never locks out, so an old password is exposed to spraying and to any hash that leaked earlier. Routine use of the account is reported by kad-auth-003.",
+    "hacker_insight": "Attackers reuse old NT hashes or cracked passwords of the RID-500 account: it cannot be locked out and its password is often unchanged since the domain was built.",
+    "verification_cmd": "Get-ADUser -Filter * -Properties PasswordLastSet | Where-Object { $_.SID.Value -like '*-500' } | Select-Object SamAccountName,Enabled,PasswordLastSet",
+    "remediation_summary": "Reset the built-in Administrator password to a long random value, store it in a vault and rotate it at least every 180 days (or after each use).",
+    "remediation_cli": "Get-ADUser -Filter * | Where-Object { $_.SID.Value -like '*-500' } | Set-ADAccountPassword -Reset",
+    "remediation_gui": "1. Open ADUC. 2. Find the RID-500 account (it may be renamed). 3. Reset Password. 4. Store the new password in the privileged-access vault.",
+    "validation_cmd": "Get-ADUser -Filter * -Properties PasswordLastSet | Where-Object { $_.SID.Value -like '*-500' } | Select-Object PasswordLastSet",
     "references": [
       "MITRE ATT&CK T1078",
       "Microsoft Learn: Securing Built-in Administrator"
@@ -1855,7 +1856,7 @@
   {
     "id": "kad-pam-028",
     "name": "Custom \"Pre-Windows 2000 Compatible Access\" Group Membership",
-    "description": "This group has broad read access; ensure it contains only necessary accounts.",
+    "description": "Pre-Windows 2000 Compatible Access (S-1-5-32-554, found by SID) has members other than its defaults (Authenticated Users, or Everyone/ANONYMOUS LOGON in pre-2000 mode, which kad-pam-030 reports, and Enterprise Domain Controllers). Every added member gets the group's broad read access to users and groups.",
     "hacker_insight": "Excessive membership allows unauthorized users to enumerate sensitive AD information.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Pre-Windows 2000 Compatible Access'",
     "remediation_summary": "Remove unnecessary members from the group.",
@@ -1883,13 +1884,13 @@
   {
     "id": "kad-pam-030",
     "name": "Over-Permissioned \"Pre-Windows 2000 Compatible Access\" Group",
-    "description": "The group should not have excessive permissions on the domain root.",
+    "description": "Pre-Windows 2000 Compatible Access (S-1-5-32-554) contains Everyone or ANONYMOUS LOGON, which lets unauthenticated users read users and groups (anonymous enumeration), or Authenticated Users, which gives every account read access beyond what the default ACLs grant.",
     "hacker_insight": "Over-permissioning allows attackers to gather reconnaissance data about the domain.",
-    "verification_cmd": "Get-Acl 'AD:\\DC=domain,DC=com' | Select-Object -ExpandProperty Access",
-    "remediation_summary": "Remove the group from unnecessary ACLs.",
-    "remediation_cli": "Remove-ADPermission -Identity 'DC=domain,DC=com' -User 'Pre-Windows 2000 Compatible Access' ...",
+    "verification_cmd": "Get-ADGroupMember -Identity 'S-1-5-32-554'",
+    "remediation_summary": "Remove Everyone and ANONYMOUS LOGON from the group, and Authenticated Users too unless a legacy application needs it.",
+    "remediation_cli": "Remove-ADGroupMember -Identity 'S-1-5-32-554' -Members 'S-1-5-7','S-1-1-0'",
     "remediation_gui": "Use ADUC to modify security settings on the domain object.",
-    "validation_cmd": "Get-Acl 'AD:\\DC=domain,DC=com' | Select-Object -ExpandProperty Access",
+    "validation_cmd": "Get-ADGroupMember -Identity 'S-1-5-32-554'",
     "references": [
       "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/"
     ]
@@ -1897,13 +1898,13 @@
   {
     "id": "kad-pam-031",
     "name": "Possible Duplicated Accounts",
-    "description": "Duplicate accounts with similar names may indicate unauthorized account creation.",
+    "description": "Replication-conflict objects (CNF: in the name) or sAMAccountName collisions renamed by AD ($DUPLICATE-...). Two objects were created for one name; the leftover may still hold group memberships or rights and is easy to overlook.",
     "hacker_insight": "Attackers often create 'shadow' accounts to maintain persistence if the primary account is disabled.",
-    "verification_cmd": "Get-ADUser -Filter * | Group-Object Name | Where-Object {$_.Count -gt 1}",
-    "remediation_summary": "Investigate and remove duplicate accounts.",
-    "remediation_cli": "Remove-ADUser -Identity 'DuplicateUser'",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(|(cn=*\\0ACNF:*)(sAMAccountName=$DUPLICATE-*))' -IncludeDeletedObjects:$false",
+    "remediation_summary": "Compare each conflict object with the surviving one, move any needed membership to the survivor, then delete the duplicate.",
+    "remediation_cli": "Remove-ADObject -Identity '<ConflictDN>'",
     "remediation_gui": "Use ADUC to identify and delete duplicate accounts.",
-    "validation_cmd": "Get-ADUser -Filter * | Group-Object Name | Where-Object {$_.Count -gt 1}",
+    "validation_cmd": "Get-ADObject -LDAPFilter '(|(cn=*\\0ACNF:*)(sAMAccountName=$DUPLICATE-*))'",
     "references": [
       "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/ad-forest-recovery-guide"
     ]
