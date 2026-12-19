@@ -1343,8 +1343,9 @@ func parseGPLink(gplink string) []model.GPLink {
 		if start < 0 || end <= start {
 			continue
 		}
-		l := model.GPLink{GUID: p[start : end+1]}
+		l := model.GPLink{GUID: p[start : end+1], Path: p}
 		if semi := strings.LastIndex(p, ";"); semi > end {
+			l.Path = strings.TrimSpace(p[:semi])
 			if opt, err := strconv.Atoi(strings.TrimSpace(p[semi+1:])); err == nil {
 				l.Disabled = opt&1 != 0
 				l.Enforced = opt&2 != 0

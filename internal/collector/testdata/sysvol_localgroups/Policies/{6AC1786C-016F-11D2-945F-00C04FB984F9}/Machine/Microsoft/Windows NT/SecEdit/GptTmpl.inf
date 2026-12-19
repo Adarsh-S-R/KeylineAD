@@ -1,0 +1,10 @@
+[Unicode]
+Unicode=yes
+[Version]
+signature="$CHICAGO$"
+Revision=1
+[Group Membership]
+*S-1-5-32-544__Memberof =
+*S-1-5-32-544__Members = *S-1-5-21-1000-2000-3000-1105, CORP\helpdesk
+*S-1-5-21-1000-2000-3000-1106__Memberof = *S-1-5-32-555, *S-1-5-32-545
+*S-1-5-32-551__Members = *S-1-5-21-1000-2000-3000-1107
