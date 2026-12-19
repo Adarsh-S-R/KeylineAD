@@ -147,15 +147,20 @@ func TestESC6AndESC16RequireRegistryCollected(t *testing.T) {
 		}
 	}
 
+	// ESC6/ESC16 also need a logon template a low-privileged user can enroll in at that CA.
+	userTmpl := []model.CertTemplate{{Name: "User", SchemaVersion: 1, EKUs: []string{ekuClientAuth},
+		ACEs: []model.ACE{{PrincipalSID: "S-1-5-21-1-2-3-513", IsAllow: true, AccessMask: 0x100}}}}
 	vulnESC6 := &model.ScanData{
-		CAs: []model.CertificateAuthority{{Name: "CA", ArbitrarySANAllowed: true}},
+		CAs:           []model.CertificateAuthority{{Name: "CA", ArbitrarySANAllowed: true, RegistryCollected: true}},
+		CertTemplates: userTmpl,
 	}
 	if got := Registry["kad-adcs-esc6"](vulnESC6); got.Outcome != model.OutcomeVulnerable {
 		t.Errorf("kad-adcs-esc6 with ArbitrarySANAllowed=true: want Vulnerable, got %s", got.Outcome)
 	}
 
 	vulnESC16 := &model.ScanData{
-		CAs: []model.CertificateAuthority{{Name: "CA", SIDSecurityExtensionDisabled: true}},
+		CAs:           []model.CertificateAuthority{{Name: "CA", SIDSecurityExtensionDisabled: true, RegistryCollected: true}},
+		CertTemplates: userTmpl,
 	}
 	if got := Registry["kad-adcs-esc16"](vulnESC16); got.Outcome != model.OutcomeVulnerable {
 		t.Errorf("kad-adcs-esc16 with SIDSecurityExtensionDisabled=true: want Vulnerable, got %s", got.Outcome)

@@ -776,7 +776,7 @@
   {
     "id": "kad-adcs-esc1",
     "name": "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)",
-    "description": "ADCS templates with CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT enabled allow users to request certificates for any identity, including Domain Admins. This bypasses authentication requirements. Secure state requires disabling this flag or enforcing manager approval.",
+    "description": "A published template lets the enrollee supply the subject (CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT), issues a logon-capable certificate (Client Authentication, Smart Card Logon, PKINIT, Any Purpose or no EKU; for schema v2+ templates the application policies decide), needs no manager approval or authorized signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA that publishes it. A CA whose policy module pends every request (RequestDisposition) is not counted.",
     "hacker_insight": "Attackers use certipy to request a certificate for a high-privileged user, then use it for Kerberos authentication (PKINIT).",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
     "remediation_summary": "Disable Enrollee-Supplied Subject or require Manager Approval for the template.",
@@ -791,7 +791,7 @@
   {
     "id": "kad-adcs-esc2",
     "name": "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)",
-    "description": "Templates with 'Any Purpose' EKU or no EKU allow the certificate to be used for any purpose, including client authentication. This is functionally equivalent to ESC1. Secure state requires explicit, restricted EKUs.",
+    "description": "A published template issues certificates with the Any Purpose EKU or no EKU at all (schema v2+ templates are judged by their application policies), needs no manager approval and no authorized signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA. Such a certificate works for client authentication and as an enrollment agent certificate.",
     "hacker_insight": "Attackers use these templates to generate certificates that can be used for any authentication scenario, effectively impersonating any user.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
     "remediation_summary": "Remove 'Any Purpose' EKU and define specific, necessary EKUs for the template.",
@@ -805,10 +805,10 @@
   {
     "id": "kad-adcs-esc3",
     "name": "Misconfigured Enrollment Agent Templates in ADCS (ESC3)",
-    "description": "Enrollment Agent templates allow a user to request certificates on behalf of others. If misconfigured, this allows an attacker to request certificates for any user. Secure state requires strict enrollment rights and issuance policies.",
+    "description": "A published template issues Certificate Request Agent certificates to non-Tier-0 principals without approval or signatures, and another published logon template accepts enrollment-agent requests (a schema v1 template, or a v2+ template that requires one authorized signature with the Certificate Request Agent application policy). The agent certificate lets the attacker request a logon certificate on behalf of any user, including Domain Admins.",
     "hacker_insight": "Attackers use the Enrollment Agent certificate to sign requests for other users, effectively bypassing authentication.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
-    "remediation_summary": "Restrict enrollment rights to specific, trusted service accounts and enforce issuance policies.",
+    "remediation_summary": "Restrict enrollment on Certificate Request Agent templates to dedicated, trusted accounts, and configure enrollment agent restrictions on the CA (Restrict Enrollment Agents tab) so agents can only enroll for the intended users and templates.",
     "remediation_cli": "Set-ADPermission -Identity <Template> -User <AuthorizedUser> -AccessRights ExtendedRight -ExtendedRights \"Enroll\"",
     "remediation_gui": "1. Open Certificate Templates Console. 2. Security tab > Restrict enrollment to specific groups.",
     "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
@@ -819,7 +819,7 @@
   {
     "id": "kad-adcs-esc4",
     "name": "Unrestricted Certificate Template Modification Rights in ADCS (ESC4)",
-    "description": "If non-privileged users have write access to a certificate template, they can modify it to become vulnerable (e.g., enabling ESC1). Secure state requires removing all non-admin write permissions on templates.",
+    "description": "A non-Tier-0 principal can reconfigure a certificate template: full control, generic write, WriteDacl, WriteOwner, ownership of the template, or a write to all properties or to an attribute that decides issuance (msPKI-Certificate-Name-Flag, msPKI-Enrollment-Flag, pKIExtendedKeyUsage, msPKI-Certificate-Application-Policy, msPKI-RA-Signature). Writes scoped to other attributes are not counted. Unpublished templates are marked, since the attacker also needs a CA that publishes them.",
     "hacker_insight": "Attackers modify a template they have access to, turn it into an ESC1-style template, request a certificate, and then revert the changes to hide their tracks.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
     "remediation_summary": "Remove all write/modify permissions for non-admin users on certificate template objects.",
@@ -833,7 +833,7 @@
   {
     "id": "kad-adcs-esc5",
     "name": "Vulnerable PKI Object Access Control in ADCS (ESC5)",
-    "description": "Vulnerable access control on PKI objects (CA server, CA service, ADCS containers) allows attackers to compromise the CA itself. Secure state requires hardening all ADCS-related objects in AD.",
+    "description": "A non-Tier-0 principal has full control, generic write, WriteDacl, WriteOwner, or a write to all properties or to cACertificate, certificateTemplates or msDS-OIDToGroupLink on a PKI object: the Public Key Services containers, NTAuthCertificates, Enrollment Services or a CA's own enrollment object. Each principal and object pair is listed. The CA's own computer account and Cert Publishers hold such rights by design and are not counted.",
     "hacker_insight": "Attackers gain control over the CA server or AD objects to issue certificates for any user, leading to total domain compromise.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
     "remediation_summary": "Audit and restrict permissions on all PKI-related objects in AD and the CA server.",
@@ -847,10 +847,10 @@
   {
     "id": "kad-adcs-esc6",
     "name": "Certificate Authority Allows Arbitrary SAN in ADCS (ESC6)",
-    "description": "The CA configuration includes the EDITF_ATTRIBUTESUBJECTALTNAME2 flag, which allows enrollees to specify arbitrary Subject Alternative Names (SANs) in certificate requests. This bypasses identity validation and enables attackers to impersonate any user or machine in the domain.",
+    "description": "The CA has EDITF_ATTRIBUTESUBJECTALTNAME2 set, so any requester can add a SAN to the request, and a non-Tier-0 principal can enroll in a logon template at that CA. If every domain controller was probed and is in Full Enforcement (StrongCertificateBindingEnforcement=2) with no Schannel UPN mapping, the DCs reject a certificate whose SID extension does not match the SAN, so kad reports Secure; the flag should still be removed.",
     "hacker_insight": "Attackers use tools like Certipy to request certificates with a spoofed UPN in the SAN, effectively escalating privileges to the target account. The blast radius is full domain compromise if a Domain Admin or high-privilege account is impersonated.",
     "verification_cmd": "certutil -getreg policy\\EditFlags",
-    "remediation_summary": "Remove the EDITF_ATTRIBUTESUBJECTALTNAME2 flag from the CA configuration to prevent arbitrary SAN injection.",
+    "remediation_summary": "Remove EDITF_ATTRIBUTESUBJECTALTNAME2 from the CA policy module and restart the CA; put every DC in Full Enforcement for certificate binding.",
     "remediation_cli": "certutil -config 'CA_NAME' -setreg policy\\EditFlags -EDITF_ATTRIBUTESUBJECTALTNAME2 && net stop certsvc && net start certsvc",
     "remediation_gui": "1. Open Certification Authority console. 2. Right-click CA name and select Properties. 3. Navigate to Policy Module tab. 4. Click Properties and ensure 'Allow supply in the request' is unchecked.",
     "validation_cmd": "certutil -getreg policy\\EditFlags",
@@ -862,7 +862,7 @@
   {
     "id": "kad-adcs-esc7",
     "name": "Risky Certificate Authority Access Control in ADCS (ESC7)",
-    "description": "This occurs when low-privileged users are granted 'Manage CA' or 'Manage Certificates' permissions on the ADCS server. These permissions allow an attacker to modify CA settings, issue certificates, or revoke existing ones.",
+    "description": "The CA's own security descriptor (CertSvc configuration Security value, read over MS-RRP) grants Manage CA or Manage Certificates to a principal outside Tier 0. Only the CA's own security descriptor holds these rights; the AD object's DACL is judged by ESC5. Without the registry read kad reports Not Evaluable. The CA host's own computer account is not counted.",
     "hacker_insight": "Attackers with these permissions can enable templates, modify CA security descriptors, or issue certificates for arbitrary users. This often leads to full control over the PKI infrastructure.",
     "verification_cmd": "certipy find -u <user> -p <pass> -dc-ip <ip> -v",
     "remediation_summary": "Audit and restrict CA management permissions to only authorized PKI administrators.",
@@ -877,7 +877,7 @@
   {
     "id": "kad-adcs-esc8",
     "name": "Web Enrollment Allows NTLM Relay in ADCS (ESC8)",
-    "description": "ADCS Web Enrollment interfaces often lack Extended Protection for Authentication (EPA), making them vulnerable to NTLM relay attacks. Attackers can relay NTLM authentication to the web enrollment service to request certificates on behalf of other users.",
+    "description": "The CA's web enrollment endpoint (/certsrv) accepts NTLM over HTTP, so a coerced machine's authentication can be relayed to it to obtain a certificate for that machine. When only HTTPS answers NTLM, kad cannot tell whether Extended Protection for Authentication (channel binding) is required and reports Not Evaluable; check EPA manually. CAs that pend every request are not counted.",
     "hacker_insight": "Attackers use impacket-ntlmrelayx to relay captured NTLM hashes to the /certsrv/ endpoint. This allows them to obtain valid certificates for any user, bypassing standard authentication.",
     "verification_cmd": "nxc http <ca-ip> --web-auth",
     "remediation_summary": "Disable Web Enrollment if not required or enforce HTTPS with Extended Protection for Authentication (EPA) in IIS.",
@@ -892,7 +892,7 @@
   {
     "id": "kad-adcs-esc9",
     "name": "Certificate Template Missing Security Extension in ADCS (ESC9)",
-    "description": "Certificate templates missing the 'No Security Extension' flag can be vulnerable if the CA does not properly validate the template's security descriptors. This allows unauthorized users to request certificates based on templates they should not access.",
+    "description": "A published logon template has CT_FLAG_NO_SECURITY_EXTENSION, so issued certificates lack the requester's SID, needs no approval or signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA. With write access to another account's UPN this allows impersonation through implicit mapping. If every DC was probed and is in Full Enforcement (StrongCertificateBindingEnforcement=2) with no Schannel UPN mapping, implicit mapping is refused and kad reports Secure. BloodHound data does not carry the enrollment flag, so the rule is Not Evaluable there.",
     "hacker_insight": "Attackers identify templates with weak ACLs and use them to request certificates for impersonation. This is often used to bypass template-level security restrictions.",
     "verification_cmd": "certipy find -v",
     "remediation_summary": "Ensure all sensitive certificate templates have the 'No Security Extension' flag enabled and strict ACLs.",
@@ -906,7 +906,7 @@
   {
     "id": "kad-adcs-esc10",
     "name": "Weak Certificate Mapping on Domain Controllers in ADCS (ESC10)",
-    "description": "Domain Controllers configured with weak certificate mapping (e.g., allowing mapping via UPN or SAN without strict validation) are susceptible to impersonation. This allows attackers to map a certificate to a high-privileged account.",
+    "description": "A domain controller maps certificates weakly: StrongCertificateBindingEnforcement=0 (case 1, strong binding disabled) or Schannel CertificateMappingMethods includes the UPN bit 0x4 (case 2). Value 1 (compatibility mode) is not ESC10 by itself. When the DC probe ran and a key is absent, the OS default applies (Full Enforcement on builds patched since February 2025).",
     "hacker_insight": "Attackers use certificates with spoofed identities to authenticate to the DC. If the DC accepts weak mappings, the attacker gains the privileges of the mapped user.",
     "verification_cmd": "Get-ADDomainController | Select-Object Name, CertificateMappingMethods",
     "remediation_summary": "Configure Domain Controllers to require strong certificate mapping (e.g., via SID or X.509 Subject Key Identifier).",
@@ -920,7 +920,7 @@
   {
     "id": "kad-adcs-esc11",
     "name": "Unencrypted Certificate Authority RPC Enrollment in ADCS (ESC11)",
-    "description": "The CA allows RPC enrollment without requiring SMB signing or encryption, exposing the enrollment process to interception. This allows attackers to perform man-in-the-middle attacks on certificate requests.",
+    "description": "The CA does not enforce encryption on its RPC enrollment interface (IF_ENFORCEENCRYPTICERTREQUEST not set in InterfaceFlags), so NTLM authentication can be relayed to ICertPassage to obtain certificates. Evaluated only when InterfaceFlags was read on the CA. CAs that pend every request are not counted.",
     "hacker_insight": "Attackers intercept RPC traffic to modify certificate requests or capture authentication tokens. This can lead to unauthorized certificate issuance.",
     "verification_cmd": "certutil -getreg CA\\InterfaceFlags",
     "remediation_summary": "Enable RPC encryption and require SMB signing for all CA communication.",
@@ -934,7 +934,7 @@
   {
     "id": "kad-adcs-esc13",
     "name": "Certificate Template Grants Group Membership via Issuance Policy in ADCS (ESC13)",
-    "description": "Certificate templates configured with Issuance Policies that map to domain group memberships allow users to gain group privileges upon certificate issuance. This is a dangerous misconfiguration that links PKI to AD authorization.",
+    "description": "A published logon template carries an issuance policy that msDS-OIDToGroupLink links to a group, needs no approval or signature, and a non-Tier-0 principal can enroll in it. Authenticating with the certificate adds that group to the user's token. When the OID group links were not read, kad reports Not Evaluable instead of guessing.",
     "hacker_insight": "Attackers request certificates with specific issuance policies to automatically join sensitive AD groups. This provides a path to privilege escalation.",
     "verification_cmd": "certipy find -v",
     "remediation_summary": "Remove issuance policies that map to sensitive AD group memberships.",
@@ -948,7 +948,7 @@
   {
     "id": "kad-adcs-esc14",
     "name": "Weak Certificate Mapping Write Access in ADCS (ESC14)",
-    "description": "Users with write access to the 'altSecurityIdentities' attribute on user objects can map arbitrary certificates to those accounts. This allows an attacker to impersonate any user by mapping their own certificate to the target's account.",
+    "description": "A non-Tier-0 principal can write altSecurityIdentities (explicitly or through full control, generic write or write-all-properties) on a privileged account or a domain controller, so it can map a certificate it holds to that account. Key credential writes are reported by kad-pam-013 and AdminSDHolder by kad-dir-027. Ordinary accounts are not counted.",
     "hacker_insight": "Attackers with write access to user objects modify the altSecurityIdentities attribute to link their certificate to a Domain Admin account.",
     "verification_cmd": "Get-ADUser -Identity <TargetUser> -Properties altSecurityIdentities",
     "remediation_summary": "Restrict write access to the altSecurityIdentities attribute to highly privileged administrators only.",
@@ -962,10 +962,10 @@
   {
     "id": "kad-adcs-esc15",
     "name": "Schema V1 Certificate Template Allows Arbitrary Application Policy in ADCS (ESC15)",
-    "description": "V1 templates are legacy and often lack proper constraints, allowing enrollees to specify arbitrary application policies. This can be abused to request certificates for unauthorized purposes.",
+    "description": "A published schema version 1 template lets the enrollee supply the subject and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA. On an unpatched CA the requester can add any application policy to the request (CVE-2024-49019, 'EKUwu'), such as Client Authentication or Certificate Request Agent, whatever the template's own EKUs say. The November 2024 security update on the CA blocks the injection; kad cannot read the CA's patch level, so the template is still reported.",
     "hacker_insight": "Attackers request certificates with extended key usages (EKUs) that grant them elevated access, such as smart card logon or code signing.",
     "verification_cmd": "certipy find -v",
-    "remediation_summary": "Migrate all V1 templates to V2 or higher and enforce strict EKU constraints.",
+    "remediation_summary": "Install the November 2024 (or later) security update on every CA, and duplicate schema v1 templates that allow an enrollee-supplied subject to v2+ templates or remove the flag and restrict enrollment.",
     "remediation_cli": "Duplicate the Schema v1 template to a Schema v2 template in certtmpl.msc and restrict CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT / Enrollment ACLs.",
     "remediation_gui": "1. Open Certificate Templates console. 2. Identify V1 templates. 3. Create new V2 templates with restricted EKUs and delete the V1 versions.",
     "validation_cmd": "Get-CertificateTemplate | Where-Object {$_.SchemaVersion -eq 1}",
@@ -976,7 +976,7 @@
   {
     "id": "kad-adcs-esc16",
     "name": "Certificate Authority Disables SID Security Extension in ADCS (ESC16)",
-    "description": "Disabling the SID security extension allows certificates to be issued without the user's SID, preventing the DC from correctly identifying the user. This can be exploited to bypass security checks that rely on SID-based authorization.",
+    "description": "The CA has the SID security extension (1.3.6.1.4.1.311.25.2) in DisableExtensionList, so no certificate it issues carries the requester's SID, and a non-Tier-0 principal can enroll in a logon template there. If every DC was probed and is in Full Enforcement with no Schannel UPN mapping, implicit mapping is refused and kad reports Secure. Evaluated only when DisableExtensionList was read on the CA (not available from BloodHound data).",
     "hacker_insight": "Attackers exploit this to impersonate users by providing certificates that lack SID information, causing the DC to fall back to weaker authentication methods.",
     "verification_cmd": "certutil -getreg CA\\DisableSIDExtension",
     "remediation_summary": "Enable the SID security extension on the CA to ensure proper user identification.",
@@ -990,7 +990,7 @@
   {
     "id": "kad-adcs-esc17",
     "name": "Server Authentication Template with Enrollee-Supplied Subject in ADCS (ESC17)",
-    "description": "Templates configured for server authentication that allow enrollee-supplied subjects are dangerous. They allow an attacker to request a certificate for any server identity, facilitating man-in-the-middle attacks.",
+    "description": "A published template with the Server Authentication EKU (application policies on schema v2+) lets the enrollee supply the subject, needs no approval or signature, and a non-Tier-0 principal can enroll in it, so the requester can obtain a TLS certificate for any host name (for example a DC or an internal web service) and use it for man-in-the-middle attacks.",
     "hacker_insight": "Attackers request a certificate for a sensitive server (e.g., a DC) and use it to intercept traffic or impersonate the server in the network.",
     "verification_cmd": "certipy find -v",
     "remediation_summary": "Configure templates to use 'Build from this Active Directory information' for the subject name.",
