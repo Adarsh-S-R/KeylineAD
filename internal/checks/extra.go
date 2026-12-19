@@ -292,11 +292,15 @@ func registerExtraChecks() {
 		}
 		collected := false
 		var affected []model.AffectedObject
+		applies := gpoAppliesFn(data)
 		for _, g := range data.GPOs {
 			if g.PrivilegeRights == nil {
 				continue
 			}
 			collected = true
+			if !applies(g) {
+				continue
+			}
 			for right, members := range g.PrivilegeRights {
 				if !dangerous[strings.ToLower(right)] {
 					continue
@@ -324,7 +328,7 @@ func registerExtraChecks() {
 		if !gpoRegistry(data) {
 			return notEvaluable(sysvolReason)
 		}
-		for _, g := range data.GPOs {
+		for _, g := range appliedGPOs(data) {
 			if v, ok := gpoRegDWORD(g, `software\policies\microsoft\windows nt\dnsclient\enablemulticast`); ok && v == 0 {
 				return secure()
 			}
@@ -337,7 +341,7 @@ func registerExtraChecks() {
 		if !gpoRegistry(data) {
 			return notEvaluable(sysvolReason)
 		}
-		for _, g := range data.GPOs {
+		for _, g := range appliedGPOs(data) {
 			if v, ok := gpoRegDWORD(g, `software\policies\microsoft\windows\powershell\scriptblocklogging\enablescriptblocklogging`); ok && v == 1 {
 				return secure()
 			}
@@ -350,7 +354,7 @@ func registerExtraChecks() {
 		if !gpoRegistry(data) {
 			return notEvaluable(sysvolReason)
 		}
-		for _, g := range data.GPOs {
+		for _, g := range appliedGPOs(data) {
 			for k := range g.RegistrySettings {
 				if strings.HasPrefix(k, `software\policies\microsoft\windows\networkprovider\hardenedpaths\`) {
 					return secure()
@@ -364,11 +368,15 @@ func registerExtraChecks() {
 	Registry["kad-cfg-019"] = func(data *model.ScanData) model.CheckResult {
 		collected := false
 		var affected []model.AffectedObject
+		applies := gpoAppliesFn(data)
 		for _, g := range data.GPOs {
 			if g.SecurityOptions == nil {
 				continue
 			}
 			collected = true
+			if !applies(g) {
+				continue
+			}
 			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Services\LDAP\LDAPClientIntegrity`]; ok && strings.HasSuffix(strings.TrimSpace(v), ",0") {
 				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name, DN: g.DN})
 			}

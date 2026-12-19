@@ -47,7 +47,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-auth-024", "Legacy Authentication Protocols Detected", "Authentication and Authorization", model.SeverityLow, 1, 2, false},
 	{"kad-auth-025", "Pre-Created Computer Accounts with Default Password", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
 	{"kad-auth-026", "Accounts with Cleartext Passwords or Credential Hints in AD Attributes", "Authentication and Authorization", model.SeverityHigh, 5, 1, true},
-	// Directory Services Issues (31)
+	// Directory Services Issues (32)
 	{"kad-dir-001", "AD Recycle Bin Not Enabled", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
 	{"kad-dir-002", "Accidental Deletion Protection Not on OUs", "Directory Services Issues", model.SeverityLow, 1, 2, true},
 	{"kad-dir-003", "Legacy Domain Functional Level Detected", "Directory Services Issues", model.SeverityModerate, 2, 3, false},
@@ -79,6 +79,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-029", "LDAP Null Base Search Allowed", "Directory Services Issues", model.SeverityLow, 1, 1, false},
 	{"kad-dir-030", "Replication Failure Detected", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
 	{"kad-dir-031", "Non-Privileged Principal Can Create DNS Records in an AD-Integrated Zone", "Directory Services Issues", model.SeverityModerate, 2, 2, true},
+	{"kad-dir-032", "GPOs That Apply Nowhere (Unlinked, Disabled Links, or All Settings Disabled)", "Directory Services Issues", model.SeverityLow, 1, 1, true},
 	// Policy and Configuration Management (61)
 	{"kad-adcs-esc1", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc2", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},

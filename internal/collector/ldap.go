@@ -575,10 +575,11 @@ func (c *Client) CollectOUs() ([]model.OU, error) {
 			Name:              e.GetAttributeValue("name"),
 			BlocksInheritance: attrInt(e, "gPOptions")&1 != 0,
 		}
-		// Parse gPLink for linked GPO GUIDs
-		gplink := e.GetAttributeValue("gPLink")
-		if gplink != "" {
-			ou.LinkedGPOs = parseGPLink(gplink)
+		// Parse gPLink: keep every link with its options, but only enabled
+		// links count as LinkedGPOs (a disabled link applies nowhere).
+		if gplink := e.GetAttributeValue("gPLink"); gplink != "" {
+			ou.GPLinks = parseGPLink(gplink)
+			ou.LinkedGPOs = enabledGPLinkGUIDs(ou.GPLinks)
 		}
 		// Parse nTSecurityDescriptor + explicit DENY Delete/DeleteTree on Everyone (S-1-1-0)
 		ou.ProtectedFromDeletion = strings.Contains(
@@ -779,7 +780,7 @@ func (c *Client) CollectGPOs() ([]model.GPO, error) {
 	entries, err := c.searchWithSDFlags(
 		"CN=Policies,CN=System,"+c.baseDN,
 		"(objectClass=groupPolicyContainer)",
-		[]string{"cn", "distinguishedName", "displayName", "gPCFileSysPath", "nTSecurityDescriptor"},
+		[]string{"cn", "distinguishedName", "displayName", "gPCFileSysPath", "flags", "nTSecurityDescriptor"},
 	)
 	if err != nil {
 		return nil, err
@@ -793,6 +794,7 @@ func (c *Client) CollectGPOs() ([]model.GPO, error) {
 			Name:        e.GetAttributeValue("displayName"),
 			DN:          e.GetAttributeValue("distinguishedName"),
 			FileSysPath: e.GetAttributeValue("gPCFileSysPath"),
+			Flags:       attrInt(e, "flags"),
 			ACEs:        gpoACEs,
 		}
 		gpos = append(gpos, gpo)
@@ -1249,14 +1251,39 @@ func decodeEncTypes(mask int) []string {
 	return types
 }
 
-func parseGPLink(gplink string) []string {
-	var guids []string
-	parts := strings.Split(gplink, "][")
-	for _, p := range parts {
+// parseGPLink splits a gPLink value into its entries, keeping each link's
+// options (;0 enabled, ;1 disabled, ;2 enforced, ;3 enforced+disabled) and its
+// link order. Windows prepends new links, so the last entry is link order 1.
+func parseGPLink(gplink string) []model.GPLink {
+	var links []model.GPLink
+	for _, p := range strings.Split(gplink, "][") {
+		p = strings.Trim(strings.TrimSpace(p), "[]")
 		start := strings.Index(p, "{")
 		end := strings.Index(p, "}")
-		if start >= 0 && end > start {
-			guids = append(guids, p[start:end+1])
+		if start < 0 || end <= start {
+			continue
+		}
+		l := model.GPLink{GUID: p[start : end+1]}
+		if semi := strings.LastIndex(p, ";"); semi > end {
+			if opt, err := strconv.Atoi(strings.TrimSpace(p[semi+1:])); err == nil {
+				l.Disabled = opt&1 != 0
+				l.Enforced = opt&2 != 0
+			}
+		}
+		links = append(links, l)
+	}
+	for i := range links {
+		links[i].Order = len(links) - i
+	}
+	return links
+}
+
+// enabledGPLinkGUIDs returns the GUIDs of links that are not disabled.
+func enabledGPLinkGUIDs(links []model.GPLink) []string {
+	var guids []string
+	for _, l := range links {
+		if !l.Disabled {
+			guids = append(guids, l.GUID)
 		}
 	}
 	return guids

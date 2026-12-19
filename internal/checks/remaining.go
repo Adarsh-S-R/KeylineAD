@@ -57,7 +57,7 @@ func gpoAuditSet(data *model.ScanData) (collected bool) {
 
 // auditEnabled reports whether any GPO enables the legacy category (success+failure when both=true) or the advanced subcategory.
 func auditEnabled(data *model.ScanData, legacy, advanced string, min int) bool {
-	for _, g := range data.GPOs {
+	for _, g := range appliedGPOs(data) {
 		if g.AuditPolicy[legacy] >= min {
 			return true
 		}
@@ -113,18 +113,39 @@ func registerRemainingChecks() {
 		}
 		collected := false
 		for _, g := range data.GPOs {
-			if g.SecurityOptions == nil {
-				continue
-			}
-			collected = true
-			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`]; ok {
-				if strings.HasSuffix(strings.TrimSpace(v), ",5") {
-					return secure()
-				}
+			if g.SecurityOptions != nil {
+				collected = true
 			}
 		}
 		if !collected {
 			return notEvaluable(sysvolReason)
+		}
+		const lmKey = `MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`
+		// With link scope known, the winning GPO for each DC decides.
+		if perDC, ok := dcEffectiveGPOs(data); ok {
+			for i, dc := range data.DCs {
+				level5 := false
+				for _, g := range perDC[i] {
+					if v, ok := g.SecurityOptions[lmKey]; ok {
+						level5 = strings.HasSuffix(strings.TrimSpace(v), ",5")
+						break
+					}
+				}
+				if !level5 {
+					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+				}
+			}
+			if len(affected) == 0 {
+				return secure()
+			}
+			return vulnerable(len(affected), affected...)
+		}
+		for _, g := range appliedGPOs(data) {
+			if v, ok := g.SecurityOptions[lmKey]; ok {
+				if strings.HasSuffix(strings.TrimSpace(v), ",5") {
+					return secure()
+				}
+			}
 		}
 		// No GPO sets level 5: DCs keep the default, which still accepts NTLMv1.
 		return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: "no GPO enforces LmCompatibilityLevel 5"})
@@ -376,11 +397,15 @@ func registerRemainingChecks() {
 	Registry["kad-cfg-013"] = func(data *model.ScanData) model.CheckResult {
 		collected := false
 		var affected []model.AffectedObject
+		applies := gpoAppliesFn(data)
 		for _, g := range data.GPOs {
 			if g.RestrictedGroups == nil {
 				continue
 			}
 			collected = true
+			if !applies(g) {
+				continue
+			}
 			for key, members := range g.RestrictedGroups {
 				k := strings.ToLower(key)
 				if !strings.HasSuffix(k, "__members") ||
@@ -406,7 +431,7 @@ func registerRemainingChecks() {
 	// WSUS Using HTTP / WSUS Configured with User Proxy
 	const wuKey = `software\policies\microsoft\windows\windowsupdate\`
 	wsus := func(data *model.ScanData) (urls []string, gpos []model.GPO) {
-		for _, g := range data.GPOs {
+		for _, g := range appliedGPOs(data) {
 			if u, ok := g.RegistrySettings[wuKey+"wuserver"].(string); ok && strings.TrimSpace(u) != "" {
 				urls = append(urls, strings.TrimSpace(u))
 				gpos = append(gpos, g)

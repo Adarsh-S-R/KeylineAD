@@ -211,8 +211,26 @@ type OU struct {
 	Name                  string
 	ProtectedFromDeletion bool
 	BlocksInheritance     bool // gPOptions bit 0
-	LinkedGPOs            []string
-	ACEs                  []ACE
+	// LinkedGPOs lists the GUIDs of enabled links only (disabled links never apply).
+	LinkedGPOs []string
+	// GPLinks keeps every gPLink entry with its options and order; nil for data
+	// that predates link-option collection (e.g. older JSON, BloodHound imports).
+	GPLinks []GPLink
+	ACEs    []ACE
+}
+
+// GPLink is one entry of a container's gPLink attribute ([LDAP://cn={GUID},...;N]).
+type GPLink struct {
+	GUID     string // as written in gPLink, braces included
+	Disabled bool   // option bit 0: link disabled, the GPO does not apply here
+	Enforced bool   // option bit 1: link enforced (No Override), survives Block Inheritance
+	Order    int    // link order within the container; 1 = highest precedence
+}
+
+// SiteGPLinks holds the gPLink entries of one AD site.
+type SiteGPLinks struct {
+	SiteDN string
+	Links  []GPLink
 }
 
 type Trust struct {
@@ -281,7 +299,10 @@ type GPO struct {
 	Name        string
 	DN          string
 	FileSysPath string
-	ACEs        []ACE
+	// Flags is the GPO's flags attribute: bit 0 = user settings disabled,
+	// bit 1 = computer settings disabled (3 = whole GPO disabled).
+	Flags int
+	ACEs  []ACE
 	// GptTmpl.inf parsed fields
 	PasswordPolicy   *PasswordPolicy
 	LockoutPolicy    *LockoutPolicy
@@ -423,14 +444,20 @@ type ScanData struct {
 	OIDLinksCollected           bool
 	PublishedTemplatesCollected bool
 	GPOs                        []GPO
-	FGPPs                       []FineGrainedPasswordPolicy
-	FGPPsCollected              bool // false = the LDAP query failed/was skipped, not "no PSOs exist"
-	DNSZones                    []DNSZone
-	ACLs                        []ObjectACL
-	GMSAs                       []ManagedServiceAccount
-	GMSAsCollected              bool // false = the LDAP query failed/was skipped, not "no gMSAs exist"
-	DSHeuristics                string
-	DisplaySpecifiers           []DisplaySpecifier
+	// DomainGPLinks / SiteGPLinks hold gPLink entries on the domain root and on
+	// AD sites. GPLinkScopeCollected is true only when domain, site and OU link
+	// options were all read, so checks can tell which GPOs actually apply.
+	DomainGPLinks        []GPLink
+	SiteGPLinks          []SiteGPLinks
+	GPLinkScopeCollected bool
+	FGPPs                []FineGrainedPasswordPolicy
+	FGPPsCollected       bool // false = the LDAP query failed/was skipped, not "no PSOs exist"
+	DNSZones             []DNSZone
+	ACLs                 []ObjectACL
+	GMSAs                []ManagedServiceAccount
+	GMSAsCollected       bool // false = the LDAP query failed/was skipped, not "no gMSAs exist"
+	DSHeuristics         string
+	DisplaySpecifiers    []DisplaySpecifier
 	// BitLockerRecoveryACLs holds the DACL of each msFVE-RecoveryInformation object found
 	// under a computer account. nil = not collected; empty = collected, none found.
 	BitLockerRecoveryACLs []ObjectACL
