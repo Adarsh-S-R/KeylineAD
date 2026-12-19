@@ -20,10 +20,12 @@
   --text-primary: #eef0f5;
   --text-secondary: #a3a9b8;
   --text-muted: #7a8296;
-  --accent: #189ce0;
-  --accent-soft: rgba(24, 156, 224, 0.14);
-  --btn-primary-bg: #eef0f5;
-  --btn-primary-fg: #0b0d14;
+  /* Brand: logo royal blue drives actions, selection and links. Orange and red mean risk only. */
+  --brand: #1c4bd9;
+  --accent: #7193ff;
+  --accent-soft: rgba(113, 147, 255, 0.15);
+  --btn-primary-bg: #1c4bd9;
+  --btn-primary-fg: #ffffff;
   --sev-crit: #e5484d;
   --sev-crit-bg: rgba(229, 72, 77, 0.14);
   --sev-high: #e07b39;
@@ -36,10 +38,10 @@
   --grad-sidebar: linear-gradient(180deg, #0a0c13 0%, #07080d 100%);
   --grad-workspace: linear-gradient(180deg, #0f121b 0%, #0b0d14 260px);
   --grad-card: linear-gradient(180deg, #141822 0%, #10131b 100%);
-  --grad-hero: radial-gradient(560px circle at 96% 0%, rgba(24, 156, 224, 0.08), transparent 62%), linear-gradient(180deg, #151924 0%, #10131b 100%);
+  --grad-hero: radial-gradient(560px circle at 96% 0%, rgba(28, 75, 217, 0.12), transparent 62%), linear-gradient(180deg, #151924 0%, #10131b 100%);
   --grad-raised: linear-gradient(180deg, #212634 0%, #181c26 100%);
-  --grad-primary: linear-gradient(180deg, #f8fafc 0%, #e4e8f0 100%);
-  --grad-bar: linear-gradient(90deg, #0684c4 0%, #189ce0 100%);
+  --grad-primary: linear-gradient(180deg, #2a5cf0 0%, #1c4bd9 100%);
+  --grad-bar: linear-gradient(90deg, #1c4bd9 0%, #4f7cff 100%);
   --canvas-dots: radial-gradient(rgba(238, 240, 245, 0.065) 1px, transparent 1px);
   --shadow-sm: none;
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45);
@@ -57,9 +59,10 @@
   --text-primary: #111827;
   --text-secondary: #4b5565;
   --text-muted: #6b7487;
-  --accent: #0684c4;
-  --accent-soft: rgba(6, 132, 196, 0.12);
-  --btn-primary-bg: #111827;
+  --brand: #1c4bd9;
+  --accent: #1c4bd9;
+  --accent-soft: rgba(28, 75, 217, 0.09);
+  --btn-primary-bg: #1c4bd9;
   --btn-primary-fg: #ffffff;
   --sev-crit: #dc2626;
   --sev-crit-bg: rgba(220, 38, 38, 0.1);
@@ -73,10 +76,10 @@
   --grad-sidebar: linear-gradient(180deg, #eff2f7 0%, #e7ebf2 100%);
   --grad-workspace: linear-gradient(180deg, #ffffff 0%, #f5f7fa 260px);
   --grad-card: linear-gradient(180deg, #ffffff 0%, #fafbfd 100%);
-  --grad-hero: radial-gradient(560px circle at 96% 0%, rgba(6, 132, 196, 0.06), transparent 62%), linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  --grad-hero: radial-gradient(560px circle at 96% 0%, rgba(28, 75, 217, 0.06), transparent 62%), linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
   --grad-raised: linear-gradient(180deg, #ffffff 0%, #f0f3f8 100%);
-  --grad-primary: linear-gradient(180deg, #1e293b 0%, #111827 100%);
-  --grad-bar: linear-gradient(90deg, #0684c4 0%, #189ce0 100%);
+  --grad-primary: linear-gradient(180deg, #2556e8 0%, #1c4bd9 100%);
+  --grad-bar: linear-gradient(90deg, #1c4bd9 0%, #3b6bf0 100%);
   --canvas-dots: radial-gradient(rgba(17, 24, 39, 0.08) 1px, transparent 1px);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
   --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.08);

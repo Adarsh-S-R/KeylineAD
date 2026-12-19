@@ -1,0 +1,317 @@
+/* Visual design pass (2026-12). Loaded after components.css.
+   - Logo blue (--accent / --brand) is the colour for actions, selection and links.
+   - Red and orange mean risk only (critical, high, takeover edges). Tier-0 is amber.
+   - Monospace is for identifiers, commands and table counts; stat values use tabular figures. */
+
+.tnum {
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+a { color: var(--accent); }
+
+/* Navigation and selection in brand blue */
+.nav-item.active {
+  background: var(--accent-soft);
+  border-color: transparent;
+  box-shadow: inset 3px 0 0 var(--accent);
+  color: var(--text-primary);
+}
+
+.nav-item.active .nav-count {
+  background: var(--accent);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.seg-btn.active { color: var(--accent); }
+
+tbody tr.selected {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.pager-num { font-family: inherit; font-variant-numeric: tabular-nums; }
+.pager-num.active { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+.btn-primary:hover { filter: brightness(1.08); }
+
+.scan-score-badge { font-weight: 700; }
+
+/* Outcome is a quiet label; severity keeps the coloured pill */
+.outcome-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.outcome-mark {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--text-muted);
+  flex: 0 0 auto;
+}
+
+.out-lbl-Vulnerable { color: var(--text-primary); font-weight: 600; }
+.out-lbl-Vulnerable .outcome-mark { background: var(--text-primary); border-color: var(--text-primary); }
+.out-lbl-Secure .outcome-mark { background: var(--sev-low); border-color: var(--sev-low); }
+.out-lbl-NotEvaluable { color: var(--text-muted); }
+.out-lbl-NotEvaluable .outcome-mark { border-style: dashed; }
+
+/* Sidebar: one scan action, settings in the footer */
+.scan-mini-actions { grid-template-columns: 1fr; }
+
+.footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.footer-settings {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.footer-settings:hover { background: var(--bg-raised); color: var(--text-primary); }
+.footer-settings .ico { width: 14px; height: 14px; }
+
+.settings-card { width: min(520px, 100%); display: flex; flex-direction: column; gap: 16px; }
+.settings-sec { display: flex; flex-direction: column; gap: 6px; }
+
+.danger-zone {
+  padding: 12px 14px;
+  border: 1px solid var(--sev-crit-bg);
+  border-radius: 10px;
+}
+
+.danger-zone .meta-label { color: var(--sev-crit); }
+
+.settings-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.settings-confirm input { max-width: 220px; }
+
+/* Overview hierarchy */
+.hero-grid { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+.hero-score-rail { justify-content: center; padding-top: 0; }
+.hero-detail-col { gap: 16px; justify-content: flex-start; }
+
+.sev-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sev-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-page);
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.sev-cell:hover { border-color: var(--accent); background: var(--accent-soft); }
+.sev-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.sev-cell-k {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.sev-cell-v {
+  font-size: 24px;
+  line-height: 28px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.lg-cov b { color: var(--accent); }
+.hero-bar-block .hero-foot-sub { margin-top: -2px; }
+
+.choke-card .choke-list,
+#quickWinsList { flex: 1; }
+
+.choke-item[role="button"] { cursor: pointer; }
+.choke-item[role="button"]:hover { border-color: var(--accent); }
+.choke-item[role="button"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.choke-count { color: var(--accent); font-weight: 600; }
+
+.hero-stat-v.is-risk { color: var(--sev-crit); }
+
+.cat-right { display: inline-flex; gap: 10px; align-items: baseline; flex: 0 0 auto; }
+.cat-fam { font-size: 11.5px; color: var(--text-muted); }
+
+.details-card { display: flex; flex-direction: column; gap: 14px; }
+.details-tabs { align-self: flex-start; }
+
+.otab-panel { display: flex; flex-direction: column; gap: 12px; }
+
+.otab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.otab-panel .env-facts-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.otab-panel .cat-viz-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 28px; }
+.otab-panel .coverage-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.sim-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.sim-layout .sim-result:not(:empty) { margin-top: 0; }
+
+.trend-wrap { max-width: 760px; }
+.trend-svg { width: 100%; height: auto; display: block; }
+
+/* Attack graph legend */
+.graph-legend {
+  max-width: calc(100% - 270px);
+  padding: 6px 10px;
+  display: block;
+}
+
+.graph-legend summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  list-style: none;
+}
+
+.graph-legend summary::-webkit-details-marker { display: none; }
+.graph-legend summary::before { content: "\25B8"; display: inline-block; margin-right: 5px; transition: transform 120ms ease; }
+.graph-legend[open] summary::before { transform: rotate(90deg); }
+.graph-legend[open] summary { margin-bottom: 4px; }
+
+.leg-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 3px;
+}
+
+.leg-head {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  min-width: 52px;
+}
+
+.dot { width: 10px; height: 10px; }
+.dot.user { background: #16a34a; }
+.dot.gmsa { background: #0d9488; }
+.dot.comp { background: #0684c4; }
+.dot.group { background: #c026d3; }
+.dot.domain { background: #4f46e5; }
+.dot.adcs { background: #8b5cf6; }
+.dot.gpo { background: #9a8478; }
+.dot.site { background: #64748b; }
+.dot.tier0-ring { background: transparent; border: 2.5px solid var(--tier0); }
+.dot.owned { background: transparent; border: 2px dashed var(--sev-crit); box-shadow: none; }
+
+.line { width: 16px; height: 3px; }
+.line.e-acl { background: #e5484d; }
+.line.e-relay { background: #f97316; }
+.line.e-adcs { background: #8b5cf6; }
+.line.e-deleg { background: #6366f1; }
+.line.e-access { background: #0684c4; }
+.line.e-cred { background: #0d9488; }
+.line.e-gpo { background: #9a8478; }
+.line.e-member { background: var(--border-strong); }
+
+.graph-hud { font-size: 12px; font-weight: 500; }
+
+@media (max-width: 1120px) {
+  .otab-panel .env-facts-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .otab-panel .coverage-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sim-layout { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 880px) {
+  .sev-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .otab-panel .env-facts-grid,
+  .otab-panel .cat-viz-list,
+  .otab-panel .coverage-grid { grid-template-columns: 1fr 1fr; }
+  .graph-legend { max-width: calc(100% - 20px); bottom: 56px; }
+}
+.footer-meta { white-space: nowrap; font-size: 11px; }
+
+.choke-card { display: flex; flex-direction: column; }
+.choke-card .choke-list { flex: 1; }
+
+.exposure-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.exposure-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.exposure-cell:hover { background: var(--accent-soft); border-color: var(--border); }
+.exposure-k { font-size: 11.5px; color: var(--text-muted); line-height: 14px; }
+.exposure-v { font-size: 20px; line-height: 24px; font-weight: 700; color: var(--text-primary); }
+.exposure-cell:first-child .exposure-v { color: var(--tier0); }
+
+/* Stack the posture hero and choke points once the content area gets narrow. Kept last so it
+   wins over the two-column rule above. */
+@media (max-width: 1180px) {
+  .hero-grid { grid-template-columns: minmax(0, 1fr); }
+  .choke-card .choke-list { flex: none; }
+}
