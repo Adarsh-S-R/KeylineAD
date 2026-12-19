@@ -373,9 +373,11 @@ func TestExtendedChecksCoverage(t *testing.T) {
 		t.Fatalf("kad-adcs-esc10 Case 2 Schannel UPN: want Vulnerable, got %s", got.Outcome)
 	}
 
-	// kad-adcs-esc14 (altSecurityIdentities schemaIDGUID 00fbf30c-91fe-11d1-aebc-0000f80367c1)
+	// kad-adcs-esc14 (altSecurityIdentities schemaIDGUID 00fbf30c-91fe-11d1-aebc-0000f80367c1);
+	// the target must be privileged for the write to matter.
 	if got := Registry["kad-adcs-esc14"](&model.ScanData{
-		CAs: []model.CertificateAuthority{{Name: "ESSOS-CA"}},
+		CAs:      []model.CertificateAuthority{{Name: "ESSOS-CA"}},
+		Accounts: []model.Account{{SAMAccountName: "khal.drogo", DN: "CN=khal.drogo,CN=Users,DC=essos,DC=local", IsPrivileged: true}},
 		ACLs: []model.ObjectACL{{
 			ObjectDN:   "CN=khal.drogo,CN=Users,DC=essos,DC=local",
 			ObjectType: "user",

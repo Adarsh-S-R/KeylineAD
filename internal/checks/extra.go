@@ -26,21 +26,35 @@ func init() {
 	registerExtraChecks()
 }
 
-// privilegedSIDs returns well-known plus collected privileged group SIDs.
+// privilegedSIDs returns the Tier-0 principals found in the data: privileged groups and every
+// group nested inside one, privileged accounts (acl.MarkPrivileged: transitive or primary-group
+// membership of a protected group) and domain controllers.
 func privilegedSIDs(data *model.ScanData) map[string]bool {
 	m := map[string]bool{}
+	nested := acl.PrivilegedGroupDNs(data)
 	for _, g := range data.Groups {
-		if g.IsPrivileged {
+		if g.SID != "" && (g.IsPrivileged || nested[strings.ToLower(g.DN)]) {
 			m[g.SID] = true
+		}
+	}
+	for _, a := range data.Accounts {
+		if a.IsPrivileged && a.SID != "" {
+			m[a.SID] = true
+		}
+	}
+	for _, dc := range data.DCs {
+		if dc.SID != "" {
+			m[dc.SID] = true
 		}
 	}
 	return m
 }
 
 // untrustedPrincipal reports whether sid is a non-privileged principal that
-// should not hold control over privileged objects.
+// should not hold control over privileged objects. AdminSDHolder-protected groups (including
+// the operator groups, which hold some rights by default) count as trusted.
 func untrustedPrincipal(sid string, priv map[string]bool) bool {
-	if sid == "" || priv[sid] || acl.IsPrivilegedSID(sid) {
+	if sid == "" || priv[sid] || acl.IsPrivilegedSID(sid) || acl.IsProtectedGroupSID(sid) {
 		return false
 	}
 	switch sid {
