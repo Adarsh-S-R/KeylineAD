@@ -640,6 +640,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	dsh, dshErr := c.GetDSHeuristics()
 	logWarn("dSHeuristics", dshErr)
 	data.DSHeuristics = dsh
+	data.DSHeuristicsCollected = dshErr == nil
 
 	dispSpecs, dsErr := c.CollectDisplaySpecifiers()
 	logWarn("display specifiers", dsErr)

@@ -460,17 +460,18 @@ type ScanData struct {
 	// DomainGPLinks / SiteGPLinks hold gPLink entries on the domain root and on
 	// AD sites. GPLinkScopeCollected is true only when domain, site and OU link
 	// options were all read, so checks can tell which GPOs actually apply.
-	DomainGPLinks        []GPLink
-	SiteGPLinks          []SiteGPLinks
-	GPLinkScopeCollected bool
-	FGPPs                []FineGrainedPasswordPolicy
-	FGPPsCollected       bool // false = the LDAP query failed/was skipped, not "no PSOs exist"
-	DNSZones             []DNSZone
-	ACLs                 []ObjectACL
-	GMSAs                []ManagedServiceAccount
-	GMSAsCollected       bool // false = the LDAP query failed/was skipped, not "no gMSAs exist"
-	DSHeuristics         string
-	DisplaySpecifiers    []DisplaySpecifier
+	DomainGPLinks         []GPLink
+	SiteGPLinks           []SiteGPLinks
+	GPLinkScopeCollected  bool
+	FGPPs                 []FineGrainedPasswordPolicy
+	FGPPsCollected        bool // false = the LDAP query failed/was skipped, not "no PSOs exist"
+	DNSZones              []DNSZone
+	ACLs                  []ObjectACL
+	GMSAs                 []ManagedServiceAccount
+	GMSAsCollected        bool // false = the LDAP query failed/was skipped, not "no gMSAs exist"
+	DSHeuristics          string
+	DSHeuristicsCollected bool // true when the dSHeuristics read succeeded (an empty value then means "not set")
+	DisplaySpecifiers     []DisplaySpecifier
 	// BitLockerRecoveryACLs holds the DACL of each msFVE-RecoveryInformation object found
 	// under a computer account. nil = not collected; empty = collected, none found.
 	BitLockerRecoveryACLs []ObjectACL
