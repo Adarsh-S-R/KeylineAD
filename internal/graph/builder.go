@@ -1005,7 +1005,7 @@ func Build(data *model.ScanData) *Graph {
 	esc6Enrollers := func(ca model.CertificateAuthority) []string {
 		seen := map[string]bool{}
 		for _, tmpl := range data.CertTemplates {
-			if tmpl.RequiresManagerApproval || tmpl.AuthorizedSignatures > 0 || !hasAuthEKU(goEffectiveEKUs(tmpl)) {
+			if tmpl.RequiresManagerApproval || tmpl.AuthorizedSignatures > 0 || !hasAuthEKU(adcs.EffectiveEKUs(tmpl)) {
 				continue
 			}
 			published := false
@@ -1107,7 +1107,7 @@ func Build(data *model.ScanData) *Graph {
 
 	for _, tmpl := range data.CertTemplates {
 		tmplID := "TMPL:" + strings.ToUpper(tmpl.Name)
-		ekus := goEffectiveEKUs(tmpl)
+		ekus := adcs.EffectiveEKUs(tmpl)
 		addNode(Node{
 			ID:      tmplID,
 			Kind:    "CertTemplate",
@@ -1481,15 +1481,6 @@ func goSortedKeys(m map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// goEffectiveEKUs returns the EKUs a template's certificates really carry: for schema version 2+
-// templates the CA uses msPKI-Certificate-Application-Policy when it is set, else pKIExtendedKeyUsage.
-func goEffectiveEKUs(t model.CertTemplate) []string {
-	if t.SchemaVersion >= 2 && len(t.ApplicationPolicies) > 0 {
-		return t.ApplicationPolicies
-	}
-	return t.EKUs
 }
 
 // goGenericControlKind names the object-wide control an ACE grants (GenericAll, GenericWrite or
