@@ -110,10 +110,11 @@ func resolveProbeHost(preferred, fallback, port string, timeout time.Duration, f
 			return preferred
 		}
 	}
-	if fallback == "" || strings.EqualFold(fallback, preferred) {
+	// Without a name of its own the host cannot be matched to --server, so it is not probed.
+	if preferred == "" || fallback == "" || strings.EqualFold(fallback, preferred) {
 		return ""
 	}
-	if preferred != "" && !colSameHost(preferred, fallback, fallbackNames...) {
+	if !colSameHost(preferred, fallback, fallbackNames...) {
 		return ""
 	}
 	if conn, err := net.DialTimeout("tcp", net.JoinHostPort(fallback, port), timeout); err == nil {

@@ -298,3 +298,22 @@ func TestHardenCoercionNothingTestedIsNil(t *testing.T) {
 		t.Errorf("all pipes absent is a real 'nothing reachable', got %+v", got)
 	}
 }
+
+func TestHardenSweepHostNeverBorrowsServer(t *testing.T) {
+	if got := resolveSweepHost("", "", "10.0.0.1", "corp.local"); got != "" {
+		t.Errorf("a DC with no hostname must not be swept as --server, got %q", got)
+	}
+	if got := resolveSweepHost("", "WS01", "", "corp.local"); got != "WS01.corp.local" {
+		t.Errorf("short name: %q", got)
+	}
+	// Own name unreachable and --server is a different machine: keep the host's own name.
+	if got := resolveSweepHost("127.0.0.2", "", "127.0.0.1", "corp.local"); got != "127.0.0.2" {
+		t.Errorf("fallback to unrelated --server: %q", got)
+	}
+}
+
+func TestHardenProbeHostWithoutNameNotProbed(t *testing.T) {
+	if got := resolveProbeHost("", "127.0.0.1", "1", time.Second); got != "" {
+		t.Errorf("nameless host must not be probed via --server, got %q", got)
+	}
+}
