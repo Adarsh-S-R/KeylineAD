@@ -253,7 +253,7 @@ function classifyEdgeLayer(kind) {
   if (kind === "MemberOf") return "member";
   if (kind.startsWith("ESC") || kind === "Enroll") return "adcs";
   if (kind === "AllowedToDelegate" || kind === "AllowedToAct" || kind === "UnconstrainedDelegation") return "delegation";
-  if (kind === "GPLink" || kind === "Contains") return "gpo";
+  if (kind === "GPLink" || kind === "WriteGPLink" || kind === "Contains") return "gpo";
   return "acl";
 }
 
