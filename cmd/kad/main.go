@@ -45,12 +45,19 @@ func main() {
 }
 
 func rootCmd() *cobra.Command {
+	var aiBrief bool
 	root := &cobra.Command{
 		Use:     "kad",
 		Version: version,
 		Short:   "KeylineAD (kad) - Active Directory posture & attack-graph workbench",
 		Long:    "KeylineAD (kad): open-source Active Directory security audit, BloodHound CE export, SQLite store, and local web UI.",
+		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			if aiBrief {
+				_ = os.Setenv("KEYLINEAD_AI_REPORT", "1")
+			}
+		},
 	}
+	root.PersistentFlags().BoolVar(&aiBrief, "ai-brief", false, "Add an AI-written executive brief to HTML/PDF reports (sends the domain name, score and built-in rule names to Google Gemini; needs GEMINI_API_KEY; never sends custom findings or directory data)")
 	root.AddCommand(scanCmd())
 	root.AddCommand(analyzeCmd())
 	root.AddCommand(importCmd())
@@ -104,7 +111,7 @@ func scanCmd() *cobra.Command {
 
 			fmt.Fprintf(os.Stderr, "[*] Running %d checks...\n", len(checks.Registry))
 			results := checks.RunAll(data)
-			score := scoring.Calculate(results)
+			score, scoreOK := scoring.Evaluate(results)
 			summary := scoring.Summarize(results)
 
 			fqdn := cfg.Domain
@@ -119,11 +126,12 @@ func scanCmd() *cobra.Command {
 				Summary:   summary,
 				Checks:    results,
 				ScanData:  data,
+				// ScoreAvailable: false means no rule could be evaluated (shown as N/A).
+				ScoreAvailable: scoreOK,
 			}
 
 			g := graph.Build(data)
-			fmt.Fprintf(os.Stderr, "[+] Score: %d/100 | Vulnerable: %d | Graph: %d nodes, %d edges, %d Tier-0 paths\n",
-				score, summary.Vulnerable, g.Stats.TotalNodes, g.Stats.TotalEdges, g.Stats.PathCount)
+			fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
 
 			if dbPath != "" {
 				st, err := store.Open(dbPath)
@@ -148,7 +156,7 @@ func scanCmd() *cobra.Command {
 				if outFile == "report.html" {
 					outFile = "report.pdf"
 				}
-				return output.WritePDF(sr, data, outFile)
+				return output.WritePDF(sr, data, g, outFile)
 			case "bloodhound", "bh":
 				if outFile == "report.html" {
 					outFile = "bloodhound.zip"
@@ -157,7 +165,7 @@ func scanCmd() *cobra.Command {
 			case "sqlite", "none":
 				return nil
 			default:
-				return output.WriteHTML(sr, data, outFile)
+				return output.WriteHTML(sr, data, g, outFile)
 			}
 		},
 	}
@@ -212,7 +220,7 @@ func analyzeCmd() *cobra.Command {
 			}
 			acl.ResolveScanPrincipals(&data)
 			results := checks.RunAll(&data)
-			score := scoring.Calculate(results)
+			score, scoreOK := scoring.Evaluate(results)
 			summary := scoring.Summarize(results)
 
 			dom := "unknown.local"
@@ -220,15 +228,17 @@ func analyzeCmd() *cobra.Command {
 				dom = data.Domain.FQDN
 			}
 			sr := &model.ScanResult{
-				ScanID:    newScanID("KL"),
-				ScannedAt: time.Now().UTC(),
-				Domain:    dom,
-				Score:     score,
-				Summary:   summary,
-				Checks:    results,
-				ScanData:  &data,
+				ScanID:         newScanID("KL"),
+				ScannedAt:      time.Now().UTC(),
+				Domain:         dom,
+				Score:          score,
+				ScoreAvailable: scoreOK,
+				Summary:        summary,
+				Checks:         results,
+				ScanData:       &data,
 			}
 			g := graph.Build(&data)
+			fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
 
 			if dbPath != "" {
 				st, err := store.Open(dbPath)
@@ -240,26 +250,31 @@ func analyzeCmd() *cobra.Command {
 					return err
 				}
 				_ = st.Close()
-				fmt.Fprintf(os.Stderr, "[+] Analyzed scan %s (score=%d, paths=%d) saved to %s\n",
-					sr.ScanID, score, g.Stats.PathCount, dbPath)
+				fmt.Fprintf(os.Stderr, "[+] Scan %s saved to %s\n", sr.ScanID, dbPath)
 			}
 
 			if outFile == "" {
-				return nil
+				if dbPath != "" {
+					return nil
+				}
+				// Nothing stored and no output named: write the HTML report rather than
+				// silently discarding the analysis.
+				outFile = "report.html"
+				format = "html"
 			}
 			switch strings.ToLower(format) {
 			case "bloodhound", "bh":
 				return output.WriteBloodHound(&data, outFile)
 			case "pdf":
-				return output.WritePDF(sr, &data, outFile)
+				return output.WritePDF(sr, &data, g, outFile)
 			case "json":
 				return output.WriteJSON(sr, outFile)
 			default:
-				return output.WriteHTML(sr, &data, outFile)
+				return output.WriteHTML(sr, &data, g, outFile)
 			}
 		},
 	}
-	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path")
+	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to skip storing; then -o defaults to report.html)")
 	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
 	return cmd
@@ -298,20 +313,21 @@ func importCmd() *cobra.Command {
 			}
 
 			results := checks.RunAll(data)
-			score := scoring.Calculate(results)
+			score, scoreOK := scoring.Evaluate(results)
 			summary := scoring.Summarize(results)
 			dom := "bh-import.local"
 			if data.Domain != nil && data.Domain.FQDN != "" {
 				dom = data.Domain.FQDN
 			}
 			sr := &model.ScanResult{
-				ScanID:    newScanID("BH"),
-				ScannedAt: time.Now().UTC(),
-				Domain:    dom,
-				Score:     score,
-				Summary:   summary,
-				Checks:    results,
-				ScanData:  data,
+				ScanID:         newScanID("BH"),
+				ScannedAt:      time.Now().UTC(),
+				Domain:         dom,
+				Score:          score,
+				ScoreAvailable: scoreOK,
+				Summary:        summary,
+				Checks:         results,
+				ScanData:       data,
 			}
 			g := graph.Build(data)
 			st, err := store.Open(dbPath)
@@ -322,8 +338,8 @@ func importCmd() *cobra.Command {
 			if err := st.SaveScan(sr, g, "bloodhound", "cli-import"); err != nil {
 				return err
 			}
-			fmt.Fprintf(os.Stderr, "[+] Imported %s -> scan %s (nodes=%d, edges=%d, paths=%d)\n",
-				args[0], sr.ScanID, g.Stats.TotalNodes, g.Stats.TotalEdges, g.Stats.PathCount)
+			fmt.Fprintf(os.Stderr, "[+] Imported %s -> scan %s\n", args[0], sr.ScanID)
+			fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
 			return nil
 		},
 	}
@@ -418,8 +434,12 @@ func scansCmd() *cobra.Command {
 				return nil
 			}
 			for _, m := range scans {
-				fmt.Printf("%-20s  %-22s  Score:%3d  Vuln:%3d  Paths:%3d  %s\n",
-					m.ScanID, m.Domain, m.Score, m.Summary.Vulnerable, m.PathCount, m.ScannedAt.Format("2006-01-02 15:04"))
+				score := fmt.Sprintf("%3d", m.Score)
+				if !m.ScoreAvailable {
+					score = "N/A"
+				}
+				fmt.Printf("%-20s  %-22s  Score:%s  Vuln:%3d  Paths:%3d  %s\n",
+					m.ScanID, m.Domain, score, m.Summary.Vulnerable, m.PathCount, m.ScannedAt.Format("2006-01-02 15:04"))
 			}
 			return nil
 		},
@@ -487,7 +507,7 @@ func scansCmd() *cobra.Command {
 				return err
 			}
 			defer st.Close()
-			sr, _, _, err := st.GetScan(args[0])
+			sr, g, _, err := st.GetScan(args[0])
 			if err != nil {
 				return err
 			}
@@ -506,12 +526,12 @@ func scansCmd() *cobra.Command {
 				if expOut == "" {
 					expOut = args[0] + ".pdf"
 				}
-				return output.WritePDF(sr, sr.ScanData, expOut)
+				return output.WritePDF(sr, sr.ScanData, g, expOut)
 			default:
 				if expOut == "" {
 					expOut = args[0] + ".html"
 				}
-				return output.WriteHTML(sr, sr.ScanData, expOut)
+				return output.WriteHTML(sr, sr.ScanData, g, expOut)
 			}
 		},
 	}
@@ -535,6 +555,18 @@ func reportCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&outFile, "output", "o", "report.html", "Output HTML path")
 	return cmd
+}
+
+// goSummaryLine is the one-line result printed after analysis: score (or N/A), vulnerable
+// rules and Tier-0 paths, saying when the kept path list is capped.
+func goSummaryLine(sr *model.ScanResult, g *graph.Graph) string {
+	paths := fmt.Sprint(g.Stats.TotalPaths)
+	if g.Stats.PathsTruncated {
+		paths = fmt.Sprintf("%d (first %d kept)", g.Stats.TotalPaths, len(g.Paths))
+	}
+	return fmt.Sprintf("[+] Score: %s | Vulnerable: %d of %d evaluated | Graph: %d nodes, %d edges, %s principal(s) with a Tier-0 path",
+		scoring.Label(sr.Score, scoring.Available(sr)), sr.Summary.Vulnerable, sr.Summary.Vulnerable+sr.Summary.Secure,
+		g.Stats.TotalNodes, g.Stats.TotalEdges, paths)
 }
 
 // collect runs all LDAP collectors (plus probes on full profile) and returns ScanData.

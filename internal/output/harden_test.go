@@ -1,10 +1,14 @@
 package output
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
@@ -12,7 +16,10 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/input"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
+	"github.com/Adarsh-S-R/KeylineAD/internal/simulate"
 )
+
+var simulateEdges = simulate.EdgesForFinding
 
 func outLoadExample(t *testing.T) *model.ScanData {
 	t.Helper()
@@ -148,5 +155,87 @@ func TestHardenBHExportShapes(t *testing.T) {
 	ou := files["ous.json"].Data.([]bhOU)[0]
 	if !ou.Links[0].IsEnforced || len(ou.ChildObjects) != 2 {
 		t.Fatalf("OU links/children: %+v", ou)
+	}
+}
+
+func TestHardenReportUsesStoredGraphAndShowsNA(t *testing.T) {
+	t.Setenv("KEYLINEAD_AI_REPORT", "")
+	d := outLoadExample(t)
+	g := graph.Build(d)
+	// An analyst tags a node Tier-0 in the UI: the stored graph carries it, the report must too.
+	for i := range g.Nodes {
+		if g.Nodes[i].Name == "J.DOE@CORP.LOCAL" {
+			g.Nodes[i].IsOwned = true
+		}
+	}
+	graph.Analyze(g)
+	d.Coverage = &model.Coverage{Source: "ldap", Notes: []string{"SYSVOL over SMB failed: access denied"}}
+	sr := &model.ScanResult{Domain: "corp.local", Checks: []model.CheckResult{{TestID: "x", Name: "x", Outcome: model.OutcomeNotEvaluable}}}
+	var buf bytes.Buffer
+	if err := WriteHTMLToWriter(sr, d, g, &buf); err != nil {
+		t.Fatal(err)
+	}
+	html := buf.String()
+	if !strings.Contains(html, "Grade N/A") || strings.Contains(html, "Grade F") {
+		t.Fatal("nothing evaluated: the report must show N/A, not grade F")
+	}
+	if !strings.Contains(html, "SYSVOL over SMB failed: access denied") {
+		t.Fatal("coverage notes missing from the scope section")
+	}
+	if !strings.Contains(html, "kl-node owned") {
+		t.Fatal("owned tag from the stored graph not rendered")
+	}
+}
+
+func TestHardenReportTruncationAndShortDN(t *testing.T) {
+	g := &graph.Graph{Paths: make([]graph.AttackPath, 250), Stats: graph.GraphStats{TotalPaths: 1204, PathsTruncated: true}}
+	if got := goPathTotalText(g); got != "250 of 1204" {
+		t.Fatalf("path total text: %q", got)
+	}
+	dn := "CN=" + strings.Repeat("é", 80) + ",DC=corp,DC=local"
+	if s := goShortDN(dn); !utf8.ValidString(s) || !strings.HasSuffix(s, "...") {
+		t.Fatalf("shortDN split a rune: %q", s)
+	}
+}
+
+func TestHardenAIBriefIsOptIn(t *testing.T) {
+	t.Setenv("KEYLINEAD_AI_REPORT", "")
+	t.Setenv("KEYLINEAD_DISABLE_AI_REPORT", "")
+	t.Setenv("GEMINI_API_KEY", "set-but-not-opted-in")
+	if aiReportEnabled() {
+		t.Fatal("an API key alone must not enable the AI brief")
+	}
+	// A .env two levels up must never be read.
+	root := t.TempDir()
+	work := filepath.Join(root, "a", "b")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("GEMINI_API_KEY=parent-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(work)
+	t.Setenv("GEMINI_API_KEY", "")
+	if k := resolveGeminiAPIKey(); k != "" {
+		t.Fatalf("read a parent directory's .env: %q", k)
+	}
+}
+
+func TestHardenRoadmapMeasuresImpact(t *testing.T) {
+	d := outLoadExample(t)
+	g := graph.Build(d)
+	f := enrichFinding(model.CheckResult{TestID: "kad-adcs-esc6", Name: "ESC6", Severity: model.SeverityCritical, Outcome: model.OutcomeVulnerable})
+	phases := buildRoadmap([]reportFindingItem{f}, g)
+	if len(phases) == 0 || len(phases[0].Items) == 0 {
+		t.Fatal("critical finding missing from roadmap")
+	}
+	removed := map[string]bool{}
+	for _, id := range simulateEdges(f.CheckResult, g) {
+		removed[id] = true
+	}
+	want := g.Stats.TotalPaths - graph.ReachableStarts(g, removed)
+	note := phases[0].Items[0].ImpactNote
+	if want > 0 && !strings.Contains(note, fmt.Sprintf("Cuts %d principal", want)) {
+		t.Fatalf("roadmap impact %q, measured %d", note, want)
 	}
 }

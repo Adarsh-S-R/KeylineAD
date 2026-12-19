@@ -112,7 +112,7 @@ kad scans simulate KL-1234567890 --db keylinead.db --fix <testId> --choke-points
 kad ui --db keylinead.db --listen 127.0.0.1:8080
 ```
 
-No domain to scan yet? On the empty Overview page, **Load sample lab** analyzes a built-in fake `corp.local` dataset so you can explore findings and Tier-0 paths. The sample lives only in the web UI; there is no sample JSON file for the CLI.
+No domain to scan yet? On the empty Overview page, **Load sample lab** analyzes a built-in fake `corp.local` dataset so you can explore findings and Tier-0 paths. The same data is in [`examples/corp-local.json`](examples/corp-local.json) for the CLI.
 
 Open `http://127.0.0.1:8080` locally or forward over SSH:
 
@@ -135,6 +135,8 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox
 | `kad scans simulate <scanId>` | Read-only what-if: score and Tier-0 path counts after `--fix <testId>` and `--choke-points N`. |
 | `kad scans export <scanId>` | Export any stored scan to `bloodhound` (`.zip`), `html`, `pdf`, or `json`. |
 | `kad report <scan.json>` | Re-render a standalone HTML report from a saved JSON scan. |
+
+Try the CLI without a domain: `kad analyze examples/corp-local.json --db '' -o report.html` analyzes the bundled fake `corp.local` lab (the web UI's sample data) and writes a report. With `--db ''` and no `-o`, `kad analyze` writes `report.html` and always prints the score and Tier-0 path summary.
 
 ---
 
@@ -182,7 +184,7 @@ Run KeylineAD only against environments you own or are explicitly authorized to 
 
 `kad ui`'s REST API has no authentication and includes destructive operations (delete/clear scans, edit findings) and a BloodHound CE push endpoint that will POST scan data to any caller-supplied URL. It refuses to bind outside loopback by default (set `KEYLINEAD_ALLOW_REMOTE=1` only once you've put it behind your own auth/reverse proxy). To block DNS rebinding, it only answers requests whose `Host` header is `localhost` or a loopback address; on a remote bind it also accepts the listen host (or, for `0.0.0.0`/`::`, the machine's interface addresses and hostname), and `KEYLINEAD_ALLOWED_HOSTS=name1,name2` adds more, such as a reverse proxy's hostname.
 
-If a `GEMINI_API_KEY` is set (in the environment, or in a `.env` file in the working directory or two levels above it), report generation sends the domain name, score, finding counts, names and severities, and custom-finding descriptions (not the full directory dataset) to Google's Gemini API for the executive brief, and prints a one-time notice when it does. Set `KEYLINEAD_DISABLE_AI_REPORT=1` to opt out.
+The AI executive brief is off unless you ask for it with `--ai-brief` (or `KEYLINEAD_AI_REPORT=1`). It then needs `GEMINI_API_KEY` (from the environment, or a `.env` file in the current working directory only) and sends the domain name, score, finding counts and built-in rule names and severities to Google's Gemini API; analyst-written custom findings and directory data are never sent. The brief is labelled as AI-generated in the report.
 
 ---
 
