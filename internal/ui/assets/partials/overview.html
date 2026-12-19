@@ -149,7 +149,52 @@
       </div>
     </div>
 
-    <!-- Row 5: Scan Drift -->
+    <!-- Row 5: What this scan collected + what-if fix preview -->
+    <div class="two-col">
+      <div class="card coverage-card">
+        <div class="card-head">
+          <div>
+            <h3>What this scan collected</h3>
+            <div class="meta-sub" id="coverageSub">Collection steps that ran, so a missing result is not read as "nothing found"</div>
+          </div>
+          <span class="tag out-NotEvaluable mono" id="coverageSource">--</span>
+        </div>
+        <div id="coverageBody" class="coverage-body"></div>
+      </div>
+
+      <div class="card sim-card">
+        <div class="card-head">
+          <div>
+            <h3>Preview fixes</h3>
+            <div class="meta-sub">What-if: score and Tier-0 paths after the fixes you pick. Nothing is saved.</div>
+          </div>
+        </div>
+        <div class="sim-controls">
+          <label class="sim-field" for="simChokeCount">
+            <span class="meta-label">Remove top choke points</span>
+            <select id="simChokeCount" aria-label="Number of top choke points to remove">
+              <option value="0">None</option>
+              <option value="1" selected>Top 1</option>
+              <option value="3">Top 3</option>
+              <option value="5">Top 5</option>
+              <option value="10">Top 10</option>
+            </select>
+          </label>
+          <div class="sim-field sim-fixes">
+            <span class="meta-label">Findings marked as fixed</span>
+            <div id="simFixList" class="sim-fix-list"><span class="meta-sub">None yet. Use <b>Preview fix</b> on a finding, or add the top critical ones.</span></div>
+          </div>
+          <div class="sim-actions">
+            <button type="button" class="btn btn-sm" id="simAddCriticalBtn">Add critical findings</button>
+            <button type="button" class="btn btn-sm" id="simClearBtn">Clear</button>
+            <button type="button" class="btn btn-primary btn-sm" id="simRunBtn">Preview</button>
+          </div>
+        </div>
+        <div id="simResult" class="sim-result" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <!-- Row 6: Scan Drift -->
     <div class="card">
       <div class="card-head">
         <div>

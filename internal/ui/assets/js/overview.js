@@ -1,4 +1,5 @@
-import { state, hooks, qs, el, svgEl, api } from "./state.js";
+import { state, hooks, qs, el, svgEl, api, showToast, withBusy } from "./state.js";
+import { isDangerEdge, COVERAGE_STEPS } from "./ad-meta.js";
 
 function scoreGrade(score) {
   if (score >= 90) return ["A", "var(--sev-low)", "sev-low"];
@@ -9,10 +10,10 @@ function scoreGrade(score) {
 }
 
 // pathCountText shows the real number of principals with a Tier-0 path, and says when the
-// kept path list is capped ("250 of 1204").
+// kept path list is capped ("1204 (250 kept)").
 export function pathCountText(gs) {
   const total = gs.totalPaths ?? gs.pathCount ?? 0;
-  if (gs.pathsTruncated) return `${gs.pathCount || 0} of ${total}`;
+  if (gs.pathsTruncated) return `${total} (${gs.pathCount || 0} kept)`;
   return String(total);
 }
 
@@ -108,6 +109,8 @@ function renderEnvFacts(d) {
     ["Users / Computers", `${es.accounts || 0} / ${es.computers || 0}`],
     ["DCs / GPOs", `${es.dcs || 0} / ${es.gpos || 0}`],
     ["CAs / Templates", `${es.cas || 0} / ${es.certTemplates || 0}`],
+    ["gMSA / dMSA", es.gmsas === undefined ? "-" : `${es.gmsas || 0} / ${es.dmsas || 0}`],
+    ["Sites / OUs", es.sites === undefined ? "-" : `${es.sites || 0} / ${es.ous || 0}`],
     ["KRBTGT age", dom.KRBTGTPasswordAge ? `${dom.KRBTGTPasswordAge}d` : "-"],
     ["MAQ", dom.MachineAccountQuota !== undefined ? String(dom.MachineAccountQuota) : "-"],
     ["Recycle Bin", dom.IsRecycleBinEnabled === undefined ? "-" : (dom.IsRecycleBinEnabled ? "Enabled" : "Disabled")]
@@ -147,19 +150,18 @@ function renderSurfaceChart(d) {
 
   const eb = d.edgeBreakdown || {};
   const totalEdges = Object.values(eb).reduce((acc, n) => acc + n, 0);
-  const highRiskEdges = Object.entries(eb).reduce((acc, [k, n]) => (
-    k.startsWith("ESC") || k === "DCSync" || k === "GenericAll" || k === "WriteDacl" || k === "WriteOwner" ? acc + n : acc
-  ), 0);
+  const highRiskEdges = Object.entries(eb).reduce((acc, [k, n]) => (isDangerEdge(k) ? acc + n : acc), 0);
   const gs = d.graphStats || {};
   const pills = el("div", "surface-pills");
   [
     ["Attack edges", String(totalEdges)],
-    ["High-risk ACL/ADCS", String(highRiskEdges)],
+    ["High-risk edges", String(highRiskEdges)],
     ["Graph nodes", String(gs.totalNodes || 0)]
   ].forEach(([k, v]) => {
     const box = el("div", "hero-stat");
     box.appendChild(el("div", "hero-stat-k", k));
     box.appendChild(el("div", "hero-stat-v mono", v));
+    if (k === "High-risk edges") box.title = "DCSync, GenericAll, WriteDacl/Owner, ADCS ESC, NTLM relay, BadSuccessor, AdminTo, credential reads and similar edges";
     pills.appendChild(box);
   });
   wrap.appendChild(pills);
@@ -173,13 +175,15 @@ function renderSurfaceChart(d) {
   entries.forEach(([kind, count]) => {
     const row = el("div", "cat-row");
     const meta = el("div", "cat-meta");
-    meta.appendChild(el("span", "mono", kind));
+    const kindEl = el("span", "mono cat-name", kind);
+    kindEl.title = kind;
+    meta.appendChild(kindEl);
     meta.appendChild(el("span", "mono", String(count)));
     const bg = el("div", "bar-bg");
     const fill = el("div", "bar-fill");
     fill.style.width = `${Math.max(4, Math.round((count / maxVal) * 100))}%`;
-    if (kind.startsWith("ESC") || kind === "DCSync") {
-      fill.style.background = "var(--sev-crit)";
+    if (isDangerEdge(kind)) {
+      fill.style.background = "var(--sev-high)";
     }
     bg.appendChild(fill);
     row.appendChild(meta);
@@ -202,12 +206,18 @@ export function renderOverview(d) {
   qs("kpiEasy").textContent = String(sum.EasyWins || 0);
 
   qs("navVulnCount").textContent = String(sum.Vulnerable || 0);
-  qs("navPathCount").textContent = pathCountText(gs);
+  const navPaths = qs("navPathCount");
+  navPaths.textContent = String(gs.totalPaths ?? gs.pathCount ?? 0);
+  navPaths.title = gs.pathsTruncated
+    ? `${gs.totalPaths} principals can reach Tier-0; the ${gs.pathCount} shortest paths are kept`
+    : "Principals with a path to Tier-0";
 
   renderScoreGauge(d.score || 0, scoreOK);
   renderOutcomeBar(sum);
   renderEnvFacts(d);
   renderSurfaceChart(d);
+  renderCoverage(d);
+  resetSimulator();
 
   const failing = sum.Vulnerable || 0;
   const evaluatedN = failing + (sum.Secure || 0);
@@ -320,30 +330,310 @@ export function renderOverview(d) {
 
 export async function runDiff() {
   const baseId = qs("baselineSelect").value;
+  const box = qs("diffOutput");
   if (!baseId || !state.activeScanId || baseId === state.activeScanId) {
-    qs("diffOutput").textContent = "Select a different baseline scan to compare";
+    box.textContent = state.scans.length < 2
+      ? "Only one scan is stored. Analyze or import another snapshot of this domain to compare."
+      : "Pick a different scan as the baseline to compare";
     return;
   }
-  const diff = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/diff/${encodeURIComponent(baseId)}`);
-  const box = qs("diffOutput");
+  let diff;
+  try {
+    diff = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/diff/${encodeURIComponent(baseId)}`);
+  } catch (err) {
+    box.textContent = "Comparison failed: " + err.message;
+    return;
+  }
   box.innerHTML = "";
-  const sign = diff.scoreDelta >= 0 ? "+" : "";
   const oldS = scoreText(diff.oldScore, diff.oldScoreAvailable);
   const newS = scoreText(diff.newScore, diff.newScoreAvailable);
-  const delta = diff.oldScoreAvailable === false || diff.newScoreAvailable === false ? "n/a" : `${sign}${diff.scoreDelta}`;
-  box.appendChild(el("div", "mono", `Score delta: ${delta} vs ${diff.oldScanId} (${oldS} → ${newS}) · Path delta: ${diff.pathCountDelta}`));
-  box.appendChild(el("div", "", `Newly vulnerable: ${(diff.newlyVulnerable || []).length} · Fixed: ${(diff.fixedChecks || []).length}`));
+  const scoreNA = diff.oldScoreAvailable === false || diff.newScoreAvailable === false;
+  const sign = (n) => (n > 0 ? `+${n}` : String(n));
+
+  const stats = el("div", "diff-stats");
+  [
+    ["Score", scoreNA ? "n/a" : sign(diff.scoreDelta), `${oldS} to ${newS}`, scoreNA ? "" : (diff.scoreDelta > 0 ? "good" : diff.scoreDelta < 0 ? "bad" : "")],
+    ["Tier-0 paths", sign(diff.pathCountDelta || 0), "principals with a path", diff.pathCountDelta < 0 ? "good" : diff.pathCountDelta > 0 ? "bad" : ""],
+    ["Regressions", String((diff.newlyVulnerable || []).length), "newly vulnerable rules", (diff.newlyVulnerable || []).length ? "bad" : ""],
+    ["Fixed", String((diff.fixedChecks || []).length), "rules now passing", (diff.fixedChecks || []).length ? "good" : ""]
+  ].forEach(([k, v, sub, tone]) => {
+    const cell = el("div", `diff-stat ${tone}`);
+    cell.appendChild(el("div", "hero-stat-k", k));
+    cell.appendChild(el("div", "diff-stat-v mono", v));
+    cell.appendChild(el("div", "meta-sub", sub));
+    stats.appendChild(cell);
+  });
+  box.appendChild(stats);
+  box.appendChild(el("div", "meta-sub diff-base", `Baseline ${diff.oldScanId}`));
+
   const lines = [
-    ["Regressions", diff.newlyVulnerable],
-    ["Fixed", diff.fixedChecks],
-    ["Now evaluated and failing", diff.nowEvaluatedVulnerable],
-    ["No longer evaluated", diff.noLongerEvaluated],
-    ["New rules in this version", diff.newRules],
-    ["Rules no longer in the catalog", diff.removedRules]
+    ["Regressions", diff.newlyVulnerable, "bad"],
+    ["Fixed", diff.fixedChecks, "good"],
+    ["Now evaluated and failing", diff.nowEvaluatedVulnerable, "bad"],
+    ["No longer evaluated", diff.noLongerEvaluated, ""],
+    ["New rules in this version", diff.newRules, ""],
+    ["Rules no longer in the catalog", diff.removedRules, ""]
   ];
-  for (const [label, list] of lines) {
-    if ((list || []).length > 0) {
-      box.appendChild(el("div", "", `${label}: ` + list.map((c) => c.Name).join(", ")));
+  let any = false;
+  for (const [label, list, tone] of lines) {
+    if ((list || []).length === 0) continue;
+    any = true;
+    const sec = el("div", "diff-sec");
+    sec.appendChild(el("div", `meta-label diff-${tone}`, `${label} (${list.length})`));
+    const ul = el("ul", "diff-list");
+    list.slice(0, 40).forEach((c) => {
+      const li = el("li");
+      li.appendChild(el("span", "mono diff-id", c.TestID || ""));
+      li.appendChild(document.createTextNode(c.Name || ""));
+      ul.appendChild(li);
+    });
+    if (list.length > 40) ul.appendChild(el("li", "meta-sub", `and ${list.length - 40} more`));
+    sec.appendChild(ul);
+    box.appendChild(sec);
+  }
+  const pathLines = [["New Tier-0 paths", diff.newPaths, "bad"], ["Resolved Tier-0 paths", diff.resolvedPaths, "good"]];
+  for (const [label, list, tone] of pathLines) {
+    if ((list || []).length === 0) continue;
+    any = true;
+    const sec = el("div", "diff-sec");
+    sec.appendChild(el("div", `meta-label diff-${tone}`, `${label} (${list.length})`));
+    const ul = el("ul", "diff-list mono");
+    list.slice(0, 20).forEach((p) => ul.appendChild(el("li", "", p)));
+    if (list.length > 20) ul.appendChild(el("li", "meta-sub", `and ${list.length - 20} more`));
+    sec.appendChild(ul);
+    box.appendChild(sec);
+  }
+  if (!any) box.appendChild(el("div", "meta-sub", "No rule or path changes between these scans."));
+}
+
+// ---- What this scan collected (model.Coverage) ----
+
+function renderCoverage(d) {
+  const body = qs("coverageBody");
+  const src = qs("coverageSource");
+  if (!body) return;
+  body.innerHTML = "";
+  const cov = d.coverage;
+  const sum = d.summary || {};
+  const ne = (d.checks || []).filter((c) => c.Outcome === "NotEvaluable");
+  if (src) src.textContent = cov ? sourceLabel(cov.source) : "not recorded";
+
+  if (!cov) {
+    body.appendChild(el("p", "insp-text", "This scan does not record which collection steps ran. It was made from older JSON, a hand-built file or a version of kad before coverage tracking. Rules whose data is missing still report Not evaluable."));
+  } else {
+    const grid = el("div", "coverage-grid");
+    COVERAGE_STEPS.forEach(([key, label, why]) => {
+      const ok = cov[key] === true;
+      const row = el("div", `coverage-step ${ok ? "ok" : "miss"}`);
+      row.title = why;
+      const mark = el("span", "coverage-mark", ok ? "\u2713" : "\u2013");
+      mark.setAttribute("aria-hidden", "true");
+      row.appendChild(mark);
+      const txt = el("div", "coverage-txt");
+      txt.appendChild(el("div", "coverage-label", label));
+      if (!ok) txt.appendChild(el("div", "coverage-why", `Not collected. Affects: ${why}`));
+      row.appendChild(txt);
+      row.setAttribute("aria-label", `${label}: ${ok ? "collected" : "not collected"}`);
+      grid.appendChild(row);
+    });
+    body.appendChild(grid);
+    if (cov.scanAccount) body.appendChild(el("div", "meta-sub coverage-acct", `Scan account: ${cov.scanAccount}`));
+    if ((cov.notes || []).length > 0) {
+      const sec = el("div", "coverage-notes");
+      sec.appendChild(el("div", "meta-label", "Steps that failed or were skipped"));
+      const ul = el("ul", "aff-list");
+      cov.notes.forEach((n) => ul.appendChild(el("li", "", n)));
+      sec.appendChild(ul);
+      body.appendChild(sec);
     }
   }
+
+  if (ne.length > 0) {
+    const reasons = new Map();
+    ne.forEach((c) => {
+      const r = (c.NotEvaluableReason || "No reason recorded").trim();
+      reasons.set(r, (reasons.get(r) || 0) + 1);
+    });
+    const top = [...reasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const sec = el("div", "coverage-notes");
+    const head = el("div", "coverage-ne-head");
+    head.appendChild(el("div", "meta-label", `Why ${sum.NotEvaluable || ne.length} rules were not evaluated`));
+    const btn = el("button", "btn btn-sm", "Show them");
+    btn.type = "button";
+    btn.addEventListener("click", () => {
+      qs("findSearch").value = "";
+      qs("findOutcome").value = "NotEvaluable";
+      qs("findSeverity").value = "";
+      qs("findCategory").value = "";
+      qs("findEasy").checked = false;
+      qs("findCustom").checked = false;
+      document.dispatchEvent(new CustomEvent("kad:sync-selects"));
+      document.querySelector('.nav-item[data-tab="findings"]').click();
+    });
+    head.appendChild(btn);
+    sec.appendChild(head);
+    const ul = el("ul", "coverage-reasons");
+    top.forEach(([r, n]) => {
+      const li = el("li");
+      li.appendChild(el("span", "mono coverage-count", String(n)));
+      li.appendChild(el("span", "", r));
+      ul.appendChild(li);
+    });
+    if (reasons.size > top.length) ul.appendChild(el("li", "meta-sub", `${reasons.size - top.length} other reasons`));
+    sec.appendChild(ul);
+    body.appendChild(sec);
+  }
+}
+
+function sourceLabel(src) {
+  switch ((src || "").toLowerCase()) {
+    case "ldap": return "Live LDAP scan";
+    case "bloodhound": return "SharpHound import";
+    case "json": return "JSON analyze";
+    default: return src || "unknown source";
+  }
+}
+
+// ---- What-if fix preview (POST /scans/{id}/simulate) ----
+
+const simFixes = new Map(); // TestID -> name
+
+export function addSimFix(testId, name) {
+  if (!testId) return;
+  simFixes.set(testId, name || testId);
+  renderSimFixList();
+}
+
+function resetSimulator() {
+  simFixes.clear();
+  renderSimFixList();
+  const out = qs("simResult");
+  if (out) out.innerHTML = "";
+  const hasPaths = ((state.scanDetail?.graphStats || {}).totalPaths ?? (state.scanDetail?.graphStats || {}).pathCount ?? 0) > 0;
+  const sel = qs("simChokeCount");
+  if (sel && !hasPaths && sel.value !== "0") {
+    sel.value = "0";
+    document.dispatchEvent(new CustomEvent("kad:sync-selects"));
+  }
+}
+
+function renderSimFixList() {
+  const box = qs("simFixList");
+  if (!box) return;
+  box.innerHTML = "";
+  if (simFixes.size === 0) {
+    const hint = el("span", "meta-sub");
+    hint.innerHTML = "None yet. Use <b>Preview fix</b> on a finding, or add the critical ones.";
+    box.appendChild(hint);
+    return;
+  }
+  for (const [id, name] of simFixes) {
+    const chip = el("span", "sim-chip");
+    const label = el("span", "sim-chip-name", name);
+    label.title = `${name} (${id})`;
+    chip.appendChild(label);
+    const x = el("button", "sim-chip-x", "\u00d7");
+    x.type = "button";
+    x.setAttribute("aria-label", `Remove ${name}`);
+    x.addEventListener("click", () => {
+      simFixes.delete(id);
+      renderSimFixList();
+    });
+    chip.appendChild(x);
+    box.appendChild(chip);
+  }
+}
+
+export async function simulateFixes({ fixFindings = [], topChokePoints = 0 } = {}) {
+  return api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/simulate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fixFindings, fixEdges: [], topChokePoints })
+  });
+}
+
+// renderSimDelta draws a before -> after table for a simulate result.
+export function renderSimDelta(res) {
+  const wrap = el("div", "sim-delta");
+  const b = res.before || {};
+  const a = res.after || {};
+  const rows = [
+    ["Score", scoreText(b.score, b.scoreAvailable), scoreText(a.score, a.scoreAvailable), (a.scoreAvailable === false || b.scoreAvailable === false) ? 0 : a.score - b.score, true],
+    ["Principals with a Tier-0 path", b.tier0Paths, a.tier0Paths, (a.tier0Paths || 0) - (b.tier0Paths || 0), false],
+    ["ADCS paths", b.adcsPaths, a.adcsPaths, (a.adcsPaths || 0) - (b.adcsPaths || 0), false],
+    ["Vulnerable rules", b.vulnerable, a.vulnerable, (a.vulnerable || 0) - (b.vulnerable || 0), false],
+    ["Critical", b.critical, a.critical, (a.critical || 0) - (b.critical || 0), false]
+  ];
+  const table = el("table", "sim-table");
+  const thead = el("thead");
+  const hr = el("tr");
+  ["", "Now", "After", "Change"].forEach((h) => hr.appendChild(el("th", h ? "num" : "", h)));
+  thead.appendChild(hr);
+  table.appendChild(thead);
+  const tbody = el("tbody");
+  rows.forEach(([k, before, after, delta, higherIsBetter]) => {
+    const tr = el("tr");
+    tr.appendChild(el("td", "", k));
+    tr.appendChild(el("td", "num mono", String(before ?? "-")));
+    tr.appendChild(el("td", "num mono", String(after ?? "-")));
+    const good = higherIsBetter ? delta > 0 : delta < 0;
+    const td = el("td", `num mono ${delta === 0 ? "" : good ? "sim-good" : "sim-bad"}`, delta === 0 ? "0" : (delta > 0 ? `+${delta}` : String(delta)));
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  wrap.appendChild(table);
+
+  const removed = res.removedEdges || [];
+  if (removed.length > 0) {
+    const sec = el("div", "sim-removed");
+    sec.appendChild(el("div", "meta-label", `Edges removed (${removed.length})`));
+    const ul = el("ul", "aff-list");
+    removed.slice(0, 12).forEach((r) => {
+      const li = el("li", "mono", `${r.source} -[${r.kind}]-> ${r.target}`);
+      if (r.reason) li.title = r.reason;
+      ul.appendChild(li);
+    });
+    if (removed.length > 12) ul.appendChild(el("li", "meta-sub", `and ${removed.length - 12} more`));
+    sec.appendChild(ul);
+    wrap.appendChild(sec);
+  } else if ((res.fixedChecks || []).length > 0) {
+    wrap.appendChild(el("div", "meta-sub", "The fix changes the score only. KeylineAD does not map it to graph edges, so Tier-0 paths stay as they are."));
+  }
+  if ((res.ignored || []).length > 0) {
+    wrap.appendChild(el("div", "meta-sub", `Ignored: ${res.ignored.join(", ")}`));
+  }
+  return wrap;
+}
+
+export function bindSimulator() {
+  qs("simAddCriticalBtn")?.addEventListener("click", () => {
+    const crit = (state.scanDetail?.checks || []).filter((c) => c.Outcome === "Vulnerable" && c.Severity === "critical");
+    if (crit.length === 0) return showToast("No critical findings in this scan");
+    crit.forEach((c) => simFixes.set(c.TestID, c.Name));
+    renderSimFixList();
+  });
+  qs("simClearBtn")?.addEventListener("click", () => {
+    simFixes.clear();
+    renderSimFixList();
+    qs("simResult").innerHTML = "";
+  });
+  qs("simRunBtn")?.addEventListener("click", () => withBusy(qs("simRunBtn"), "Previewing...", async () => {
+    if (!state.activeScanId) return;
+    const out = qs("simResult");
+    const top = Number(qs("simChokeCount")?.value || 0);
+    if (top === 0 && simFixes.size === 0) {
+      out.innerHTML = "";
+      out.appendChild(el("div", "meta-sub", "Pick choke points to remove or findings to mark as fixed first."));
+      return;
+    }
+    try {
+      const res = await simulateFixes({ fixFindings: [...simFixes.keys()], topChokePoints: top });
+      out.innerHTML = "";
+      out.appendChild(renderSimDelta(res));
+    } catch (err) {
+      out.innerHTML = "";
+      out.appendChild(el("div", "sim-error", "Preview failed: " + err.message));
+    }
+  }));
 }

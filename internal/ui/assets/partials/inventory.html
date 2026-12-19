@@ -1,14 +1,18 @@
 <section id="tab-inventory" class="panel">
   <div class="card toolbar">
-    <div class="seg-group" id="invTabs">
-      <button class="seg-btn active" data-inv="accounts">Users</button>
-      <button class="seg-btn" data-inv="computers">Computers</button>
-      <button class="seg-btn" data-inv="dcs">DCs</button>
-      <button class="seg-btn" data-inv="groups">Groups</button>
-      <button class="seg-btn" data-inv="cas">CAs</button>
-      <button class="seg-btn" data-inv="templates">Templates</button>
-      <button class="seg-btn" data-inv="gpos">GPOs</button>
-      <button class="seg-btn" data-inv="trusts">Trusts</button>
+    <div class="seg-group" id="invTabs" role="tablist" aria-label="Inventory object types">
+      <button class="seg-btn active" role="tab" aria-selected="true" data-inv="accounts">Users</button>
+      <button class="seg-btn" role="tab" aria-selected="false" data-inv="computers">Computers</button>
+      <button class="seg-btn" role="tab" aria-selected="false" data-inv="dcs">DCs</button>
+      <button class="seg-btn" role="tab" aria-selected="false" data-inv="groups">Groups</button>
+      <button class="seg-btn" role="tab" aria-selected="false" data-inv="cas">CAs</button>
+      <button class="seg-btn" role="tab" aria-selected="false" data-inv="templates">Templates</button>
+      <button class="seg-btn" role="tab" aria-selected="false" data-inv="gpos">GPOs</button>
+      <button class="seg-btn" role="tab" aria-selected="false" data-inv="trusts">Trusts</button>
+      <button class="seg-btn" role="tab" aria-selected="false" data-inv="msas" title="gMSAs, MSAs and dMSAs">Service accts</button>
+      <button class="seg-btn" role="tab" aria-selected="false" data-inv="ous">OUs</button>
+      <button class="seg-btn" role="tab" aria-selected="false" data-inv="sites">Sites</button>
+      <button class="seg-btn" role="tab" aria-selected="false" data-inv="dns">DNS</button>
     </div>
     <input id="invSearch" type="search" placeholder="Filter objects" aria-label="Filter inventory" />
   </div>
