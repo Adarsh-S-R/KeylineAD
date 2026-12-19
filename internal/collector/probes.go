@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	smb2 "github.com/cloudsoda/go-smb2"
 	"github.com/go-ldap/ldap/v3"
@@ -577,6 +578,13 @@ func probeCAWinReg(host string, cfg model.ScanConfig, pcfg ProbeConfig, ca *mode
 			unenc := (ifFlags & ifEnforceEncryptICertRequest) == 0
 			ca.RPCInterfaceUnencrypted = &unenc
 		}
+		// The CA's own security descriptor decides who may enroll (0x200),
+		// manage the CA (0x1) or approve requests (0x2).
+		if regType, raw, rc, qerr := cli.queryValue(caKey, "Security"); qerr == nil && rc == 0 && regType == regBinary {
+			if aces, ok := parseCASecurity(raw); ok {
+				ca.CASecurityACEs, ca.CASecurityCollected = aces, true
+			}
+		}
 		cli.closeKey(caKey)
 	}
 
@@ -879,4 +887,22 @@ func contains(s, sub string) bool {
 			}
 			return false
 		}())
+}
+
+const regBinary = 3 // REG_BINARY
+
+// parseCASecurity decodes the CA's registry Security value (a self-relative
+// security descriptor with CA-specific access bits). Unlike AD object DACLs the
+// masks are kept as is: 0x1 ManageCA, 0x2 ManageCertificates, 0x200 Enroll.
+func parseCASecurity(raw []byte) ([]model.ACE, bool) {
+	_, _, aces, err := acl.ParseSecurityDescriptor(raw)
+	if err != nil {
+		return nil, false
+	}
+	for i := range aces {
+		if aces[i].PrincipalName == "" {
+			aces[i].PrincipalName = acl.WellKnownSIDName(aces[i].PrincipalSID)
+		}
+	}
+	return aces, true
 }

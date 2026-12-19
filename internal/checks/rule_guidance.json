@@ -2263,5 +2263,20 @@
       "CWE-306: Missing Authentication for Critical Function",
       "CWE-284: Improper Access Control"
     ]
+  },
+  {
+    "id": "kad-dir-032",
+    "name": "GPOs That Apply Nowhere (Unlinked, Disabled Links, or All Settings Disabled)",
+    "description": "These GPOs are not linked anywhere, are linked only through disabled links, or have both their user and computer settings disabled. Their settings never reach a machine, so a hardening GPO in this state protects nothing while still looking like it is in place.",
+    "hacker_insight": "Attackers read gPLink options before trusting a GPO: a disabled link (;1 in gPLink) or a GPO with flags=3 means the control it seems to provide (LDAP signing, NTLM restrictions, audit policy) is not active. Unused GPOs that low-privileged users can edit are also a quiet place to stage a malicious policy and link it later.",
+    "verification_cmd": "Get-GPO -All | ForEach-Object { [xml]$r = Get-GPOReport -Guid $_.Id -ReportType Xml; [pscustomobject]@{Name=$_.DisplayName; Status=$_.GpoStatus; Links=($r.GPO.LinksTo | ForEach-Object { $_.SOMPath + ' enabled=' + $_.Enabled }) -join '; '} }",
+    "remediation_summary": "For each listed GPO, either enable the intended link (and computer settings) so the policy applies, or delete or archive the GPO if it is no longer needed.",
+    "remediation_cli": "Set-GPLink -Guid <GPO-GUID> -Target '<OU or domain DN>' -LinkEnabled Yes ; (Get-GPO -Guid <GPO-GUID>).GpoStatus = 'AllSettingsEnabled' ; or Remove-GPO -Guid <GPO-GUID> after a Backup-GPO",
+    "remediation_gui": "1. Open Group Policy Management. 2. For an intended policy, right-click its link and tick Link Enabled, and on the GPO's Details tab set GPO Status to Enabled. 3. For a GPO that is no longer needed, back it up and delete it.",
+    "validation_cmd": "Get-GPInheritance -Target '<OU DN>' | Select-Object -ExpandProperty GpoLinks",
+    "references": [
+      "Microsoft Learn: Group Policy processing and precedence",
+      "MS-GPOL 2.2.2: gPLink and gPOptions attributes"
+    ]
   }
 ]

@@ -585,6 +585,11 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	cas, templates, oidLinks, pubTpls, adcsErr := c.CollectADCS()
 	logWarn("ADCS (no CA?)", adcsErr)
 	data.CAs, data.CertTemplates, data.OIDLinksCollected, data.PublishedTemplatesCollected = cas, templates, oidLinks, pubTpls
+	if len(cas) > 0 {
+		ntauth, ntErr := c.CollectNTAuth()
+		logWarn("NTAuth store", ntErr)
+		data.NTAuthThumbprints, data.NTAuthCollected = ntauth, ntErr == nil
+	}
 
 	gpos, gpoErr := c.CollectGPOs()
 	logWarn("GPOs", gpoErr)
