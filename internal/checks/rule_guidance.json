@@ -608,7 +608,7 @@
   {
     "id": "kad-dir-019",
     "name": "AD DS Audit Policy Not Configured",
-    "description": "Inadequate AD DS auditing prevents detection of malicious activities like DCSync, credential dumping, or group policy tampering. Secure state requires enabling Advanced Audit Policy Configuration for account management and directory service access.",
+    "description": "Inadequate AD DS auditing prevents detection of malicious activities like DCSync, credential dumping, or group policy tampering. kad checks, for each domain controller, the audit settings that win among the GPOs that actually apply to it (enabled links, link order, enforcement, block inheritance and security filtering): Directory Service Changes or Directory Service Access auditing must be on. An advanced audit setting for the subcategory wins over the legacy category; once advanced audit policy applies, legacy categories are ignored.",
     "hacker_insight": "Attackers rely on disabled logging to perform reconnaissance and persistence without triggering security alerts. Lack of logs prevents incident response.",
     "verification_cmd": "auditpol /get /category:*",
     "remediation_summary": "Enable Advanced Audit Policy settings via GPO to log critical AD events.",
@@ -1133,7 +1133,7 @@
   {
     "id": "kad-cfg-010",
     "name": "LLMNR Enabled",
-    "description": "Link-Local Multicast Name Resolution (LLMNR) is a fallback protocol for name resolution when DNS fails. It is inherently insecure as it allows attackers to spoof responses and capture NTLMv2 hashes. Secure environments should disable LLMNR via Group Policy.",
+    "description": "Link-Local Multicast Name Resolution (LLMNR) is a fallback protocol for name resolution when DNS fails. It is inherently insecure as it allows attackers to spoof responses and capture NTLMv2 hashes. kad checks the winning value of EnableMulticast for every collected computer and DC among the GPOs that actually apply to it, and lists the OUs and DCs where LLMNR is not turned off; a GPO linked only to some OUs no longer counts for the whole domain.",
     "hacker_insight": "Attackers use tools like Responder to listen for LLMNR broadcast traffic and perform man-in-the-middle attacks to capture user hashes for offline cracking or relaying. This often leads to rapid domain credential compromise.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient' -Name 'EnableMulticast'",
     "remediation_summary": "Disable LLMNR via Group Policy to prevent broadcast-based name resolution spoofing.",
@@ -1247,7 +1247,7 @@
   {
     "id": "kad-cfg-018",
     "name": "Hardened UNC Paths Not Enforced",
-    "description": "Hardened UNC paths prevent attackers from performing man-in-the-middle attacks on network shares by requiring mutual authentication and integrity checks.",
+    "description": "Hardened UNC paths prevent attackers from performing man-in-the-middle attacks on network shares by requiring mutual authentication and integrity checks. kad requires both \\\\*\\SYSVOL and \\\\*\\NETLOGON to be set to RequireMutualAuthentication=1 and RequireIntegrity=1 by the GPOs that win on every collected computer and DC, and lists the OUs and DCs where they are not.",
     "hacker_insight": "Attackers exploit unhardened UNC paths to intercept traffic or perform relay attacks against file shares.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\NetworkProvider\\HardenedPaths'",
     "remediation_summary": "Enable Hardened UNC Paths via GPO for sensitive shares.",
@@ -1331,7 +1331,7 @@
   {
     "id": "kad-cfg-024",
     "name": "Insufficient Domain Controller Logging",
-    "description": "Insufficient logging makes it difficult to detect and investigate security incidents on Domain Controllers.",
+    "description": "Insufficient logging makes it difficult to detect and investigate security incidents on Domain Controllers. kad requires success and failure auditing of Logon and Credential Validation (or the legacy Logon Events and Account Logon Events categories) in the GPO settings that win on each domain controller; a higher-precedence GPO that turns auditing off wins over one that turns it on.",
     "hacker_insight": "Attackers rely on poor logging to perform malicious activities without being detected by security teams.",
     "verification_cmd": "auditpol /get /category:*",
     "remediation_summary": "Enable comprehensive auditing for all critical AD events.",
@@ -1401,7 +1401,7 @@
   {
     "id": "kad-cfg-029",
     "name": "Weak Hashing Algorithm in Use",
-    "description": "Using weak hashing algorithms (e.g., MD5, SHA-1) for data integrity checks is insecure and prone to collision attacks.",
+    "description": "Domain controllers that keep LM hashes (NoLmHash=0) or accept LM/NTLMv1 authentication (LmCompatibilityLevel 0-2) expose credentials to cheap offline cracking and downgrade attacks. kad reads the DC registry when probed; otherwise it judges the NoLmHash and LmCompatibilityLevel values that win among the GPOs applying to each DC.",
     "hacker_insight": "Attackers exploit hash collisions to replace legitimate files or data with malicious versions that produce the same hash.",
     "verification_cmd": "Get-FileHash -Algorithm MD5 C:\\Path\\To\\File",
     "remediation_summary": "Migrate all hashing processes to SHA-256 or stronger.",
@@ -1415,7 +1415,7 @@
   {
     "id": "kad-cfg-030",
     "name": "Weak PowerShell Logging",
-    "description": "PowerShell Script Block Logging and Module Logging are disabled or not configured to capture full execution details. This prevents security teams from auditing malicious script execution, obfuscated payloads, or fileless malware activity. A secure state requires enabling both Script Block Logging and Module Logging via GPO.",
+    "description": "PowerShell Script Block Logging is not enabled by the GPOs that win on every collected computer and DC. This prevents security teams from auditing malicious script execution, obfuscated payloads, or fileless malware activity. kad lists the OUs and DCs where script block logging is not turned on; module logging is recommended too.",
     "hacker_insight": "Attackers rely on the lack of logging to execute memory-resident payloads without detection. Without these logs, incident responders cannot reconstruct the command history or identify the source of the compromise.",
     "verification_cmd": "Get-GPRegistryValue -Name 'Default Domain Policy' -Key 'HKLM\\Software\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging' -ValueName 'EnableScriptBlockLogging'",
     "remediation_summary": "Enable PowerShell Script Block Logging and Module Logging via Group Policy.",

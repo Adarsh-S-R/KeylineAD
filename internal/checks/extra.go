@@ -1,10 +1,12 @@
 package checks
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -337,45 +339,30 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// LLMNR Enabled (no GPO sets EnableMulticast=0)
+	// LLMNR Enabled: the winning GPO for every computer must set EnableMulticast=0.
 	Registry["kad-cfg-010"] = func(data *model.ScanData) model.CheckResult {
-		if !gpoRegistry(data) {
-			return notEvaluable(sysvolReason)
-		}
-		for _, g := range appliedGPOs(data) {
-			if v, ok := gpoRegDWORD(g, `software\policies\microsoft\windows nt\dnsclient\enablemulticast`); ok && v == 0 {
-				return secure()
-			}
-		}
-		return vulnerable(1)
+		read := r2RegDWORD(`software\policies\microsoft\windows nt\dnsclient\enablemulticast`)
+		return r2GPOSettingRule(data, func(gpos []model.GPO) bool {
+			v, _, set := gposcope.Winning(gpos, read)
+			return set && v == 0
+		}, "no applied GPO disables LLMNR (EnableMulticast=0)")
 	}
 
-	// Weak PowerShell Logging (no GPO enables script block logging)
+	// Weak PowerShell Logging: the winning GPO for every computer must enable script block logging.
 	Registry["kad-cfg-030"] = func(data *model.ScanData) model.CheckResult {
-		if !gpoRegistry(data) {
-			return notEvaluable(sysvolReason)
-		}
-		for _, g := range appliedGPOs(data) {
-			if v, ok := gpoRegDWORD(g, `software\policies\microsoft\windows\powershell\scriptblocklogging\enablescriptblocklogging`); ok && v == 1 {
-				return secure()
-			}
-		}
-		return vulnerable(1)
+		read := r2RegDWORD(`software\policies\microsoft\windows\powershell\scriptblocklogging\enablescriptblocklogging`)
+		return r2GPOSettingRule(data, func(gpos []model.GPO) bool {
+			v, _, set := gposcope.Winning(gpos, read)
+			return set && v == 1
+		}, "no applied GPO enables PowerShell script block logging")
 	}
 
-	// Hardened UNC Paths Not Enforced
+	// Hardened UNC Paths Not Enforced: \\*\SYSVOL and \\*\NETLOGON must both require
+	// mutual authentication and integrity in the GPOs that apply to every computer.
 	Registry["kad-cfg-018"] = func(data *model.ScanData) model.CheckResult {
-		if !gpoRegistry(data) {
-			return notEvaluable(sysvolReason)
-		}
-		for _, g := range appliedGPOs(data) {
-			for k := range g.RegistrySettings {
-				if strings.HasPrefix(k, `software\policies\microsoft\windows\networkprovider\hardenedpaths\`) {
-					return secure()
-				}
-			}
-		}
-		return vulnerable(1)
+		return r2GPOSettingRule(data, func(gpos []model.GPO) bool {
+			return r2HardenedPath(gpos, "sysvol") && r2HardenedPath(gpos, "netlogon")
+		}, "no applied GPO hardens the SYSVOL and NETLOGON UNC paths")
 	}
 
 	// LDAP Client Signing Disabled by GPO
@@ -517,6 +504,42 @@ func registerExtraChecks() {
 		}
 		return vulnerable(len(affected), affected...)
 	}
+}
+
+// r2GPOSettingRule runs a computer-side Registry.pol rule: NotEvaluable without SYSVOL data,
+// per-computer winning values with link scope, any applied GPO without it.
+func r2GPOSettingRule(data *model.ScanData, good func([]model.GPO) bool, legacyMsg string) model.CheckResult {
+	if !gpoRegistry(data) {
+		return notEvaluable(sysvolReason)
+	}
+	if affected, ok := r2ScopeCheck(data, good); ok {
+		return r2Result(affected)
+	}
+	if good(appliedGPOs(data)) {
+		return secure()
+	}
+	return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: legacyMsg})
+}
+
+const r2HardenedPathsKey = `software\policies\microsoft\windows\networkprovider\hardenedpaths\`
+
+// r2HardenedPath reports whether the winning hardened-path value for the share (sysvol or
+// netlogon) requires mutual authentication and integrity.
+func r2HardenedPath(gpos []model.GPO, share string) bool {
+	v, _, set := gposcope.Winning(gpos, func(g model.GPO) (string, bool) {
+		for k, val := range g.RegistrySettings {
+			lk := strings.ToLower(k)
+			if strings.HasPrefix(lk, r2HardenedPathsKey) && strings.Contains(lk[len(r2HardenedPathsKey):], share) {
+				return fmt.Sprint(val), true
+			}
+		}
+		return "", false
+	})
+	if !set {
+		return false
+	}
+	norm := strings.ToLower(strings.ReplaceAll(v, " ", ""))
+	return strings.Contains(norm, "requiremutualauthentication=1") && strings.Contains(norm, "requireintegrity=1")
 }
 
 // ownerGrantsControl reports whether OWNER RIGHTS grants still give the owner a
