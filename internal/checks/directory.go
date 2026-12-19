@@ -1,8 +1,8 @@
 package checks
 
 import (
+	"fmt"
 	"strings"
-	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -10,40 +10,56 @@ import (
 
 func registerDirectoryChecks() {
 
-	// AdminSDHolder ACL Modified
+	// AdminSDHolder ACL Modified: a non-Tier-0 principal holds a takeover right on
+	// AdminSDHolder, which SDProp copies to every protected account and group within the hour.
 	Registry["kad-dir-027"] = func(data *model.ScanData) model.CheckResult {
+		priv := privilegedSIDs(data)
 		for _, a := range data.ACLs {
-			if strings.Contains(strings.ToLower(a.ObjectDN), "adminsdholder") {
-				var affected []model.AffectedObject
-				seen := map[string]bool{}
-				for _, ace := range a.ACEs {
-					if ace.IsAllow && !isWellKnownPrivSID(ace.PrincipalSID) &&
-						acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) &&
-						!seen[ace.PrincipalSID] {
-						seen[ace.PrincipalSID] = true
-						affected = append(affected, model.AffectedObject{
-							ID:          ace.PrincipalSID,
-							Type:        ace.PrincipalType,
-							DisplayName: ace.PrincipalName,
-							DN:          a.ObjectDN,
-						})
-					}
-				}
-				if len(affected) > 0 {
-					return vulnerable(len(affected), affected...)
-				}
-				return secure()
+			if !strings.Contains(strings.ToLower(a.ObjectDN), "cn=adminsdholder,") {
+				continue
 			}
+			var affected []model.AffectedObject
+			seen := map[string]bool{}
+			for _, ace := range a.ACEs {
+				if !ace.IsAllow || ace.InheritOnly || seen[ace.PrincipalSID] || !untrustedPrincipal(ace.PrincipalSID, priv) {
+					continue
+				}
+				if !acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) {
+					continue
+				}
+				seen[ace.PrincipalSID] = true
+				name := ace.PrincipalName
+				if name == "" {
+					name = r1MemberName(data, ace.PrincipalSID)
+				}
+				affected = append(affected, model.AffectedObject{
+					ID:          ace.PrincipalSID,
+					Type:        ace.PrincipalType,
+					DisplayName: name + " (" + strings.Join(acl.AccessMaskNames(ace.AccessMask), "|") + ")",
+					DN:          a.ObjectDN,
+				})
+			}
+			if len(affected) > 0 {
+				return vulnerable(len(affected), affected...)
+			}
+			return secure()
 		}
 		return notEvaluable("AdminSDHolder ACL not collected")
 	}
 
-	// External Trust Without SID Filtering
+	// External Trust Without SID Filtering: an outbound (we trust them) external trust - not a
+	// forest trust (0x8), not a parent/child or tree-root trust inside the forest (0x20), not an
+	// MIT realm - without TRUST_ATTRIBUTE_QUARANTINED_DOMAIN (0x4). SID filtering is enforced
+	// by the trusting side, so only trusts with the outbound bit (direction & 2) count.
 	Registry["kad-dir-015"] = func(data *model.ScanData) model.CheckResult {
+		if !hasTrusts(data) {
+			return notEvaluable("trusts not collected")
+		}
 		var affected []model.AffectedObject
 		for _, t := range data.Trusts {
-			if t.TrustType == 2 && t.TrustAttributes&0x8 == 0 && t.TrustAttributes&0x4 == 0 {
-				affected = append(affected, model.AffectedObject{Type: "trust", DisplayName: t.PartnerDN, DN: t.PartnerDN})
+			if (t.TrustType == 1 || t.TrustType == 2) && t.TrustAttributes&(0x8|0x20) == 0 &&
+				t.TrustAttributes&0x4 == 0 && t.TrustDirection&2 != 0 {
+				affected = append(affected, r1TrustObj(t, "external trust, SID filtering (quarantine) off"))
 			}
 		}
 		if len(affected) > 0 {
@@ -52,19 +68,17 @@ func registerDirectoryChecks() {
 		return secure()
 	}
 
-	// Forest Trust Without SID Filtering (trustAttributes bit 0x4 = FILTER_SIDS, skipping intra-forest 0x20)
+	// Forest Trust with SID History Enabled: forest trusts filter SIDs by default; the weakening
+	// is TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL (0x40, "netdom /enablesidhistory:yes"), which lets
+	// SID history with RIDs >= 1000 from the other forest through. Outbound direction only.
 	Registry["kad-dir-016"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.Trusts) == 0 {
-			return secure()
+		if !hasTrusts(data) {
+			return notEvaluable("trusts not collected")
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.Trusts {
-			if t.TrustType == 2 && t.TrustAttributes&0x20 == 0 && t.TrustAttributes&0x4 == 0 {
-				affected = append(affected, model.AffectedObject{
-					Type:        "trust",
-					DisplayName: t.PartnerDN,
-					DN:          t.PartnerDN,
-				})
+			if t.TrustAttributes&0x8 != 0 && t.TrustAttributes&0x40 != 0 && t.TrustDirection&2 != 0 {
+				affected = append(affected, r1TrustObj(t, "forest trust with SID history enabled (TREAT_AS_EXTERNAL)"))
 			}
 		}
 		if len(affected) == 0 {
@@ -73,14 +87,25 @@ func registerDirectoryChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Stale Computer Account Passwords (enabled, pwdLastSet > 90d)
+	// Stale Computer Account Passwords (enabled, pwdLastSet > 90d). A computer that still logs
+	// on but never changes its password points to DisablePasswordChange or a broken secure
+	// channel; one that does neither is an abandoned object.
 	Registry["kad-dir-008"] = func(data *model.ScanData) model.CheckResult {
-		threshold := time.Now().Add(-90 * 24 * time.Hour)
+		if !r1HasPwdLastSet(data, true) {
+			return notEvaluable("computer pwdLastSet not collected")
+		}
 		var affected []model.AffectedObject
 		for _, c := range data.Computers {
-			if c.IsEnabled && (c.PasswordLastSet == nil || c.PasswordLastSet.Before(threshold)) {
-				affected = append(affected, computerObj(c))
+			if !c.IsEnabled || !r1Older(c.PasswordLastSet, 90, 0) {
+				continue
 			}
+			o := computerObj(c)
+			note := "password set " + r1Date(c.PasswordLastSet)
+			if c.LastLogon != nil && !r1Older(c.LastLogon, 30, r1ReplSlack) {
+				note += ", still logging on: password change disabled?"
+			}
+			o.DisplayName = c.Name + " (" + note + ")"
+			affected = append(affected, o)
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -93,21 +118,37 @@ func registerDirectoryChecks() {
 		if data.Domain == nil {
 			return notEvaluable("domain info not collected")
 		}
-		if data.Domain.DomainFunctionalLevel < 7 {
-			return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: data.Domain.FQDN})
+		lvl := r1NormalizeFL(data.Domain.DomainFunctionalLevel)
+		if lvl == 0 && (fromBloodHound(data) || data.Domain.SchemaVersion == 0) {
+			return notEvaluable("domain functional level not collected")
+		}
+		if lvl < 7 {
+			return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: fmt.Sprintf("%s (domain functional level %d)", data.Domain.FQDN, lvl)})
 		}
 		return secure()
 	}
 
-	// No Domain Controller Redundancy (< 2 DCs)
+	// No Domain Controller Redundancy: fewer than two writable DCs. RODCs cannot take over
+	// writes, and the Entra Kerberos object (CN=AzureADKerberos) is not a DC at all.
 	Registry["kad-dir-004"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DCs) == 0 {
 			return notEvaluable("DCs not collected")
 		}
-		if len(data.DCs) < 2 {
-			return vulnerable(1, model.AffectedObject{Type: "dc", DisplayName: data.DCs[0].Hostname, DN: data.DCs[0].DN})
+		var writable []model.DomainController
+		for _, dc := range data.DCs {
+			if dc.IsRODC || r1IsAzureADKerberosDN(dc.DN) || strings.HasPrefix(strings.ToLower(dc.Hostname), "azureadkerberos") {
+				continue
+			}
+			writable = append(writable, dc)
 		}
-		return secure()
+		if len(writable) >= 2 {
+			return secure()
+		}
+		obj := model.AffectedObject{Type: "dc", DisplayName: "no writable DC"}
+		if len(writable) == 1 {
+			obj = model.AffectedObject{ID: writable[0].SID, Type: "dc", DisplayName: writable[0].Hostname + " (only writable DC)", DN: writable[0].DN}
+		}
+		return vulnerable(1, obj)
 	}
 
 	// AD Recycle Bin Not Enabled
@@ -124,10 +165,11 @@ func registerDirectoryChecks() {
 		return secure()
 	}
 
-	// Accidental Deletion Protection Not on OUs
+	// Accidental Deletion Protection Not on OUs. OU=Domain Controllers always exists, so an
+	// empty OU list means the OUs were not collected.
 	Registry["kad-dir-002"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.OUs) == 0 {
-			return secure()
+		if !hasOUs(data) || len(data.OUs) == 0 {
+			return notEvaluable("OUs not collected")
 		}
 		var affected []model.AffectedObject
 		for _, ou := range data.OUs {
@@ -141,13 +183,26 @@ func registerDirectoryChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Azure AD Kerberos Not Configured
+	// Azure AD Kerberos Not Configured: Entra Connect is in use but there is no Entra Kerberos
+	// server object (CN=AzureADKerberos,OU=Domain Controllers, with its krbtgt_AzureAD
+	// account). Detected by those objects, not by DC SPNs: the E3514235-... SPN is the DRS
+	// replication SPN every writable DC carries.
 	Registry["kad-dir-010"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil || !data.Domain.EntraIDSyncDetected {
 			return notEvaluable("no Entra ID sync detected")
 		}
 		for _, dc := range data.DCs {
-			if dc.AzureADKerberos {
+			if r1IsAzureADKerberosDN(dc.DN) || strings.HasPrefix(strings.ToLower(dc.Hostname), "azureadkerberos") {
+				return secure()
+			}
+		}
+		for _, c := range data.Computers {
+			if r1IsAzureADKerberosDN(c.DN) || strings.EqualFold(strings.TrimSuffix(c.Name, "$"), "AzureADKerberos") {
+				return secure()
+			}
+		}
+		for _, a := range data.Accounts {
+			if strings.EqualFold(a.SAMAccountName, "krbtgt_AzureAD") {
 				return secure()
 			}
 		}
@@ -176,7 +231,8 @@ func registerDirectoryChecks() {
 
 	// Non-Privileged Principal Can Create DNS Records in an AD-Integrated Zone
 	// (any authenticated user with CreateChild on a dnsZone object can inject or hijack DNS
-	// records, a classic primitive for relay/coercion and WPAD-style attacks)
+	// records, a classic primitive for relay/coercion and WPAD-style attacks). Only CreateChild
+	// for all classes or for dnsNode counts; inherit-only ACEs grant nothing on the zone.
 	Registry["kad-dir-031"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DNSZones) == 0 {
 			return notEvaluable("DNS zone data not collected")
@@ -191,21 +247,48 @@ func registerDirectoryChecks() {
 		if !haveACLs {
 			return notEvaluable("DNS zone container ACLs not collected")
 		}
+		priv := privilegedSIDs(data)
+		for _, g := range data.Groups {
+			if strings.EqualFold(g.SAMAccountName, "DnsAdmins") && g.SID != "" { // full control on zones by design
+				priv[g.SID] = true
+			}
+		}
 		var affected []model.AffectedObject
 		for _, z := range data.DNSZones {
+			var broad, other []string
+			seen := map[string]bool{}
 			for _, ace := range z.ACEs {
-				if !ace.IsAllow || acl.IsPrivilegedSID(ace.PrincipalSID) {
+				if !ace.IsAllow || ace.InheritOnly || ace.AccessMask&0x1 == 0 || seen[ace.PrincipalSID] {
 					continue
 				}
-				// CreateChild (0x1) grants the right to add a dnsNode (DNS record) object.
-				if ace.AccessMask&0x1 != 0 {
-					affected = append(affected, model.AffectedObject{
-						DisplayName: z.Name + " <- " + acl.WellKnownSIDName(ace.PrincipalSID),
-						Type:        "dnszone",
-						DN:          z.DN,
-					})
-					break
+				if !untrustedPrincipal(ace.PrincipalSID, priv) {
+					continue
 				}
+				ot := strings.ToLower(ace.ObjectType)
+				if ot != "" && !strings.Contains(ot, r1GUIDDNSNode) {
+					continue
+				}
+				seen[ace.PrincipalSID] = true
+				name := acl.WellKnownSIDName(ace.PrincipalSID)
+				if name == "" || name == ace.PrincipalSID {
+					if ace.PrincipalName != "" {
+						name = ace.PrincipalName
+					} else {
+						name = r1MemberName(data, ace.PrincipalSID)
+					}
+				}
+				if r1IsBroadSID(data, ace.PrincipalSID) {
+					broad = append(broad, name)
+				} else {
+					other = append(other, name)
+				}
+			}
+			if who := append(broad, other...); len(who) > 0 {
+				affected = append(affected, model.AffectedObject{
+					DisplayName: z.Name + " <- " + strings.Join(who, ", "),
+					Type:        "dnszone",
+					DN:          z.DN,
+				})
 			}
 		}
 		if len(affected) == 0 {
@@ -220,22 +303,100 @@ func registerDirectoryChecks() {
 			if !data.FGPPsCollected {
 				return notEvaluable("the Password Settings Container query failed or was not reached")
 			}
-			return vulnerable(0)
+			obj := r1DomainObj(data)
+			obj.DisplayName += " (no password settings objects)"
+			return vulnerable(1, obj)
 		}
 		return secure()
 	}
 
-	// Inactive Trust Detected
+	// Inactive Trust Detected: a disabled trust object (trustDirection 0), or a trust whose
+	// interdomain trust account (FLATNAME$, UAC 0x800) has not rotated its password for 45
+	// days - the trust password changes every 30 days while both sides can reach each other.
 	Registry["kad-dir-007"] = func(data *model.ScanData) model.CheckResult {
-		var affected []model.AffectedObject
-		for _, t := range data.Trusts {
-			if !t.IsActive {
-				affected = append(affected, model.AffectedObject{Type: "trust", DisplayName: t.PartnerDN, DN: t.PartnerDN})
+		if !hasTrusts(data) {
+			return notEvaluable("trusts not collected")
+		}
+		trustAcct := map[string]model.Account{}
+		for _, a := range data.Accounts {
+			if a.UAC&0x800 != 0 {
+				trustAcct[strings.ToUpper(strings.TrimSuffix(a.SAMAccountName, "$"))] = a
 			}
 		}
-		if len(affected) == 0 {
-			return secure()
+		var affected []model.AffectedObject
+		unmeasured := 0
+		for _, t := range data.Trusts {
+			if t.TrustDirection == 0 {
+				affected = append(affected, r1TrustObj(t, "trust disabled (direction 0)"))
+				continue
+			}
+			flat := strings.ToUpper(t.FlatName)
+			if flat == "" && t.TrustType == 1 {
+				flat = strings.ToUpper(t.TrustPartner)
+			}
+			acc, ok := trustAcct[flat]
+			if flat == "" || !ok || acc.PasswordLastSet == nil {
+				unmeasured++
+				continue
+			}
+			if r1Older(acc.PasswordLastSet, 45, 0) {
+				affected = append(affected, r1TrustObj(t, "trust password last rotated "+r1Date(acc.PasswordLastSet)))
+			}
 		}
-		return vulnerable(len(affected), affected...)
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if unmeasured > 0 {
+			return notEvaluable("trust activity not measurable: no interdomain trust account password age for some trusts")
+		}
+		return secure()
+	}
+}
+
+// r1GUIDDNSNode is the schemaIDGUID of the dnsNode class (one DNS record name).
+const r1GUIDDNSNode = "e0fa1e8c-9b45-11d0-afdd-00c04fd930c9"
+
+func r1TrustObj(t model.Trust, why string) model.AffectedObject {
+	name := t.TrustPartner
+	if name == "" {
+		name = t.PartnerDN
+	}
+	return model.AffectedObject{ID: t.PartnerSID, Type: "trust", DisplayName: name + " (" + why + ")", DN: t.PartnerDN}
+}
+
+func r1IsAzureADKerberosDN(dn string) bool {
+	return strings.HasPrefix(strings.ToLower(dn), "cn=azureadkerberos,")
+}
+
+// r1IsBroadSID: principals that stand for (nearly) everyone - Everyone, Authenticated Users,
+// Anonymous, Users, Domain Users, Domain Computers.
+func r1IsBroadSID(data *model.ScanData, sid string) bool {
+	for _, wk := range []string{"S-1-1-0", "S-1-5-11", "S-1-5-7", "S-1-5-32-545"} {
+		if r1BuiltinSID(sid, wk) {
+			return true
+		}
+	}
+	return r1DomainRID(data, sid, 513) || r1DomainRID(data, sid, 515)
+}
+
+// r1NormalizeFL maps a functional level that arrived as a year (BloodHound stores
+// "2012 R2", which numeric parsing turns into 2012) onto msDS-Behavior-Version.
+func r1NormalizeFL(v int) int {
+	if v <= 10 {
+		return v
+	}
+	switch {
+	case v >= 2025:
+		return 10
+	case v >= 2016:
+		return 7
+	case v >= 2012:
+		return 5
+	case v >= 2008:
+		return 3
+	case v >= 2003:
+		return 2
+	default:
+		return 0
 	}
 }

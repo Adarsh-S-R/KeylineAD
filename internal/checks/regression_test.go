@@ -339,8 +339,9 @@ func TestTrustSIDFilteringExcludesIntraForest(t *testing.T) {
 	if got := Registry["kad-dir-016"](intra); got.Outcome != model.OutcomeSecure {
 		t.Fatalf("intra-forest trust (0x20) falsely flagged by kad-dir-016: %v", got.Outcome)
 	}
+	// Forest trust (0x8) with TREAT_AS_EXTERNAL / SID history enabled (0x40).
 	cross := &model.ScanData{
-		Trusts: []model.Trust{{PartnerDN: "finance.avenford.hsm", TrustType: 2, TrustDirection: 3, TrustAttributes: 0x40, IsActive: true}},
+		Trusts: []model.Trust{{PartnerDN: "finance.avenford.hsm", TrustType: 2, TrustDirection: 3, TrustAttributes: 0x48, IsActive: true}},
 	}
 	if got := Registry["kad-dir-016"](cross); got.Outcome != model.OutcomeVulnerable {
 		t.Fatalf("cross-forest TREAT_AS_EXTERNAL without FILTER_SIDS not flagged: %v", got.Outcome)
