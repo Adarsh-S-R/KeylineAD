@@ -762,6 +762,13 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		} else if probed < colRealDCs(data.DCs) {
 			cov.Notes = append(cov.Notes, fmt.Sprintf("%d of %d domain controllers could not be probed.", colRealDCs(data.DCs)-probed, colRealDCs(data.DCs)))
 		}
+		if len(data.DNSZones) > 0 {
+			var zonesProbed int
+			data.DNSZones, zonesProbed = c.RunDNSZoneTransferProbes(data.DNSZones, data.DCs)
+			if zonesProbed == 0 {
+				cov.Notes = append(cov.Notes, "No domain controller answered the DNS zone transfer probe; zone transfer exposure was not evaluated.")
+			}
+		}
 		if len(data.CAs) > 0 {
 			var reached int
 			data.CAs, reached = collector.RunCAProbesCount(data.CAs, *cfg)
