@@ -134,13 +134,13 @@ func TestMarkPrivileged(t *testing.T) {
 		Groups: []model.Group{
 			{DN: "CN=Domain Admins,CN=Users,DC=c", SID: dom + "-512", Members: []string{"CN=Helpdesk,DC=c"}},
 			{DN: "CN=Helpdesk,DC=c", SID: dom + "-1200", AdminCount: 1, Members: []string{"CN=nested,DC=c"}},
-			{DN: "CN=Old,DC=c", SID: dom + "-1201", AdminCount: 1},
+			{DN: "CN=Old,DC=c", SID: dom + "-1201", AdminCount: 1, IsPrivileged: true}, // legacy flag
 			{DN: "CN=DCOM,DC=c", SID: "S-1-5-32-562"},
 		},
 		Accounts: []model.Account{
 			{DN: "CN=nested,DC=c", SID: dom + "-1300"},
 			{DN: "CN=primary,DC=c", SID: dom + "-1301", PrimaryGroupID: 512},
-			{DN: "CN=stale,DC=c", SID: dom + "-1302", AdminCount: 1},
+			{DN: "CN=stale,DC=c", SID: dom + "-1302", AdminCount: 1, IsPrivileged: true},
 			{DN: "CN=renamed,DC=c", SID: dom + "-500", SAMAccountName: "root"},
 		},
 	}

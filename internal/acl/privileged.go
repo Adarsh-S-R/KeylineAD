@@ -41,7 +41,8 @@ func IsProtectedGroupSID(sid string) bool {
 // membership of a protected group: nested groups, member/memberOf in either direction, and the
 // primary group). adminCount is deliberately not used: SDProp sets it on every nested group and
 // member and never clears it after removal, so it both over- and under-states privilege.
-// RID 500 (the built-in Administrator) is always privileged.
+// RID 500 (the built-in Administrator) is always privileged. Flags present in the input are
+// recomputed, so stale adminCount-based flags from older JSON do not survive.
 func MarkPrivileged(data *model.ScanData) {
 	if data == nil {
 		return
@@ -56,9 +57,9 @@ func MarkPrivileged(data *model.ScanData) {
 	privGroupDN := map[string]bool{}
 	for i := range data.Groups {
 		g := &data.Groups[i]
-		if IsProtectedGroupSID(g.SID) {
-			g.IsPrivileged = true
-		}
+		// Recomputed, not OR-ed: older kad JSON set the flag from adminCount, which SDProp leaves
+		// on groups long after they leave a protected group.
+		g.IsPrivileged = IsProtectedGroupSID(g.SID)
 		dn := strings.ToLower(g.DN)
 		if dn != "" {
 			groupByDN[dn] = i
@@ -118,9 +119,7 @@ func MarkPrivileged(data *model.ScanData) {
 				priv = true
 			}
 		}
-		if priv {
-			a.IsPrivileged = true
-		}
+		a.IsPrivileged = priv
 	}
 }
 

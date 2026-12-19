@@ -597,3 +597,17 @@ func TestR1BuiltinAdminNotHygieneNoise(t *testing.T) {
 	d.Accounts[0].IsEnabled = true
 	r1tExpect(t, "idle RID 500", "kad-pam-020", d, model.OutcomeSecure, 0)
 }
+
+// The JSON guidance (by rule ID) must win over the curated by-name text, so rule fixes that
+// update rule_guidance.json show up in reports.
+func TestGuidanceJSONWinsOverCuratedText(t *testing.T) {
+	res := model.CheckResult{TestID: "kad-pam-012", Name: "Risky DCSync Permissions"}
+	applyGuidance(&res)
+	rg := richByID["kad-pam-012"]
+	if rg.Description == "" {
+		t.Skip("no JSON guidance for kad-pam-012")
+	}
+	if res.Description != rg.Description {
+		t.Fatalf("description came from the curated map, not rule_guidance.json:\n%q", res.Description)
+	}
+}
