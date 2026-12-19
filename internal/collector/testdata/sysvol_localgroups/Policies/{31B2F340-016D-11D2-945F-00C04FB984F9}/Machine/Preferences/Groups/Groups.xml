@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Groups clsid="{3125E937-EB16-4b4c-9934-544FC6D24D26}">
+  <Group clsid="{6D4A79E4-529C-4481-ABD0-F5BD7EA93BA7}" name="Administrators (built-in)" image="2" changed="2026-01-10 10:00:00" uid="{A1}">
+    <Properties action="U" newName="" description="" deleteAllUsers="0" deleteAllGroups="0" removeAccounts="0" groupSid="S-1-5-32-544" groupName="Administrators (built-in)">
+      <Members>
+        <Member name="CORP\WS-Admins" action="ADD" sid="S-1-5-21-1000-2000-3000-1201"/>
+        <Member name="CORP\olduser" action="REMOVE" sid="S-1-5-21-1000-2000-3000-1105"/>
+      </Members>
+    </Properties>
+  </Group>
+  <Group clsid="{6D4A79E4-529C-4481-ABD0-F5BD7EA93BA7}" name="Remote Desktop Users (built-in)" image="2" changed="2026-01-10 10:00:00" uid="{A2}">
+    <Properties action="U" groupSid="" groupName="Remote Desktop Users (built-in)" deleteAllUsers="1" deleteAllGroups="1">
+      <Members>
+        <Member name="CORP\Domain Users" action="ADD" sid=""/>
+      </Members>
+    </Properties>
+  </Group>
+  <Group clsid="{6D4A79E4-529C-4481-ABD0-F5BD7EA93BA7}" name="Remote Management Users (built-in)" image="2" changed="2026-01-10 10:00:00" uid="{A3}">
+    <Properties action="U" groupSid="S-1-5-32-580" groupName="Remote Management Users (built-in)">
+      <Members>
+        <Member name="CORP\svc-mon" action="ADD" sid="S-1-5-21-1000-2000-3000-1300"/>
+      </Members>
+    </Properties>
+    <Filters>
+      <FilterComputer bool="AND" not="0" type="NETBIOS" name="SRV01"/>
+    </Filters>
+  </Group>
+  <Group clsid="{6D4A79E4-529C-4481-ABD0-F5BD7EA93BA7}" name="Distributed COM Users (built-in)" disabled="1" uid="{A4}">
+    <Properties action="U" groupSid="S-1-5-32-562">
+      <Members>
+        <Member name="CORP\nobody" action="ADD" sid="S-1-5-21-1000-2000-3000-1400"/>
+      </Members>
+    </Properties>
+  </Group>
+  <Group clsid="{6D4A79E4-529C-4481-ABD0-F5BD7EA93BA7}" name="Backup Operators (built-in)" uid="{A5}">
+    <Properties action="U" groupSid="S-1-5-32-551">
+      <Members>
+        <Member name="CORP\backup" action="ADD" sid="S-1-5-21-1000-2000-3000-1500"/>
+      </Members>
+    </Properties>
+  </Group>
+  <Group clsid="{6D4A79E4-529C-4481-ABD0-F5BD7EA93BA7}" name="Administrators (built-in)" uid="{A6}">
+    <Properties action="C" groupSid="S-1-5-32-544">
+      <Members>
+        <Member name="CORP\create" action="ADD" sid="S-1-5-21-1000-2000-3000-1600"/>
+      </Members>
+    </Properties>
+  </Group>
+</Groups>

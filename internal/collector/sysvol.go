@@ -28,6 +28,10 @@ type SysvolResult struct {
 	GPOsFound     int
 	FilesParsed   int
 	Errors        []string
+	// OrphanFolders lists Policies\{GUID} folders with no GPO in AD; Listed is true when the
+	// Policies folder could be listed.
+	OrphanFolders []string
+	Listed        bool
 }
 
 type GPOSettings struct {
@@ -46,6 +50,8 @@ type GPOSettings struct {
 	RegistryPol      map[string]RegistryPolEntry
 	AuditPolicy      map[string]int
 	AdvancedAudit    map[string]int
+	// GPPLocalGroups are the host-access local-group items of Machine\Preferences\Groups\Groups.xml.
+	GPPLocalGroups []model.GPOLocalGroup
 }
 
 type CpasswordFinding struct {
@@ -88,6 +94,21 @@ func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 		regexp.MustCompile(`(?i)net\s+use\s+.*\s+/[Pp]:`),
 		regexp.MustCompile(`(?i)-[Pp]assword\s+\S+`),
 		regexp.MustCompile(`(?i)ConvertTo-SecureString\s+['"][^'"]+['"]`),
+	}
+
+	if entries, err := os.ReadDir(policiesDir); err == nil {
+		known := map[string]bool{}
+		for _, g := range gpos {
+			known[strings.ToLower(strings.Trim(g.GUID, "{}"))] = true
+		}
+		var names []string
+		for _, e := range entries {
+			if e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+		result.OrphanFolders = fgListOrphanFolders(names, known)
+		result.Listed = true
 	}
 
 	for _, gpo := range gpos {
@@ -157,6 +178,18 @@ func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 					result.Cpasswords = append(result.Cpasswords, scanCpassword(p, data)...)
 					result.FilesParsed++
 				}
+			}
+		}
+
+		// GPP local groups (computer side only: Local Users and Groups items in the user half
+		// apply where the user logs on and are not modelled).
+		if p, ok := colResolveCI(gpoDir, "Machine", "Preferences", "Groups", "Groups.xml"); ok {
+			data, err := readFilePath(p)
+			if err == nil {
+				settings.GPPLocalGroups, err = fgParseGroupsXML(data)
+			}
+			if err != nil {
+				result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", p, err))
 			}
 		}
 
@@ -267,9 +300,15 @@ func ResolveSysvolRoot(path, domain string) (string, error) {
 func ApplyToGPOs(gpos []model.GPO, result *SysvolResult) []model.GPO {
 	for i, gpo := range gpos {
 		settings, ok := result.GPOSettings["{"+strings.Trim(gpo.GUID, "{}")+"}"]
+		if ok {
+			found := settings.Found
+			gpos[i].SysvolFolderFound = &found
+		}
 		if !ok || !settings.Found {
 			continue
 		}
+		gpos[i].LocalGroups = append(fgRestrictedLocalGroups(settings.RestrictedGroups), settings.GPPLocalGroups...)
+		gpos[i].LocalGroupsCollected = true
 		gpos[i].PasswordPolicy = settings.PasswordPolicy
 		gpos[i].LockoutPolicy = settings.LockoutPolicy
 		gpos[i].SecurityOptions = settings.SecurityOptions
@@ -445,7 +484,13 @@ func parseGptTmpl(data []byte, s *GPOSettings) {
 			members := strings.Split(val, ",")
 			s.PrivilegeRights[key] = members
 		case "group membership":
-			members := strings.Split(val, ",")
+			// "X__Members =" (empty) means "no members", so empty items are dropped.
+			members := []string{}
+			for _, m := range strings.Split(val, ",") {
+				if m = strings.TrimSpace(m); m != "" {
+					members = append(members, m)
+				}
+			}
 			s.RestrictedGroups[key] = members
 		}
 	}
