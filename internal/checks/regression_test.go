@@ -80,10 +80,11 @@ func TestLockoutCheck(t *testing.T) {
 		{"nothing collected", &model.ScanData{Domain: &model.DomainInfo{}}, model.OutcomeNotEvaluable},
 		{"domain threshold 0", &model.ScanData{Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{}}}, model.OutcomeVulnerable},
 		{"domain threshold 5", &model.ScanData{Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{Threshold: 5}}}, model.OutcomeSecure},
+		// A PSO only covers its targets; the domain policy (threshold 0) still applies to everyone else.
 		{"fgpp threshold only", &model.ScanData{
 			Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{}},
 			FGPPs:  []model.FineGrainedPasswordPolicy{{LockoutPolicy: model.LockoutPolicy{Threshold: 3}}},
-		}, model.OutcomeSecure},
+		}, model.OutcomeVulnerable},
 		{"gpo fallback secure", &model.ScanData{GPOs: []model.GPO{{LockoutPolicy: &model.LockoutPolicy{Threshold: 10}}}}, model.OutcomeSecure},
 	}
 	for _, c := range cases {
@@ -338,8 +339,9 @@ func TestTrustSIDFilteringExcludesIntraForest(t *testing.T) {
 	if got := Registry["kad-dir-016"](intra); got.Outcome != model.OutcomeSecure {
 		t.Fatalf("intra-forest trust (0x20) falsely flagged by kad-dir-016: %v", got.Outcome)
 	}
+	// Forest trust (0x8) with TREAT_AS_EXTERNAL / SID history enabled (0x40).
 	cross := &model.ScanData{
-		Trusts: []model.Trust{{PartnerDN: "finance.avenford.hsm", TrustType: 2, TrustDirection: 3, TrustAttributes: 0x40, IsActive: true}},
+		Trusts: []model.Trust{{PartnerDN: "finance.avenford.hsm", TrustType: 2, TrustDirection: 3, TrustAttributes: 0x48, IsActive: true}},
 	}
 	if got := Registry["kad-dir-016"](cross); got.Outcome != model.OutcomeVulnerable {
 		t.Fatalf("cross-forest TREAT_AS_EXTERNAL without FILTER_SIDS not flagged: %v", got.Outcome)
