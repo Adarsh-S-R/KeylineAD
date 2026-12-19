@@ -86,11 +86,6 @@ var defaultLikelihood = map[string]float64{
 	// Trusts.
 	"SameForestTrust":  0.9, // SID history across a forest's own trusts is not filtered
 	"CrossForestTrust": 0.3, // SID filtering normally blocks it; only a misconfigured trust helps
-
-	// SCCM (see sccm package).
-	"SCCMAdmin":         0.9,
-	"SCCMTakeoverRelay": 0.5,
-	"SCCMPXECredential": 0.45,
 }
 
 const likelihoodUnknown = 0.7

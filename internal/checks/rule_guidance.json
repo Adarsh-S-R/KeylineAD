@@ -2737,5 +2737,51 @@
       "AADInternals: Get-AADIntSyncCredentials",
       "Microsoft Learn: Securing privileged access, Tier 0 assets"
     ]
+  },
+  {
+    "id": "kad-cfg-066",
+    "name": "Non-Tier-0 Principals Can Write the SCCM System Management Container",
+    "description": "Configuration Manager publishes its sites and management points in CN=System Management,CN=System. SCCM setup grants the site servers' computer accounts Full Control there. KeylineAD lists every other non-Tier-0 principal that can create, change or take over objects in the container (GenericAll, GenericWrite, WriteDacl, WriteOwner, CreateChild or WriteProperty).",
+    "hacker_insight": "SCCM clients look up management points in AD. Whoever can write the container can publish a rogue management point or alter site records, so clients send their registration and policy requests (with machine authentication) to an attacker-controlled host, which helps NTLM relay and credential harvesting (Misconfiguration Manager RECON and TAKEOVER techniques).",
+    "verification_cmd": "(Get-Acl 'AD:CN=System Management,CN=System,<domain DN>').Access | Where-Object { $_.ActiveDirectoryRights -match 'GenericAll|GenericWrite|WriteDacl|WriteOwner|CreateChild|WriteProperty' }",
+    "remediation_summary": "Leave Full Control on CN=System Management only to Tier-0 admins and the SCCM site servers' computer accounts; remove every other write or create grant.",
+    "remediation_cli": "dsacls \"CN=System Management,CN=System,<domain DN>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. Open ADSI Edit > Default naming context > CN=System > CN=System Management > Properties > Security > Advanced. 2. Remove write and create permissions from every principal except Tier-0 groups and the site server computer accounts.",
+    "validation_cmd": "Rescan; nothing listed",
+    "references": [
+      "SpecterOps Misconfiguration Manager (RECON-1, TAKEOVER techniques)",
+      "Microsoft Learn: Extend the Active Directory schema for Configuration Manager"
+    ]
+  },
+  {
+    "id": "kad-cfg-067",
+    "name": "SCCM Site Systems Can Be Taken Over by Coerce-and-Relay (SMB Signing Not Required)",
+    "description": "SCCM site servers are local administrators on their site systems (site database server, SMS Provider, distribution points). KeylineAD identifies site servers (computer accounts with Full Control on the System Management container) and management points, then uses its coerce-and-relay analysis to find hosts that do not require SMB signing where a site server is a local administrator, or SCCM site systems that are themselves relay targets. Needs --sweep-hosts for SMB signing and local administrators.",
+    "hacker_insight": "Any domain user can coerce the site server (PetitPotam, PrinterBug, or SCCM client push) and relay its NTLM authentication to a site system that accepts unsigned SMB, where it is a local admin. From the site database or SMS Provider the attacker grants themselves Full Administrator over the hierarchy and runs code on every SCCM client, often including DCs and Tier-0 servers (Misconfiguration Manager TAKEOVER-1/2).",
+    "verification_cmd": "Get-SmbServerConfiguration | Select RequireSecuritySignature   # on each site system ; net localgroup Administrators   # look for the site server computer account",
+    "remediation_summary": "Require SMB signing on every SCCM site system, require EPA on the site database's SQL Server, disable NTLM where possible, block coercion on site servers, and treat the site server as Tier-0 if Tier-0 hosts are SCCM clients.",
+    "remediation_cli": "Set-SmbServerConfiguration -RequireSecuritySignature $true -Force ; # SQL: Extended Protection = Required",
+    "remediation_gui": "1. GPO on site systems: Microsoft network server: Digitally sign communications (always) = Enabled. 2. SQL Server Configuration Manager: Extended Protection = Required. 3. Disable automatic client push with NTLM fallback.",
+    "validation_cmd": "Rescan with --sweep-hosts; no path listed",
+    "references": [
+      "SpecterOps Misconfiguration Manager: TAKEOVER-1, TAKEOVER-2",
+      "BloodHound CE: CoerceAndRelayNTLMToSMB",
+      "Microsoft Learn: SMB signing"
+    ]
+  },
+  {
+    "id": "kad-cfg-068",
+    "name": "PXE Boot Servers Published in Active Directory (Check PXE Media Password)",
+    "description": "Windows Deployment Services publishes an IntelliMirror service connection point under each PXE server's computer object. KeylineAD lists those servers. AD does not show whether the PXE boot media is password-protected, so each one is a review item.",
+    "hacker_insight": "PXE boot media can be requested by any host on the network. SCCM media without a password, or with a weak one that cracks offline, exposes the Network Access Account and task-sequence variables, often with domain credentials (Misconfiguration Manager CRED-1).",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(objectClass=intellimirrorSCP)' | Select DistinguishedName ; # SCCM console: Distribution point > PXE > Require a password",
+    "remediation_summary": "Set a long random password on PXE media (or turn PXE off where it is not needed), and avoid domain accounts with more than read access as the Network Access Account.",
+    "remediation_cli": "# SCCM console: Administration > Distribution Points > Properties > PXE > Require a password when computers use PXE",
+    "remediation_gui": "1. In the SCCM console open each PXE-enabled distribution point. 2. Tick Require a password when computers use PXE and set a long random one. 3. Replace the Network Access Account with Enhanced HTTP where possible.",
+    "validation_cmd": "Review each listed server; rescan",
+    "references": [
+      "SpecterOps Misconfiguration Manager: CRED-1",
+      "Microsoft Learn: Use PXE to deploy Windows over the network with Configuration Manager"
+    ]
   }
 ]

@@ -235,6 +235,8 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
+	sccmSystems := model.SCCMSiteSystems(data)
+
 	// Computers. Unconstrained delegation makes a host high value (a coerced DC TGT lands there)
 	// but not Tier-0: a path that merely reaches it is not a domain compromise.
 	for _, c := range data.Computers {
@@ -250,6 +252,14 @@ func Build(data *model.ScanData) *Graph {
 		if c.DelegationType == "unconstrained" {
 			props["unconstrainedDelegation"] = true
 			props["highValue"] = true
+		}
+		if role, ok := sccmSystems[model.SCCMShortName(c.Name)]; ok {
+			props["sccmRole"] = role
+			if strings.Contains(role, "site server") {
+				// A site server runs code on every SCCM client: high value, and Tier-0 in
+				// practice when Tier-0 hosts are SCCM clients (AD cannot show that).
+				props["highValue"] = true
+			}
 		}
 		entraServer := entraServers[strings.ToLower(strings.TrimSuffix(c.Name, "$"))]
 		if entraServer {

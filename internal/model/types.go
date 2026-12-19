@@ -702,6 +702,37 @@ type ScanData struct {
 	// groups and GPOs. ReplMetadataCollected is false when the step failed or did not run.
 	ReplMetadata          []ReplObjectMeta `json:"replMetadata,omitempty"`
 	ReplMetadataCollected bool             `json:"replMetadataCollected,omitempty"`
+
+	// SCCM is what Configuration Manager publishes in AD (System Management container, sites,
+	// management points) plus WDS PXE servers. nil = not collected. The container's DACL is in
+	// ACLs with ObjectType "sccm".
+	SCCM *SCCMInfo `json:"sccm,omitempty"`
+}
+
+// SCCMInfo is Configuration Manager's footprint in Active Directory.
+type SCCMInfo struct {
+	ContainerDN      string                `json:"containerDn,omitempty"`
+	ContainerExists  bool                  `json:"containerExists"`
+	Sites            []SCCMSite            `json:"sites,omitempty"`
+	ManagementPoints []SCCMManagementPoint `json:"managementPoints,omitempty"`
+	// PXEHosts are computers with an IntelliMirror (WDS PXE) service connection point.
+	PXEHosts []string `json:"pxeHosts,omitempty"`
+}
+
+// SCCMSite is an mSSMSSite object.
+type SCCMSite struct {
+	Name     string `json:"name"`
+	SiteCode string `json:"siteCode,omitempty"`
+	DN       string `json:"dn,omitempty"`
+}
+
+// SCCMManagementPoint is an mSSMSManagementPoint object.
+type SCCMManagementPoint struct {
+	Name        string `json:"name"`
+	DNSHostName string `json:"dnsHostName,omitempty"`
+	SiteCode    string `json:"siteCode,omitempty"`
+	Default     bool   `json:"default,omitempty"`
+	DN          string `json:"dn,omitempty"`
 }
 
 // ReplAttrMeta is one value of msDS-ReplAttributeMetaData (a DS_REPL_ATTR_META_DATA entry).

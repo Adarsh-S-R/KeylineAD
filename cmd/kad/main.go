@@ -782,6 +782,16 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		cov.AllACLs = moreErr == nil
 	}
 
+	// SCCM footprint (System Management container, sites, management points, WDS PXE servers).
+	sccm, sccmACL, sccmErr := c.CollectSCCM()
+	failed("SCCM discovery", "Configuration Manager objects (System Management container) could not be read; SCCM rules were not evaluated.", sccmErr)
+	if sccmErr == nil {
+		data.SCCM = sccm
+		if sccmACL != nil {
+			data.ACLs = append(data.ACLs, *sccmACL)
+		}
+	}
+
 	// Replication metadata of the domain root, AdminSDHolder and sensitive objects: read-only
 	// base searches of a constructed attribute (last backup, fake password changes, recent
 	// changes to sensitive attributes).
