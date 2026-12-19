@@ -76,6 +76,13 @@ type Account struct {
 	// CredentialRoaming is true when credential roaming data (msPKIAccountCredentials,
 	// msPKIDPAPIMasterKeys or msPKIRoamingTimeStamp) was visible on the account.
 	CredentialRoaming bool `json:"credentialRoaming,omitempty"`
+	// SourceAnchorSet is true when mS-DS-ConsistencyGuid is set: Entra Connect uses it as the
+	// source anchor, so the account is synchronized to Entra ID.
+	SourceAnchorSet bool `json:"sourceAnchorSet,omitempty"`
+	// EntraConnectServer and EntraTenant are read from an Entra Connect connector account's
+	// description (MSOL_ accounts only).
+	EntraConnectServer string `json:"entraConnectServer,omitempty"`
+	EntraTenant        string `json:"entraTenant,omitempty"`
 	// SupersededManagedAccountLink is msDS-SupersededManagedAccountLink (Windows Server 2025):
 	// the DN of the dMSA that replaced this account in a dMSA migration. With the dMSA's own
 	// msDS-ManagedAccountPrecededByLink it forms the two-sided link patched KDCs require.

@@ -400,6 +400,8 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			// Logon script and the Windows Server 2025 dMSA migration back-link (ignored by
 			// older schemas, which simply return nothing for it).
 			"scriptPath", "msDS-SupersededManagedAccountLink",
+			// Entra Connect source anchor (presence only: the account is synchronized).
+			"mS-DS-ConsistencyGuid",
 		},
 	)
 	if err != nil {
@@ -462,6 +464,11 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 		// is independent of what this account may delegate to, and is a takeover edge either way.
 		acc.DelegationType, acc.AllowedToActPrincipals = colDelegation(uac, acc.AllowedToDelegateTo,
 			e.GetRawAttributeValue("msDS-AllowedToActOnBehalfOfOtherIdentity"))
+
+		acc.SourceAnchorSet = len(e.GetRawAttributeValue("mS-DS-ConsistencyGuid")) > 0
+		if model.IsEntraConnectorAccount(acc.SAMAccountName) {
+			acc.EntraConnectServer, acc.EntraTenant = model.ParseEntraConnectDescription(e.GetAttributeValue("description"))
+		}
 
 		// Description password check (simple heuristic)
 		desc := strings.ToLower(e.GetAttributeValue("description"))

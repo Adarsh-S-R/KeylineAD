@@ -455,12 +455,18 @@ func registerAuthChecks() {
 			}
 		}
 		for _, a := range data.Accounts {
-			sam := strings.ToUpper(a.SAMAccountName)
-			if strings.HasPrefix(sam, "MSOL_") || (a.SAMAccountName != "" && strings.EqualFold(a.SAMAccountName, data.Domain.MSOnlineAccount)) {
-				add(r1Annotated(a, "Entra Connect AD DS connector account"), a.SAMAccountName)
-			} else if strings.HasPrefix(sam, "AZUREADSSOACC") {
-				add(r1Annotated(a, "Seamless SSO computer account"), a.SAMAccountName)
+			role := model.HybridAccountRole(a.SAMAccountName)
+			if role == "" && a.SAMAccountName != "" && strings.EqualFold(a.SAMAccountName, data.Domain.MSOnlineAccount) {
+				role = "Entra Connect AD DS connector account"
 			}
+			if role == "" || role == "Entra Kerberos object" {
+				continue
+			}
+			note := role
+			if a.EntraConnectServer != "" {
+				note += ", server " + a.EntraConnectServer
+			}
+			add(r1Annotated(a, note), a.SAMAccountName)
 		}
 		for _, c := range data.Computers {
 			if strings.HasPrefix(strings.ToUpper(c.Name), "AZUREADSSOACC") {
@@ -470,8 +476,8 @@ func registerAuthChecks() {
 			}
 		}
 		for _, g := range data.GMSAs {
-			if strings.HasPrefix(strings.ToLower(g.SAMAccountName), "provagentgmsa") {
-				add(model.AffectedObject{Type: "gmsa", DisplayName: g.SAMAccountName + " (Entra Cloud Sync agent gMSA)", DN: g.DN}, g.SAMAccountName)
+			if role := model.HybridAccountRole(g.SAMAccountName); strings.HasSuffix(role, "gMSA") {
+				add(model.AffectedObject{Type: "gmsa", DisplayName: g.SAMAccountName + " (" + role + ")", DN: g.DN}, g.SAMAccountName)
 			}
 		}
 		if n := data.Domain.MSOnlineAccount; n != "" {

@@ -188,7 +188,7 @@ func ReplMetadataTargets(data *model.ScanData, baseDN string) []ReplTarget {
 	}
 	for _, a := range data.Accounts {
 		sam := strings.ToUpper(a.SAMAccountName)
-		hybrid := HybridAccountRole(a.SAMAccountName) != ""
+		hybrid := model.HybridAccountRole(a.SAMAccountName) != ""
 		if a.IsPrivileged || a.AdminCount > 0 || sam == "KRBTGT" || strings.HasSuffix(a.SID, "-502") || hybrid {
 			add(ReplTarget{DN: a.DN, SID: a.SID, Kind: "account", Name: a.SAMAccountName, Tier0: a.IsPrivileged || sam == "KRBTGT" || strings.HasSuffix(a.SID, "-502") || hybrid})
 		}
@@ -212,27 +212,4 @@ func ReplMetadataTargets(data *model.ScanData, baseDN string) []ReplTarget {
 		add(ReplTarget{DN: g.DN, Kind: "gpo", Name: g.Name})
 	}
 	return out
-}
-
-// HybridAccountRole names the hybrid-identity role of an account by its sAMAccountName:
-// Entra Connect's AD DS connector account (MSOL_), the older DirSync/AAD Connect service
-// accounts (Sync_, AAD_), the Seamless SSO computer (AZUREADSSOACC$), the Entra Kerberos objects
-// and the Cloud Sync agent gMSA. Empty when it is none of these.
-func HybridAccountRole(sam string) string {
-	u := strings.ToUpper(strings.TrimSpace(sam))
-	switch {
-	case strings.HasPrefix(u, "MSOL_"):
-		return "Entra Connect AD DS connector account"
-	case strings.HasPrefix(u, "SYNC_") && strings.Contains(u, "_"):
-		return "Entra Connect (DirSync) service account"
-	case strings.HasPrefix(u, "AAD_") && len(u) > 4:
-		return "Entra Connect sync service account"
-	case strings.HasPrefix(u, "AZUREADSSOACC"):
-		return "Seamless SSO computer account"
-	case u == "AZUREADKERBEROS$" || u == "KRBTGT_AZUREAD":
-		return "Entra Kerberos object"
-	case strings.HasPrefix(u, "PROVAGENTGMSA"):
-		return "Entra Cloud Sync agent gMSA"
-	}
-	return ""
 }
