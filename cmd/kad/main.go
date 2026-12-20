@@ -68,6 +68,7 @@ func rootCmd() *cobra.Command {
 	root.AddCommand(uiCmd())
 	root.AddCommand(scansCmd())
 	root.AddCommand(reportCmd())
+	root.AddCommand(kerberoastCmd())
 	return root
 }
 
