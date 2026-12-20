@@ -34,17 +34,29 @@
 
 | Dark Theme | Light Theme |
 | :---: | :---: |
-| ![Overview Dark](docs/screenshots/overview-dark.png) | ![Overview Light](docs/screenshots/overview-light.png) |
+| ![Overview Dark](docs/screenshots/overview-dark.webp) | ![Overview Light](docs/screenshots/overview-light.webp) |
 
-### Attack Graph Explorer, Full-Screen Mode & Findings Inspector
+### Attack Graph Explorer
 
-| Attack Graph Explorer | Full-Screen BloodHound Mode |
+| Dark Theme | Light Theme |
 | :---: | :---: |
-| ![Attack Graph](docs/screenshots/attack-graph.png) | ![Attack Graph Full Screen](docs/screenshots/attack-graph-fullscreen.png) |
+| ![Attack Graph Dark](docs/screenshots/attack-graph-dark.webp) | ![Attack Graph Light](docs/screenshots/attack-graph-light.webp) |
 
-| Findings & Verification Inspector |
-| :---: |
-| ![Findings Inspector](docs/screenshots/findings.png) |
+### Findings & Verification Inspector
+
+| Dark Theme | Light Theme |
+| :---: | :---: |
+| ![Findings Dark](docs/screenshots/findings-dark.webp) | ![Findings Light](docs/screenshots/findings-light.webp) |
+
+### Inventory
+
+| Dark Theme | Light Theme |
+| :---: | :---: |
+| ![Inventory Dark](docs/screenshots/inventory-dark.webp) | ![Inventory Light](docs/screenshots/inventory-light.webp) |
+
+### Report Export
+
+![Report](docs/screenshots/report.webp)
 
 ---
 
