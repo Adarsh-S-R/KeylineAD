@@ -150,6 +150,34 @@ export function buildDemoScanData() {
         SID: "S-1-5-21-1000-2000-3000-501",
         IsEnabled: false,
         NeverLoggedOn: true
+      },
+      {
+        SAMAccountName: "svc_legacy_sync",
+        DisplayName: "Legacy Sync Service",
+        UPN: "svc_legacy_sync@corp.local",
+        DN: "CN=svc_legacy_sync,OU=ServiceAccounts,DC=corp,DC=local",
+        SID: "S-1-5-21-1000-2000-3000-1130",
+        IsEnabled: true,
+        IsActive: true,
+        UAC: 0x400200, // NORMAL_ACCOUNT | DONT_REQ_PREAUTH: AS-REP roastable
+        LastLogon: daysAgo(60),
+        PasswordLastSet: daysAgo(900),
+        IsPasswordStale: true,
+        MemberOf: ["CN=Domain Users,CN=Users,DC=corp,DC=local"]
+      },
+      {
+        SAMAccountName: "ghost_admin",
+        DisplayName: "Migrated Admin (ghost)",
+        UPN: "ghost_admin@corp.local",
+        DN: "CN=ghost_admin,OU=Engineering,DC=corp,DC=local",
+        SID: "S-1-5-21-1000-2000-3000-1140",
+        SIDHistory: ["S-1-5-21-1000-2000-3000-512"], // carries Domain Admins' RID from a migration that was never cleaned up
+        IsEnabled: true,
+        IsActive: true,
+        UAC: 0x210000,
+        LastLogon: daysAgo(30),
+        PasswordLastSet: daysAgo(300),
+        MemberOf: ["CN=Domain Users,CN=Users,DC=corp,DC=local"]
       }
     ],
     Computers: [
