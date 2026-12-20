@@ -350,7 +350,7 @@ func fgEmitWriteGPLinkEdges(c *fgCtx, gpoByGUID map[string]string) {
 			src := c.ensure(a.PrincipalSID, a.PrincipalName, a.PrincipalType)
 			srcName := c.nodeMap[src].Name
 			c.addEdge(src, targetID, "WriteGPLink", true, a.IsInherited,
-				fmt.Sprintf("%s ACE (%s) on %s %s lets it change gPLink", strings.Join(a.Rights, "|"), a.ObjectType, where, targetName),
+				aceLabel(a.Rights, a.ObjectType, fmt.Sprintf("%s %s lets it change gPLink", where, targetName)),
 				fmt.Sprintf("Link a GPO you control: bloodyAD -u '%s' -p <pass> set object '%s' gPLink -v '[LDAP://cn={<GPO-GUID>},cn=policies,cn=system,<domain DN>;0]' (or OUned.py with a fake GPO)", srcName, targetName),
 				"Remove the gPLink write (Manage Group Policy links) from "+targetName+" for non-Tier-0 principals")
 		}

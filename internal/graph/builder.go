@@ -639,7 +639,7 @@ func Build(data *model.ScanData) *Graph {
 			if kind == "Enroll" && targetKind == "template" {
 				continue
 			}
-			proof := fmt.Sprintf("%s ACE (%s) on %s", strings.Join(ace.Rights, "|"), ace.ObjectType, targetName)
+			proof := aceLabel(ace.Rights, ace.ObjectType, targetName)
 			if kind == "WriteOwner" {
 				ok, limited := acl.WriteOwnerLeadsToControl(objKind, aces, blockOwnerImplicit)
 				if !ok {
@@ -1627,6 +1627,17 @@ func firstLowPrivGroup(domainSID string) string {
 		return domainSID + "-513"
 	}
 	return "S-1-5-11"
+}
+
+// aceLabel renders "<rights> ACE (<objectType>) on <suffix>", dropping the
+// parens when objectType is empty (plain rights like GenericAll carry no
+// extended-right GUID, so there's nothing to put inside them).
+func aceLabel(rights []string, objectType, suffix string) string {
+	r := strings.Join(rights, "|")
+	if objectType == "" {
+		return fmt.Sprintf("%s ACE on %s", r, suffix)
+	}
+	return fmt.Sprintf("%s ACE (%s) on %s", r, objectType, suffix)
 }
 
 func qualifyName(sam, domainFQDN string) string {
