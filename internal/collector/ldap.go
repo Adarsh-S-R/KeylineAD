@@ -17,6 +17,7 @@ import (
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/patchlevel"
 	"github.com/go-ldap/ldap/v3"
 )
 
@@ -365,6 +366,9 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 			RevealedList:    e.GetAttributeValues("msDS-RevealedList"),
 			UAC:             uac,
 			OSBuild:         colOSBuild(e.GetAttributeValue("operatingSystemVersion")),
+		}
+		if dc.OperatingSystem != "" && !patchlevel.IsWindowsOS(dc.OperatingSystem) {
+			dc.OSBuild = "" // Samba: operatingSystemVersion is Samba's own version, not a Windows build
 		}
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
 			dc.SID = formatSID(sidBytes)

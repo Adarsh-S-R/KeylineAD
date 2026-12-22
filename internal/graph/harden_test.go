@@ -407,3 +407,25 @@ func TestHardenOUOwnerFromObjectACL(t *testing.T) {
 		t.Fatal("OU owner should get an Owns edge")
 	}
 }
+
+// Live LDAP scans keep DC accounts out of data.Computers; RBCD on a DC must still become an
+// AllowedToAct edge into the DC node.
+func TestRBCDEdgeOnDCRecord(t *testing.T) {
+	dom := "S-1-5-21-7-7-7"
+	data := &model.ScanData{
+		Domain:    &model.DomainInfo{FQDN: "aurora.lab", SID: dom},
+		Computers: []model.Computer{{Name: "WKS-0042", SID: dom + "-2644", DN: "CN=WKS-0042,OU=W,DC=aurora,DC=lab", IsEnabled: true}},
+		DCs: []model.DomainController{{Hostname: "dc01.aurora.lab", SID: dom + "-1000", DN: "CN=DC01,OU=Domain Controllers,DC=aurora,DC=lab",
+			AllowedToActPrincipals: []string{dom + "-2644"}}},
+	}
+	g := Build(data)
+	n := 0
+	for _, e := range g.Edges {
+		if e.Kind == "AllowedToAct" && e.Source == dom+"-2644" && e.Target == dom+"-1000" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("want one AllowedToAct edge WKS-0042 -> DC01, got %d", n)
+	}
+}

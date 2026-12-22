@@ -25,7 +25,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-auth-002", "Privileged Accounts with Password Not Required", "Authentication and Authorization", model.SeverityCritical, 10, 2, true},
 	{"kad-auth-003", "Default Administrator Account in Use", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
 	{"kad-auth-004", "Kerberoastable Service Accounts", "Authentication and Authorization", model.SeverityCritical, 10, 3, true},
-	{"kad-auth-005", "Weak Kerberos Encryption on User Accounts", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
+	{"kad-auth-005", "Weak Kerberos Encryption on User and Computer Accounts", "Authentication and Authorization", model.SeverityCritical, 5, 2, true},
 	{"kad-auth-006", "KRBTGT Password Age", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
 	{"kad-auth-007", "Accounts with Password Not Required", "Authentication and Authorization", model.SeverityHigh, 5, 2, true},
 	{"kad-auth-008", "Inactive User Accounts", "Authentication and Authorization", model.SeverityHigh, 5, 4, false},
@@ -172,6 +172,8 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-068", "PXE Boot Servers Published in Active Directory (Check PXE Media Password)", "Policy and Configuration Management", model.SeverityLow, 1, 2, false},
 	{"kad-cfg-069", "WMI Filters on Applied GPOs Writable by Non-Tier-0 Principals", "Policy and Configuration Management", model.SeverityModerate, 2, 2, true},
 	{"kad-cfg-070", "GPOs Linked for Domain Controllers but Excluded by a WMI Filter", "Policy and Configuration Management", model.SeverityModerate, 2, 2, true},
+	{"kad-cfg-071", "Member Computers on End-of-Support Windows", "Policy and Configuration Management", model.SeverityModerate, 2, 3, false},
+	{"kad-cfg-072", "Cleartext Credentials in NETLOGON Logon Scripts", "Policy and Configuration Management", model.SeverityHigh, 5, 1, true},
 	// Privileged Access Management (46)
 	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},

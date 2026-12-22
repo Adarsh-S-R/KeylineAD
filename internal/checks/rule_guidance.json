@@ -60,7 +60,7 @@
   },
   {
     "id": "kad-auth-005",
-    "name": "Weak Kerberos Encryption on User Accounts",
+    "name": "Weak Kerberos Encryption on User and Computer Accounts",
     "description": "Enabled user accounts whose Kerberos keys stop at RC4: msDS-SupportedEncryptionTypes is set without the AES bits (0x8/0x10) but with RC4 (0x4), or the attribute is unset on an account that has an SPN, so service tickets for it fall back to the DC default, RC4-HMAC on DCs without the newer AES-only default. RC4 tickets crack far faster offline (Kerberoasting) and RC4 is being removed from Windows. DES-only accounts are reported by kad-auth-020.",
     "hacker_insight": "Attackers request RC4-encrypted service tickets for these accounts (Rubeus kerberoast /rc4opsec or GetUserSPNs.py) and crack them with hashcat -m 13100, which is many times faster than AES (-m 19700).",
     "verification_cmd": "Get-ADUser -Filter 'Enabled -eq $true' -Properties msDS-SupportedEncryptionTypes,ServicePrincipalName | Where-Object { ($_.'msDS-SupportedEncryptionTypes' -band 0x18) -eq 0 -and ($_.'msDS-SupportedEncryptionTypes' -band 0x4 -or $_.ServicePrincipalName) }",
@@ -2844,6 +2844,37 @@
       "Microsoft KB5073381: Kerberos RC4 disablement",
       "Microsoft Learn: Detect and remediate RC4 usage in Kerberos",
       "MITRE ATT&CK T1558.003"
+    ]
+  },
+  {
+    "id": "kad-cfg-071",
+    "name": "Member Computers on End-of-Support Windows",
+    "description": "These enabled member computers (domain controllers are kad-cfg-051's) run a Windows release whose support has ended, or ends within 180 days, going by operatingSystem and the build in operatingSystemVersion. Windows XP, Vista, 7, 8 and 8.1, Windows Server 2003, 2008 and 2008 R2 ended long ago; Windows Server 2012 and 2012 R2 left extended support on 2023-10-10 and their paid ESU ended on 2026-10-13; Windows 10 (except LTSC/IoT editions) ended on 2025-10-14, with paid ESU sold until 2028-10-10; Windows Server 2016 ends on 2027-01-12. Windows 11 versions are judged by build with Enterprise/Education dates. Linux, macOS and appliance accounts are not judged. Dates last reviewed 2026-12-22 (Microsoft Lifecycle).",
+    "hacker_insight": "Out-of-support hosts keep every vulnerability published after their end date, including wormable SMB and RDP bugs and local privilege escalations. One such member server with a Tier-0 session or a cached admin credential is a short path to the domain; attackers list them with a single LDAP query on operatingSystem.",
+    "verification_cmd": "Get-ADComputer -Filter 'Enabled -eq $true' -Properties OperatingSystem,OperatingSystemVersion,LastLogonDate | Sort OperatingSystem | Select Name,OperatingSystem,OperatingSystemVersion,LastLogonDate",
+    "remediation_summary": "Upgrade or replace each listed host; retire accounts of hosts that no longer exist. Where a legacy host must stay, isolate it on its own network segment, keep Tier-0 accounts off it and buy Extended Security Updates where Microsoft still sells them.",
+    "remediation_cli": "Disable-ADAccount -Identity '<computer>$'  (retired hosts) ; Get-ADComputer '<computer>' -Properties OperatingSystem,LastLogonDate",
+    "remediation_gui": "1. In Active Directory Users and Computers, check each listed computer's last logon. 2. Disable and later delete accounts of hosts that are gone. 3. Plan the upgrade or replacement of live hosts, and isolate any that must stay.",
+    "validation_cmd": "Get-ADComputer -Filter 'Enabled -eq $true' -Properties OperatingSystem | Group OperatingSystem | Select Count,Name",
+    "references": [
+      "Microsoft Lifecycle: Windows 10, Windows 11, Windows Server 2016, Windows Server 2012 R2, Windows Server 2008 R2, Windows 7",
+      "ANSSI AD checklist: obsolete operating systems",
+      "ASD: Detecting and mitigating Active Directory compromises"
+    ]
+  },
+  {
+    "id": "kad-cfg-072",
+    "name": "Cleartext Credentials in NETLOGON Logon Scripts",
+    "description": "Scripts in NETLOGON (SYSVOL\\<domain>\\scripts, where users' scriptPath points) hold a literal password: a net use with /user: and a password, a schtasks /rp or PsExec -p value, a /password: switch, ConvertTo-SecureString from a plain-text literal, a password assigned to a variable, or a password written in a comment. Variables (%VAR%, $var), prompts (*, Read-Host) and switches are not counted. The line is shown with the secret masked; GPO startup and logon scripts are reported under kad-cfg-001.",
+    "hacker_insight": "Every authenticated user can read NETLOGON, so a password in a logon script is a password given to the whole domain. Attackers grep the share for net use, /user:, -p and ConvertTo-SecureString straight after getting any domain account; mapped-drive service accounts often have rights on file servers or more.",
+    "verification_cmd": "Get-ChildItem \\\\<domain>\\NETLOGON -Recurse -Include *.bat,*.cmd,*.ps1,*.vbs,*.kix | Select-String -Pattern '/user:','/rp ','-p ','password','ConvertTo-SecureString'",
+    "remediation_summary": "Reset the exposed account's password now, then remove the credential from the script: map drives with the user's own logon (no /user:), use Group Policy Preferences drive maps without stored passwords, gMSAs for scheduled tasks, or a secrets vault for anything that needs a service identity.",
+    "remediation_cli": "Set-ADAccountPassword -Identity <account> -Reset ; (edit the script in \\\\<domain>\\NETLOGON to drop the password)",
+    "remediation_gui": "1. Reset the password of the account named in the script. 2. Edit the script in \\\\<domain>\\NETLOGON and remove the credential. 3. Replace stored-credential drive maps with Group Policy Preferences drive maps that use the user's own logon.",
+    "validation_cmd": "Rescan with SYSVOL access (SMB or --sysvol); the script no longer appears.",
+    "references": [
+      "MITRE ATT&CK T1552.001: Unsecured Credentials in Files",
+      "ASD: Detecting and mitigating Active Directory compromises (credentials in SYSVOL)"
     ]
   }
 ]

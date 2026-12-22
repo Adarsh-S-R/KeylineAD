@@ -738,6 +738,13 @@ type ScanData struct {
 	// AD; SysvolListed is true when SYSVOL's Policies folder was listed.
 	SysvolOrphanFolders []string `json:"sysvolOrphanFolders,omitempty"`
 	SysvolListed        bool     `json:"sysvolListed,omitempty"`
+	// NetlogonScanned is true when SYSVOL's scripts folder (the NETLOGON share) was listed and
+	// its logon scripts read; NetlogonScripts counts the script files read.
+	// LogonScriptCredentials are the lines in those scripts that hold a literal credential,
+	// stored redacted.
+	NetlogonScanned        bool                    `json:"netlogonScanned,omitempty"`
+	NetlogonScripts        int                     `json:"netlogonScripts,omitempty"`
+	LogonScriptCredentials []LogonScriptCredential `json:"logonScriptCredentials,omitempty"`
 	// Coverage records what this scan actually collected, so rules can answer NotEvaluable
 	// instead of Secure when their input was never gathered. nil on data that predates it.
 	Coverage *Coverage `json:"coverage,omitempty"`
@@ -1041,4 +1048,13 @@ type ScanResult struct {
 	// ScoreAvailable is false when no rule could be evaluated: Score is then meaningless and is
 	// shown as "N/A" (results saved before this field existed: see scoring.Available).
 	ScoreAvailable bool `json:"ScoreAvailable,omitempty"`
+}
+
+// LogonScriptCredential is one script line in NETLOGON that holds a literal credential. File is
+// the path relative to the NETLOGON share with forward slashes; Line is redacted.
+type LogonScriptCredential struct {
+	File    string `json:"file"`
+	LineNum int    `json:"lineNum"`
+	Reason  string `json:"reason"`
+	Line    string `json:"line"`
 }

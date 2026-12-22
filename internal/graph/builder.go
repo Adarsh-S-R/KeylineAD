@@ -595,6 +595,31 @@ func Build(data *model.ScanData) *Graph {
 				"Clear msDS-AllowedToActOnBehalfOfOtherIdentity on computer object")
 		}
 	}
+	// A live LDAP scan keeps DC accounts out of data.Computers and stores their RBCD list on the
+	// DomainController; add those edges unless the same DC also came in as a computer above.
+	compDNs := make(map[string]bool, len(data.Computers))
+	for _, c := range data.Computers {
+		compDNs[strings.ToLower(c.DN)] = true
+	}
+	for _, dc := range data.DCs {
+		if len(dc.AllowedToActPrincipals) == 0 || (dc.DN != "" && compDNs[strings.ToLower(dc.DN)]) {
+			continue
+		}
+		dst := goDCIDForDN(data.DCs, dc.DN, "")
+		if dst == "" {
+			dst = dc.SID
+			if dst == "" {
+				dst = "DC:" + strings.ToUpper(dc.Hostname)
+			}
+		}
+		for _, allowedSID := range dc.AllowedToActPrincipals {
+			srcID := ensurePrincipalNode(allowedSID, "", "")
+			addEdge(srcID, dst, "AllowedToAct", true, false,
+				"msDS-AllowedToActOnBehalfOfOtherIdentity RBCD ACE on a domain controller",
+				fmt.Sprintf("getST.py -spn 'cifs/%s' -impersonate Administrator ...", dc.Hostname),
+				"Clear msDS-AllowedToActOnBehalfOfOtherIdentity on the domain controller account")
+		}
+	}
 
 	// gMSA retrieval edges (attach to existing account node when present in data.Accounts)
 	for _, gmsa := range data.GMSAs {
