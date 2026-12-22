@@ -37,7 +37,10 @@ const FAMILY_BY_KIND = {
   WriteGPLink: "gpo",
   Contains: "gpo",
   SameForestTrust: "trust",
-  CrossForestTrust: "trust"
+  CrossForestTrust: "trust",
+  SpoofSIDHistory: "trust",
+  AbuseTGTDelegation: "trust",
+  GoldenCert: "adcs"
 };
 
 // Edge colours by family. Red and orange are kept for the families that hand over control

@@ -983,7 +983,8 @@ func Build(data *model.ScanData) *Graph {
 	// forests or for external trusts, SID-history injection only works when filtering is off: an
 	// external trust without QUARANTINED_DOMAIN (0x4), or a forest trust (0x8) with
 	// TREAT_AS_EXTERNAL (0x40, SID history enabled). Our trusted-domain object only says how we
-	// filter SIDs coming from the partner, so a CrossForestTrust edge is only ever partner -> us.
+	// filter SIDs coming from the partner, so a SpoofSIDHistory edge (BloodHound's name for it;
+	// KeylineAD called it CrossForestTrust before) is only ever partner -> us.
 	if domTargetID := domainSID; domTargetID != "" || data.Domain != nil {
 		if domTargetID == "" {
 			domTargetID = "DOMAIN:" + domainFQDN
@@ -1056,8 +1057,18 @@ func Build(data *model.ScanData) *Graph {
 				noFilter = tr.TrustAttributes&0x4 == 0
 				why = "external trust without QUARANTINED_DOMAIN (0x4): SID filtering is off"
 			}
+			// AbuseTGTDelegation: the partner trusts us, so our DCs authenticate to its hosts, and
+			// our side of the trust lets TGTs be delegated across it (0x800). Whoever controls the
+			// partner coerces one of our DCs to an unconstrained-delegation host there and keeps
+			// the DC's TGT.
+			if inbound && tr.TrustAttributes&0x800 != 0 {
+				addEdge(partnerID, domTargetID, "AbuseTGTDelegation", false, false,
+					strings.ToUpper(partnerFQDN)+" trusts "+domainFQDN+" and the trust has CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION (0x800, trustAttributes="+attrs+"): a DC of "+domainFQDN+" coerced to an unconstrained-delegation host in "+strings.ToUpper(partnerFQDN)+" leaves its TGT there",
+					fmt.Sprintf("Rubeus monitor on an unconstrained host in %s; coercer coerce -t <%s DC> -l <that host>; Rubeus ptt; secretsdump.py -k <%s DC>", strings.ToLower(partnerFQDN), strings.ToLower(domainFQDN), strings.ToLower(domainFQDN)),
+					"Disable TGT delegation across the trust: netdom trust "+strings.ToLower(domainFQDN)+" /domain:"+strings.ToLower(partnerFQDN)+" /EnableTGTDelegation:No")
+			}
 			if noFilter && outbound {
-				addEdge(partnerID, domTargetID, "CrossForestTrust", false, false,
+				addEdge(partnerID, domTargetID, "SpoofSIDHistory", false, false,
 					domainFQDN+" trusts "+strings.ToUpper(partnerFQDN)+" (trustAttributes="+attrs+"); "+why,
 					fmt.Sprintf("ticketer.py -domain %s -aesKey <krbtgt_aes> -extra-sid %s-<rid_ge_1000> <user>", strings.ToLower(partnerFQDN), domTargetID),
 					"Enable SID filtering (netdom trust /quarantine:yes for external trusts) and clear TREAT_AS_EXTERNAL / SID history on forest trusts (netdom trust /enablesidhistory:no)")
@@ -1383,6 +1394,8 @@ func Build(data *model.ScanData) *Graph {
 	pc.coerceToTGTEdges()
 	pc.dcsyncEdges()
 	pc.tierZero()
+	pc.goldenCertEdges()
+	pc.weakMappingEdges()
 
 	for _, id := range goSortedNodeIDs(nodeMap) {
 		n := nodeMap[id]

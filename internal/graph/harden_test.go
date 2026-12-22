@@ -368,8 +368,8 @@ func TestHardenTrusts(t *testing.T) {
 	if n, ok := hdNode(g, "S-1-5-21-7-7-7"); !ok || n.Name != "FOREST.LOCAL" || n.DN != "DC=forest,DC=local" {
 		t.Fatalf("partner should be keyed by SID and named by FQDN: %+v", n)
 	}
-	if len(hdEdges(g, "CrossForestTrust")) != 1 || !hdHasEdge(g, "DOMAIN:SIDHIST.LOCAL", "CrossForestTrust", hdSID) {
-		t.Fatalf("only the outbound forest trust with SID history enabled is a SID-filtering gap: %+v", hdEdges(g, "CrossForestTrust"))
+	if len(hdEdges(g, "SpoofSIDHistory")) != 1 || !hdHasEdge(g, "DOMAIN:SIDHIST.LOCAL", "SpoofSIDHistory", hdSID) {
+		t.Fatalf("only the outbound forest trust with SID history enabled is a SID-filtering gap: %+v", hdEdges(g, "SpoofSIDHistory"))
 	}
 	// Outbound intra-forest trust: the partner reaches us, not the other way.
 	if !hdHasEdge(g, "DOMAIN:CHILD.CORP.LOCAL", "SameForestTrust", hdSID) || hdHasEdge(g, hdSID, "SameForestTrust", "DOMAIN:CHILD.CORP.LOCAL") {
