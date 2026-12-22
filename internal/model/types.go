@@ -897,6 +897,27 @@ type Coverage struct {
 	CredentialRoaming bool `json:"credentialRoaming,omitempty"`
 	// ReplMetadata is true when msDS-ReplAttributeMetaData was read for the sensitive objects.
 	ReplMetadata bool `json:"replMetadata,omitempty"`
+	// SourceFiles records what each collected source file contributed, so the report can show
+	// per-file completeness ("ous.json: 12 records") instead of only "the step ran". A file
+	// that was present but contributed nothing is the signal a coarse boolean cannot give.
+	SourceFiles []SourceFile `json:"sourceFiles,omitempty"`
+	// UnresolvedSIDs counts the distinct ACE/owner SIDs that match no object in the dataset and
+	// no well-known SID. These are not parse failures: the reference is intact but points at a
+	// principal that was never collected (another domain, a host-local group, a deleted object),
+	// so any finding naming one shows a raw SID instead of a name.
+	UnresolvedSIDs int `json:"unresolvedSids,omitempty"`
+	// UnresolvedSIDSample holds a few of those SIDs, sorted, so the gap is actionable.
+	UnresolvedSIDSample []string `json:"unresolvedSidSample,omitempty"`
+}
+
+// SourceFile records how many records one collected source file contributed.
+type SourceFile struct {
+	Name string `json:"name"`
+	Type string `json:"type,omitempty"`
+	// Records is how many records were parsed into the model.
+	Records int `json:"records"`
+	// Skipped is how many were dropped because they did not match the expected schema.
+	Skipped int `json:"skipped,omitempty"`
 }
 
 // Check result types

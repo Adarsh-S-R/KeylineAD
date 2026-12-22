@@ -1,6 +1,7 @@
 package acl
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -66,12 +67,30 @@ func ResolveScanPrincipals(data *model.ScanData) {
 		sidType[data.Domain.SID+"-520"] = "Group"
 	}
 
+	// A SID that matches no collected object and no well-known SID is an orphan reference: the
+	// ACE itself parsed fine, but the principal it names was never collected, so every finding
+	// that mentions it can only print a raw SID. Recorded as coverage, not as a parse failure.
+	unresolved := map[string]bool{}
+	noteUnresolved := func(sid string) {
+		if sid == "" {
+			return
+		}
+		if _, ok := sidName[sid]; ok {
+			return
+		}
+		if WellKnownSIDName(sid) != sid {
+			return // a well-known SID resolves to a name even with nothing collected
+		}
+		unresolved[sid] = true
+	}
+
 	resolveList := func(aces []model.ACE) {
 		for i := range aces {
 			sid := aces[i].PrincipalSID
 			if sid == "" {
 				continue
 			}
+			noteUnresolved(sid)
 			if n, ok := sidName[sid]; ok && n != "" {
 				aces[i].PrincipalName = n
 			} else if aces[i].PrincipalName == "" {
@@ -91,6 +110,7 @@ func ResolveScanPrincipals(data *model.ScanData) {
 		resolveList(data.ACLs[i].ACEs)
 		resolveList(data.ACLs[i].InheritableACEs)
 		if data.ACLs[i].OwnerSID != "" {
+			noteUnresolved(data.ACLs[i].OwnerSID)
 			if n, ok := sidName[data.ACLs[i].OwnerSID]; ok && n != "" {
 				data.ACLs[i].OwnerName = n
 			}
@@ -120,5 +140,25 @@ func ResolveScanPrincipals(data *model.ScanData) {
 	}
 	if data.DeletedObjectsACL != nil {
 		resolveList(data.DeletedObjectsACL.ACEs)
+		noteUnresolved(data.DeletedObjectsACL.OwnerSID)
+	}
+
+	// Assigned, never appended: this runs again whenever a stored scan is reloaded, and a
+	// re-resolve of the same data must not grow the recorded counts.
+	if data.Coverage != nil {
+		sids := make([]string, 0, len(unresolved))
+		for sid := range unresolved {
+			sids = append(sids, sid)
+		}
+		sort.Strings(sids)
+		data.Coverage.UnresolvedSIDs = len(sids)
+		if len(sids) > unresolvedSIDSampleMax {
+			sids = sids[:unresolvedSIDSampleMax]
+		}
+		data.Coverage.UnresolvedSIDSample = sids
 	}
 }
+
+// unresolvedSIDSampleMax caps the recorded sample so a badly fragmented multi-domain import
+// cannot bloat the stored scan with thousands of SIDs.
+const unresolvedSIDSampleMax = 10

@@ -859,9 +859,35 @@ func goPathTotalText(g *graph.Graph) string {
 }
 
 // goCoverageNotes lists the collection gaps recorded with the scan, for the scope section.
+// The per-source-file and orphan-SID lines are derived here rather than stored in Notes, so
+// re-rendering a scan (or re-resolving it on load) can never duplicate them.
 func goCoverageNotes(data *model.ScanData) []string {
 	if data == nil || data.Coverage == nil {
 		return nil
 	}
-	return data.Coverage.Notes
+	notes := append([]string(nil), data.Coverage.Notes...)
+	if files := data.Coverage.SourceFiles; len(files) > 0 {
+		parts := make([]string, 0, len(files))
+		empty := 0
+		for _, f := range files {
+			if f.Records == 0 {
+				empty++
+			}
+			parts = append(parts, fmt.Sprintf("%s %d", f.Name, f.Records))
+		}
+		note := fmt.Sprintf("Records ingested per source file: %s.", strings.Join(parts, ", "))
+		if empty > 0 {
+			note += fmt.Sprintf(" %d file(s) contributed no records - that object type is absent from this export, not proven absent from the directory.", empty)
+		}
+		notes = append(notes, note)
+	}
+	if n := data.Coverage.UnresolvedSIDs; n > 0 {
+		note := fmt.Sprintf("%d distinct SID(s) referenced by an ACE or owner match no collected object and no well-known SID, so findings naming them show a raw SID. "+
+			"Usual causes: a principal in another domain of the forest, a host-local group, or a deleted object.", n)
+		if s := data.Coverage.UnresolvedSIDSample; len(s) > 0 {
+			note += " For example: " + strings.Join(s, ", ") + "."
+		}
+		notes = append(notes, note)
+	}
+	return notes
 }
