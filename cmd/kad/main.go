@@ -669,7 +669,7 @@ func reportCmd() *cobra.Command {
 func goSummaryLine(sr *model.ScanResult, g *graph.Graph) string {
 	paths := fmt.Sprint(g.Stats.TotalPaths)
 	if g.Stats.PathsTruncated {
-		paths = fmt.Sprintf("%d (first %d kept)", g.Stats.TotalPaths, len(g.Paths))
+		paths = fmt.Sprintf("%d (riskiest %d drawn in full, all listed in the UI and CSV)", g.Stats.TotalPaths, len(g.Paths))
 	}
 	line := fmt.Sprintf("[+] Score: %s | Vulnerable: %d of %d evaluated | Graph: %d nodes, %d edges, %s principal(s) with a Tier-0 path",
 		scoring.Label(sr.Score, scoring.Available(sr)), sr.Summary.Vulnerable, sr.Summary.Vulnerable+sr.Summary.Secure,

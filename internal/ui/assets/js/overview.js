@@ -14,7 +14,7 @@ function scoreGrade(score) {
 // kept path list is capped ("1204 (250 kept)").
 export function pathCountText(gs) {
   const total = gs.totalPaths ?? gs.pathCount ?? 0;
-  if (gs.pathsTruncated) return `${total} (${gs.pathCount || 0} kept)`;
+  if (gs.pathsTruncated) return `${total} (${gs.pathCount || 0} drawn)`;
   return String(total);
 }
 
@@ -331,7 +331,7 @@ export function renderOverview(d) {
   qs("navVulnCount").textContent = String(sum.Vulnerable || 0);
   const navPaths = qs("navPathCount");
   navPaths.textContent = String(gs.totalPaths ?? gs.pathCount ?? 0);
-  navPaths.title = gs.pathsTruncated
+    ? `${gs.totalPaths} principals can reach Tier-0; the ${gs.pathCount} riskiest are drawn in full, and every one can be searched or exported from the Paths tab`
     ? `${gs.totalPaths} principals can reach Tier-0; the ${gs.pathCount} shortest paths are kept`
     : "Principals with a path to Tier-0";
 
