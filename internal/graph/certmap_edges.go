@@ -216,7 +216,12 @@ func (c *postCtx) goldenCertEdges() {
 		if !ok || hn == nil {
 			continue
 		}
+		// The host's domain by name, else by the host's SID (a collection without a usable
+		// domain name still has the domain SID).
 		dom := c.md.byFQDN[strings.ToUpper(hn.Domain)]
+		if dom == "" || c.nodeMap[dom] == nil {
+			dom = c.md.domainSIDFor(id)
+		}
 		if dom == "" || c.nodeMap[dom] == nil {
 			continue
 		}
