@@ -898,8 +898,8 @@ func probeLDAPSigning(host string, cfg model.ScanConfig, pcfg ProbeConfig) *bool
 	conn.SetTimeout(pcfg.Timeout)
 
 	if cfg.NTHash != "" {
-		h, err := normalizeNTHash(cfg.NTHash)
-		if err != nil {
+		h, herr := normalizeNTHash(cfg.NTHash)
+		if herr != nil {
 			return nil
 		}
 		err = conn.NTLMBindWithHash(netbiosDomain(&cfg), ntlmBindUser(&cfg), h)
@@ -949,8 +949,8 @@ func probeLDAPSChannelBinding(host string, cfg model.ScanConfig, pcfg ProbeConfi
 	conn.SetTimeout(pcfg.Timeout)
 
 	if cfg.NTHash != "" {
-		h, err := normalizeNTHash(cfg.NTHash)
-		if err != nil {
+		h, herr := normalizeNTHash(cfg.NTHash)
+		if herr != nil {
 			return nil
 		}
 		err = conn.NTLMBindWithHash(netbiosDomain(&cfg), ntlmBindUser(&cfg), h)
