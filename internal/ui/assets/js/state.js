@@ -23,6 +23,8 @@ export const state = {
   drag: { active: false, moved: false, node: null, pan: false, lx: 0, ly: 0 },
   invType: "accounts",
   invItems: [],
+  invTotal: 0,
+  invMultiDomain: false,
   invPage: 1,
   invPageSize: 100
 };

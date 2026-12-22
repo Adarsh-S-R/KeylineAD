@@ -399,35 +399,6 @@ const INV_EMPTY_COPY = {
   ous: "No OUs in this scan, or the OU search did not run."
 };
 
-function sortValue(col, row) {
-  const v = row[col];
-  if (Array.isArray(v)) return v.length === 0 ? null : v.length;
-  if (typeof v === "boolean") return v ? 1 : 0;
-  if (v === null || v === undefined || v === "") return null;
-  if (NUM_COLS.has(col)) {
-    const n = Number(v);
-    return Number.isNaN(n) ? null : n;
-  }
-  return String(v).toLowerCase();
-}
-
-function compareRows(col, dir, a, b, primaryCol) {
-  const va = sortValue(col, a);
-  const vb = sortValue(col, b);
-  // Missing/blank values always sort to the end, regardless of direction.
-  if (va === null && vb === null) {
-    return primaryCol && primaryCol !== col ? compareRows(primaryCol, 1, a, b, null) : 0;
-  }
-  if (va === null) return 1;
-  if (vb === null) return -1;
-  if (va < vb) return -dir;
-  if (va > vb) return dir;
-  if (primaryCol && primaryCol !== col) {
-    return compareRows(primaryCol, 1, a, b, null);
-  }
-  return 0;
-}
-
 function renderInvPager(total, startIdx, endIdx, totalPages) {
   const info = qs("invPageInfo");
   if (info) {
@@ -457,7 +428,7 @@ function renderInvPager(total, startIdx, endIdx, totalPages) {
     b.type = "button";
     b.addEventListener("click", () => {
       state.invPage = p;
-      renderInventory();
+      refreshInventory();
       const w = qs("invTableWrap");
       if (w) w.scrollTop = 0;
     });
@@ -466,56 +437,57 @@ function renderInvPager(total, startIdx, endIdx, totalPages) {
   }
 }
 
-function multiDomain(rows) {
-  let first = null;
-  for (const r of rows) {
-    const d = (r.domain || "").toLowerCase();
-    if (!d) continue;
-    if (first === null) first = d;
-    else if (d !== first) return true;
-  }
-  return false;
-}
+// The server searches, sorts and pages the rows (GET .../inventory?type=&page=...), so a
+// 100,000-user scan sends one page of accounts instead of the whole list.
+let invReq = 0;
 
-function buildSearchText(row) {
-  const parts = [];
-  for (const [k, v] of Object.entries(row)) {
-    if (v === null || v === undefined || v === "" || k === "ACEs" || k === "MemberOf") continue;
-    if (Array.isArray(v)) {
-      if (v.length > 0 && v.length <= 20) parts.push(v.join(" "));
-    } else {
-      parts.push(String(v));
-    }
+export async function refreshInventory({ loader = false } = {}) {
+  if (!state.activeScanId) {
+    state.invItems = [];
+    state.invTotal = 0;
+    renderInventory();
+    return;
   }
-  return parts.join("\t").toLowerCase();
+  const seq = ++invReq;
+  const params = new URLSearchParams({
+    type: state.invType,
+    page: String(state.invPage || 1),
+    pageSize: String(Number(state.invPageSize) || 0)
+  });
+  const q = qs("invSearch").value.trim();
+  if (q) params.set("q", q);
+  if (invSort.col) {
+    params.set("sort", invSort.col);
+    params.set("dir", invSort.dir > 0 ? "asc" : "desc");
+    const primary = (INV_COLUMNS[state.invType] || [])[0];
+    if (primary) params.set("tie", primary);
+  }
+  const card = qs("invTableCard");
+  if (loader) setContainerLoader(card, true, `Loading ${INV_TYPE_LABELS[state.invType] || state.invType}...`, "Building searchable directory table");
+  try {
+    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/inventory?${params.toString()}`);
+    if (seq !== invReq) return;
+    state.invItems = res.items || [];
+    state.invTotal = typeof res.total === "number" ? res.total : state.invItems.length;
+    state.invMultiDomain = !!res.multiDomain;
+    if (res.page) state.invPage = res.page;
+    renderInventory();
+  } catch (err) {
+    if (seq !== invReq) return;
+    state.invItems = [];
+    state.invTotal = 0;
+    renderInventory();
+    showToast("Could not load inventory: " + err.message, true);
+  } finally {
+    if (loader) setContainerLoader(card, false);
+  }
 }
 
 export async function loadInventory() {
   closeInvInspector();
-  if (!state.activeScanId) {
-    state.invItems = [];
-    state.invPage = 1;
-    renderInventory();
-    return;
-  }
-  const card = qs("invTableCard");
-  setContainerLoader(card, true, `Loading ${INV_TYPE_LABELS[state.invType] || state.invType}...`, "Building searchable directory table");
-  const scanAtStart = state.activeScanId;
-  const typeAtStart = state.invType;
-  try {
-    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/inventory?type=${encodeURIComponent(state.invType)}`);
-    if (state.activeScanId !== scanAtStart || state.invType !== typeAtStart) return;
-    state.invItems = (res.items || []).map((row) => ({ ...row, _q: buildSearchText(row) }));
-    invSort = { col: null, dir: 1 };
-    state.invPage = 1;
-    renderInventory();
-  } catch (err) {
-    state.invItems = [];
-    renderInventory();
-    showToast("Could not load inventory: " + err.message, true);
-  } finally {
-    setContainerLoader(card, false);
-  }
+  invSort = { col: null, dir: 1 };
+  state.invPage = 1;
+  await refreshInventory({ loader: true });
 }
 
 export function renderInventory() {
@@ -523,7 +495,7 @@ export function renderInventory() {
   const card = qs("invTableCard");
   wrap.innerHTML = "";
   const q = qs("invSearch").value.trim().toLowerCase();
-  let items = q ? state.invItems.filter((item) => (item._q || "").includes(q)) : state.invItems;
+  const items = state.invItems || [];
   if (card) card.classList.toggle("is-empty", items.length === 0);
   if (items.length === 0) {
     renderInvPager(0, 0, 0, 1);
@@ -539,7 +511,7 @@ export function renderInventory() {
         title: "No matching inventory items",
         copy: "No directory objects matched your current search text in this category.",
         actionLabel: "Clear filter",
-        onAction: () => { qs("invSearch").value = ""; state.invPage = 1; renderInventory(); }
+        onAction: () => { qs("invSearch").value = ""; state.invPage = 1; refreshInventory(); }
       }));
     } else {
       wrap.appendChild(buildEmptyNotice({
@@ -553,7 +525,7 @@ export function renderInventory() {
   const cols = (INV_COLUMNS[state.invType] || Object.keys(items[0]).filter((k) => k !== "_q").slice(0, 6)).filter((c) => items.some((it) => c in it));
   // A merged forest import holds objects of several domains, and the same account name can
   // exist in each, so the domain gets its own column. Single-domain scans stay as they were.
-  if (["accounts", "computers", "dcs", "groups"].includes(state.invType) && multiDomain(state.invItems)) cols.splice(1, 0, "domain");
+  if (["accounts", "computers", "dcs", "groups"].includes(state.invType) && state.invMultiDomain) cols.splice(1, 0, "domain");
   if (invSort.col && !cols.includes(invSort.col)) invSort = { col: null, dir: 1 };
   const table = el("table", "inv-table");
   const thead = el("thead");
@@ -570,7 +542,7 @@ export function renderInventory() {
         invSort = { col: null, dir: 1 };
       }
       state.invPage = 1;
-      renderInventory();
+      refreshInventory();
       wrap.scrollTop = 0;
     });
     hr.appendChild(th);
@@ -578,20 +550,15 @@ export function renderInventory() {
   thead.appendChild(hr);
   table.appendChild(thead);
 
-  if (invSort.col) {
-    const primaryCol = cols[0] || null;
-    items = items.slice().sort((a, b) => compareRows(invSort.col, invSort.dir, a, b, primaryCol));
-  }
-
-  const total = items.length;
+  const total = typeof state.invTotal === "number" ? state.invTotal : items.length;
   const pageSize = Number(state.invPageSize);
   const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(total / pageSize)) : 1;
   state.invPage = Math.max(1, Math.min(state.invPage || 1, totalPages));
   const startIdx = pageSize > 0 ? (state.invPage - 1) * pageSize : 0;
-  const endIdx = pageSize > 0 ? Math.min(total, startIdx + pageSize) : total;
+  const endIdx = startIdx + items.length;
 
   const tbody = el("tbody");
-  items.slice(startIdx, endIdx).forEach((row) => {
+  items.forEach((row) => {
     const tr = el("tr");
     const rk = rowIdentity(row);
     if (selectedInvKey && rk === selectedInvKey) tr.classList.add("selected");
