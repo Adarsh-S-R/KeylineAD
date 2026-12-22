@@ -286,14 +286,14 @@ func (s *Store) SaveScan(sr *model.ScanResult, g *graph.Graph, profile, source s
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// The scan data and the graph are each hundreds of MB at 100,000 users. They go to SQLite
-	// without a string copy, and in one INSERT: updating one column afterwards would rewrite
-	// the whole row and leave the old copy as free pages in the file.
-	graphB, err := json.Marshal(g)
+	// The scan data and the graph are each hundreds of MB of JSON at 100,000 users. They are
+	// stored gzip-compressed (see blob.go), in one INSERT: updating one column afterwards would
+	// rewrite the whole row and leave the old copy as free pages in the file.
+	graphB, err := encodeBlob(g)
 	if err != nil {
 		return err
 	}
-	scanDataB, err := json.Marshal(sr.ScanData)
+	scanDataB, err := encodeBlob(sr.ScanData)
 	if err != nil {
 		return err
 	}
@@ -306,7 +306,7 @@ func (s *Store) SaveScan(sr *model.ScanResult, g *graph.Graph, profile, source s
 			scan_data_json=excluded.scan_data_json, graph_json=excluded.graph_json,
 			node_count=excluded.node_count, edge_count=excluded.edge_count, path_count=excluded.path_count
 	`, sr.ScanID, sr.Domain, sr.ScannedAt.UTC().Format(time.RFC3339), profile, source, sr.Score,
-		string(summaryB), bytesAsString(scanDataB), bytesAsString(graphB),
+		string(summaryB), scanDataB, graphB,
 		len(g.Nodes), len(g.Edges), goTotalPaths(g))
 	if err != nil {
 		return err
@@ -403,10 +403,9 @@ func (s *Store) getScanUncached(scanID string) (*model.ScanResult, *graph.Graph,
 	m.ScannedAt, _ = time.Parse(time.RFC3339, ts)
 	_ = json.Unmarshal([]byte(sumJSON), &m.Summary)
 
-	var sd *model.ScanData
-	if len(dataJSON) > 0 && string(dataJSON) != "null" {
-		sd = &model.ScanData{}
-		if err := json.Unmarshal(dataJSON, sd); err != nil {
+	var sd *model.ScanData // stays nil for a stored "null"
+	if len(dataJSON) > 0 {
+		if err := decodeBlob(dataJSON, &sd); err != nil {
 			return nil, nil, nil, err
 		}
 	}
@@ -414,7 +413,7 @@ func (s *Store) getScanUncached(scanID string) (*model.ScanResult, *graph.Graph,
 	g := &graph.Graph{}
 	dataJSON = nil
 	if len(graphJSON) > 0 {
-		if err := json.Unmarshal(graphJSON, g); err != nil {
+		if err := decodeBlob(graphJSON, g); err != nil {
 			return nil, nil, nil, fmt.Errorf("decode stored graph for scan %s: %w", scanID, err)
 		}
 		origTotalPaths := g.Stats.TotalPaths
@@ -428,8 +427,8 @@ func (s *Store) getScanUncached(scanID string) (*model.ScanResult, *graph.Graph,
 		// exposure" for a scan that actually has Tier-0 paths.
 		g.Stats.Exposure, g.Stats.LikelyPaths, g.Stats.MaxLikelihood = goExposureStats(g)
 		if g.Stats.TotalPaths != origTotalPaths || (origExposure == 0 && g.Stats.Exposure > 0) {
-			if updated, merr := json.Marshal(g); merr == nil {
-				_, _ = s.db.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, string(updated), g.Stats.TotalPaths, scanID)
+			if updated, merr := encodeBlob(g); merr == nil {
+				_, _ = s.db.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, updated, g.Stats.TotalPaths, scanID)
 			}
 		}
 	}
@@ -633,7 +632,7 @@ func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Gr
 	}
 
 	graph.Analyze(g)
-	graphB, err := json.Marshal(g)
+	graphB, err := encodeBlob(g)
 	if err != nil {
 		return nil, err
 	}
@@ -644,7 +643,7 @@ func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Gr
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, string(graphB), goTotalPaths(g), scanID); err != nil {
+	if _, err := tx.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, graphB, goTotalPaths(g), scanID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
