@@ -82,8 +82,12 @@ func registerADCSChecks() {
 		return r2Result(affected)
 	}
 
-	// ESC3 - Certificate Request Agent template plus a template that accepts
-	// enrollment-agent requests on behalf of another user.
+	// ESC3 - a Certificate Request Agent template that ordinary principals can enroll in. The
+	// agent certificate lets its holder request certificates on behalf of any user from every
+	// template that accepts agent requests (schema v1 templates such as the default User, or v2+
+	// templates that require one agent signature). Like Certipy, the agent template is flagged on
+	// its own: a target template can be published at any time, and the default User template is
+	// in most forests. The finding names the targets when the data shows some.
 	Registry["kad-adcs-esc3"] = func(data *model.ScanData) model.CheckResult {
 		if r, stop := r2TemplateRulePre(data); stop {
 			return r
@@ -98,11 +102,12 @@ func registerADCSChecks() {
 				!t.RequiresManagerApproval &&
 				t.AuthorizedSignatures == 0 &&
 				templateEnrollableByLowPriv(data, t, true) {
-				if len(targets) == 0 {
-					continue // an agent certificate is useless without a template that accepts it
-				}
 				o := escTemplateObj(data, t, true)
-				o.DisplayName += " -> on behalf of via " + strings.Join(r2Cap(targets, 3), ", ")
+				if len(targets) == 0 {
+					o.DisplayName += " (no published template accepts agent requests yet; publishing one, such as the default User template, completes the attack)"
+				} else {
+					o.DisplayName += " -> on behalf of via " + strings.Join(r2Cap(targets, 3), ", ")
+				}
 				affected = append(affected, o)
 			}
 		}

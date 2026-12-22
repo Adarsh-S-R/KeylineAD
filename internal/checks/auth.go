@@ -516,7 +516,7 @@ func registerAuthChecks() {
 				reasons = append(reasons, "unixUserPassword populated")
 			}
 			if a.DescriptionFlagged {
-				reasons = append(reasons, "credential keyword in description")
+				reasons = append(reasons, "credential value in description")
 			}
 			if len(reasons) > 0 {
 				obj := accountObj(a)

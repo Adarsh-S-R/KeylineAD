@@ -379,7 +379,10 @@ func snapshotCmd() *cobra.Command {
 }
 
 func importCmd() *cobra.Command {
-	var dbPath string
+	var (
+		dbPath       string
+		allowPartial bool
+	)
 	cmd := &cobra.Command{
 		Use:   "import [sharphound.zip|bloodhound.json]",
 		Short: "Import a SharpHound / BloodHound CE archive into SQLite for Cypher & graph analysis",
@@ -398,16 +401,21 @@ func importCmd() *cobra.Command {
 
 			var data *model.ScanData
 			if strings.HasSuffix(strings.ToLower(args[0]), ".zip") {
-				data, err = input.ImportBloodHoundZip(f, info.Size())
+				data, err = input.ImportBloodHoundZipWith(f, info.Size(), input.ImportOptions{AllowPartial: allowPartial})
 			} else {
 				raw, readErr := os.ReadFile(args[0])
 				if readErr != nil {
 					return readErr
 				}
-				data, err = input.ImportBloodHoundJSON(raw)
+				data, err = input.ImportBloodHoundJSONWith(raw, input.ImportOptions{AllowPartial: allowPartial})
 			}
 			if err != nil {
 				return err
+			}
+			if data.Coverage != nil {
+				for _, w := range data.Coverage.ImportWarnings {
+					fmt.Fprintln(os.Stderr, "[!] "+w)
+				}
 			}
 
 			results := checks.RunAll(data)
@@ -442,6 +450,7 @@ func importCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path")
+	cmd.Flags().BoolVar(&allowPartial, "allow-partial", false, "Import what parsed when a JSON file is cut off or corrupted, instead of stopping (the broken file is named in the scan's notes)")
 	return cmd
 }
 
