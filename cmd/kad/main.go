@@ -302,7 +302,7 @@ func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, orig
 	}
 }
 
-const evtxFlagHelp = "Exported DC event logs (.evtx files or folders, repeatable) for the NTLMv1, LDAP binding and Kerberos RC4 rules; read locally"
+const evtxFlagHelp = "Exported DC event logs (.evtx files or folders, searched recursively; repeatable) for the NTLMv1, LDAP binding and Kerberos RC4 rules; read locally"
 
 // attachEvtx reads event logs into data.Events (no-op without paths).
 func attachEvtx(data *model.ScanData, paths []string) error {
