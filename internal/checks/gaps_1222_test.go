@@ -149,3 +149,24 @@ func TestNetlogonRelPath(t *testing.T) {
 		}
 	}
 }
+
+func TestGuestAccountEnabled(t *testing.T) {
+	d := fdLab()
+	if got := run(t, "kad-auth-034", d); got != model.OutcomeNotEvaluable {
+		t.Fatalf("no Guest collected: want NotEvaluable, got %s", got)
+	}
+	d.Accounts = append(d.Accounts, model.Account{SAMAccountName: "Guest", SID: fdDom + "-501", UAC: 0x220})
+	if got := run(t, "kad-auth-034", d); got != model.OutcomeSecure {
+		t.Fatalf("disabled Guest: want Secure, got %s", got)
+	}
+	d.Accounts[len(d.Accounts)-1].IsEnabled = true
+	res := Registry["kad-auth-034"](d)
+	if res.Outcome != model.OutcomeVulnerable || !strings.Contains(res.AffectedObjects[0].DisplayName, "password not required") {
+		t.Fatalf("enabled Guest: %s %+v", res.Outcome, res.AffectedObjects)
+	}
+	// A Guest of another domain (other SID prefix) is not this domain's.
+	d.Accounts[len(d.Accounts)-1].SID = "S-1-5-21-1-1-1-501"
+	if got := run(t, "kad-auth-034", d); got != model.OutcomeNotEvaluable {
+		t.Fatalf("foreign Guest: want NotEvaluable, got %s", got)
+	}
+}

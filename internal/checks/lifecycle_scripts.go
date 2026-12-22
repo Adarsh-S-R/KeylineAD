@@ -13,6 +13,28 @@ import (
 func init() {
 	Registry["kad-cfg-071"] = lcCheckMemberOS
 	Registry["kad-cfg-072"] = lcCheckLogonScriptCredentials
+	Registry["kad-auth-034"] = lcCheckGuestEnabled
+}
+
+// lcCheckGuestEnabled: the domain's built-in Guest account (RID 501) is enabled. Windows leaves
+// it disabled; enabled, it lets anyone log on to domain members as Guest, often without a
+// password, and gives an anonymous-style foothold for enumeration.
+func lcCheckGuestEnabled(data *model.ScanData) model.CheckResult {
+	for _, a := range data.Accounts {
+		if !r1DomainRID(data, a.SID, 501) {
+			continue
+		}
+		if !a.IsEnabled {
+			return secure()
+		}
+		o := accountObj(a)
+		o.DisplayName = a.SAMAccountName + " (RID 501, enabled)"
+		if a.UAC&0x20 != 0 {
+			o.DisplayName = a.SAMAccountName + " (RID 501, enabled, password not required)"
+		}
+		return vulnerable(1, o)
+	}
+	return notEvaluable("the built-in Guest account (RID 501) was not among the collected accounts")
 }
 
 // lcCheckMemberOS: enabled member computers (DCs are kad-cfg-051's) whose Windows release is out
