@@ -313,7 +313,6 @@ func (s *Store) SaveScan(sr *model.ScanResult, g *graph.Graph, profile, source s
 	}
 	scanDataB, graphB = nil, nil
 
-
 	for _, table := range []string{"findings", "graph_nodes", "graph_edges"} {
 		if _, err := tx.Exec("DELETE FROM "+table+" WHERE scan_id = ?", sr.ScanID); err != nil {
 			return err
