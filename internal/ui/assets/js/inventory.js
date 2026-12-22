@@ -16,6 +16,7 @@ const INV_COLUMNS = {
 };
 
 const COL_LABELS = {
+  domain: "Domain",
   SAMAccountName: "Account",
   DisplayName: "Display name",
   UPN: "User principal",
@@ -465,6 +466,17 @@ function renderInvPager(total, startIdx, endIdx, totalPages) {
   }
 }
 
+function multiDomain(rows) {
+  let first = null;
+  for (const r of rows) {
+    const d = (r.domain || "").toLowerCase();
+    if (!d) continue;
+    if (first === null) first = d;
+    else if (d !== first) return true;
+  }
+  return false;
+}
+
 function buildSearchText(row) {
   const parts = [];
   for (const [k, v] of Object.entries(row)) {
@@ -539,6 +551,9 @@ export function renderInventory() {
   }
 
   const cols = (INV_COLUMNS[state.invType] || Object.keys(items[0]).filter((k) => k !== "_q").slice(0, 6)).filter((c) => items.some((it) => c in it));
+  // A merged forest import holds objects of several domains, and the same account name can
+  // exist in each, so the domain gets its own column. Single-domain scans stay as they were.
+  if (["accounts", "computers", "dcs", "groups"].includes(state.invType) && multiDomain(state.invItems)) cols.splice(1, 0, "domain");
   if (invSort.col && !cols.includes(invSort.col)) invSort = { col: null, dir: 1 };
   const table = el("table", "inv-table");
   const thead = el("thead");

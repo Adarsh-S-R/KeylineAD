@@ -112,12 +112,13 @@
           <span class="leg-head">Edges</span>
           <span class="leg" title="GenericAll, WriteDacl, WriteOwner, DCSync, ForceChangePassword and other ACL takeovers"><i class="line e-acl"></i>ACL abuse</span>
           <span class="leg" title="Coerce-and-relay NTLM edges"><i class="line e-relay"></i>NTLM relay</span>
-          <span class="leg"><i class="line e-adcs"></i>ADCS</span>
-          <span class="leg" title="Delegation, RBCD and BadSuccessor (dMSA)"><i class="line e-deleg"></i>Delegation</span>
+          <span class="leg" title="Enroll, ESC1 to ESC16 and GoldenCert"><i class="line e-adcs"></i>ADCS</span>
+          <span class="leg" title="Delegation, RBCD, CoerceToTGT and BadSuccessor (dMSA)"><i class="line e-deleg"></i>Delegation</span>
           <span class="leg" title="AdminTo, CanRDP, CanPSRemote, ExecuteDCOM, HasSession"><i class="line e-access"></i>Host access</span>
           <span class="leg" title="ReadGMSAPassword, ReadLAPSPassword, ReadBitLockerRecovery"><i class="line e-cred"></i>Credential read</span>
           <span class="leg" title="GPLink, WriteGPLink, Contains"><i class="line e-gpo"></i>GPO / site</span>
-          <span class="leg" title="MemberOf and trusts"><i class="line e-member"></i>Membership / trust</span>
+          <span class="leg" title="MemberOf and HasSIDHistory"><i class="line e-member"></i>Membership</span>
+          <span class="leg" title="SameForestTrust, SpoofSIDHistory and AbuseTGTDelegation"><i class="line e-trust"></i>Trust</span>
         </div>
       </details>
       <div class="graph-zoom-controls" aria-label="Graph canvas controls">

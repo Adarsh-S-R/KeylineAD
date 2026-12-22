@@ -273,6 +273,7 @@ tbody tr.selected {
 .line.e-cred { background: #0d9488; }
 .line.e-gpo { background: #9a8478; }
 .line.e-member { background: var(--border-strong); }
+.line.e-trust { background: #64748b; }
 
 .graph-hud { font-size: 12px; font-weight: 500; }
 
