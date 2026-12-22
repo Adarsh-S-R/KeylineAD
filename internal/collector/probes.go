@@ -15,6 +15,7 @@ import (
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/patchlevel"
 	smb2 "github.com/cloudsoda/go-smb2"
 	"github.com/go-ldap/ldap/v3"
 )
@@ -314,7 +315,9 @@ func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 	// OS build and update revision (UBR) tell whether the February 2021 Netlogon enforcement
 	// update is installed (from then on secure RPC is enforced whatever the registry says), and
 	// feed the patch-level rules.
-	dc.OSBuild = fpReadOSBuild(cli, hklm, dc.OSBuild)
+	if dc.OperatingSystem == "" || patchlevel.IsWindowsOS(dc.OperatingSystem) {
+		dc.OSBuild = fpReadOSBuild(cli, hklm, dc.OSBuild)
+	} // Samba's winreg answers CurrentBuildNumber=7600 (Windows 7 / 2008 R2) whatever its version
 	fpReadDCKerberos(cli, hklm, dc)
 
 	if netlogonKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Services\Netlogon\Parameters`); err == nil {

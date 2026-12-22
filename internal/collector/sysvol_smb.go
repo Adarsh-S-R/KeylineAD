@@ -181,6 +181,11 @@ func fetchSYSVOLFrom(fs remoteFS, domain string, gpos []model.GPO, dest string) 
 			}
 		}
 	}
+	// NETLOGON: SYSVOL\<domain>\scripts holds the logon scripts users' scriptPath points at.
+	if _, err := fs.ReadDir(path.Join(base, "scripts")); err == nil {
+		_ = os.MkdirAll(filepath.Join(dest, "scripts"), 0o700)
+		fetchScriptsDepth(fs, path.Join(base, "scripts"), filepath.Join(dest, "scripts"), 0, netlogonMaxDepth, save)
+	}
 	for _, g := range gpos {
 		guid := "{" + strings.Trim(g.GUID, "{}") + "}"
 		if !guidDirRe.MatchString(guid) {
@@ -204,7 +209,11 @@ func fetchSYSVOLFrom(fs remoteFS, domain string, gpos []model.GPO, dest string) 
 }
 
 func fetchScripts(fs remoteFS, rdir, ldir string, depth int, save func(remote, local string)) {
-	if depth > 3 {
+	fetchScriptsDepth(fs, rdir, ldir, depth, 3, save)
+}
+
+func fetchScriptsDepth(fs remoteFS, rdir, ldir string, depth, maxDepth int, save func(remote, local string)) {
+	if depth > maxDepth {
 		return
 	}
 	infos, err := fs.ReadDir(rdir)
@@ -217,11 +226,10 @@ func fetchScripts(fs remoteFS, rdir, ldir string, depth int, save func(remote, l
 			continue
 		}
 		if fi.IsDir() {
-			fetchScripts(fs, path.Join(rdir, name), filepath.Join(ldir, name), depth+1, save)
+			fetchScriptsDepth(fs, path.Join(rdir, name), filepath.Join(ldir, name), depth+1, maxDepth, save)
 			continue
 		}
-		switch strings.ToLower(path.Ext(name)) {
-		case ".bat", ".cmd", ".ps1", ".vbs":
+		if isScriptFile(name) {
 			save(path.Join(rdir, name), filepath.Join(ldir, name))
 		}
 	}

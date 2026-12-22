@@ -115,9 +115,20 @@ func registerAdditionalChecks() {
 		}
 		members := protectedMembers(data.Groups)
 		var affected []model.AffectedObject
+		// A live LDAP scan keeps DC accounts out of data.Computers and stores their RBCD list on
+		// the DomainController; a BloodHound import can carry it on either. Report each DC once.
+		reported := map[string]bool{}
+		for _, dc := range data.DCs {
+			if len(dc.AllowedToActPrincipals) > 0 {
+				reported[strings.ToLower(dc.DN)] = true
+				affected = append(affected, fpDCObj(dc, fmt.Sprintf("RBCD allows %s", rbcdPrincipalList(data, dc.AllowedToActPrincipals))))
+			}
+		}
 		for _, c := range data.Computers {
-			if dcDN[strings.ToLower(c.DN)] && len(c.AllowedToActPrincipals) > 0 {
-				affected = append(affected, computerObj(c))
+			dn := strings.ToLower(c.DN)
+			if dcDN[dn] && !reported[dn] && len(c.AllowedToActPrincipals) > 0 {
+				reported[dn] = true
+				affected = append(affected, computerObjText(c, c.Name+" (RBCD allows "+rbcdPrincipalList(data, c.AllowedToActPrincipals)+")"))
 			}
 		}
 		for _, a := range data.Accounts {
@@ -425,4 +436,38 @@ var additionalGuidance = map[string]guidanceEntry{
 		HackerInsight: "certipy find -u user -p pass -dc-ip <dc> and review minimum key size on enrollable templates.",
 		Remediation:   "Raise the template minimum key size to 2048 bits or higher (preferably 3072/ECDSA P-256+) and re-issue affected certificates.",
 	},
+}
+
+// rbcdPrincipalList names the principals in an msDS-AllowedToActOnBehalfOfOtherIdentity list
+// (account, computer or group name when known, else the SID), at most five.
+func rbcdPrincipalList(data *model.ScanData, sids []string) string {
+	names := map[string]string{}
+	for _, a := range data.Accounts {
+		if a.SID != "" {
+			names[a.SID] = a.SAMAccountName
+		}
+	}
+	for _, c := range data.Computers {
+		if c.SID != "" {
+			names[c.SID] = c.Name + "$"
+		}
+	}
+	for _, g := range data.Groups {
+		if g.SID != "" {
+			names[g.SID] = g.SAMAccountName
+		}
+	}
+	out := make([]string, 0, len(sids))
+	for i, s := range sids {
+		if i == 5 {
+			out = append(out, fmt.Sprintf("+%d more", len(sids)-5))
+			break
+		}
+		if n := names[s]; n != "" {
+			out = append(out, n)
+		} else {
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, ", ")
 }

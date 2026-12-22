@@ -32,6 +32,12 @@ type SysvolResult struct {
 	// Policies folder could be listed.
 	OrphanFolders []string
 	Listed        bool
+	// NetlogonListed is true when the domain folder's scripts folder (NETLOGON) was listed;
+	// NetlogonScripts counts the scripts read there and NetlogonCredentials holds their
+	// credential lines (File relative to NETLOGON).
+	NetlogonListed      bool
+	NetlogonScripts     int
+	NetlogonCredentials []ScriptPasswordFinding
 }
 
 type GPOSettings struct {
@@ -62,8 +68,9 @@ type CpasswordFinding struct {
 
 type ScriptPasswordFinding struct {
 	File    string
-	Line    string
+	Line    string // redacted
 	LineNum int
+	Reason  string
 }
 
 type RegistryPolEntry struct {
@@ -89,12 +96,7 @@ func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 	}
 	result.PoliciesFound = true
 
-	pwdPatterns := []*regexp.Regexp{
-		regexp.MustCompile(`(?i)(password|passwd|pwd)\s*=\s*\S+`),
-		regexp.MustCompile(`(?i)net\s+use\s+.*\s+/[Pp]:`),
-		regexp.MustCompile(`(?i)-[Pp]assword\s+\S+`),
-		regexp.MustCompile(`(?i)ConvertTo-SecureString\s+['"][^'"]+['"]`),
-	}
+	walkNetlogon(sysvolRoot, result)
 
 	if entries, err := os.ReadDir(policiesDir); err == nil {
 		known := map[string]bool{}
@@ -203,11 +205,9 @@ func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 				if err != nil || d.IsDir() {
 					return nil
 				}
-				ext := strings.ToLower(filepath.Ext(path))
-				if ext == ".bat" || ext == ".cmd" || ext == ".ps1" || ext == ".vbs" {
+				if isScriptFile(path) {
 					if data, readErr := readFilePath(path); readErr == nil {
-						findings := scanScriptPasswords(path, string(data), pwdPatterns)
-						result.ScriptPasswords = append(result.ScriptPasswords, findings...)
+						result.ScriptPasswords = append(result.ScriptPasswords, scanScriptPasswords(path, decodeScript(data))...)
 					}
 				}
 				return nil
@@ -631,23 +631,88 @@ func scanCpassword(file string, data []byte) []CpasswordFinding {
 	return findings
 }
 
-// Script password scanner
-func scanScriptPasswords(file, content string, patterns []*regexp.Regexp) []ScriptPasswordFinding {
+// Script password scanner: one finding per line that holds a literal credential (see
+// model.ScriptLineCredential); the stored line is redacted.
+func scanScriptPasswords(file, content string) []ScriptPasswordFinding {
 	var findings []ScriptPasswordFinding
-	lines := strings.Split(content, "\n")
-	for i, line := range lines {
-		for _, p := range patterns {
-			if p.MatchString(line) {
-				findings = append(findings, ScriptPasswordFinding{
-					File:    file,
-					Line:    strings.TrimSpace(line),
-					LineNum: i + 1,
-				})
-				break
-			}
+	for i, line := range strings.Split(content, "\n") {
+		if reason, secret, ok := model.ScriptLineCredential(line); ok {
+			findings = append(findings, ScriptPasswordFinding{
+				File:    file,
+				Line:    model.RedactSecret(line, secret),
+				LineNum: i + 1,
+				Reason:  reason,
+			})
 		}
 	}
 	return findings
+}
+
+// scriptExts are the logon/startup script types Windows runs from NETLOGON or a GPO.
+var scriptExts = map[string]bool{".bat": true, ".cmd": true, ".ps1": true, ".psm1": true, ".vbs": true, ".kix": true, ".wsf": true, ".js": true}
+
+func isScriptFile(name string) bool { return scriptExts[strings.ToLower(filepath.Ext(name))] }
+
+// decodeScript turns a script's bytes into text: UTF-16 with a BOM (PowerShell ISE and Notepad
+// save that way) is converted, anything else is read as is.
+func decodeScript(b []byte) string {
+	if len(b) >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF)) {
+		be := b[0] == 0xFE
+		u := make([]uint16, 0, len(b)/2)
+		for i := 2; i+1 < len(b); i += 2 {
+			if be {
+				u = append(u, uint16(b[i])<<8|uint16(b[i+1]))
+			} else {
+				u = append(u, uint16(b[i+1])<<8|uint16(b[i]))
+			}
+		}
+		return string(utf16.Decode(u))
+	}
+	return strings.TrimPrefix(string(b), "\uFEFF")
+}
+
+// netlogonMaxDepth and netlogonMaxScripts bound the NETLOGON walk on shares that hold software
+// installers or user folders.
+const (
+	netlogonMaxDepth   = 6
+	netlogonMaxScripts = 5000
+)
+
+// walkNetlogon reads the logon scripts in SYSVOL\<domain>\scripts (shared as NETLOGON).
+func walkNetlogon(sysvolRoot string, result *SysvolResult) {
+	dir, ok := colResolveCI(sysvolRoot, "scripts")
+	if !ok {
+		return
+	}
+	if _, err := os.ReadDir(dir); err != nil {
+		return
+	}
+	result.NetlogonListed = true
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, p)
+		if d.IsDir() {
+			if rel != "." && strings.Count(filepath.ToSlash(rel), "/") >= netlogonMaxDepth {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !isScriptFile(p) || result.NetlogonScripts >= netlogonMaxScripts {
+			return nil
+		}
+		data, readErr := readFilePath(p)
+		if readErr != nil {
+			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", p, readErr))
+			return nil
+		}
+		result.NetlogonScripts++
+		for _, f := range scanScriptPasswords(filepath.ToSlash(rel), decodeScript(data)) {
+			result.NetlogonCredentials = append(result.NetlogonCredentials, f)
+		}
+		return nil
+	})
 }
 
 // File helpers

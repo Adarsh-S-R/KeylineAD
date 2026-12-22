@@ -813,6 +813,11 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		if sv != nil {
 			gpos = collector.ApplyToGPOs(gpos, sv)
 			data.SysvolOrphanFolders, data.SysvolListed = sv.OrphanFolders, sv.Listed
+			data.NetlogonScanned, data.NetlogonScripts = sv.NetlogonListed, sv.NetlogonScripts
+			for _, f := range sv.NetlogonCredentials {
+				data.LogonScriptCredentials = append(data.LogonScriptCredentials,
+					model.LogonScriptCredential{File: f.File, LineNum: f.LineNum, Reason: f.Reason, Line: f.Line})
+			}
 			cov.Sysvol = sv.GPOsFound > 0 && sv.FilesParsed > 0
 			if !cov.Sysvol {
 				cov.Notes = append(cov.Notes, "No GPO policy files were found under the SYSVOL path; GPO file settings were not read.")

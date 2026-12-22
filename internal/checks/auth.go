@@ -142,7 +142,7 @@ func registerAuthChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Weak Kerberos encryption: enabled user accounts whose keys stop at RC4 (no AES).
+	// Weak Kerberos encryption: enabled user and computer accounts whose keys stop at RC4 (no AES).
 	//   - msDS-SupportedEncryptionTypes set without the AES bits (0x8/0x10) but with RC4 (0x4);
 	//   - attribute unset on an account with an SPN: service tickets for it fall back to the
 	//     DC default, RC4-HMAC on every DC without the 2025+ AES-only default, which makes
@@ -165,6 +165,17 @@ func registerAuthChecks() {
 				}
 			case len(a.SPNs) > 0:
 				affected = append(affected, r1Annotated(a, "SPN, no msDS-SupportedEncryptionTypes: RC4 service tickets"))
+			}
+		}
+		// Computer accounts: only an explicit value counts. Windows writes AES bits on join, so an
+		// unset attribute on a computer is not evidence of RC4-only keys.
+		for _, c := range data.Computers {
+			et := c.SupportedEncTypes
+			if !c.IsEnabled || !c.EncTypesSet || et == 0 {
+				continue
+			}
+			if et&r1EncAES == 0 && et&r1EncRC4 != 0 {
+				affected = append(affected, computerObjText(c, fmt.Sprintf("%s$ (computer, RC4 only, msDS-SupportedEncryptionTypes=0x%X)", c.Name, et)))
 			}
 		}
 		if len(affected) == 0 {
