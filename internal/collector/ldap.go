@@ -477,14 +477,9 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			acc.EntraConnectServer, acc.EntraTenant = model.ParseEntraConnectDescription(e.GetAttributeValue("description"))
 		}
 
-		// Description password check (simple heuristic)
-		desc := strings.ToLower(e.GetAttributeValue("description"))
-		for _, kw := range []string{"password", "passwd", "pwd", "pass ", "cred"} {
-			if strings.Contains(desc, kw) {
-				acc.DescriptionFlagged = true
-				break
-			}
-		}
+		// A credential left in the description: a keyword followed by a value, not a mention
+		// such as "password reset contact" (model.DescriptionHasCredential).
+		acc.DescriptionFlagged = model.DescriptionHasCredential(e.GetAttributeValue("description"))
 
 		acc.GroupCount = len(acc.MemberOf)
 		accounts = append(accounts, acc)

@@ -931,6 +931,10 @@ type Coverage struct {
 	GroupMembers bool `json:"groupMembers,omitempty"`
 	// Notes lists steps that failed, in plain words, for the report's scope section.
 	Notes []string `json:"notes,omitempty"`
+	// ImportWarnings are the problems an import found in its input files (a file cut off, a
+	// record count that does not match meta.count, an empty file). They are also in Notes; this
+	// list lets the CLI and UI show them prominently.
+	ImportWarnings []string `json:"importWarnings,omitempty"`
 	// ScanAccount is the sAMAccountName the scan bound as (used to tell whether attributes that
 	// only administrators can read were visible to the scan).
 	ScanAccount string `json:"scanAccount,omitempty"`
