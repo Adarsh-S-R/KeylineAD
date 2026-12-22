@@ -71,3 +71,29 @@ func TestRoutesFallBackForOldScans(t *testing.T) {
 		t.Fatalf("old scans list their kept paths and say the list is incomplete: %+v", l.Total)
 	}
 }
+
+// The Cypher shortest-path search skips principals that cannot reach Tier-0; the result must
+// be the same rows a full search finds.
+func TestCypherShortestSkipsDeadEnds(t *testing.T) {
+	g := routesLab()
+	for i := 0; i < 2000; i++ { // principals with edges that lead nowhere near Tier-0
+		id := fmt.Sprintf("X%04d", i)
+		g.Nodes = append(g.Nodes, Node{ID: id, Kind: "User", Name: fmt.Sprintf("B-NOPATH%04d@CORP.LOCAL", i), Enabled: true})
+		if i > 0 {
+			g.Edges = append(g.Edges, Edge{ID: "x-" + id, Source: id, Target: fmt.Sprintf("X%04d", i-1), Kind: "GenericAll"})
+		}
+	}
+	Analyze(g)
+	res, err := ExecuteCypher(g, "MATCH p = shortestPath((s)-[*1..]->(t {isTier0:true})) WHERE s.isTier0 = false RETURN p LIMIT 500")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Rows) != 302 {
+		t.Fatalf("want one row per principal with a path (302), got %d", len(res.Rows))
+	}
+	for _, r := range res.Rows {
+		if name, _ := r["source"].(string); len(name) > 8 && name[:8] == "B-NOPATH" {
+			t.Fatalf("a principal with no path was listed: %v", r)
+		}
+	}
+}
