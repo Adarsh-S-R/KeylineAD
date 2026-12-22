@@ -352,7 +352,7 @@ func TestWriteupsGraphEdgesCoverage(t *testing.T) {
 		"CreateChild",
 		"ReadBitLockerRecovery",
 		"SameForestTrust",
-		"CrossForestTrust",
+		"SpoofSIDHistory",
 	} {
 		if !seen[want] {
 			t.Fatalf("expected edge kind %q in graph, saw keys=%v", want, seen)

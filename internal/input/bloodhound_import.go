@@ -27,6 +27,12 @@ const (
 // lower it.
 var maxBHFileBytes int64 = 1 << 30
 
+// bhRegValue is one registry value SharpHound read on a host.
+type bhRegValue struct {
+	Value     *int `json:"Value"`
+	Collected bool `json:"Collected"`
+}
+
 type bhRawACE struct {
 	PrincipalSID  string `json:"PrincipalSID"`
 	PrincipalType string `json:"PrincipalType"`
@@ -131,8 +137,11 @@ type bhRawNode struct {
 		TargetDomainName    string `json:"TargetDomainName"`
 		IsTransitive        bool   `json:"IsTransitive"`
 		SidFilteringEnabled bool   `json:"SidFilteringEnabled"`
-		TrustDirection      string `json:"TrustDirection"`
-		TrustType           string `json:"TrustType"`
+		// TGTDelegationEnabled (SharpHound CE v6+) is TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_
+		// TGT_DELEGATION (0x800) on our side of a cross-forest or external trust.
+		TGTDelegationEnabled bool   `json:"TGTDelegationEnabled"`
+		TrustDirection       string `json:"TrustDirection"`
+		TrustType            string `json:"TrustType"`
 	} `json:"Trusts"`
 	AllowedToDelegate    []bhPrincipalRef       `json:"AllowedToDelegate"`
 	AllowedToAct         []bhPrincipalRef       `json:"AllowedToAct"`
@@ -160,6 +169,12 @@ type bhRawNode struct {
 	UserSID        string        `json:"UserSID"`
 	UserRights     []bhUserRight `json:"UserRights"`
 	IsACLProtected *bool         `json:"IsACLProtected"`
+	// DCRegistryData is SharpHound's read of a DC's certificate-mapping registry values (Value
+	// -1 means the value is not set).
+	DCRegistryData *struct {
+		CertificateMappingMethods *bhRegValue `json:"CertificateMappingMethods"`
+		StrongCertBinding         *bhRegValue `json:"StrongCertificateBindingEnforcement"`
+	} `json:"DCRegistryData"`
 	// CARegistryData is SharpHound's read of the CA's registry: its own security descriptor
 	// (ManageCA / ManageCertificates / Enroll) and the EDITF_ATTRIBUTESUBJECTALTNAME2 flag.
 	CARegistryData *struct {
@@ -732,6 +747,9 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 					attrs |= 0x1 // NON_TRANSITIVE
 				}
 			}
+			if t.TGTDelegationEnabled && attrs&0x20 == 0 {
+				attrs |= 0x800 // CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION
+			}
 			partner := strings.ToLower(t.TargetDomainName)
 			tr := model.Trust{
 				PartnerDN:       "CN=" + partner + ",CN=System," + dn,
@@ -939,6 +957,24 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 				AllowedToActPrincipals: actPrincipals,
 				Domain:                 compDomain,
 			})
+			// The certificate-mapping values ESC9, ESC10 and ESC16 depend on. A value that was
+			// read but not set (-1) is the OS default: CertificateMappingMethods 0x18 (no UPN
+			// mapping). StrongCertificateBindingEnforcement's default changed with patch level,
+			// so an unset one stays unknown.
+			if rd := c.DCRegistryData; rd != nil {
+				dc := &data.DCs[len(data.DCs)-1]
+				if v := rd.CertificateMappingMethods; v != nil && v.Collected && v.Value != nil {
+					m := *v.Value
+					if m < 0 {
+						m = 0x18
+					}
+					dc.CertMappingMethods = &m
+				}
+				if v := rd.StrongCertBinding; v != nil && v.Collected && v.Value != nil && *v.Value >= 0 {
+					b := *v.Value
+					dc.StrongCertBinding = &b
+				}
+			}
 		}
 		delType := ""
 		delTargets := propStrings(c.Properties, "allowedtodelegate")

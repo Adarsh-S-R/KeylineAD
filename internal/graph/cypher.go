@@ -51,7 +51,7 @@ func BuiltinQueries() []SavedQuery {
 			Category:    "ADCS",
 			Name:        "ADCS Escalation Paths (ESC1-ESC13)",
 			Description: "Certificate template enrollment, CA misconfigurations, and privilege escalation chains",
-			Cypher:      "MATCH p = (s)-[r:Enroll|ESC1|ESC2|ESC3|ESC4|ESC6|ESC7|ESC8|ESC11|ESC13|WriteProperty*1..3]->(t) RETURN p LIMIT 100",
+			Cypher:      "MATCH p = (s)-[r:Enroll|ESC1|ESC2|ESC3|ESC4|ESC6|ESC7|ESC8|ESC9|ESC10|ESC11|ESC13|ESC16|GoldenCert|WriteProperty*1..3]->(t) RETURN p LIMIT 100",
 		},
 		{
 			ID:          "delegation-paths",

@@ -11,8 +11,8 @@ import (
 const (
 	goMaxPaths        = 250    // attack paths kept with full detail in Graph.Paths
 	goMaxRoutes       = 200000 // compact routes kept in Graph.Routes (Stats.TotalPaths has the real count)
-	goChokeCandidates = 40  // edges whose real removal impact is measured
-	goMaxChokes       = 20  // choke points kept
+	goChokeCandidates = 40     // edges whose real removal impact is measured
+	goMaxChokes       = 20     // choke points kept
 	goMaxHitStarts    = 200000
 )
 
