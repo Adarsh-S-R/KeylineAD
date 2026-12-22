@@ -196,7 +196,9 @@ func init() {
 		now := fpNow()
 		var affected []model.AffectedObject
 		var unknown []string
+		judged := 0
 		judge := func(build int, label string, obj func(string) model.AffectedObject) {
+			judged++
 			if build == 0 {
 				unknown = append(unknown, label)
 				return
@@ -247,7 +249,7 @@ func init() {
 		if len(unknown) > 0 {
 			return fpUnknown("Windows version", unknown, "operatingSystem/operatingSystemVersion not collected")
 		}
-		if len(nonWindows) > 0 && len(nonWindows) == len(data.DCs) && len(data.CAs) == 0 {
+		if len(nonWindows) > 0 && judged == 0 {
 			sort.Strings(nonWindows)
 			return notEvaluable("no Windows DC or CA server: " + strings.Join(nonWindows, ", ") + " is not Windows; check its own vendor's support dates (Samba supports its three newest release series)")
 		}
@@ -260,8 +262,12 @@ func init() {
 			return notEvaluable("no domain controllers collected")
 		}
 		var affected []model.AffectedObject
-		var unknown []string
+		var unknown, nonWindows []string
 		for _, dc := range data.DCs {
+			if dc.OperatingSystem != "" && !patchlevel.IsWindowsOS(dc.OperatingSystem) {
+				nonWindows = append(nonWindows, dc.Hostname+" ("+dc.OperatingSystem+")")
+				continue
+			}
 			weak, why, known := fpRC4Default(dc)
 			switch {
 			case !known:
@@ -275,6 +281,10 @@ func init() {
 		}
 		if len(unknown) > 0 {
 			return fpUnknown("KDC RC4 default", unknown, "needs DefaultDomainSupportedEncTypes, RC4DefaultDisablementPhase and build/UBR from remote registry in --profile full")
+		}
+		if len(nonWindows) == len(data.DCs) {
+			sort.Strings(nonWindows)
+			return notEvaluable("no Windows DC: " + strings.Join(nonWindows, ", ") + " is not Windows, so the Windows KDC default (KB5073381) does not apply; on Samba check 'kdc default domain supported enctypes' in smb.conf")
 		}
 		return secure()
 	}
