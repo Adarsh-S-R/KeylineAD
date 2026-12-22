@@ -2847,6 +2847,21 @@
     ]
   },
   {
+    "id": "kad-auth-034",
+    "name": "Built-in Guest Account Enabled",
+    "description": "The domain's built-in Guest account (RID 501) is enabled. It is disabled by default on every Windows domain. Enabled, it lets anyone log on to domain members and use network resources as Guest, often without a password (Guest normally carries PASSWD_NOTREQD).",
+    "hacker_insight": "An enabled Guest account is an unauthenticated foothold: SMB and RPC sessions as Guest enumerate users, groups and shares, and any share or resource that grants Everyone or Guests is open to someone with no credentials at all.",
+    "verification_cmd": "Get-ADUser -Identity Guest -Properties Enabled,PasswordNotRequired | Select Name,Enabled,PasswordNotRequired",
+    "remediation_summary": "Disable the built-in Guest account and keep it disabled (CIS 2.3.1.2); rename it if your baseline asks for that.",
+    "remediation_cli": "Disable-ADAccount -Identity Guest",
+    "remediation_gui": "1. In Active Directory Users and Computers, open Users. 2. Right-click Guest and choose Disable Account.",
+    "validation_cmd": "(Get-ADUser -Identity Guest).Enabled   (False)",
+    "references": [
+      "CIS Microsoft Windows Server benchmark 2.3.1.2: Accounts: Guest account status",
+      "Microsoft: Guest account (well-known security principals)"
+    ]
+  },
+  {
     "id": "kad-cfg-071",
     "name": "Member Computers on End-of-Support Windows",
     "description": "These enabled member computers (domain controllers are kad-cfg-051's) run a Windows release whose support has ended, or ends within 180 days, going by operatingSystem and the build in operatingSystemVersion. Windows XP, Vista, 7, 8 and 8.1, Windows Server 2003, 2008 and 2008 R2 ended long ago; Windows Server 2012 and 2012 R2 left extended support on 2023-10-10 and their paid ESU ended on 2026-10-13; Windows 10 (except LTSC/IoT editions) ended on 2025-10-14, with paid ESU sold until 2028-10-10; Windows Server 2016 ends on 2027-01-12. Windows 11 versions are judged by build with Enterprise/Education dates. Linux, macOS and appliance accounts are not judged. Dates last reviewed 2026-12-22 (Microsoft Lifecycle).",
