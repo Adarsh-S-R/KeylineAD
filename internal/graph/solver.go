@@ -121,32 +121,6 @@ func (s *goSolver) countStarts(dist map[string]int) int {
 	return n
 }
 
-// shortestPath walks down the distance map from start, taking the first edge (in graph order)
-// that gets one hop closer to Tier-0.
-func (s *goSolver) shortestPath(start string, dist map[string]int, removed map[string]bool) []Edge {
-	var out []Edge
-	cur := start
-	for dist[cur] > 0 {
-		want := dist[cur] - 1
-		found := false
-		for _, e := range s.adj[cur] {
-			if removed[e.ID] {
-				continue
-			}
-			if d, ok := dist[e.Target]; ok && d == want {
-				out = append(out, e)
-				cur = e.Target
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil
-		}
-	}
-	return out
-}
-
 func goStartRank(kind string) int {
 	switch kind {
 	case "User", "GMSA":

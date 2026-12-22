@@ -204,7 +204,7 @@ func matchFilter(e *ldap.Entry, f *ber.Packet) bool {
 	case ldap.FilterNot:
 		return len(f.Children) == 1 && !matchFilter(e, f.Children[0])
 	case ldap.FilterPresent:
-		name := string(f.Data.Bytes())
+		name := f.Data.String()
 		if strings.EqualFold(name, "objectClass") {
 			return true
 		}
@@ -246,9 +246,9 @@ func matchFilter(e *ldap.Entry, f *ber.Packet) bool {
 		for _, c := range f.Children {
 			switch c.Tag {
 			case 1:
-				rule = string(c.Data.Bytes())
+				rule = c.Data.String()
 			case 2:
-				name = string(c.Data.Bytes())
+				name = c.Data.String()
 			case 3:
 				val = c.Data.Bytes()
 			}
@@ -286,7 +286,7 @@ func packetString(p *ber.Packet) string {
 	if s, ok := p.Value.(string); ok {
 		return s
 	}
-	return string(p.Data.Bytes())
+	return p.Data.String()
 }
 
 // compareValue compares a stored value with a filter value: SIDs by their string form,
@@ -328,7 +328,7 @@ func compareValue(name string, stored, want []byte, op ber.Tag) bool {
 func matchSubstrings(v string, subs *ber.Packet) bool {
 	pos := 0
 	for i, c := range subs.Children {
-		part := strings.ToLower(string(c.Data.Bytes()))
+		part := strings.ToLower(c.Data.String())
 		switch c.Tag {
 		case 0: // initial
 			if !strings.HasPrefix(v, part) {
