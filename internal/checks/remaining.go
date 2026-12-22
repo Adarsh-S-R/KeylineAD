@@ -112,14 +112,6 @@ func r2AuditLevel(gpos []model.GPO, legacy, advanced string) int {
 	return lv
 }
 
-func groupByDN(groups []model.Group) map[string]model.Group {
-	m := map[string]model.Group{}
-	for _, g := range groups {
-		m[strings.ToLower(g.DN)] = g
-	}
-	return m
-}
-
 func registerRemainingChecks() {
 
 	// Anonymous LDAP Enumeration Allowed (dSHeuristics 7th character = 2)

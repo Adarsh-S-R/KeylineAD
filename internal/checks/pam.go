@@ -9,21 +9,6 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
-// well-known privileged group RIDs (suffix of domain SID)
-const (
-	ridDomainAdmins       = "-512"
-	ridEnterpriseAdmins   = "-519"
-	ridSchemaAdmins       = "-518"
-	ridGroupPolicyCreator = "-520"
-)
-
-// isPrivilegedAccount reports Account.IsPrivileged (effective membership of a protected group,
-// set by acl.MarkPrivileged). adminCount is not a privilege signal: SDProp never clears it.
-// Rules that may run before MarkPrivileged use r1PrivAccounts instead.
-func isPrivilegedAccount(a model.Account) bool {
-	return a.IsPrivileged
-}
-
 // Replication extended rights.
 const (
 	r1GUIDGetChanges         = "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"
@@ -824,14 +809,6 @@ func registerPAMChecks() {
 		}
 		return vulnerable(len(affected), affected...)
 	}
-}
-
-// isWellKnownPrivSID checks whether a SID belongs to a legitimately privileged principal.
-// acl.IsPrivilegedSID already covers BUILTIN\Administrators/SYSTEM/Enterprise DCs (matched by
-// suffix, so a BloodHound CE domain-prefixed SID like "CORP.CANSEL.CA-S-1-5-32-544" still
-// matches) plus Domain/Enterprise Admins and more; this just delegates to it.
-func isWellKnownPrivSID(sid string) bool {
-	return acl.IsPrivilegedSID(sid)
 }
 
 type nestedGroupLink struct {

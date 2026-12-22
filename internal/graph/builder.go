@@ -1427,13 +1427,6 @@ func caIDsFor(names, fallback []string) []string {
 	return out
 }
 
-func isEnrollACE(ace model.ACE) bool {
-	if ace.AccessMask&0x10000000 != 0 {
-		return true
-	}
-	return ace.AccessMask&0x100 != 0 && (strings.Contains(ace.ObjectType, "0e10c968") || strings.Contains(ace.ObjectType, "a05b8cc2"))
-}
-
 func hasAuthEKU(ekus []string) bool {
 	if len(ekus) == 0 {
 		return true

@@ -95,14 +95,6 @@ func notEvaluable(reason string) model.CheckResult {
 	}
 }
 
-// domainOr returns NotEvaluable if data.Domain is nil, else calls fn.
-func domainOr(data *model.ScanData, fn func(*model.DomainInfo) model.CheckResult) model.CheckResult {
-	if data.Domain == nil {
-		return notEvaluable("domain info not collected")
-	}
-	return fn(data.Domain)
-}
-
 func accountObj(a model.Account) model.AffectedObject {
 	return model.AffectedObject{
 		ID:          a.SID,

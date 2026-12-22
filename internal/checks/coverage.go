@@ -16,13 +16,6 @@ func hasSysvol(data *model.ScanData) bool {
 	return data.Coverage.Sysvol
 }
 
-func hasLogonTimestamps(data *model.ScanData) bool {
-	if !covKnown(data) {
-		return true
-	}
-	return data.Coverage.LogonTimestamps
-}
-
 func hasTrusts(data *model.ScanData) bool {
 	if !covKnown(data) {
 		return true
@@ -35,13 +28,6 @@ func hasOUs(data *model.ScanData) bool {
 		return true
 	}
 	return data.Coverage.OUs
-}
-
-func hasHostSweep(data *model.ScanData) bool {
-	if !covKnown(data) {
-		return true
-	}
-	return data.Coverage.HostSweep
 }
 
 func hasTemplateACLs(data *model.ScanData) bool {
