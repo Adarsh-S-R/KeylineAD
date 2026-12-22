@@ -99,6 +99,15 @@ func TestEndOfSupportDCSambaNotJudgedAsWindows(t *testing.T) {
 	if res.Outcome != model.OutcomeNotEvaluable || !strings.Contains(res.NotEvaluableReason, "Samba") {
 		t.Fatalf("want NotEvaluable naming Samba, got %s %q %+v", res.Outcome, res.NotEvaluableReason, res.AffectedObjects)
 	}
+	// A CA on the Samba DC is not judged as Windows either.
+	d.CAs = []model.CertificateAuthority{{Name: "CORP-CA", DNSName: "dc01.corp.local", DN: "CN=CORP-CA"}}
+	if res := Registry["kad-cfg-051"](d); res.Outcome != model.OutcomeNotEvaluable {
+		t.Fatalf("CA on Samba DC: want NotEvaluable, got %s %+v", res.Outcome, res.AffectedObjects)
+	}
+	if res := Registry["kad-auth-027"](d); res.Outcome != model.OutcomeNotEvaluable || !strings.Contains(res.NotEvaluableReason, "Samba") {
+		t.Fatalf("kad-auth-027 on Samba: %s %q", res.Outcome, res.NotEvaluableReason)
+	}
+	d.CAs = nil
 	// A Windows DC beside it is still judged.
 	d.DCs = append(d.DCs, model.DomainController{Hostname: "dc02.corp.local", DN: "CN=DC02,OU=Domain Controllers,DC=corp,DC=local",
 		OperatingSystem: "Windows Server 2008 R2 Standard", OSBuild: "7601"})
