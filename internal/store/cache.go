@@ -4,7 +4,6 @@ import (
 	"os"
 	"strconv"
 	"sync"
-	"unsafe"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -127,13 +126,4 @@ func (c *scanCache) clear() {
 	}
 	c.entries = map[string]*scanEntry{}
 	c.order = nil
-}
-
-// bytesAsString hands a freshly encoded JSON buffer to SQLite as TEXT without copying it. The
-// caller must not change b afterwards.
-func bytesAsString(b []byte) string {
-	if len(b) == 0 {
-		return ""
-	}
-	return unsafe.String(&b[0], len(b))
 }

@@ -175,15 +175,53 @@ func TestGetScanPersistsExposureBackfill(t *testing.T) {
 	}
 
 	// Verify the backfill was persisted to SQLite so subsequent reads don't recompute.
-	var storedJSON string
-	if err := st.db.QueryRow(`SELECT graph_json FROM scans WHERE scan_id = ?`, "KL-BACKFILL").Scan(&storedJSON); err != nil {
+	var stored []byte
+	if err := st.db.QueryRow(`SELECT graph_json FROM scans WHERE scan_id = ?`, "KL-BACKFILL").Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	var persisted graph.Graph
-	if err := json.Unmarshal([]byte(storedJSON), &persisted); err != nil {
+	if err := decodeBlob(stored, &persisted); err != nil {
 		t.Fatal(err)
 	}
 	if persisted.Stats.TotalPaths != len(g.Paths) || persisted.Stats.Exposure <= 0 {
 		t.Fatalf("expected persisted backfill in graph_json, got totalPaths=%d exposure=%v", persisted.Stats.TotalPaths, persisted.Stats.Exposure)
+	}
+}
+
+// Large columns are stored gzip-compressed; rows from older versions hold plain JSON and must
+// still load, and a nil ScanData round-trips as nil.
+func TestScanBlobsCompressedAndLegacyReadable(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "b.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	sr := &model.ScanResult{ScanID: "Z1", Domain: "corp.local", ScannedAt: time.Now().UTC(),
+		ScanData: &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local"}, Accounts: []model.Account{{SAMAccountName: "alice"}}}}
+	if err := st.SaveScan(sr, &graph.Graph{}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := st.db.QueryRow(`SELECT scan_data_json FROM scans WHERE scan_id = 'Z1'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) < 2 || raw[0] != 0x1f || raw[1] != 0x8b {
+		t.Fatalf("scan data not compressed: % x", raw[:min(len(raw), 8)])
+	}
+	legacy, _ := json.Marshal(sr.ScanData)
+	if _, err := st.db.Exec(`UPDATE scans SET scan_data_json = ? WHERE scan_id = 'Z1'`, string(legacy)); err != nil {
+		t.Fatal(err)
+	}
+	st.cache.drop("Z1")
+	got, _, _, err := st.GetScan("Z1")
+	if err != nil || got.ScanData == nil || len(got.ScanData.Accounts) != 1 {
+		t.Fatalf("legacy row: %v %+v", err, got)
+	}
+	sr2 := &model.ScanResult{ScanID: "Z2", Domain: "corp.local", ScannedAt: time.Now().UTC()}
+	if err := st.SaveScan(sr2, &graph.Graph{}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _, err := st.GetScan("Z2"); err != nil || got.ScanData != nil {
+		t.Fatalf("nil ScanData: %v %+v", err, got.ScanData)
 	}
 }
