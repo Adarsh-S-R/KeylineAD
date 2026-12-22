@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
@@ -172,6 +173,7 @@ func ImportBloodHoundZip(r io.ReaderAt, size int64) (*model.ScanData, error) {
 
 	buckets := map[string][]bhRawNode{}
 	var parseIssues []string
+	var sourceFiles []model.SourceFile
 	var totalBytes int64
 	entryCount := 0
 	for _, f := range zr.File {
@@ -211,6 +213,7 @@ func ImportBloodHoundZip(r io.ReaderAt, size int64) (*model.ScanData, error) {
 			if kind != "" {
 				items, skipped := parseBHNodeArray(env.Data)
 				buckets[kind] = append(buckets[kind], items...)
+				sourceFiles = append(sourceFiles, model.SourceFile{Name: f.Name, Type: kind, Records: len(items), Skipped: skipped})
 				if skipped > 0 {
 					parseIssues = append(parseIssues, fmt.Sprintf("%s: %d of %d record(s) did not match the expected schema and were skipped", f.Name, skipped, skipped+len(items)))
 				}
@@ -227,6 +230,7 @@ func ImportBloodHoundZip(r io.ReaderAt, size int64) (*model.ScanData, error) {
 					if kind != "" {
 						items, skipped := parseBHNodeArray(sub.Data)
 						buckets[kind] = append(buckets[kind], items...)
+						sourceFiles = append(sourceFiles, model.SourceFile{Name: f.Name + " (" + fname + ")", Type: kind, Records: len(items), Skipped: skipped})
 						if skipped > 0 {
 							parseIssues = append(parseIssues, fmt.Sprintf("%s (%s): %d of %d record(s) did not match the expected schema and were skipped", f.Name, fname, skipped, skipped+len(items)))
 						}
@@ -239,17 +243,28 @@ func ImportBloodHoundZip(r io.ReaderAt, size int64) (*model.ScanData, error) {
 	data, err := hydrateScanData(buckets)
 	if err == nil && data != nil && data.Coverage != nil {
 		data.Coverage.Notes = append(data.Coverage.Notes, parseIssues...)
+		sortSourceFiles(sourceFiles)
+		data.Coverage.SourceFiles = sourceFiles
 	}
 	return data, err
+}
+
+// sortSourceFiles keeps the recorded per-file stats in a stable order so two imports of the
+// same archive produce byte-identical scan data.
+func sortSourceFiles(sf []model.SourceFile) {
+	sort.Slice(sf, func(i, j int) bool { return sf[i].Name < sf[j].Name })
 }
 
 // ImportBloodHoundJSON parses either a single BloodHound CE JSON file or a KeylineAD multi-file JSON map.
 func ImportBloodHoundJSON(raw []byte) (*model.ScanData, error) {
 	buckets := map[string][]bhRawNode{}
 	var parseIssues []string
+	var sourceFiles []model.SourceFile
 	withNotes := func(data *model.ScanData, err error) (*model.ScanData, error) {
 		if err == nil && data != nil && data.Coverage != nil {
 			data.Coverage.Notes = append(data.Coverage.Notes, parseIssues...)
+			sortSourceFiles(sourceFiles)
+			data.Coverage.SourceFiles = sourceFiles
 		}
 		return data, err
 	}
@@ -262,7 +277,9 @@ func ImportBloodHoundJSON(raw []byte) (*model.ScanData, error) {
 		if skipped > 0 {
 			parseIssues = append(parseIssues, fmt.Sprintf("%d of %d record(s) did not match the expected schema and were skipped", skipped, skipped+len(items)))
 		}
-		buckets[strings.ToLower(env.Meta.Type)] = items
+		kind := strings.ToLower(env.Meta.Type)
+		sourceFiles = append(sourceFiles, model.SourceFile{Name: kind + ".json", Type: kind, Records: len(items), Skipped: skipped})
+		buckets[kind] = items
 		return withNotes(hydrateScanData(buckets))
 	}
 
@@ -276,6 +293,7 @@ func ImportBloodHoundJSON(raw []byte) (*model.ScanData, error) {
 			if kind != "" {
 				items, skipped := parseBHNodeArray(sub.Data)
 				buckets[kind] = append(buckets[kind], items...)
+				sourceFiles = append(sourceFiles, model.SourceFile{Name: fname, Type: kind, Records: len(items), Skipped: skipped})
 				if skipped > 0 {
 					parseIssues = append(parseIssues, fmt.Sprintf("%s: %d of %d record(s) did not match the expected schema and were skipped", fname, skipped, skipped+len(items)))
 				}
