@@ -9,7 +9,8 @@ import (
 )
 
 const (
-	goMaxPaths        = 250 // attack paths kept in Graph.Paths (Stats.TotalPaths has the real count)
+	goMaxPaths        = 250    // attack paths kept with full detail in Graph.Paths
+	goMaxRoutes       = 200000 // compact routes kept in Graph.Routes (Stats.TotalPaths has the real count)
 	goChokeCandidates = 40  // edges whose real removal impact is measured
 	goMaxChokes       = 20  // choke points kept
 	goMaxHitStarts    = 200000
@@ -138,8 +139,9 @@ func goPathSummary(startName string, edges []Edge, endName string) string {
 // Analyze computes Tier-0 attack paths and ranks choke points in-place.
 //
 // Every enabled, non-Tier-0 user, computer, group or gMSA that can reach a Tier-0 object, at any
-// depth, counts once (Stats.TotalPaths); the first 250 of them, in a stable order, keep their
-// most likely route in g.Paths, with up to MaxAlternatives further routes each. Every edge gets
+// depth, counts once (Stats.TotalPaths). Each one's most likely route is kept in g.Routes; the
+// 250 riskiest (owned first, then most likely, then shortest) also keep full detail in g.Paths,
+// with up to MaxAlternatives further routes each. Every edge gets
 // a Likelihood (see likelihood.go) and every path the product of its edges.
 //
 // A choke point's numbers are measured, not estimated: the edge is removed and the solver runs
@@ -150,6 +152,7 @@ func Analyze(g *Graph) {
 		return
 	}
 	g.Paths = nil
+	g.Routes = nil
 	g.ChokePoints = nil
 	g.Stats.PathCount, g.Stats.TotalPaths, g.Stats.ADCSPaths = 0, 0, 0
 	g.Stats.PathsTruncated = false
@@ -193,26 +196,28 @@ func Analyze(g *Graph) {
 	best := r.bestTable(nil)
 	exposure, maxP, likely, _ := r.exposure(best, startIdx)
 
-	var paths []AttackPath
 	hits := map[string]int{}
 	weight := map[string]float64{}
 	adcsPaths := 0
-	for i, start := range starts {
+	type found struct {
+		i     int
+		route []int
+		p     float64
+	}
+	var all []found
+	for i := range starts {
 		route := r.walk(startIdx[i], best, nil)
 		if len(route) == 0 {
 			continue
 		}
-		edges := make([]Edge, len(route))
-		for j, ei := range route {
-			edges[j] = r.edges[ei]
-		}
 		p := costToLikelihood(r.pathCost(route))
 		hasADCS := false
-		for _, pe := range edges {
+		for _, ei := range route {
+			pe := r.edges[ei]
 			if isADCSEdgeKind(pe.Kind) {
 				hasADCS = true
 			}
-			if i < goMaxHitStarts && (pe.Kind != "MemberOf" || len(edges) > 1) {
+			if i < goMaxHitStarts && (pe.Kind != "MemberOf" || len(route) > 1) {
 				hits[pe.ID]++
 				weight[pe.ID] += p
 			}
@@ -220,13 +225,39 @@ func Analyze(g *Graph) {
 		if hasADCS {
 			adcsPaths++
 		}
+		all = append(all, found{i, route, p})
+	}
+
+	// The 250 paths kept in full are the riskiest ones, not the first 250 names: owned footholds
+	// first, then most likely, then shortest; the start order above breaks ties.
+	byRisk := append([]found(nil), all...)
+	sort.SliceStable(byRisk, func(a, b int) bool {
+		sa, sb := starts[byRisk[a].i], starts[byRisk[b].i]
+		if sa.IsOwned != sb.IsOwned {
+			return sa.IsOwned
+		}
+		if math.Abs(byRisk[a].p-byRisk[b].p) > 1e-9 {
+			return byRisk[a].p > byRisk[b].p
+		}
+		return len(byRisk[a].route) < len(byRisk[b].route)
+	})
+	var paths []AttackPath
+	var routes []PathRoute
+	for _, f := range byRisk {
+		if len(routes) < goMaxRoutes {
+			ids := make([]string, len(f.route))
+			for j, ei := range f.route {
+				ids[j] = r.edges[ei].ID
+			}
+			routes = append(routes, PathRoute{StartID: starts[f.i].ID, Likelihood: roundLikelihood(f.p), EdgeIDs: ids})
+		}
 		if len(paths) >= goMaxPaths {
 			continue
 		}
-		ap := r.attackPath(start, route, len(paths)+1)
-		alts, truncated := r.kShortest(startIdx[i], route, MaxAlternatives+1, lb)
+		ap := r.attackPath(starts[f.i], f.route, len(paths)+1)
+		alts, truncated := r.kShortest(startIdx[f.i], f.route, MaxAlternatives+1, lb)
 		for _, alt := range alts[1:] {
-			ap.Alternatives = append(ap.Alternatives, r.alternative(start, alt))
+			ap.Alternatives = append(ap.Alternatives, r.alternative(starts[f.i], alt))
 		}
 		ap.AlternativesTruncated = truncated
 		paths = append(paths, ap)
@@ -331,6 +362,7 @@ func Analyze(g *Graph) {
 	}
 
 	g.Paths = paths
+	g.Routes = routes
 	g.ChokePoints = chokes
 	g.Stats.PathCount = len(paths)
 	g.Stats.TotalPaths = total

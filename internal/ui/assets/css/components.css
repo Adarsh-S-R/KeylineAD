@@ -2888,6 +2888,33 @@ button.path-item {
   margin-top: 2px;
 }
 
+.route-finder {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.route-finder-row {
+  display: flex;
+  gap: 6px;
+}
+
+.route-finder-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.route-finder-csv {
+  font-size: 12px;
+  color: var(--accent);
+}
+
+.route-finder-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .bh-rel-name {
   min-width: 0;
   overflow: hidden;
