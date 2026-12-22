@@ -38,6 +38,7 @@ import (
 type Server struct {
 	store *store.Store
 	hosts hostAllowlist
+	inv   invCache
 }
 
 // NewServer creates an API+UI server backed by s. Requests are only served
@@ -1029,6 +1030,10 @@ func (s *Server) handleGetInventory(w http.ResponseWriter, r *http.Request) {
 	}
 	d := sr.ScanData
 	invType := r.URL.Query().Get("type")
+	if invType != "" && r.URL.Query().Has("page") {
+		s.writeInventoryPage(w, r, id, d, invType)
+		return
+	}
 	switch invType {
 	case "accounts":
 		writeJSON(w, http.StatusOK, map[string]any{"items": d.Accounts})

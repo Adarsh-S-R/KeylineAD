@@ -13,7 +13,7 @@ import {
   fitGraphToView, zoomAroundCenter, drawGraph, scheduleDraw, relayoutAndFit, renderExploreSummary, setupCanvasEvents,
   toggleGraphFullscreen, setGraphFullscreen, toggleGraphDrawer, resetCypherQueryUI
 } from "./graph.js";
-import { loadInventory, renderInventory, closeInvInspector } from "./inventory.js";
+import { loadInventory, renderInventory, refreshInventory, closeInvInspector } from "./inventory.js";
 import { loadDocs, renderDocsCatalog } from "./docs.js";
 import { enhanceSelects, syncSelectUI } from "./ui-controls.js";
 
@@ -86,6 +86,7 @@ async function refreshScans(preferredId) {
       qs("pageSubtitle").textContent = "No scans in database";
       state.findings = [];
       state.invItems = [];
+      state.invTotal = 0;
       renderFindingsPage();
       renderInventory();
       if (qs("graphNodeNames")) qs("graphNodeNames").innerHTML = "";
@@ -500,25 +501,25 @@ function bindUI() {
     clearTimeout(invSearchTimer);
     invSearchTimer = setTimeout(() => {
       state.invPage = 1;
-      renderInventory();
-    }, 120);
+      refreshInventory();
+    }, 200);
   });
   qs("invPageSize")?.addEventListener("change", (e) => {
     state.invPageSize = Number(e.target.value);
     state.invPage = 1;
-    renderInventory();
+    refreshInventory();
     if (qs("invTableWrap")) qs("invTableWrap").scrollTop = 0;
   });
   qs("invPagePrev")?.addEventListener("click", () => {
     if (state.invPage > 1) {
       state.invPage -= 1;
-      renderInventory();
+      refreshInventory();
       if (qs("invTableWrap")) qs("invTableWrap").scrollTop = 0;
     }
   });
   qs("invPageNext")?.addEventListener("click", () => {
     state.invPage += 1;
-    renderInventory();
+    refreshInventory();
     if (qs("invTableWrap")) qs("invTableWrap").scrollTop = 0;
   });
 
