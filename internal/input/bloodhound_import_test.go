@@ -26,7 +26,9 @@ func TestBloodHoundZipRoundTripImport(t *testing.T) {
 				ObjectDN:   "DC=corp,DC=local",
 				ObjectType: "domain",
 				ACEs: []model.ACE{
+					// DCSync needs both replication rights (Get-Changes and Get-Changes-All).
 					{PrincipalSID: "S-1-5-21-1-2-3-1105", PrincipalType: "User", IsAllow: true, AccessMask: 0x100, ObjectType: "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"},
+					{PrincipalSID: "S-1-5-21-1-2-3-1105", PrincipalType: "User", IsAllow: true, AccessMask: 0x100, ObjectType: "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"},
 				},
 			},
 		},

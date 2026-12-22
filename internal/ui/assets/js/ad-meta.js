@@ -28,6 +28,8 @@ const FAMILY_BY_KIND = {
   AllowedToDelegate: "delegation",
   AllowedToAct: "delegation",
   UnconstrainedDelegation: "delegation",
+  CoerceToTGT: "delegation",
+  HasSIDHistory: "member",
   SelfGrantDelegation: "delegation",
   BadSuccessor: "delegation",
   Enroll: "adcs",
@@ -81,7 +83,8 @@ export function edgeFamily(kind = "") {
 const DANGER_KINDS = new Set([
   "DCSync", "GenericAll", "WriteDacl", "WriteOwner", "Owns", "BadSuccessor", "AllExtendedRights",
   "ForceChangePassword", "AddKeyCredentialLink", "WriteAltSecurityIdentities", "AdminTo",
-  "ReadLAPSPassword", "ReadGMSAPassword", "AllowedToAct", "WriteGPLink", "SelfGrantDelegation"
+  "ReadLAPSPassword", "ReadGMSAPassword", "AllowedToAct", "WriteGPLink", "SelfGrantDelegation",
+  "CoerceToTGT", "HasSIDHistory"
 ]);
 
 export function isDangerEdge(kind = "") {

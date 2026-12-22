@@ -497,10 +497,10 @@ func registerAuthChecks() {
 		if len(data.Accounts) == 0 {
 			return notEvaluable("accounts not collected")
 		}
-		// userPassword/unixUserPassword/description are LDAP-only attributes; BloodHound/
-		// SharpHound never collects them, so every account would read as clean and this would
-		// report a false Secure instead of saying the data was never gathered.
-		if fromBloodHound(data) {
+		// An import without the description property (old or trimmed collectors) would read every
+		// account as clean, so it reports NotEvaluable instead of a false Secure. SharpHound and
+		// bloodhound.py do collect description, userpassword and unixpassword.
+		if fromBloodHound(data) && !data.Coverage.Descriptions {
 			return notEvaluable("LDAP attribute collection (userPassword, unixUserPassword, description) not available from a BloodHound import")
 		}
 		var affected []model.AffectedObject

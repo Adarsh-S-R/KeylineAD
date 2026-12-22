@@ -17,6 +17,13 @@ Portions of the attack-path logic were informed by other open-source projects:
   Copyright 2024 Specter Ops, Inc., licensed under the Apache License,
   Version 2.0 (packages/go/analysis/ad/ntlm.go and owns.go). The logic was
   reimplemented for KeylineAD's data model; edge names match BloodHound CE.
+- The BloodHound-parity post-processing (internal/graph/bhpost.go and the
+  SharpHound LocalGroups / GPOChanges / multi-domain import) follows the
+  same project's post-processing and ingest rules (packages/go/analysis/ad:
+  post.go, local_groups.go, CalculateCrossProductNodeSets; packages/go/ein;
+  the Tier Zero selectors and expansion in packages/go/analysis/agt.go),
+  Apache License, Version 2.0. It was reimplemented for KeylineAD; no
+  BloodHound code is included.
 - The coercion surface probe (internal/collector/coercion.go) uses the same
   idea as PingCastle's DC RPC check (malformed requests that fail before the
   method runs). It was written from Microsoft's protocol documentation; no

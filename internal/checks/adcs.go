@@ -341,8 +341,8 @@ func registerADCSChecks() {
 		if r, stop := r2TemplateRulePre(data); stop {
 			return r
 		}
-		if fromBloodHound(data) {
-			return notEvaluable("msPKI-Enrollment-Flag is not in BloodHound data")
+		if fromBloodHound(data) && !data.Coverage.TemplateFlags {
+			return notEvaluable("msPKI-Enrollment-Flag is not in this BloodHound data (needs SharpHound CE v6+)")
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
@@ -435,8 +435,8 @@ func registerADCSChecks() {
 		if r, stop := r2TemplateRulePre(data); stop {
 			return r
 		}
-		if fromBloodHound(data) {
-			return notEvaluable("issuance policies and OID group links are not in BloodHound data")
+		if fromBloodHound(data) && !data.OIDLinksCollected {
+			return notEvaluable("issuance policies and OID group links are not in this BloodHound data (needs SharpHound CE v6+)")
 		}
 		var affected []model.AffectedObject
 		needLinks := false
@@ -737,12 +737,16 @@ func r2CAHostSIDs(data *model.ScanData, ca model.CertificateAuthority) map[strin
 		dns := strings.ToLower(strings.TrimSuffix(c.DNSHostName, "."))
 		if c.SID != "" && (dns == host || (dns == "" && strings.EqualFold(strings.TrimSuffix(c.Name, "$"), short))) {
 			out[c.SID] = true
+			// The host's own local Administrators group (SharpHound names it <host SID>-544)
+			// administers the CA by default: that is not an ESC7 misconfiguration.
+			out[c.SID+"-544"] = true
 		}
 	}
 	for _, dc := range data.DCs {
 		h := strings.ToLower(strings.TrimSuffix(dc.Hostname, "."))
 		if dc.SID != "" && (h == host || h == short) {
 			out[dc.SID] = true
+			out[dc.SID+"-544"] = true
 		}
 	}
 	return out

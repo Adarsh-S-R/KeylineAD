@@ -40,6 +40,27 @@ type bhPrincipalRef struct {
 	ObjectType       string `json:"ObjectType"`
 }
 
+type bhLocalGroup struct {
+	ObjectIdentifier string           `json:"ObjectIdentifier"`
+	Name             string           `json:"Name"`
+	Collected        bool             `json:"Collected"`
+	Results          []bhPrincipalRef `json:"Results"`
+}
+
+type bhGPOChanges struct {
+	LocalAdmins        []bhPrincipalRef `json:"LocalAdmins"`
+	RemoteDesktopUsers []bhPrincipalRef `json:"RemoteDesktopUsers"`
+	DcomUsers          []bhPrincipalRef `json:"DcomUsers"`
+	PSRemoteUsers      []bhPrincipalRef `json:"PSRemoteUsers"`
+	AffectedComputers  []bhPrincipalRef `json:"AffectedComputers"`
+}
+
+type bhUserRight struct {
+	Privilege string           `json:"Privilege"`
+	Collected bool             `json:"Collected"`
+	Results   []bhPrincipalRef `json:"Results"`
+}
+
 type bhSessionRef struct {
 	UserSID     string `json:"UserSID"`
 	ComputerSID string `json:"ComputerSID"`
@@ -150,6 +171,20 @@ type bhRawNode struct {
 	PSRemoteUsers        bhList[bhPrincipalRef] `json:"PSRemoteUsers"`
 	DcomUsers            bhList[bhPrincipalRef] `json:"DcomUsers"`
 	Aces                 []bhRawACE             `json:"Aces"`
+	// LocalGroups / UserRights are SharpHound CE v5+ and bloodhound.py's host data: the members
+	// of each local group (Administrators -544, Remote Desktop Users -555, Distributed COM Users
+	// -562, Remote Management Users -580) and the user rights assignments read over LSA.
+	LocalGroups []bhLocalGroup `json:"LocalGroups"`
+	// GPOChanges is SharpHound's resolution of the local groups the GPOs linked to an OU or a
+	// domain set on the computers under it.
+	GPOChanges *bhGPOChanges `json:"GPOChanges"`
+	// GroupLink is an issuance policy's msDS-OIDToGroupLink target (issuancepolicies.json).
+	GroupLink *bhPrincipalRef `json:"GroupLink"`
+	// ComputerSID / UserSID are the fields of a record in a separate sessions.json file.
+	ComputerSID    string        `json:"ComputerSID"`
+	UserSID        string        `json:"UserSID"`
+	UserRights     []bhUserRight `json:"UserRights"`
+	IsACLProtected *bool         `json:"IsACLProtected"`
 	// CARegistryData is SharpHound's read of the CA's registry: its own security descriptor
 	// (ManageCA / ManageCertificates / Enroll) and the EDITF_ATTRIBUTESUBJECTALTNAME2 flag.
 	CARegistryData *struct {
@@ -381,25 +416,37 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 	}
 
 	// Domains
+	domainSeen := map[string]bool{}
 	for _, d := range buckets["domains"] {
 		fqdn := propStr(d.Properties, "name", "domain")
 		dn := propStr(d.Properties, "distinguishedname")
 		if dn == "" && fqdn != "" {
 			dn = fqdnToDN(fqdn)
 		}
-		if data.Domain == nil {
-			data.Domain = &model.DomainInfo{
-				FQDN:                fqdn,
-				SID:                 d.ObjectIdentifier,
-				MachineAccountQuota: propInt(d.Properties, "machineaccountquota"),
-			}
-			if fl, ok := bhFunctionalLevel(d.Properties["functionallevel"]); ok {
-				data.Domain.DomainFunctionalLevel = fl
-			}
-			for _, l := range d.Links {
-				data.DomainGPLinks = append(data.DomainGPLinks, model.GPLink{GUID: "{" + strings.Trim(l.GUID, "{}") + "}", Enforced: l.IsEnforced})
-			}
+		info := model.DomainInfo{
+			FQDN:                fqdn,
+			SID:                 d.ObjectIdentifier,
+			MachineAccountQuota: propInt(d.Properties, "machineaccountquota"),
 		}
+		if fl, ok := bhFunctionalLevel(d.Properties["functionallevel"]); ok {
+			info.DomainFunctionalLevel = fl
+		}
+		var links []model.GPLink
+		for _, l := range d.Links {
+			links = append(links, model.GPLink{GUID: "{" + strings.Trim(l.GUID, "{}") + "}", Enforced: l.IsEnforced})
+		}
+		// The first domain is the one the rules evaluate; any other domain of a merged forest
+		// export is kept for the attack graph, which models every domain.
+		primary := false
+		if data.Domain == nil {
+			data.Domain = &info
+			data.DomainGPLinks = links
+			primary = true
+		} else if !strings.EqualFold(data.Domain.SID, info.SID) && !domainSeen[strings.ToUpper(info.SID)] {
+			info.GPLinks = links
+			data.ExtraDomains = append(data.ExtraDomains, info)
+		}
+		domainSeen[strings.ToUpper(info.SID)] = true
 		if d.ObjectIdentifier != "" && dn != "" {
 			sidToDN[d.ObjectIdentifier] = dn
 			sidToName[d.ObjectIdentifier] = fqdn
@@ -434,7 +481,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 				}
 			}
 			partner := strings.ToLower(t.TargetDomainName)
-			data.Trusts = append(data.Trusts, model.Trust{
+			tr := model.Trust{
 				PartnerDN:       "CN=" + partner + ",CN=System," + dn,
 				TrustPartner:    partner,
 				PartnerSID:      t.TargetDomainSID,
@@ -442,7 +489,12 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 				TrustDirection:  dir,
 				TrustAttributes: attrs,
 				IsActive:        dir != 0,
-			})
+			}
+			if !primary {
+				tr.SourceDomainSID = d.ObjectIdentifier
+				tr.SourceDomain = strings.ToLower(fqdn)
+			}
+			data.Trusts = append(data.Trusts, tr)
 		}
 	}
 
@@ -507,6 +559,8 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			AdminCount:           adminCnt,
 			PrimaryGroupID:       bhRID(u.PrimaryGroupSID),
 			WhenCreated:          propUnixTime(u.Properties, "whencreated"),
+			Domain:               strings.ToLower(propStr(u.Properties, "domain")),
+			ACLProtected:         bhACLProtected(u),
 		}
 		if _, ok := u.Properties["lastlogontimestamp"]; ok {
 			cov.LogonTimestamps = true
@@ -522,9 +576,29 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			acc.PasswordLastSet = ps
 			acc.IsPasswordStale = now.Sub(*ps) > 365*24*time.Hour
 		}
+		// The primary domain's krbtgt: its pwdLastSet is the KRBTGT key age the rules check.
+		if strings.EqualFold(short, "krbtgt") && data.Domain != nil && acc.PasswordLastSet != nil &&
+			strings.HasSuffix(strings.ToUpper(u.ObjectIdentifier), strings.ToUpper(data.Domain.SID)+"-502") {
+			data.Domain.KRBTGTPasswordLastSet = acc.PasswordLastSet
+			data.Domain.KRBTGTPasswordAge = int(now.Sub(*acc.PasswordLastSet).Hours() / 24)
+		}
 		for _, a := range u.AllowedToAct {
 			acc.AllowedToActPrincipals = append(acc.AllowedToActPrincipals, bhNormSID(a.ObjectIdentifier))
 		}
+		// SharpHound and bloodhound.py collect the description and the userPassword /
+		// unixUserPassword attributes; flag credential hints the way the LDAP collector does.
+		if _, ok := u.Properties["description"]; ok {
+			cov.Descriptions = true
+			desc := strings.ToLower(propStr(u.Properties, "description"))
+			for _, kw := range []string{"password", "passwd", "pwd", "pass ", "cred"} {
+				if strings.Contains(desc, kw) {
+					acc.DescriptionFlagged = true
+					break
+				}
+			}
+		}
+		acc.HasUserPassword = propStr(u.Properties, "userpassword") != ""
+		acc.HasUnixUserPassword = propStr(u.Properties, "unixpassword", "unixuserpassword") != ""
 		data.Accounts = append(data.Accounts, acc)
 		if u.ObjectIdentifier != "" {
 			sidToDN[u.ObjectIdentifier] = dn
@@ -587,6 +661,14 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		canRDP := extractBHIDs(c.RemoteDesktopUsers.Items)
 		canPSRemote := extractBHIDs(c.PSRemoteUsers.Items)
 		execDCOM := extractBHIDs(c.DcomUsers.Items)
+		if lg := bhLocalGroupAccess(c); lg.collected {
+			localAdmins = mergeIDs(localAdmins, lg.admins)
+			canRDP = mergeIDs(canRDP, lg.rdp)
+			canPSRemote = mergeIDs(canPSRemote, lg.psRemote)
+			execDCOM = mergeIDs(execDCOM, lg.dcom)
+			cov.HostSweep = true
+		}
+		compDomain := strings.ToLower(propStr(c.Properties, "domain"))
 		sessions := extractBHSessions(c.Sessions.Items, c.PrivilegedSessions.Items, c.RegistrySessions.Items)
 		if len(localAdmins)+len(canRDP)+len(canPSRemote)+len(execDCOM)+len(sessions) > 0 {
 			cov.HostSweep = true
@@ -608,6 +690,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 				ExecuteDCOM:            execDCOM,
 				ActiveSessions:         sessions,
 				AllowedToActPrincipals: actPrincipals,
+				Domain:                 compDomain,
 			})
 		}
 		delType := ""
@@ -651,6 +734,9 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			PrimaryGroupID:         bhRID(c.PrimaryGroupSID),
 			SPNs:                   propStrings(c.Properties, "serviceprincipalnames"),
 			WhenCreated:            propUnixTime(c.Properties, "whencreated"),
+			Domain:                 compDomain,
+			SIDHistory:             append([]string(nil), c.HasSIDHistory...),
+			ACLProtected:           bhACLProtected(c),
 		}
 		if _, ok := c.Properties["lastlogontimestamp"]; ok {
 			if ll := propUnixTime(c.Properties, "lastlogontimestamp"); ll != nil {
@@ -739,6 +825,9 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			IsPrivileged: acl.IsProtectedGroupSID(bhNormSID(g.ObjectIdentifier)),
 			Members:      memDNs,
 			AdminCount:   adminCnt,
+			Domain:       strings.ToLower(propStr(g.Properties, "domain")),
+			SIDHistory:   append([]string(nil), g.HasSIDHistory...),
+			ACLProtected: bhACLProtected(g),
 		})
 		if len(g.Aces) > 0 {
 			cov.AllACLs = true
@@ -786,6 +875,14 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 	}
 	for _, cont := range buckets["containers"] {
 		dn := propStr(cont.Properties, "distinguishedname", "name")
+		if strings.Contains(dn, "=") {
+			data.Containers = append(data.Containers, model.ADContainer{
+				DN:           dn,
+				Name:         strings.Split(propStr(cont.Properties, "name"), "@")[0],
+				ObjectID:     cont.ObjectIdentifier,
+				ACLProtected: bhACLProtected(cont),
+			})
+		}
 		objType := "container"
 		if strings.Contains(strings.ToLower(dn), "adminsdholder") {
 			objType = "adminsdholder"
@@ -795,7 +892,28 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		appendACL(dn, objType, fromBHACL(cont.Aces))
 	}
 
+	if applyBHHostExtras(data, buckets) {
+		cov.HostSweep = true
+	}
+
 	// ADCS: templates first so CAs can name the templates they publish.
+	// Issuance policies (SharpHound CE v6+): OID -> the group msDS-OIDToGroupLink maps it to (ESC13).
+	oidGroup := map[string]string{}
+	if _, ok := buckets["issuancepolicies"]; ok {
+		data.OIDLinksCollected = true
+	}
+	for _, ip := range buckets["issuancepolicies"] {
+		oid := propStr(ip.Properties, "oid", "certtemplateoid")
+		if oid == "" || ip.GroupLink == nil || ip.GroupLink.ObjectIdentifier == "" {
+			continue
+		}
+		gsid := bhNormSID(ip.GroupLink.ObjectIdentifier)
+		if dn, ok := sidToDN[gsid]; ok {
+			oidGroup[oid] = dn
+		} else {
+			oidGroup[oid] = gsid
+		}
+	}
 	tmplNameByID := map[string]string{}
 	for _, t := range buckets["certtemplates"] {
 		name := strings.Split(propStr(t.Properties, "name", "displayname"), "@")[0]
@@ -815,7 +933,20 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			EKUs:                    propStrings(t.Properties, "ekus"),
 			ApplicationPolicies:     propStrings(t.Properties, "certificateapplicationpolicy"),
 			ACEs:                    objACL.ACEs,
+			EnrollmentFlag:          bhEnrollmentFlag(t.Properties),
+			IssuanceOIDs:            propStrings(t.Properties, "issuancepolicies"),
+			SubjectAltRequireUPN:    propBool(t.Properties, "subjectaltrequireupn"),
+			SubjectAltRequireDNS:    propBool(t.Properties, "subjectaltrequiredns"),
 		})
+		if _, ok := t.Properties["nosecurityextension"]; ok {
+			cov.TemplateFlags = true
+		}
+		ct := &data.CertTemplates[len(data.CertTemplates)-1]
+		for _, oid := range ct.IssuanceOIDs {
+			if grp, ok := oidGroup[oid]; ok {
+				ct.LinkedGroups = append(ct.LinkedGroups, grp)
+			}
+		}
 	}
 	publishedOn := map[string][]string{} // template name -> CA names
 	for _, ca := range buckets["enterprisecas"] {
@@ -912,7 +1043,11 @@ func fromBHACL(raw []bhRawACE) bhACL {
 			out.OwnerSID = r.PrincipalSID
 		case "GetChanges":
 			add(r, 0x100, "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2")
-		case "GetChangesAll", "DCSync":
+		case "GetChangesAll":
+			add(r, 0x100, "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")
+		case "DCSync":
+			// A pre-computed DCSync right means both replication rights.
+			add(r, 0x100, "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2")
 			add(r, 0x100, "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")
 		case "GetChangesInFilteredSet", "SyncLAPSPassword":
 			add(r, 0x100, "89e95b76-444d-4c62-991a-0facbeda640c")
@@ -957,6 +1092,202 @@ func fromBHACL(raw []bhRawACE) bhACL {
 		}
 	}
 	return out
+}
+
+// applyBHHostExtras adds the host access that lives outside the computer objects: GPO-set
+// local group members (GPOChanges on OUs and domains, as BloodHound's ParseGPOChanges reads
+// them) and sessions from a separate sessions.json.
+func applyBHHostExtras(data *model.ScanData, buckets map[string][]bhRawNode) (applied bool) {
+	compIdx := map[string]int{}
+	for i, c := range data.Computers {
+		if c.SID != "" {
+			compIdx[strings.ToUpper(c.SID)] = i
+		}
+	}
+	dcIdx := map[string]int{}
+	for i, dc := range data.DCs {
+		if dc.SID != "" {
+			dcIdx[strings.ToUpper(dc.SID)] = i
+		}
+	}
+	apply := func(compSID string, f func(admins, rdp, psr, dcom, sess *[]string)) {
+		key := strings.ToUpper(bhNormSID(compSID))
+		if i, ok := compIdx[key]; ok {
+			c := &data.Computers[i]
+			f(&c.LocalAdmins, &c.CanRDP, &c.CanPSRemote, &c.ExecuteDCOM, &c.ActiveSessions)
+		}
+		if i, ok := dcIdx[key]; ok {
+			dc := &data.DCs[i]
+			f(&dc.LocalAdmins, &dc.CanRDP, &dc.CanPSRemote, &dc.ExecuteDCOM, &dc.ActiveSessions)
+		}
+	}
+	for _, kind := range []string{"domains", "ous"} {
+		for _, n := range buckets[kind] {
+			gc := n.GPOChanges
+			if gc == nil || len(gc.AffectedComputers) == 0 {
+				continue
+			}
+			la, rdp, psr, dcom := extractBHIDs(gc.LocalAdmins), extractBHIDs(gc.RemoteDesktopUsers), extractBHIDs(gc.PSRemoteUsers), extractBHIDs(gc.DcomUsers)
+			if len(la)+len(rdp)+len(psr)+len(dcom) == 0 {
+				continue
+			}
+			for _, ac := range gc.AffectedComputers {
+				apply(ac.ObjectIdentifier, func(a, r, p, d, _ *[]string) {
+					*a = mergeIDs(*a, la)
+					*r = mergeIDs(*r, rdp)
+					*p = mergeIDs(*p, psr)
+					*d = mergeIDs(*d, dcom)
+				})
+			}
+			applied = true
+		}
+	}
+	for _, s := range buckets["sessions"] {
+		if s.ComputerSID == "" || s.UserSID == "" {
+			continue
+		}
+		user := bhNormSID(s.UserSID)
+		apply(s.ComputerSID, func(_, _, _, _, sess *[]string) { *sess = mergeIDs(*sess, []string{user}) })
+		applied = true
+	}
+	return applied
+}
+
+// bhEnrollmentFlag rebuilds msPKI-Enrollment-Flag from BloodHound's properties: the numeric
+// value when present, else the flag names SharpHound writes, plus nosecurityextension.
+func bhEnrollmentFlag(p map[string]any) int64 {
+	var f int64
+	switch v := p["enrollmentflag"].(type) {
+	case float64:
+		f = int64(v)
+	case string:
+		names := map[string]int64{
+			"INCLUDE_SYMMETRIC_ALGORITHMS": 0x1, "PEND_ALL_REQUESTS": 0x2, "PUBLISH_TO_KRA_CONTAINER": 0x4,
+			"PUBLISH_TO_DS": 0x8, "AUTO_ENROLLMENT_CHECK_USER_DS_CERTIFICATE": 0x10, "AUTO_ENROLLMENT": 0x20,
+			"PREVIOUS_APPROVAL_VALIDATE_REENROLLMENT": 0x40, "USER_INTERACTION_REQUIRED": 0x100,
+			"REMOVE_INVALID_CERTIFICATE_FROM_PERSONAL_STORE": 0x400, "ALLOW_ENROLL_ON_BEHALF_OF": 0x800,
+			"ADD_OCSP_NOCHECK": 0x1000, "ENABLE_KEY_REUSE_ON_NT_TOKEN_KEYSET_STORAGE_FULL": 0x2000,
+			"NOREVOCATIONINFOINISSUEDCERTS": 0x4000, "INCLUDE_BASIC_CONSTRAINTS_FOR_EE_CERTS": 0x8000,
+			"ALLOW_PREVIOUS_APPROVAL_KEYBASEDRENEWAL_VALIDATE_REENROLLMENT": 0x10000,
+			"ISSUANCE_POLICIES_FROM_REQUEST":                                0x20000, "SKIP_AUTO_RENEWAL": 0x40000, "NO_SECURITY_EXTENSION": 0x80000,
+		}
+		for _, part := range strings.Split(v, ",") {
+			f |= names[strings.ToUpper(strings.TrimSpace(part))]
+		}
+	}
+	if propBool(p, "nosecurityextension") {
+		f |= 0x80000
+	}
+	return f
+}
+
+func bhACLProtected(n bhRawNode) bool {
+	if n.IsACLProtected != nil {
+		return *n.IsACLProtected
+	}
+	return propBool(n.Properties, "isaclprotected")
+}
+
+// bhHostAccess is the host access SharpHound's LocalGroups / UserRights give for one computer.
+type bhHostAccess struct {
+	admins, rdp, psRemote, dcom []string
+	collected                   bool
+}
+
+// bhLocalGroupAccess maps a computer's collected local groups onto AdminTo / CanRDP /
+// CanPSRemote / ExecuteDCOM principals, the way BloodHound CE's PostLocalGroups and PostCanRDP do:
+// the direct members of the local group (a local group nested in it is expanded), and for
+// Remote Desktop Users only members that also hold SeRemoteInteractiveLogonRight when the user
+// rights were collected and the group itself does not hold it.
+func bhLocalGroupAccess(c bhRawNode) bhHostAccess {
+	var out bhHostAccess
+	bySID := map[string]bhLocalGroup{}
+	for _, lg := range c.LocalGroups {
+		if !lg.Collected {
+			continue
+		}
+		out.collected = true
+		bySID[strings.ToUpper(lg.ObjectIdentifier)] = lg
+	}
+	if !out.collected {
+		return out
+	}
+	var members func(sid string, depth int, seen map[string]bool) []string
+	members = func(sid string, depth int, seen map[string]bool) []string {
+		lg, ok := bySID[strings.ToUpper(sid)]
+		if !ok || depth > 8 || seen[strings.ToUpper(sid)] {
+			return nil
+		}
+		seen[strings.ToUpper(sid)] = true
+		var ids []string
+		for _, r := range lg.Results {
+			id := bhNormSID(strings.TrimSpace(r.ObjectIdentifier))
+			if id == "" {
+				continue
+			}
+			if _, nested := bySID[strings.ToUpper(id)]; nested || strings.EqualFold(r.ObjectType, "LocalGroup") {
+				ids = append(ids, members(id, depth+1, seen)...)
+				continue
+			}
+			if strings.EqualFold(r.ObjectType, "LocalUser") {
+				continue // a local account is not a domain principal
+			}
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	bySuffix := func(rid string) []string {
+		for sid := range bySID {
+			if strings.HasSuffix(sid, "-"+rid) {
+				return mergeIDs(nil, members(sid, 0, map[string]bool{}))
+			}
+		}
+		return nil
+	}
+	out.admins = bySuffix("544")
+	out.psRemote = bySuffix("580")
+	out.dcom = bySuffix("562")
+	rdp := bySuffix("555")
+	for _, ur := range c.UserRights {
+		if !ur.Collected || !strings.EqualFold(ur.Privilege, "SeRemoteInteractiveLogonRight") {
+			continue
+		}
+		holders := map[string]bool{}
+		groupHolds := false
+		for _, r := range ur.Results {
+			id := strings.ToUpper(bhNormSID(r.ObjectIdentifier))
+			holders[id] = true
+			if strings.HasSuffix(id, "-555") || id == "S-1-5-32-555" {
+				groupHolds = true
+			}
+		}
+		if !groupHolds {
+			var kept []string
+			for _, m := range rdp {
+				if holders[strings.ToUpper(m)] {
+					kept = append(kept, m)
+				}
+			}
+			rdp = kept
+		}
+	}
+	out.rdp = rdp
+	return out
+}
+
+// mergeIDs appends the IDs in add that a does not hold yet.
+func mergeIDs(a, add []string) []string {
+	seen := map[string]bool{}
+	for _, x := range a {
+		seen[strings.ToUpper(x)] = true
+	}
+	for _, x := range add {
+		if x != "" && !seen[strings.ToUpper(x)] {
+			seen[strings.ToUpper(x)] = true
+			a = append(a, x)
+		}
+	}
+	return a
 }
 
 func extractBHIDs(refs []bhPrincipalRef) []string {

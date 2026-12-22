@@ -22,6 +22,7 @@ func smData() *model.ScanData {
 		ACLs: []model.ObjectACL{
 			{ObjectDN: "DC=corp,DC=local", ObjectType: "domain", ACEs: []model.ACE{
 				{PrincipalSID: smSID + "-1103", IsAllow: true, AccessMask: 0x100, ObjectType: "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"},
+				{PrincipalSID: smSID + "-1103", IsAllow: true, AccessMask: 0x100, ObjectType: "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"},
 			}},
 			{ObjectDN: da.DN, ObjectType: "group", ACEs: []model.ACE{
 				{PrincipalSID: smSID + "-1101", IsAllow: true, AccessMask: 0x40000},
