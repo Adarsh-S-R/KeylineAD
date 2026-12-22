@@ -10,7 +10,6 @@ import (
 
 const (
 	goMaxPaths        = 250 // attack paths kept in Graph.Paths (Stats.TotalPaths has the real count)
-	goMaxDepth        = 6   // hop limit for a Tier-0 path
 	goChokeCandidates = 40  // edges whose real removal impact is measured
 	goMaxChokes       = 20  // choke points kept
 	goMaxHitStarts    = 200000
@@ -59,8 +58,8 @@ func goNewSolver(g *Graph) *goSolver {
 }
 
 // tier0Dist runs one reverse BFS from every Tier-0 node and returns each node's hop distance to
-// the nearest one (within goMaxDepth), ignoring removed edges and never passing through a node
-// a path may not use.
+// the nearest one (no hop limit), ignoring removed and non-traversable edges and never passing
+// through a node a path may not use.
 func (s *goSolver) tier0Dist(removed map[string]bool) map[string]int {
 	dist := map[string]int{}
 	queue := make([]string, 0, 64)
@@ -73,11 +72,8 @@ func (s *goSolver) tier0Dist(removed map[string]bool) map[string]int {
 	for head := 0; head < len(queue); head++ {
 		cur := queue[head]
 		d := dist[cur]
-		if d >= goMaxDepth {
-			continue
-		}
 		for _, e := range s.rev[cur] {
-			if removed[e.ID] {
+			if removed[e.ID] || !Traversable(e.Kind) {
 				continue
 			}
 			if _, seen := dist[e.Source]; seen {
@@ -141,8 +137,8 @@ func goPathSummary(startName string, edges []Edge, endName string) string {
 
 // Analyze computes Tier-0 attack paths and ranks choke points in-place.
 //
-// Every enabled, non-Tier-0 user, computer, group or gMSA that can reach a Tier-0 object within
-// six hops counts once (Stats.TotalPaths); the first 250 of them, in a stable order, keep their
+// Every enabled, non-Tier-0 user, computer, group or gMSA that can reach a Tier-0 object, at any
+// depth, counts once (Stats.TotalPaths); the first 250 of them, in a stable order, keep their
 // most likely route in g.Paths, with up to MaxAlternatives further routes each. Every edge gets
 // a Likelihood (see likelihood.go) and every path the product of its edges.
 //
@@ -620,7 +616,8 @@ const (
 )
 
 // FindPath resolves shortest or all paths between two arbitrary nodes (by ID, name, or SAM prefix).
-// mode "all" enumerates simple paths up to maxDepth hops with a depth-first search pruned by the
+// Shortest modes have no depth limit unless maxDepth is given. mode "all" enumerates simple paths
+// up to maxDepth hops (at most 8) with a depth-first search pruned by the
 // distance to the target; it stops after 40 paths, 200k expanded states or two seconds and then
 // sets view.Truncated.
 func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView {
@@ -632,8 +629,13 @@ func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView
 		return view
 	}
 	view.Stats = g.Stats
-	if maxDepth <= 0 || maxDepth > 8 {
+	switch {
+	case mode == "all" && (maxDepth <= 0 || maxDepth > 8):
+		// Enumerating every simple path is exponential in depth, so "all" keeps a bound.
 		maxDepth = 6
+	case mode != "all" && maxDepth <= 0:
+		// Shortest paths come from one breadth-first search, so they have no depth limit.
+		maxDepth = len(g.Nodes) + 1
 	}
 
 	srcNode, err1 := ResolveNodeQuery(g, fromQuery)

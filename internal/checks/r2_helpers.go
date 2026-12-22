@@ -39,17 +39,19 @@ func r2DangerousControl(a model.ACE) bool {
 // nested groups through group.Members and account.MemberOf. found=false when the group was not
 // collected.
 func r2ProtectedUsersMembers(data *model.ScanData) (func(model.Account) bool, bool) {
-	var pu *model.Group
-	for i, g := range data.Groups {
+	// Every Protected Users group counts: a merged multi-domain import holds one per domain.
+	var start []string
+	found := false
+	for _, g := range data.Groups {
 		if strings.HasSuffix(g.SID, "-525") || strings.EqualFold(g.SAMAccountName, "Protected Users") {
-			pu = &data.Groups[i]
-			break
+			found = true
+			start = append(start, g.DN)
+			start = append(start, g.Members...) // members too: the group's DN may be missing
 		}
 	}
-	if pu == nil {
+	if !found {
 		return nil, false
 	}
-	start := append([]string{pu.DN}, pu.Members...) // members too: the group's DN may be missing
 	groups, members := r2Expand(data, start)
 	return func(a model.Account) bool {
 		if members[strings.ToLower(a.DN)] {

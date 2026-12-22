@@ -399,8 +399,8 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
             <li>Keeps the <strong>most likely</strong> route per starting (non-Tier-0) principal, plus up to <strong>3 other routes</strong> from it (k-shortest paths by likelihood). Fewer hops break ties.</li>
             <li>Every edge carries an estimate (0 to 1) of how reliably an attacker can take that step with ordinary tools; a route's likelihood is the product of its steps. These are KeylineAD's own judgement, used to rank paths, not measured probabilities.</li>
             <li><strong>Exposure</strong> adds up every principal's most likely route. It falls when a fix makes routes harder even if they still exist, so compare it before and after a fix. Choke points report the principals they cut off and those whose best route they weaken.</li>
-            <li>Searches at most <strong>6 hops</strong> deep per path, and caps the overall result at <strong>250 paths</strong> (owned footholds first)</li>
-            <li>The on-demand <code>shortestPath</code> Cypher query and right-click &quot;Path to Tier-0&quot; allow up to <strong>8 hops</strong></li>
+            <li>Has <strong>no hop limit</strong>: a route is as long as the graph needs (one reverse Dijkstra search over all Tier-0 objects), and the overall list is capped at <strong>250 paths</strong> (owned footholds first) while the full count is reported</li>
+            <li>The on-demand <code>shortestPath</code> Cypher query with an open bound (<code>[*1..]</code>), right-click &quot;Path to Tier-0&quot; and the shortest-path finder have no depth limit either; an explicit bound like <code>[*1..4]</code> (at most 8) and the &quot;all paths&quot; finder (6 hops) still apply</li>
           </ul>
         </div>
 

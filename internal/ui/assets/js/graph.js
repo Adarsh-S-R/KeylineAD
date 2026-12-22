@@ -266,13 +266,14 @@ export async function runPathfind(mode) {
   setContainerLoader(wrap, true, "Finding attack paths...", `${from} → ${to}`);
   await withBusy(btn, "Searching...", async () => {
     try {
-      const params = new URLSearchParams({ from, to, mode, depth: "6" });
+      // Shortest paths have no depth limit; enumerating every path stays bounded at 6 hops.
+      const params = new URLSearchParams(mode === "all" ? { from, to, mode, depth: "6" } : { from, to, mode });
       const view = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/pathfind?${params}`);
       if (view.error) showToast(view.error, true);
       const n = (view.paths || []).length;
       applyGraphView(view, view.truncated ? "path search stopped at its limit" : "pathfinder");
       if (n > 0) switchGraphSideTab("paths");
-      else if (!view.error) showToast(`No path from ${from} to ${to} within 6 hops`);
+      else if (!view.error) showToast(mode === "all" ? `No path from ${from} to ${to} within 6 hops` : `No path from ${from} to ${to}`);
     } catch (err) {
       showToast("Pathfinder error: " + err.message, true);
     } finally {
@@ -1748,7 +1749,7 @@ export function setupCanvasEvents() {
         qs("pfTo").value = n.name;
         showToast(`Pathfinder target: ${n.name}`);
       } else if (action === "path-tier0") {
-        runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..6]->(t {isTier0:true})) RETURN p`);
+        runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..]->(t {isTier0:true})) RETURN p`);
       } else if (action === "expand-node") {
         qs("graphFocusInput").value = n.name;
         state.graphMode = "node";
@@ -2274,7 +2275,7 @@ function renderNodeDetails(details) {
   });
   const tier0Btn = el("button", "btn btn-primary btn-sm", "Path to Tier-0");
   tier0Btn.addEventListener("click", () => {
-    runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..6]->(t {isTier0:true})) RETURN p`);
+    runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..]->(t {isTier0:true})) RETURN p`);
   });
   actRow.append(ownBtn, t0Btn, startBtn, tier0Btn);
   head.appendChild(actRow);
@@ -2302,7 +2303,7 @@ function renderNodeDetails(details) {
       loadGraph();
     }],
     ["Tier-0 Reachable", m.tier0Targets ? `${m.tier0Targets} (${m.shortestHops}h)` : "0", () => {
-      runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..6]->(t {isTier0:true})) RETURN p`);
+      runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..]->(t {isTier0:true})) RETURN p`);
     }]
   ].forEach(([k, v, fn]) => {
     const t = el("button", "bh-metric-tile");

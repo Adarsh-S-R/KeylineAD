@@ -16,21 +16,21 @@ func BuiltinQueries() []SavedQuery {
 			Category:    "Privilege Escalation",
 			Name:        "Shortest Paths to Tier-0",
 			Description: "All shortest privilege escalation paths from non-privileged principals to Tier-0 assets",
-			Cypher:      "MATCH p = shortestPath((s)-[*1..6]->(t {isTier0:true})) WHERE s.isTier0 = false RETURN p LIMIT 100",
+			Cypher:      "MATCH p = shortestPath((s)-[*1..]->(t {isTier0:true})) WHERE s.isTier0 = false RETURN p LIMIT 100",
 		},
 		{
 			ID:          "owned-to-tier0",
 			Category:    "Owned Foothold",
 			Name:        "Shortest Paths from Owned Principals to Tier-0",
 			Description: "Attack chains starting from compromised (Owned) principals to Tier-0 targets",
-			Cypher:      "MATCH p = shortestPath((s {isOwned:true})-[*1..6]->(t {isTier0:true})) RETURN p LIMIT 100",
+			Cypher:      "MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p LIMIT 100",
 		},
 		{
 			ID:          "kerberoast-tier0",
 			Category:    "Kerberos",
 			Name:        "Kerberoastable Users with Paths to Tier-0",
 			Description: "Enabled accounts with SPNs that have a direct or multi-hop path to Tier-0",
-			Cypher:      "MATCH p = shortestPath((u:User {hasspn:true})-[*1..6]->(t {isTier0:true})) WHERE u.enabled = true RETURN p LIMIT 50",
+			Cypher:      "MATCH p = shortestPath((u:User {hasspn:true})-[*1..]->(t {isTier0:true})) WHERE u.enabled = true RETURN p LIMIT 50",
 		},
 		{
 			ID:          "asrep-tier0",
@@ -131,7 +131,12 @@ type relSpec struct {
 	minHops       int
 	maxHops       int
 	bidirectional bool
+	openEnded     bool // [*] or [*N..]: no upper bound was given
 }
+
+// cypherShortestMaxHops bounds an open-ended shortestPath; it is a safety stop, not a depth
+// limit any real attack path reaches.
+const cypherShortestMaxHops = 64
 
 type parsedMatch struct {
 	isPath      bool
@@ -569,6 +574,12 @@ func parseCypherPattern(raw string) (parsedMatch, error) {
 		return pm, err
 	}
 	rel.bidirectional = bidirectional
+	// shortestPath / allShortestPaths with an open upper bound ([*] or [*1..]) search breadth
+	// first with each node visited once, so they can afford to look as deep as the graph goes,
+	// like the attack-path solver. An explicit upper bound is kept.
+	if (pm.shortest || pm.allShortest) && rel.openEnded {
+		rel.maxHops = cypherShortestMaxHops
+	}
 	pm.left = left
 	pm.right = &right
 	pm.rel = &rel
@@ -607,6 +618,7 @@ func parseRelSpec(raw string) (relSpec, error) {
 		s = strings.TrimSpace(s[:starIdx])
 		if hopPart == "" {
 			rs.minHops, rs.maxHops = 1, 6
+			rs.openEnded = true
 		} else if strings.Contains(hopPart, "..") {
 			bounds := strings.SplitN(hopPart, "..", 2)
 			if bounds[0] != "" {
@@ -623,6 +635,7 @@ func parseRelSpec(raw string) (relSpec, error) {
 				}
 			} else {
 				rs.maxHops = 6
+				rs.openEnded = true
 			}
 		} else if v, err := strconv.Atoi(hopPart); err == nil && v >= 1 {
 			if v > 8 {
