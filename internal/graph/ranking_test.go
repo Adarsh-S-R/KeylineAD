@@ -120,7 +120,12 @@ func TestKShortestOrderAndUniqueness(t *testing.T) {
 	edge("C", "DA", "MemberOf")
 	edge("A", "DA", "WriteProperty")
 	Analyze(g)
-	p := g.Paths[0]
+	var p AttackPath
+	for _, x := range g.Paths {
+		if x.StartName == "U" {
+			p = x
+		}
+	}
 	all := append([]PathAlternative{{EdgeIDs: p.EdgeIDs, NodeIDs: p.NodeIDs, Likelihood: p.Likelihood}}, p.Alternatives...)
 	if len(all) != MaxAlternatives+1 {
 		t.Fatalf("want %d routes, got %d", MaxAlternatives+1, len(all))

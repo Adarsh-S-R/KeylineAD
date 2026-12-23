@@ -16,21 +16,21 @@ func BuiltinQueries() []SavedQuery {
 			Category:    "Privilege Escalation",
 			Name:        "Shortest Paths to Tier-0",
 			Description: "All shortest privilege escalation paths from non-privileged principals to Tier-0 assets",
-			Cypher:      "MATCH p = shortestPath((s)-[*1..6]->(t {isTier0:true})) WHERE s.isTier0 = false RETURN p LIMIT 100",
+			Cypher:      "MATCH p = shortestPath((s)-[*1..]->(t {isTier0:true})) WHERE s.isTier0 = false RETURN p LIMIT 100",
 		},
 		{
 			ID:          "owned-to-tier0",
 			Category:    "Owned Foothold",
 			Name:        "Shortest Paths from Owned Principals to Tier-0",
 			Description: "Attack chains starting from compromised (Owned) principals to Tier-0 targets",
-			Cypher:      "MATCH p = shortestPath((s {isOwned:true})-[*1..6]->(t {isTier0:true})) RETURN p LIMIT 100",
+			Cypher:      "MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p LIMIT 100",
 		},
 		{
 			ID:          "kerberoast-tier0",
 			Category:    "Kerberos",
 			Name:        "Kerberoastable Users with Paths to Tier-0",
 			Description: "Enabled accounts with SPNs that have a direct or multi-hop path to Tier-0",
-			Cypher:      "MATCH p = shortestPath((u:User {hasspn:true})-[*1..6]->(t {isTier0:true})) WHERE u.enabled = true RETURN p LIMIT 50",
+			Cypher:      "MATCH p = shortestPath((u:User {hasspn:true})-[*1..]->(t {isTier0:true})) WHERE u.enabled = true RETURN p LIMIT 50",
 		},
 		{
 			ID:          "asrep-tier0",
@@ -51,7 +51,7 @@ func BuiltinQueries() []SavedQuery {
 			Category:    "ADCS",
 			Name:        "ADCS Escalation Paths (ESC1-ESC13)",
 			Description: "Certificate template enrollment, CA misconfigurations, and privilege escalation chains",
-			Cypher:      "MATCH p = (s)-[r:Enroll|ESC1|ESC2|ESC3|ESC4|ESC6|ESC7|ESC8|ESC11|ESC13|WriteProperty*1..3]->(t) RETURN p LIMIT 100",
+			Cypher:      "MATCH p = (s)-[r:Enroll|ESC1|ESC2|ESC3|ESC4|ESC6|ESC7|ESC8|ESC9|ESC10|ESC11|ESC13|ESC16|GoldenCert|WriteProperty*1..3]->(t) RETURN p LIMIT 100",
 		},
 		{
 			ID:          "delegation-paths",
@@ -131,7 +131,12 @@ type relSpec struct {
 	minHops       int
 	maxHops       int
 	bidirectional bool
+	openEnded     bool // [*] or [*N..]: no upper bound was given
 }
+
+// cypherShortestMaxHops bounds an open-ended shortestPath; it is a safety stop, not a depth
+// limit any real attack path reaches.
+const cypherShortestMaxHops = 64
 
 type parsedMatch struct {
 	isPath      bool
@@ -240,8 +245,18 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 			}
 		}
 
+		// reach: hops from each node to the nearest node matching the right-hand pattern, over
+		// the allowed relationship kinds (one reverse breadth-first search). A start or a hop
+		// that cannot reach any such node within the hop bound is skipped. On a 100,000-user
+		// graph this turns "every principal to Tier-0" from a search per principal into one
+		// search per principal that has a path.
+		reach := cypherReach(g, adj, pm)
+
 		var starts []Node
 		for _, n := range g.Nodes {
+			if _, ok := reach[n.ID]; !ok {
+				continue
+			}
 			if matchNodeSpec(n, pm.left) {
 				starts = append(starts, n)
 			}
@@ -252,7 +267,7 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 			if len(paths) >= rowCap {
 				break
 			}
-			foundForStart := bfsCypherPaths(start, pm, nodeMap, adj, func(nodeSeq []string, edgeSeq []Edge) bool {
+			foundForStart := bfsCypherPaths(start, pm, nodeMap, adj, reach, func(nodeSeq []string, edgeSeq []Edge) bool {
 				endNode := nodeMap[nodeSeq[len(nodeSeq)-1]]
 				if pm.where != nil {
 					var relEdge *Edge
@@ -349,11 +364,46 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 	return res, nil
 }
 
+// cypherReach returns, for every node that can reach a node matching the pattern's right-hand
+// side within the hop bound, its distance in hops (0 for a matching node itself).
+func cypherReach(g *Graph, adj map[string][]Edge, pm parsedMatch) map[string]int {
+	radj := map[string][]string{}
+	for src, es := range adj {
+		for _, e := range es {
+			if matchRelKinds(e.Kind, pm.rel.kinds) {
+				radj[e.Target] = append(radj[e.Target], src)
+			}
+		}
+	}
+	dist := map[string]int{}
+	var queue []string
+	for _, n := range g.Nodes {
+		if matchNodeSpec(n, *pm.right) {
+			dist[n.ID] = 0
+			queue = append(queue, n.ID)
+		}
+	}
+	for head := 0; head < len(queue); head++ {
+		v := queue[head]
+		if dist[v] >= pm.rel.maxHops {
+			continue
+		}
+		for _, u := range radj[v] {
+			if _, seen := dist[u]; !seen {
+				dist[u] = dist[v] + 1
+				queue = append(queue, u)
+			}
+		}
+	}
+	return dist
+}
+
 func bfsCypherPaths(
 	start Node,
 	pm parsedMatch,
 	nodeMap map[string]Node,
 	adj map[string][]Edge,
+	reach map[string]int,
 	onMatch func(nodeSeq []string, edgeSeq []Edge) bool,
 ) bool {
 	type state struct {
@@ -410,6 +460,9 @@ func bfsCypherPaths(
 				}
 			}
 
+			if d, ok := reach[e.Target]; !ok || nextDepth+d > pm.rel.maxHops {
+				continue // no matching end node within the hop bound from here
+			}
 			if !visited[e.Target] && nextDepth < pm.rel.maxHops {
 				visited[e.Target] = true
 				queue = append(queue, state{nid: e.Target, nodes: nextNodes, edges: nextEdges})
@@ -569,6 +622,12 @@ func parseCypherPattern(raw string) (parsedMatch, error) {
 		return pm, err
 	}
 	rel.bidirectional = bidirectional
+	// shortestPath / allShortestPaths with an open upper bound ([*] or [*1..]) search breadth
+	// first with each node visited once, so they can afford to look as deep as the graph goes,
+	// like the attack-path solver. An explicit upper bound is kept.
+	if (pm.shortest || pm.allShortest) && rel.openEnded {
+		rel.maxHops = cypherShortestMaxHops
+	}
 	pm.left = left
 	pm.right = &right
 	pm.rel = &rel
@@ -607,6 +666,7 @@ func parseRelSpec(raw string) (relSpec, error) {
 		s = strings.TrimSpace(s[:starIdx])
 		if hopPart == "" {
 			rs.minHops, rs.maxHops = 1, 6
+			rs.openEnded = true
 		} else if strings.Contains(hopPart, "..") {
 			bounds := strings.SplitN(hopPart, "..", 2)
 			if bounds[0] != "" {
@@ -623,6 +683,7 @@ func parseRelSpec(raw string) (relSpec, error) {
 				}
 			} else {
 				rs.maxHops = 6
+				rs.openEnded = true
 			}
 		} else if v, err := strconv.Atoi(hopPart); err == nil && v >= 1 {
 			if v > 8 {

@@ -2,7 +2,10 @@ package input
 
 import (
 	"archive/zip"
+	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -14,18 +17,20 @@ import (
 )
 
 const (
-	maxBHFileBytes  = 100 << 20 // 100 MiB safety cap per archive entry
-	maxBHTotalBytes = 2 << 30   // 2 GiB aggregate uncompressed cap across the whole archive
-	maxBHEntries    = 20000     // refuse an archive with an implausible number of JSON entries
+	// The caps only stop zip bombs: entries are decoded as streams, so a big users.json does
+	// not need a big buffer. 1 GiB holds about 500,000 SharpHound user records.
+	maxBHTotalBytes = 6 << 30 // 6 GiB aggregate uncompressed cap across the whole archive
+	maxBHEntries    = 20000   // refuse an archive with an implausible number of JSON entries
 )
 
-type bhGenericEnvelope struct {
-	Meta struct {
-		Type    string `json:"type"`
-		Count   int    `json:"count"`
-		Version int    `json:"version"`
-	} `json:"meta"`
-	Data json.RawMessage `json:"data"`
+// maxBHFileBytes is the uncompressed cap per archive entry (1 GiB). A variable so tests can
+// lower it.
+var maxBHFileBytes int64 = 1 << 30
+
+// bhRegValue is one registry value SharpHound read on a host.
+type bhRegValue struct {
+	Value     *int `json:"Value"`
+	Collected bool `json:"Collected"`
 }
 
 type bhRawACE struct {
@@ -38,6 +43,27 @@ type bhRawACE struct {
 type bhPrincipalRef struct {
 	ObjectIdentifier string `json:"ObjectIdentifier"`
 	ObjectType       string `json:"ObjectType"`
+}
+
+type bhLocalGroup struct {
+	ObjectIdentifier string           `json:"ObjectIdentifier"`
+	Name             string           `json:"Name"`
+	Collected        bool             `json:"Collected"`
+	Results          []bhPrincipalRef `json:"Results"`
+}
+
+type bhGPOChanges struct {
+	LocalAdmins        []bhPrincipalRef `json:"LocalAdmins"`
+	RemoteDesktopUsers []bhPrincipalRef `json:"RemoteDesktopUsers"`
+	DcomUsers          []bhPrincipalRef `json:"DcomUsers"`
+	PSRemoteUsers      []bhPrincipalRef `json:"PSRemoteUsers"`
+	AffectedComputers  []bhPrincipalRef `json:"AffectedComputers"`
+}
+
+type bhUserRight struct {
+	Privilege string           `json:"Privilege"`
+	Collected bool             `json:"Collected"`
+	Results   []bhPrincipalRef `json:"Results"`
 }
 
 type bhSessionRef struct {
@@ -67,30 +93,6 @@ func (l *bhList[T]) UnmarshalJSON(data []byte) error {
 	}
 	l.Items = wrapped.Results
 	return nil
-}
-
-// parseBHNodeArray unmarshals a JSON array of nodes, falling back to per-element parsing when
-// the bulk unmarshal fails. A single record elsewhere in the file (an unexpected field shape,
-// a vendor-specific extension) would otherwise fail the whole array and silently drop every
-// other, perfectly valid record in the file with it.
-func parseBHNodeArray(raw json.RawMessage) (items []bhRawNode, skipped int) {
-	if err := json.Unmarshal(raw, &items); err == nil {
-		return items, 0
-	}
-	var rawItems []json.RawMessage
-	if err := json.Unmarshal(raw, &rawItems); err != nil {
-		return nil, 0
-	}
-	items = make([]bhRawNode, 0, len(rawItems))
-	for _, ri := range rawItems {
-		var n bhRawNode
-		if err := json.Unmarshal(ri, &n); err != nil {
-			skipped++
-			continue
-		}
-		items = append(items, n)
-	}
-	return items, skipped
 }
 
 // bhSIDRefList accepts BloodHound's two HasSIDHistory shapes: a plain SID-string array (common
@@ -135,8 +137,11 @@ type bhRawNode struct {
 		TargetDomainName    string `json:"TargetDomainName"`
 		IsTransitive        bool   `json:"IsTransitive"`
 		SidFilteringEnabled bool   `json:"SidFilteringEnabled"`
-		TrustDirection      string `json:"TrustDirection"`
-		TrustType           string `json:"TrustType"`
+		// TGTDelegationEnabled (SharpHound CE v6+) is TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_
+		// TGT_DELEGATION (0x800) on our side of a cross-forest or external trust.
+		TGTDelegationEnabled bool   `json:"TGTDelegationEnabled"`
+		TrustDirection       string `json:"TrustDirection"`
+		TrustType            string `json:"TrustType"`
 	} `json:"Trusts"`
 	AllowedToDelegate    []bhPrincipalRef       `json:"AllowedToDelegate"`
 	AllowedToAct         []bhPrincipalRef       `json:"AllowedToAct"`
@@ -150,6 +155,26 @@ type bhRawNode struct {
 	PSRemoteUsers        bhList[bhPrincipalRef] `json:"PSRemoteUsers"`
 	DcomUsers            bhList[bhPrincipalRef] `json:"DcomUsers"`
 	Aces                 []bhRawACE             `json:"Aces"`
+	// LocalGroups / UserRights are SharpHound CE v5+ and bloodhound.py's host data: the members
+	// of each local group (Administrators -544, Remote Desktop Users -555, Distributed COM Users
+	// -562, Remote Management Users -580) and the user rights assignments read over LSA.
+	LocalGroups []bhLocalGroup `json:"LocalGroups"`
+	// GPOChanges is SharpHound's resolution of the local groups the GPOs linked to an OU or a
+	// domain set on the computers under it.
+	GPOChanges *bhGPOChanges `json:"GPOChanges"`
+	// GroupLink is an issuance policy's msDS-OIDToGroupLink target (issuancepolicies.json).
+	GroupLink *bhPrincipalRef `json:"GroupLink"`
+	// ComputerSID / UserSID are the fields of a record in a separate sessions.json file.
+	ComputerSID    string        `json:"ComputerSID"`
+	UserSID        string        `json:"UserSID"`
+	UserRights     []bhUserRight `json:"UserRights"`
+	IsACLProtected *bool         `json:"IsACLProtected"`
+	// DCRegistryData is SharpHound's read of a DC's certificate-mapping registry values (Value
+	// -1 means the value is not set).
+	DCRegistryData *struct {
+		CertificateMappingMethods *bhRegValue `json:"CertificateMappingMethods"`
+		StrongCertBinding         *bhRegValue `json:"StrongCertificateBindingEnforcement"`
+	} `json:"DCRegistryData"`
 	// CARegistryData is SharpHound's read of the CA's registry: its own security descriptor
 	// (ManageCA / ManageCertificates / Enroll) and the EDITF_ATTRIBUTESUBJECTALTNAME2 flag.
 	CARegistryData *struct {
@@ -164,16 +189,28 @@ type bhRawNode struct {
 	} `json:"CARegistryData"`
 }
 
-// ImportBloodHoundZip parses a SharpHound / BloodHound CE .zip archive into ScanData.
+// ImportOptions tunes how strict an import is.
+type ImportOptions struct {
+	// AllowPartial imports what parsed when a JSON file in the archive is cut off or
+	// corrupted, instead of failing. The broken file is named in the scan's coverage notes and
+	// in Warnings, and the records read before the break are kept.
+	AllowPartial bool
+}
+
+// ImportBloodHoundZip parses a SharpHound / BloodHound CE .zip archive into ScanData. A JSON
+// file that is cut off or corrupted fails the import with an error that names the file.
 func ImportBloodHoundZip(r io.ReaderAt, size int64) (*model.ScanData, error) {
+	return ImportBloodHoundZipWith(r, size, ImportOptions{})
+}
+
+// ImportBloodHoundZipWith is ImportBloodHoundZip with options.
+func ImportBloodHoundZipWith(r io.ReaderAt, size int64, opt ImportOptions) (*model.ScanData, error) {
 	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return nil, fmt.Errorf("open bloodhound zip: %w", err)
 	}
 
-	buckets := map[string][]bhRawNode{}
-	var parseIssues []string
-	var sourceFiles []model.SourceFile
+	acc := newBHAccumulator(opt)
 	var totalBytes int64
 	entryCount := 0
 	for _, f := range zr.File {
@@ -188,65 +225,16 @@ func ImportBloodHoundZip(r io.ReaderAt, size int64) (*model.ScanData, error) {
 		if err != nil {
 			return nil, fmt.Errorf("open %s: %w", f.Name, err)
 		}
-		// Read one byte past the cap so a file at or under it is never confused with one that
-		// was silently truncated by the LimitReader - accepting truncated JSON as complete could
-		// understate collected data (e.g. a partial ACL list) rather than fail loudly.
-		raw, readErr := io.ReadAll(io.LimitReader(rc, maxBHFileBytes+1))
+		// Each entry is decoded as a stream, so a large users.json never sits in memory as one
+		// byte slice. The caps still stop a zip bomb: they fail loudly instead of truncating.
+		cr := &bhCappedReader{r: rc, name: f.Name, limit: maxBHFileBytes, total: &totalBytes}
+		err = acc.addStream(cr, f.Name)
 		_ = rc.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("read %s: %w", f.Name, readErr)
-		}
-		if int64(len(raw)) > maxBHFileBytes {
-			return nil, fmt.Errorf("%s exceeds the %d MiB per-entry limit, refusing to import a possibly truncated file", f.Name, maxBHFileBytes>>20)
-		}
-		totalBytes += int64(len(raw))
-		if totalBytes > maxBHTotalBytes {
-			return nil, fmt.Errorf("archive exceeds the %d MiB aggregate uncompressed-size limit, refusing to import (possible resource-exhaustion attempt)", maxBHTotalBytes>>20)
-		}
-
-		var env bhGenericEnvelope
-		if err := json.Unmarshal(raw, &env); err == nil && len(env.Data) > 0 {
-			kind := strings.ToLower(env.Meta.Type)
-			if kind == "" {
-				kind = inferBHTypeFromName(f.Name)
-			}
-			if kind != "" {
-				items, skipped := parseBHNodeArray(env.Data)
-				buckets[kind] = append(buckets[kind], items...)
-				sourceFiles = append(sourceFiles, model.SourceFile{Name: f.Name, Type: kind, Records: len(items), Skipped: skipped})
-				if skipped > 0 {
-					parseIssues = append(parseIssues, fmt.Sprintf("%s: %d of %d record(s) did not match the expected schema and were skipped", f.Name, skipped, skipped+len(items)))
-				}
-			}
-		} else {
-			// Also support KeylineAD WriteBloodHound JSON map format
-			var mapFmt map[string]bhGenericEnvelope
-			if err := json.Unmarshal(raw, &mapFmt); err == nil {
-				for fname, sub := range mapFmt {
-					kind := strings.ToLower(sub.Meta.Type)
-					if kind == "" {
-						kind = inferBHTypeFromName(fname)
-					}
-					if kind != "" {
-						items, skipped := parseBHNodeArray(sub.Data)
-						buckets[kind] = append(buckets[kind], items...)
-						sourceFiles = append(sourceFiles, model.SourceFile{Name: f.Name + " (" + fname + ")", Type: kind, Records: len(items), Skipped: skipped})
-						if skipped > 0 {
-							parseIssues = append(parseIssues, fmt.Sprintf("%s (%s): %d of %d record(s) did not match the expected schema and were skipped", f.Name, fname, skipped, skipped+len(items)))
-						}
-					}
-				}
-			}
+		if err != nil {
+			return nil, err
 		}
 	}
-
-	data, err := hydrateScanData(buckets)
-	if err == nil && data != nil && data.Coverage != nil {
-		data.Coverage.Notes = append(data.Coverage.Notes, parseIssues...)
-		sortSourceFiles(sourceFiles)
-		data.Coverage.SourceFiles = sourceFiles
-	}
-	return data, err
+	return acc.finish()
 }
 
 // sortSourceFiles keeps the recorded per-file stats in a stable order so two imports of the
@@ -257,51 +245,365 @@ func sortSourceFiles(sf []model.SourceFile) {
 
 // ImportBloodHoundJSON parses either a single BloodHound CE JSON file or a KeylineAD multi-file JSON map.
 func ImportBloodHoundJSON(raw []byte) (*model.ScanData, error) {
-	buckets := map[string][]bhRawNode{}
-	var parseIssues []string
-	var sourceFiles []model.SourceFile
-	withNotes := func(data *model.ScanData, err error) (*model.ScanData, error) {
-		if err == nil && data != nil && data.Coverage != nil {
-			data.Coverage.Notes = append(data.Coverage.Notes, parseIssues...)
-			sortSourceFiles(sourceFiles)
-			data.Coverage.SourceFiles = sourceFiles
-		}
-		return data, err
+	return ImportBloodHoundJSONWith(raw, ImportOptions{})
+}
+
+// ImportBloodHoundJSONWith is ImportBloodHoundJSON with options.
+func ImportBloodHoundJSONWith(raw []byte, opt ImportOptions) (*model.ScanData, error) {
+	acc := newBHAccumulator(opt)
+	acc.loose = true
+	if err := acc.addStream(bytes.NewReader(raw), ""); err != nil {
+		return nil, err
 	}
-	var env bhGenericEnvelope
-	if err := json.Unmarshal(raw, &env); err == nil && len(env.Data) > 0 && env.Meta.Type != "" {
-		items, skipped := parseBHNodeArray(env.Data)
-		if items == nil && skipped == 0 {
+	if len(acc.buckets) == 0 && len(acc.sourceFiles) == 0 {
+		if acc.sawEnvelope {
 			return nil, fmt.Errorf("unrecognized BloodHound JSON record shape")
 		}
-		if skipped > 0 {
-			parseIssues = append(parseIssues, fmt.Sprintf("%d of %d record(s) did not match the expected schema and were skipped", skipped, skipped+len(items)))
-		}
-		kind := strings.ToLower(env.Meta.Type)
-		sourceFiles = append(sourceFiles, model.SourceFile{Name: kind + ".json", Type: kind, Records: len(items), Skipped: skipped})
-		buckets[kind] = items
-		return withNotes(hydrateScanData(buckets))
+		return nil, fmt.Errorf("unrecognized BloodHound JSON format")
 	}
+	return acc.finish()
+}
 
-	var mapFmt map[string]bhGenericEnvelope
-	if err := json.Unmarshal(raw, &mapFmt); err == nil && len(mapFmt) > 0 {
-		for fname, sub := range mapFmt {
-			kind := strings.ToLower(sub.Meta.Type)
-			if kind == "" {
-				kind = inferBHTypeFromName(fname)
-			}
-			if kind != "" {
-				items, skipped := parseBHNodeArray(sub.Data)
-				buckets[kind] = append(buckets[kind], items...)
-				sourceFiles = append(sourceFiles, model.SourceFile{Name: fname, Type: kind, Records: len(items), Skipped: skipped})
-				if skipped > 0 {
-					parseIssues = append(parseIssues, fmt.Sprintf("%s: %d of %d record(s) did not match the expected schema and were skipped", fname, skipped, skipped+len(items)))
+// bhAccumulator collects the parsed records of every JSON file of one import.
+type bhAccumulator struct {
+	opt         ImportOptions
+	loose       bool // a single loose JSON file, not a zip entry
+	buckets     map[string][]bhRawNode
+	parseIssues []string
+	warnings    []string
+	sourceFiles []model.SourceFile
+	sawEnvelope bool
+}
+
+func newBHAccumulator(opt ImportOptions) *bhAccumulator {
+	return &bhAccumulator{opt: opt, buckets: map[string][]bhRawNode{}}
+}
+
+func (a *bhAccumulator) finish() (*model.ScanData, error) {
+	data, err := hydrateScanData(a.buckets)
+	if err == nil && data != nil && data.Coverage != nil {
+		data.Coverage.Notes = append(data.Coverage.Notes, a.warnings...)
+		data.Coverage.ImportWarnings = append(data.Coverage.ImportWarnings, a.warnings...)
+		data.Coverage.Notes = append(data.Coverage.Notes, a.parseIssues...)
+		sortSourceFiles(a.sourceFiles)
+		data.Coverage.SourceFiles = a.sourceFiles
+	}
+	return data, err
+}
+
+// bhEnvelope is one {meta, data} object: a SharpHound file, or one member of KeylineAD's
+// multi-file map.
+type bhEnvelope struct {
+	name     string
+	meta     bhMeta
+	hasMeta  bool
+	items    []bhRawNode
+	skipped  int
+	hasData  bool
+	brokenAt string // non-empty when the stream broke inside this envelope
+}
+
+type bhMeta struct {
+	Type    string `json:"type"`
+	Count   int    `json:"count"`
+	Version int    `json:"version"`
+}
+
+// addStream decodes one JSON document. A UTF-8 byte-order mark is skipped (SharpHound and
+// PowerShell on Windows can write one). Records are decoded one at a time, so one record of an
+// unexpected shape is skipped and counted without dropping the rest of the file, while a file
+// that is cut off or not JSON at all fails the import (or, with AllowPartial, keeps what was
+// read and says so).
+func (a *bhAccumulator) addStream(r io.Reader, name string) error {
+	br := bufio.NewReaderSize(r, 1<<20)
+	if head, err := br.Peek(3); err == nil && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF {
+		_, _ = br.Discard(3)
+	} else if len(head) >= 2 && (head[0] == 0xFF && head[1] == 0xFE || head[0] == 0xFE && head[1] == 0xFF) {
+		return fmt.Errorf("%s is UTF-16 encoded; save it as UTF-8 and import again", displayName(name))
+	}
+	dec := json.NewDecoder(br)
+	label := displayName(name)
+
+	tok, err := dec.Token()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			// An empty file carries no records; note it and go on.
+			a.warnings = append(a.warnings, label+" is empty and was skipped")
+			return nil
+		}
+		return a.broken(label, dec, err, nil)
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		if name == "" {
+			return fmt.Errorf("unrecognized BloodHound JSON format")
+		}
+		return nil // valid JSON that is not a BloodHound file (an array, a scalar): ignore it
+	}
+	top := &bhEnvelope{name: name}
+	var subs []*bhEnvelope
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return a.broken(label, dec, err, a.envelopes(top, subs))
+		}
+		key, _ := kt.(string)
+		switch key {
+		case "meta":
+			if err := dec.Decode(&top.meta); err != nil {
+				if bhFatal(err) {
+					return a.broken(label, dec, err, a.envelopes(top, subs))
 				}
+			} else {
+				top.hasMeta = true
+			}
+		case "data":
+			top.hasData = true
+			if err := decodeBHArray(dec, top); err != nil {
+				return a.broken(label, dec, err, a.envelopes(top, subs))
+			}
+		default:
+			// KeylineAD's map format nests {"users.json": {meta, data}, ...}; anything else is
+			// skipped without being kept in memory.
+			sub := &bhEnvelope{name: key}
+			isEnv, err := decodeBHNested(dec, sub)
+			if err != nil {
+				return a.broken(label, dec, err, a.envelopes(top, append(subs, sub)))
+			}
+			if isEnv {
+				subs = append(subs, sub)
 			}
 		}
-		return withNotes(hydrateScanData(buckets))
 	}
-	return nil, fmt.Errorf("unrecognized BloodHound JSON format")
+	if _, err := dec.Token(); err != nil { // the closing brace
+		return a.broken(label, dec, err, a.envelopes(top, subs))
+	}
+	for _, e := range a.envelopes(top, subs) {
+		a.addEnvelope(name, e)
+	}
+	return nil
+}
+
+// envelopes lists the envelopes of one document that carry records.
+func (a *bhAccumulator) envelopes(top *bhEnvelope, subs []*bhEnvelope) []*bhEnvelope {
+	var out []*bhEnvelope
+	if top.hasData || top.hasMeta {
+		out = append(out, top)
+	}
+	for _, s := range subs {
+		if s.hasData {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (a *bhAccumulator) addEnvelope(file string, e *bhEnvelope) {
+	if !e.hasData {
+		return
+	}
+	a.sawEnvelope = true
+	kind := strings.ToLower(e.meta.Type)
+	if kind == "" {
+		kind = inferBHTypeFromName(e.name)
+	}
+	if kind == "" && file != "" && e.name != file {
+		kind = inferBHTypeFromName(file)
+	}
+	if kind == "" {
+		return
+	}
+	if a.loose && e.name == "" && e.meta.Type == "" {
+		return
+	}
+	src := e.name
+	switch {
+	case file == "" && e.name == "":
+		src = kind + ".json"
+	case file != "" && e.name != file:
+		src = file + " (" + e.name + ")"
+	}
+	if len(e.items) == 0 && e.skipped == 0 && !e.hasMeta && a.loose {
+		return
+	}
+	a.buckets[kind] = append(a.buckets[kind], e.items...)
+	a.sourceFiles = append(a.sourceFiles, model.SourceFile{Name: src, Type: kind, Records: len(e.items), Skipped: e.skipped})
+	if e.skipped > 0 {
+		a.parseIssues = append(a.parseIssues, fmt.Sprintf("%s: %d of %d record(s) did not match the expected schema and were skipped", src, e.skipped, e.skipped+len(e.items)))
+	}
+	// SharpHound and bloodhound.py write the record count in meta; a mismatch means records
+	// went missing between the collector and here.
+	if e.hasMeta && e.meta.Count > 0 && e.meta.Count != len(e.items)+e.skipped && e.brokenAt == "" {
+		a.warnings = append(a.warnings, fmt.Sprintf("%s: meta.count says %d record(s) but the file holds %d; the collection may be incomplete", src, e.meta.Count, len(e.items)+e.skipped))
+	}
+	if e.brokenAt != "" {
+		a.warnings = append(a.warnings, fmt.Sprintf("%s is cut off or corrupted (%s); imported the %d record(s) before the break, the rest of this file is missing", src, e.brokenAt, len(e.items)))
+	}
+}
+
+// broken reports a JSON file that does not parse. Without AllowPartial it fails the import;
+// with it, the envelopes read so far are kept and flagged.
+func (a *bhAccumulator) broken(label string, dec *json.Decoder, err error, partial []*bhEnvelope) error {
+	where := fmt.Sprintf("byte %d: %v", dec.InputOffset(), err)
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		where = fmt.Sprintf("ends after %d bytes in the middle of the JSON", dec.InputOffset())
+	}
+	var capErr *bhCapError
+	if errors.As(err, &capErr) {
+		return capErr
+	}
+	if !a.opt.AllowPartial {
+		return fmt.Errorf("%s is not valid JSON (%s): the file looks cut off or corrupted, so the import stopped instead of reporting a partial domain as complete. Re-export it, or import with --allow-partial to keep what parsed", label, where)
+	}
+	if len(partial) == 0 {
+		a.warnings = append(a.warnings, fmt.Sprintf("%s is cut off or corrupted (%s); nothing in it could be imported", label, where))
+		return nil
+	}
+	for _, e := range partial {
+		e.brokenAt = where
+		a.addEnvelope(labelFile(label), e)
+	}
+	return nil
+}
+
+func labelFile(label string) string {
+	if label == "the JSON input" {
+		return ""
+	}
+	return label
+}
+
+func displayName(name string) string {
+	if name == "" {
+		return "the JSON input"
+	}
+	return name
+}
+
+// decodeBHArray reads the "data" array one record at a time.
+func decodeBHArray(dec *json.Decoder, e *bhEnvelope) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok == nil {
+		return nil // "data": null
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		e.hasData = false // not a record array; ignore like a non-BloodHound file
+		return nil
+	}
+	for dec.More() {
+		var n bhRawNode
+		if err := dec.Decode(&n); err != nil {
+			if bhFatal(err) {
+				return err
+			}
+			e.skipped++ // decoded past this record; keep going
+			continue
+		}
+		e.items = append(e.items, n)
+	}
+	_, err = dec.Token() // ']'
+	return err
+}
+
+// decodeBHNested reads the value of a top-level key that is not meta or data. It returns true
+// when the value is a {meta, data} envelope (KeylineAD's multi-file map format).
+func decodeBHNested(dec *json.Decoder, e *bhEnvelope) (bool, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return false, err
+	}
+	d, isDelim := tok.(json.Delim)
+	if !isDelim {
+		return false, nil // a scalar value, already consumed
+	}
+	if d == '[' {
+		return false, skipBHValue(dec, 1)
+	}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return false, err
+		}
+		switch kt {
+		case "meta":
+			if err := dec.Decode(&e.meta); err != nil {
+				if bhFatal(err) {
+					return false, err
+				}
+			} else {
+				e.hasMeta = true
+			}
+		case "data":
+			e.hasData = true
+			if err := decodeBHArray(dec, e); err != nil {
+				return false, err
+			}
+		default:
+			var skip json.RawMessage
+			if err := dec.Decode(&skip); err != nil {
+				return false, err
+			}
+		}
+	}
+	_, err = dec.Token() // '}'
+	return e.hasData, err
+}
+
+// skipBHValue consumes tokens until the container opened before the call is closed.
+func skipBHValue(dec *json.Decoder, depth int) error {
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '[', '{':
+				depth++
+			default:
+				depth--
+			}
+		}
+	}
+	return nil
+}
+
+// bhFatal reports a decode error after which the stream cannot continue: bad syntax or the
+// end of the input. A type mismatch inside one record is not fatal: the decoder has read the
+// whole record before it reports one.
+func bhFatal(err error) bool {
+	var syn *json.SyntaxError
+	var capErr *bhCapError
+	return errors.As(err, &syn) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.As(err, &capErr)
+}
+
+// bhCappedReader fails (never truncates) once one entry, or the archive as a whole, passes its
+// uncompressed-size cap.
+type bhCappedReader struct {
+	r     io.Reader
+	name  string
+	n     int64
+	limit int64
+	total *int64
+}
+
+type bhCapError struct{ msg string }
+
+func (e *bhCapError) Error() string { return e.msg }
+
+func (c *bhCappedReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	*c.total += int64(n)
+	if c.n > c.limit {
+		return n, &bhCapError{fmt.Sprintf("%s exceeds the %d MiB per-entry limit, refusing to import a possibly malicious archive", c.name, c.limit>>20)}
+	}
+	if *c.total > maxBHTotalBytes {
+		return n, &bhCapError{fmt.Sprintf("archive exceeds the %d MiB aggregate uncompressed-size limit, refusing to import (possible resource-exhaustion attempt)", maxBHTotalBytes>>20)}
+	}
+	return n, err
 }
 
 // bhFunctionalLevels maps BloodHound's functionallevel strings to msDS-Behavior-Version values.
@@ -381,25 +683,37 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 	}
 
 	// Domains
+	domainSeen := map[string]bool{}
 	for _, d := range buckets["domains"] {
 		fqdn := propStr(d.Properties, "name", "domain")
 		dn := propStr(d.Properties, "distinguishedname")
 		if dn == "" && fqdn != "" {
 			dn = fqdnToDN(fqdn)
 		}
-		if data.Domain == nil {
-			data.Domain = &model.DomainInfo{
-				FQDN:                fqdn,
-				SID:                 d.ObjectIdentifier,
-				MachineAccountQuota: propInt(d.Properties, "machineaccountquota"),
-			}
-			if fl, ok := bhFunctionalLevel(d.Properties["functionallevel"]); ok {
-				data.Domain.DomainFunctionalLevel = fl
-			}
-			for _, l := range d.Links {
-				data.DomainGPLinks = append(data.DomainGPLinks, model.GPLink{GUID: "{" + strings.Trim(l.GUID, "{}") + "}", Enforced: l.IsEnforced})
-			}
+		info := model.DomainInfo{
+			FQDN:                fqdn,
+			SID:                 d.ObjectIdentifier,
+			MachineAccountQuota: propInt(d.Properties, "machineaccountquota"),
 		}
+		if fl, ok := bhFunctionalLevel(d.Properties["functionallevel"]); ok {
+			info.DomainFunctionalLevel = fl
+		}
+		var links []model.GPLink
+		for _, l := range d.Links {
+			links = append(links, model.GPLink{GUID: "{" + strings.Trim(l.GUID, "{}") + "}", Enforced: l.IsEnforced})
+		}
+		// The first domain is the one the rules evaluate; any other domain of a merged forest
+		// export is kept for the attack graph, which models every domain.
+		primary := false
+		if data.Domain == nil {
+			data.Domain = &info
+			data.DomainGPLinks = links
+			primary = true
+		} else if !strings.EqualFold(data.Domain.SID, info.SID) && !domainSeen[strings.ToUpper(info.SID)] {
+			info.GPLinks = links
+			data.ExtraDomains = append(data.ExtraDomains, info)
+		}
+		domainSeen[strings.ToUpper(info.SID)] = true
 		if d.ObjectIdentifier != "" && dn != "" {
 			sidToDN[d.ObjectIdentifier] = dn
 			sidToName[d.ObjectIdentifier] = fqdn
@@ -433,8 +747,11 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 					attrs |= 0x1 // NON_TRANSITIVE
 				}
 			}
+			if t.TGTDelegationEnabled && attrs&0x20 == 0 {
+				attrs |= 0x800 // CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION
+			}
 			partner := strings.ToLower(t.TargetDomainName)
-			data.Trusts = append(data.Trusts, model.Trust{
+			tr := model.Trust{
 				PartnerDN:       "CN=" + partner + ",CN=System," + dn,
 				TrustPartner:    partner,
 				PartnerSID:      t.TargetDomainSID,
@@ -442,7 +759,12 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 				TrustDirection:  dir,
 				TrustAttributes: attrs,
 				IsActive:        dir != 0,
-			})
+			}
+			if !primary {
+				tr.SourceDomainSID = d.ObjectIdentifier
+				tr.SourceDomain = strings.ToLower(fqdn)
+			}
+			data.Trusts = append(data.Trusts, tr)
 		}
 	}
 
@@ -507,6 +829,8 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			AdminCount:           adminCnt,
 			PrimaryGroupID:       bhRID(u.PrimaryGroupSID),
 			WhenCreated:          propUnixTime(u.Properties, "whencreated"),
+			Domain:               strings.ToLower(propStr(u.Properties, "domain")),
+			ACLProtected:         bhACLProtected(u),
 		}
 		if _, ok := u.Properties["lastlogontimestamp"]; ok {
 			cov.LogonTimestamps = true
@@ -522,9 +846,24 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			acc.PasswordLastSet = ps
 			acc.IsPasswordStale = now.Sub(*ps) > 365*24*time.Hour
 		}
+		// The primary domain's krbtgt: its pwdLastSet is the KRBTGT key age the rules check.
+		if strings.EqualFold(short, "krbtgt") && data.Domain != nil && acc.PasswordLastSet != nil &&
+			strings.HasSuffix(strings.ToUpper(u.ObjectIdentifier), strings.ToUpper(data.Domain.SID)+"-502") {
+			data.Domain.KRBTGTPasswordLastSet = acc.PasswordLastSet
+			data.Domain.KRBTGTPasswordAge = int(now.Sub(*acc.PasswordLastSet).Hours() / 24)
+		}
 		for _, a := range u.AllowedToAct {
 			acc.AllowedToActPrincipals = append(acc.AllowedToActPrincipals, bhNormSID(a.ObjectIdentifier))
 		}
+		// SharpHound and bloodhound.py collect the description and the userPassword /
+		// unixUserPassword attributes; flag a description that holds a credential value
+		// (model.DescriptionHasCredential), the same test the LDAP collector uses.
+		if _, ok := u.Properties["description"]; ok {
+			cov.Descriptions = true
+			acc.DescriptionFlagged = model.DescriptionHasCredential(propStr(u.Properties, "description"))
+		}
+		acc.HasUserPassword = propStr(u.Properties, "userpassword") != ""
+		acc.HasUnixUserPassword = propStr(u.Properties, "unixpassword", "unixuserpassword") != ""
 		data.Accounts = append(data.Accounts, acc)
 		if u.ObjectIdentifier != "" {
 			sidToDN[u.ObjectIdentifier] = dn
@@ -587,6 +926,14 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		canRDP := extractBHIDs(c.RemoteDesktopUsers.Items)
 		canPSRemote := extractBHIDs(c.PSRemoteUsers.Items)
 		execDCOM := extractBHIDs(c.DcomUsers.Items)
+		if lg := bhLocalGroupAccess(c); lg.collected {
+			localAdmins = mergeIDs(localAdmins, lg.admins)
+			canRDP = mergeIDs(canRDP, lg.rdp)
+			canPSRemote = mergeIDs(canPSRemote, lg.psRemote)
+			execDCOM = mergeIDs(execDCOM, lg.dcom)
+			cov.HostSweep = true
+		}
+		compDomain := strings.ToLower(propStr(c.Properties, "domain"))
 		sessions := extractBHSessions(c.Sessions.Items, c.PrivilegedSessions.Items, c.RegistrySessions.Items)
 		if len(localAdmins)+len(canRDP)+len(canPSRemote)+len(execDCOM)+len(sessions) > 0 {
 			cov.HostSweep = true
@@ -608,7 +955,26 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 				ExecuteDCOM:            execDCOM,
 				ActiveSessions:         sessions,
 				AllowedToActPrincipals: actPrincipals,
+				Domain:                 compDomain,
 			})
+			// The certificate-mapping values ESC9, ESC10 and ESC16 depend on. A value that was
+			// read but not set (-1) is the OS default: CertificateMappingMethods 0x18 (no UPN
+			// mapping). StrongCertificateBindingEnforcement's default changed with patch level,
+			// so an unset one stays unknown.
+			if rd := c.DCRegistryData; rd != nil {
+				dc := &data.DCs[len(data.DCs)-1]
+				if v := rd.CertificateMappingMethods; v != nil && v.Collected && v.Value != nil {
+					m := *v.Value
+					if m < 0 {
+						m = 0x18
+					}
+					dc.CertMappingMethods = &m
+				}
+				if v := rd.StrongCertBinding; v != nil && v.Collected && v.Value != nil && *v.Value >= 0 {
+					b := *v.Value
+					dc.StrongCertBinding = &b
+				}
+			}
 		}
 		delType := ""
 		delTargets := propStrings(c.Properties, "allowedtodelegate")
@@ -651,6 +1017,9 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			PrimaryGroupID:         bhRID(c.PrimaryGroupSID),
 			SPNs:                   propStrings(c.Properties, "serviceprincipalnames"),
 			WhenCreated:            propUnixTime(c.Properties, "whencreated"),
+			Domain:                 compDomain,
+			SIDHistory:             append([]string(nil), c.HasSIDHistory...),
+			ACLProtected:           bhACLProtected(c),
 		}
 		if _, ok := c.Properties["lastlogontimestamp"]; ok {
 			if ll := propUnixTime(c.Properties, "lastlogontimestamp"); ll != nil {
@@ -739,6 +1108,9 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			IsPrivileged: acl.IsProtectedGroupSID(bhNormSID(g.ObjectIdentifier)),
 			Members:      memDNs,
 			AdminCount:   adminCnt,
+			Domain:       strings.ToLower(propStr(g.Properties, "domain")),
+			SIDHistory:   append([]string(nil), g.HasSIDHistory...),
+			ACLProtected: bhACLProtected(g),
 		})
 		if len(g.Aces) > 0 {
 			cov.AllACLs = true
@@ -786,6 +1158,14 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 	}
 	for _, cont := range buckets["containers"] {
 		dn := propStr(cont.Properties, "distinguishedname", "name")
+		if strings.Contains(dn, "=") {
+			data.Containers = append(data.Containers, model.ADContainer{
+				DN:           dn,
+				Name:         strings.Split(propStr(cont.Properties, "name"), "@")[0],
+				ObjectID:     cont.ObjectIdentifier,
+				ACLProtected: bhACLProtected(cont),
+			})
+		}
 		objType := "container"
 		if strings.Contains(strings.ToLower(dn), "adminsdholder") {
 			objType = "adminsdholder"
@@ -795,7 +1175,28 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		appendACL(dn, objType, fromBHACL(cont.Aces))
 	}
 
+	if applyBHHostExtras(data, buckets) {
+		cov.HostSweep = true
+	}
+
 	// ADCS: templates first so CAs can name the templates they publish.
+	// Issuance policies (SharpHound CE v6+): OID -> the group msDS-OIDToGroupLink maps it to (ESC13).
+	oidGroup := map[string]string{}
+	if _, ok := buckets["issuancepolicies"]; ok {
+		data.OIDLinksCollected = true
+	}
+	for _, ip := range buckets["issuancepolicies"] {
+		oid := propStr(ip.Properties, "oid", "certtemplateoid")
+		if oid == "" || ip.GroupLink == nil || ip.GroupLink.ObjectIdentifier == "" {
+			continue
+		}
+		gsid := bhNormSID(ip.GroupLink.ObjectIdentifier)
+		if dn, ok := sidToDN[gsid]; ok {
+			oidGroup[oid] = dn
+		} else {
+			oidGroup[oid] = gsid
+		}
+	}
 	tmplNameByID := map[string]string{}
 	for _, t := range buckets["certtemplates"] {
 		name := strings.Split(propStr(t.Properties, "name", "displayname"), "@")[0]
@@ -815,7 +1216,20 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			EKUs:                    propStrings(t.Properties, "ekus"),
 			ApplicationPolicies:     propStrings(t.Properties, "certificateapplicationpolicy"),
 			ACEs:                    objACL.ACEs,
+			EnrollmentFlag:          bhEnrollmentFlag(t.Properties),
+			IssuanceOIDs:            propStrings(t.Properties, "issuancepolicies"),
+			SubjectAltRequireUPN:    propBool(t.Properties, "subjectaltrequireupn"),
+			SubjectAltRequireDNS:    propBool(t.Properties, "subjectaltrequiredns"),
 		})
+		if _, ok := t.Properties["nosecurityextension"]; ok {
+			cov.TemplateFlags = true
+		}
+		ct := &data.CertTemplates[len(data.CertTemplates)-1]
+		for _, oid := range ct.IssuanceOIDs {
+			if grp, ok := oidGroup[oid]; ok {
+				ct.LinkedGroups = append(ct.LinkedGroups, grp)
+			}
+		}
 	}
 	publishedOn := map[string][]string{} // template name -> CA names
 	for _, ca := range buckets["enterprisecas"] {
@@ -912,7 +1326,11 @@ func fromBHACL(raw []bhRawACE) bhACL {
 			out.OwnerSID = r.PrincipalSID
 		case "GetChanges":
 			add(r, 0x100, "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2")
-		case "GetChangesAll", "DCSync":
+		case "GetChangesAll":
+			add(r, 0x100, "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")
+		case "DCSync":
+			// A pre-computed DCSync right means both replication rights.
+			add(r, 0x100, "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2")
 			add(r, 0x100, "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")
 		case "GetChangesInFilteredSet", "SyncLAPSPassword":
 			add(r, 0x100, "89e95b76-444d-4c62-991a-0facbeda640c")
@@ -957,6 +1375,202 @@ func fromBHACL(raw []bhRawACE) bhACL {
 		}
 	}
 	return out
+}
+
+// applyBHHostExtras adds the host access that lives outside the computer objects: GPO-set
+// local group members (GPOChanges on OUs and domains, as BloodHound's ParseGPOChanges reads
+// them) and sessions from a separate sessions.json.
+func applyBHHostExtras(data *model.ScanData, buckets map[string][]bhRawNode) (applied bool) {
+	compIdx := map[string]int{}
+	for i, c := range data.Computers {
+		if c.SID != "" {
+			compIdx[strings.ToUpper(c.SID)] = i
+		}
+	}
+	dcIdx := map[string]int{}
+	for i, dc := range data.DCs {
+		if dc.SID != "" {
+			dcIdx[strings.ToUpper(dc.SID)] = i
+		}
+	}
+	apply := func(compSID string, f func(admins, rdp, psr, dcom, sess *[]string)) {
+		key := strings.ToUpper(bhNormSID(compSID))
+		if i, ok := compIdx[key]; ok {
+			c := &data.Computers[i]
+			f(&c.LocalAdmins, &c.CanRDP, &c.CanPSRemote, &c.ExecuteDCOM, &c.ActiveSessions)
+		}
+		if i, ok := dcIdx[key]; ok {
+			dc := &data.DCs[i]
+			f(&dc.LocalAdmins, &dc.CanRDP, &dc.CanPSRemote, &dc.ExecuteDCOM, &dc.ActiveSessions)
+		}
+	}
+	for _, kind := range []string{"domains", "ous"} {
+		for _, n := range buckets[kind] {
+			gc := n.GPOChanges
+			if gc == nil || len(gc.AffectedComputers) == 0 {
+				continue
+			}
+			la, rdp, psr, dcom := extractBHIDs(gc.LocalAdmins), extractBHIDs(gc.RemoteDesktopUsers), extractBHIDs(gc.PSRemoteUsers), extractBHIDs(gc.DcomUsers)
+			if len(la)+len(rdp)+len(psr)+len(dcom) == 0 {
+				continue
+			}
+			for _, ac := range gc.AffectedComputers {
+				apply(ac.ObjectIdentifier, func(a, r, p, d, _ *[]string) {
+					*a = mergeIDs(*a, la)
+					*r = mergeIDs(*r, rdp)
+					*p = mergeIDs(*p, psr)
+					*d = mergeIDs(*d, dcom)
+				})
+			}
+			applied = true
+		}
+	}
+	for _, s := range buckets["sessions"] {
+		if s.ComputerSID == "" || s.UserSID == "" {
+			continue
+		}
+		user := bhNormSID(s.UserSID)
+		apply(s.ComputerSID, func(_, _, _, _, sess *[]string) { *sess = mergeIDs(*sess, []string{user}) })
+		applied = true
+	}
+	return applied
+}
+
+// bhEnrollmentFlag rebuilds msPKI-Enrollment-Flag from BloodHound's properties: the numeric
+// value when present, else the flag names SharpHound writes, plus nosecurityextension.
+func bhEnrollmentFlag(p map[string]any) int64 {
+	var f int64
+	switch v := p["enrollmentflag"].(type) {
+	case float64:
+		f = int64(v)
+	case string:
+		names := map[string]int64{
+			"INCLUDE_SYMMETRIC_ALGORITHMS": 0x1, "PEND_ALL_REQUESTS": 0x2, "PUBLISH_TO_KRA_CONTAINER": 0x4,
+			"PUBLISH_TO_DS": 0x8, "AUTO_ENROLLMENT_CHECK_USER_DS_CERTIFICATE": 0x10, "AUTO_ENROLLMENT": 0x20,
+			"PREVIOUS_APPROVAL_VALIDATE_REENROLLMENT": 0x40, "USER_INTERACTION_REQUIRED": 0x100,
+			"REMOVE_INVALID_CERTIFICATE_FROM_PERSONAL_STORE": 0x400, "ALLOW_ENROLL_ON_BEHALF_OF": 0x800,
+			"ADD_OCSP_NOCHECK": 0x1000, "ENABLE_KEY_REUSE_ON_NT_TOKEN_KEYSET_STORAGE_FULL": 0x2000,
+			"NOREVOCATIONINFOINISSUEDCERTS": 0x4000, "INCLUDE_BASIC_CONSTRAINTS_FOR_EE_CERTS": 0x8000,
+			"ALLOW_PREVIOUS_APPROVAL_KEYBASEDRENEWAL_VALIDATE_REENROLLMENT": 0x10000,
+			"ISSUANCE_POLICIES_FROM_REQUEST":                                0x20000, "SKIP_AUTO_RENEWAL": 0x40000, "NO_SECURITY_EXTENSION": 0x80000,
+		}
+		for _, part := range strings.Split(v, ",") {
+			f |= names[strings.ToUpper(strings.TrimSpace(part))]
+		}
+	}
+	if propBool(p, "nosecurityextension") {
+		f |= 0x80000
+	}
+	return f
+}
+
+func bhACLProtected(n bhRawNode) bool {
+	if n.IsACLProtected != nil {
+		return *n.IsACLProtected
+	}
+	return propBool(n.Properties, "isaclprotected")
+}
+
+// bhHostAccess is the host access SharpHound's LocalGroups / UserRights give for one computer.
+type bhHostAccess struct {
+	admins, rdp, psRemote, dcom []string
+	collected                   bool
+}
+
+// bhLocalGroupAccess maps a computer's collected local groups onto AdminTo / CanRDP /
+// CanPSRemote / ExecuteDCOM principals, the way BloodHound CE's PostLocalGroups and PostCanRDP do:
+// the direct members of the local group (a local group nested in it is expanded), and for
+// Remote Desktop Users only members that also hold SeRemoteInteractiveLogonRight when the user
+// rights were collected and the group itself does not hold it.
+func bhLocalGroupAccess(c bhRawNode) bhHostAccess {
+	var out bhHostAccess
+	bySID := map[string]bhLocalGroup{}
+	for _, lg := range c.LocalGroups {
+		if !lg.Collected {
+			continue
+		}
+		out.collected = true
+		bySID[strings.ToUpper(lg.ObjectIdentifier)] = lg
+	}
+	if !out.collected {
+		return out
+	}
+	var members func(sid string, depth int, seen map[string]bool) []string
+	members = func(sid string, depth int, seen map[string]bool) []string {
+		lg, ok := bySID[strings.ToUpper(sid)]
+		if !ok || depth > 8 || seen[strings.ToUpper(sid)] {
+			return nil
+		}
+		seen[strings.ToUpper(sid)] = true
+		var ids []string
+		for _, r := range lg.Results {
+			id := bhNormSID(strings.TrimSpace(r.ObjectIdentifier))
+			if id == "" {
+				continue
+			}
+			if _, nested := bySID[strings.ToUpper(id)]; nested || strings.EqualFold(r.ObjectType, "LocalGroup") {
+				ids = append(ids, members(id, depth+1, seen)...)
+				continue
+			}
+			if strings.EqualFold(r.ObjectType, "LocalUser") {
+				continue // a local account is not a domain principal
+			}
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	bySuffix := func(rid string) []string {
+		for sid := range bySID {
+			if strings.HasSuffix(sid, "-"+rid) {
+				return mergeIDs(nil, members(sid, 0, map[string]bool{}))
+			}
+		}
+		return nil
+	}
+	out.admins = bySuffix("544")
+	out.psRemote = bySuffix("580")
+	out.dcom = bySuffix("562")
+	rdp := bySuffix("555")
+	for _, ur := range c.UserRights {
+		if !ur.Collected || !strings.EqualFold(ur.Privilege, "SeRemoteInteractiveLogonRight") {
+			continue
+		}
+		holders := map[string]bool{}
+		groupHolds := false
+		for _, r := range ur.Results {
+			id := strings.ToUpper(bhNormSID(r.ObjectIdentifier))
+			holders[id] = true
+			if strings.HasSuffix(id, "-555") || id == "S-1-5-32-555" {
+				groupHolds = true
+			}
+		}
+		if !groupHolds {
+			var kept []string
+			for _, m := range rdp {
+				if holders[strings.ToUpper(m)] {
+					kept = append(kept, m)
+				}
+			}
+			rdp = kept
+		}
+	}
+	out.rdp = rdp
+	return out
+}
+
+// mergeIDs appends the IDs in add that a does not hold yet.
+func mergeIDs(a, add []string) []string {
+	seen := map[string]bool{}
+	for _, x := range a {
+		seen[strings.ToUpper(x)] = true
+	}
+	for _, x := range add {
+		if x != "" && !seen[strings.ToUpper(x)] {
+			seen[strings.ToUpper(x)] = true
+			a = append(a, x)
+		}
+	}
+	return a
 }
 
 func extractBHIDs(refs []bhPrincipalRef) []string {

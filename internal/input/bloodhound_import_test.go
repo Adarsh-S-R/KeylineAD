@@ -2,9 +2,11 @@ package input
 
 import (
 	"archive/zip"
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
@@ -26,7 +28,9 @@ func TestBloodHoundZipRoundTripImport(t *testing.T) {
 				ObjectDN:   "DC=corp,DC=local",
 				ObjectType: "domain",
 				ACEs: []model.ACE{
+					// DCSync needs both replication rights (Get-Changes and Get-Changes-All).
 					{PrincipalSID: "S-1-5-21-1-2-3-1105", PrincipalType: "User", IsAllow: true, AccessMask: 0x100, ObjectType: "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"},
+					{PrincipalSID: "S-1-5-21-1-2-3-1105", PrincipalType: "User", IsAllow: true, AccessMask: 0x100, ObjectType: "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"},
 				},
 			},
 		},
@@ -155,40 +159,17 @@ func TestBloodHoundZipRejectsTooManyEntries(t *testing.T) {
 	}
 }
 
-// TestBloodHoundZipRejectsTruncatedEntry guards against a per-entry LimitReader silently
-// accepting an oversized (possibly truncated-looking) entry as if it were complete.
-func TestBloodHoundZipRejectsTruncatedEntry(t *testing.T) {
-	zipPath := filepath.Join(t.TempDir(), "oversized.zip")
-	zf, err := os.Create(zipPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	zw := zip.NewWriter(zf)
-	w, err := zw.Create("big.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// One byte over the per-entry cap: must be rejected outright, not silently truncated to the cap.
-	oversized := make([]byte, maxBHFileBytes+1)
-	if _, err := w.Write(oversized); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	_ = zf.Close()
-
-	f, err := os.Open(zipPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ImportBloodHoundZip(f, st.Size()); err == nil {
-		t.Fatal("expected an error for an entry over the per-entry size limit")
+// TestBloodHoundZipRejectsOversizedEntry guards against an oversized entry being silently
+// truncated to the cap and accepted as if it were complete.
+func TestBloodHoundZipRejectsOversizedEntry(t *testing.T) {
+	old := maxBHFileBytes
+	maxBHFileBytes = 1 << 20
+	defer func() { maxBHFileBytes = old }()
+	// Valid-looking JSON that keeps going past the cap: only the cap can stop it.
+	body := append([]byte(`{"data":[`), bytes.Repeat([]byte(" "), int(maxBHFileBytes)+1)...)
+	_, err := importZipBytes(t, map[string][]byte{"big.json": body}, ImportOptions{AllowPartial: true})
+	if err == nil || !strings.Contains(err.Error(), "per-entry limit") {
+		t.Fatalf("want a per-entry limit error even with AllowPartial, got %v", err)
 	}
 }
 

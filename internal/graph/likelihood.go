@@ -85,7 +85,16 @@ var defaultLikelihood = map[string]float64{
 
 	// Trusts.
 	"SameForestTrust":  0.9, // SID history across a forest's own trusts is not filtered
-	"CrossForestTrust": 0.3, // SID filtering normally blocks it; only a misconfigured trust helps
+	"CrossForestTrust": 0.3, // older scans' name for SpoofSIDHistory
+	"SpoofSIDHistory":  0.3, // filtering is off, but only SIDs with RID >= 1000 cross a forest trust
+	// TGT delegation across a trust: needs a coercible DC and an unconstrained host in the partner.
+	"AbuseTGTDelegation": 0.6,
+
+	// Certificate mapping and CA key theft.
+	"GoldenCert": 0.9,  // CA host admin exports the CA key
+	"ESC9":       0.75, // shadow credentials + UPN swap + enroll
+	"ESC10":      0.75,
+	"ESC16":      0.75,
 }
 
 const likelihoodUnknown = 0.7

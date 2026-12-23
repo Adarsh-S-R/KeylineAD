@@ -266,13 +266,14 @@ export async function runPathfind(mode) {
   setContainerLoader(wrap, true, "Finding attack paths...", `${from} → ${to}`);
   await withBusy(btn, "Searching...", async () => {
     try {
-      const params = new URLSearchParams({ from, to, mode, depth: "6" });
+      // Shortest paths have no depth limit; enumerating every path stays bounded at 6 hops.
+      const params = new URLSearchParams(mode === "all" ? { from, to, mode, depth: "6" } : { from, to, mode });
       const view = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/pathfind?${params}`);
       if (view.error) showToast(view.error, true);
       const n = (view.paths || []).length;
       applyGraphView(view, view.truncated ? "path search stopped at its limit" : "pathfinder");
       if (n > 0) switchGraphSideTab("paths");
-      else if (!view.error) showToast(`No path from ${from} to ${to} within 6 hops`);
+      else if (!view.error) showToast(mode === "all" ? `No path from ${from} to ${to} within 6 hops` : `No path from ${from} to ${to}`);
     } catch (err) {
       showToast("Pathfinder error: " + err.message, true);
     } finally {
@@ -643,7 +644,8 @@ function renderPathList(paths, shown = PATH_LIST_STEP) {
   const ranked = paths.some((p) => p.riskRank);
   const sorted = ranked ? [...paths].sort((a, b) => (a.riskRank || 1e9) - (b.riskRank || 1e9)) : paths;
   if (truncatedTotal) {
-    box.appendChild(el("div", "path-note", `${truncatedTotal} principals can reach Tier-0. KeylineAD keeps a path for ${paths.length} of them (owned footholds first), so this list and the graph show those only.`));
+    box.appendChild(el("div", "path-note", `${truncatedTotal} principals can reach Tier-0. The ${paths.length} riskiest (owned footholds first) are drawn here with their other routes; search below or download the CSV for every one of them.`));
+    box.appendChild(routeFinder(truncatedTotal));
   } else if (ranked) {
     box.appendChild(el("div", "path-note", "Most likely first. Each path is the start's most likely route to Tier-0; open the other routes under it to compare."));
   }
@@ -653,6 +655,72 @@ function renderPathList(paths, shown = PATH_LIST_STEP) {
     more.type = "button";
     more.addEventListener("click", () => renderPathList(paths, shown + PATH_LIST_STEP));
     box.appendChild(more);
+  }
+}
+
+// routeFinder searches every principal's Tier-0 route on the server, beyond the paths kept in
+// the view, and offers the full list as CSV.
+function routeFinder(total) {
+  const wrap = el("div", "route-finder");
+  const form = el("form", "route-finder-row");
+  const input = el("input", "route-finder-input");
+  input.type = "search";
+  input.placeholder = "Find any principal's path";
+  input.setAttribute("aria-label", "Find any principal's Tier-0 path by name");
+  const go = el("button", "btn btn-sm", "Find");
+  go.type = "submit";
+  form.appendChild(input);
+  form.appendChild(go);
+  wrap.appendChild(form);
+  const csv = el("a", "route-finder-csv", `Download all ${total} as CSV`);
+  csv.href = `/api/v1/scans/${encodeURIComponent(state.activeScanId)}/export/paths.csv`;
+  csv.setAttribute("download", "");
+  wrap.appendChild(csv);
+  const results = el("div", "route-finder-results");
+  wrap.appendChild(results);
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const q = input.value.trim();
+    results.innerHTML = "";
+    if (!q) return;
+    try {
+      const out = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/paths?${new URLSearchParams({ q, limit: "25" })}`);
+      if (!out.paths || out.paths.length === 0) {
+        results.appendChild(el("div", "meta-sub", `No principal matching "${q}" has a Tier-0 path`));
+        return;
+      }
+      if (out.total > out.paths.length) results.appendChild(el("div", "meta-sub", `${out.total} match; showing the ${out.paths.length} riskiest`));
+      out.paths.forEach((p) => {
+        const item = pathItem(p);
+        const btn = item.querySelector(".path-item");
+        btn.replaceWith(btn.cloneNode(true));
+        item.querySelector(".path-item").addEventListener("click", (e) => openRoute(p, e.currentTarget));
+        results.appendChild(item);
+      });
+    } catch (err) {
+      showToast("Path search failed: " + err.message, true);
+    }
+  });
+  return wrap;
+}
+
+// openRoute shows a route found by routeFinder. When the current view lacks its edges, the
+// pathfinder loads the routes between its two ends and the matching one is selected.
+async function openRoute(p, item) {
+  const have = new Set(state.graphEdges.map((e) => e.id));
+  if ((p.edgeIds || []).every((id) => have.has(id))) {
+    selectPathEdges(p, item);
+    return;
+  }
+  qs("pfFrom").value = p.startName;
+  qs("pfTo").value = p.endName;
+  await runPathfind("shortest");
+  const want = (p.edgeIds || []).join("|");
+  const list = state.graphView?.paths || [];
+  const match = list.find((x) => (x.edgeIds || []).join("|") === want) || list[0];
+  if (match) {
+    const btn = document.querySelector(`.path-item[data-path-id="${CSS.escape(match.id)}"]`);
+    selectPathEdges({ ...match, likelihood: match.likelihood || p.likelihood }, btn);
   }
 }
 
@@ -1748,7 +1816,7 @@ export function setupCanvasEvents() {
         qs("pfTo").value = n.name;
         showToast(`Pathfinder target: ${n.name}`);
       } else if (action === "path-tier0") {
-        runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..6]->(t {isTier0:true})) RETURN p`);
+        runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..]->(t {isTier0:true})) RETURN p`);
       } else if (action === "expand-node") {
         qs("graphFocusInput").value = n.name;
         state.graphMode = "node";
@@ -2164,7 +2232,7 @@ export function renderExploreSummary() {
   [
     ["Tier-0 Targets", String(gs.tier0Nodes || 0), () => { state.graphMode = "tier0"; syncGraphModeBtns(); loadGraph(); }],
     ["Owned Footholds", String(gs.ownedNodes || 0), () => { state.graphMode = "owned"; syncGraphModeBtns(); loadGraph(); }],
-    ["Principals with a Tier-0 path", gs.pathsTruncated ? `${gs.totalPaths} (${gs.pathCount || 0} kept)` : String(gs.totalPaths ?? gs.pathCount ?? 0), () => switchGraphSideTab("paths")],
+    ["Principals with a Tier-0 path", gs.pathsTruncated ? `${gs.totalPaths} (${gs.pathCount || 0} drawn)` : String(gs.totalPaths ?? gs.pathCount ?? 0), () => switchGraphSideTab("paths")],
     ["ADCS Paths", String(gs.adcsPaths || 0), () => { state.graphMode = "adcs"; syncGraphModeBtns(); loadGraph(); }]
   ].forEach(([k, v, fn]) => {
     const t = el("button", "bh-metric-tile");
@@ -2274,7 +2342,7 @@ function renderNodeDetails(details) {
   });
   const tier0Btn = el("button", "btn btn-primary btn-sm", "Path to Tier-0");
   tier0Btn.addEventListener("click", () => {
-    runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..6]->(t {isTier0:true})) RETURN p`);
+    runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..]->(t {isTier0:true})) RETURN p`);
   });
   actRow.append(ownBtn, t0Btn, startBtn, tier0Btn);
   head.appendChild(actRow);
@@ -2302,7 +2370,7 @@ function renderNodeDetails(details) {
       loadGraph();
     }],
     ["Tier-0 Reachable", m.tier0Targets ? `${m.tier0Targets} (${m.shortestHops}h)` : "0", () => {
-      runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..6]->(t {isTier0:true})) RETURN p`);
+      runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..]->(t {isTier0:true})) RETURN p`);
     }]
   ].forEach(([k, v, fn]) => {
     const t = el("button", "bh-metric-tile");

@@ -30,6 +30,12 @@ func Build(data *model.ScanData) *Graph {
 		domainFQDN = "UNKNOWN.LOCAL"
 	}
 
+	// Multi-domain inputs (a merged BloodHound forest export) carry other domains in
+	// ExtraDomains; every object is named and tiered by its own domain.
+	md := newMultiDomain(data, domainFQDN)
+	isPriv := md.isPriv
+	objDomain := md.objDomain
+
 	nodeMap := map[string]*Node{}
 	dnToID := map[string]string{}
 	hostToID := map[string]string{}
@@ -101,8 +107,8 @@ func Build(data *model.ScanData) *Graph {
 				ID:      sid,
 				Kind:    kind,
 				Name:    name,
-				Domain:  domainFQDN,
-				IsTier0: isPrivPrincipalSID(sid, domainSID),
+				Domain:  objDomain("", sid),
+				IsTier0: isPriv(sid),
 				Enabled: true,
 			})
 		}
@@ -132,6 +138,15 @@ func Build(data *model.ScanData) *Graph {
 		})
 	}
 
+	// Other collected domains of a multi-domain input: Tier-0 roots like the primary one.
+	for _, d := range md.domains {
+		if d.primary || d.sid == "" {
+			continue
+		}
+		addNode(Node{ID: d.sid, Kind: "Domain", Name: d.fqdn, DN: d.dn, Domain: d.fqdn, IsTier0: true, Enabled: true,
+			Props: map[string]any{"collected": true}})
+	}
+
 	// Domain Controllers (Tier-0 Computers)
 	dcDNs := map[string]bool{}
 	for _, dc := range data.DCs {
@@ -149,7 +164,7 @@ func Build(data *model.ScanData) *Graph {
 			Kind:    "Computer",
 			Name:    strings.ToUpper(name),
 			DN:      dc.DN,
-			Domain:  domainFQDN,
+			Domain:  objDomain(dc.Domain, dc.SID),
 			IsTier0: true,
 			Enabled: true,
 			Props: map[string]any{
@@ -188,7 +203,7 @@ func Build(data *model.ScanData) *Graph {
 		if a.SAMAccountName != "" {
 			samToAccountID[strings.ToLower(a.SAMAccountName)] = id
 		}
-		if a.IsPrivileged || a.AdminCount > 0 {
+		if a.IsPrivileged || a.AdminCount > 0 || a.ACLProtected {
 			protectedIDs[id] = true
 		}
 		kind := "User"
@@ -214,13 +229,14 @@ func Build(data *model.ScanData) *Graph {
 		if a.SourceAnchorSet {
 			props["entraSynced"] = true
 		}
+		aDom := objDomain(a.Domain, a.SID)
 		addNode(Node{
 			ID:      id,
 			Kind:    kind,
-			Name:    qualifyName(a.SAMAccountName, domainFQDN),
+			Name:    qualifyName(a.SAMAccountName, aDom),
 			DN:      a.DN,
-			Domain:  domainFQDN,
-			IsTier0: a.IsPrivileged || isPrivPrincipalSID(id, domainSID) || connector,
+			Domain:  aDom,
+			IsTier0: a.IsPrivileged || isPriv(id) || connector,
 			Enabled: a.IsEnabled,
 			Props:   props,
 		})
@@ -268,36 +284,44 @@ func Build(data *model.ScanData) *Graph {
 		if role := model.HybridAccountRole(c.Name); role != "" {
 			props["hybridRole"] = role
 		}
+		cDom := objDomain(c.Domain, c.SID)
+		if c.ACLProtected {
+			protectedIDs[id] = true
+		}
 		addNode(Node{
 			ID:      id,
 			Kind:    "Computer",
-			Name:    strings.ToUpper(c.Name + "." + domainFQDN),
+			Name:    strings.ToUpper(c.Name + "." + cDom),
 			DN:      c.DN,
-			Domain:  domainFQDN,
+			Domain:  cDom,
 			IsTier0: entraServer,
 			Enabled: c.IsEnabled,
 			Props:   props,
 		})
 		short := strings.ToLower(strings.TrimSuffix(c.Name, "$"))
-		hostToID[short] = id
-		hostToID[short+"."+strings.ToLower(domainFQDN)] = id
+		if _, taken := hostToID[short]; !taken || cDom == domainFQDN {
+			hostToID[short] = id
+		}
+		hostToID[short+"."+strings.ToLower(cDom)] = id
 	}
 
 	// Groups
 	for _, grp := range data.Groups {
 		id := goGroupID(grp)
-		if grp.IsPrivileged || grp.AdminCount > 0 {
+		if grp.IsPrivileged || grp.AdminCount > 0 || grp.ACLProtected {
 			protectedIDs[id] = true
 		}
-		tier0 := grp.IsPrivileged || isPrivPrincipalSID(id, domainSID) ||
-			strings.EqualFold(grp.SAMAccountName, "DnsAdmins") ||
-			strings.EqualFold(grp.SAMAccountName, "Group Policy Creator Owners")
+		gDom := objDomain(grp.Domain, grp.SID)
+		// Group Policy Creator Owners is not Tier-0 (as in BloodHound): it can create GPOs but
+		// not link them, so it needs a WriteGPLink right somewhere to matter, which is an edge.
+		tier0 := grp.IsPrivileged || isPriv(id) ||
+			strings.EqualFold(grp.SAMAccountName, "DnsAdmins")
 		addNode(Node{
 			ID:      id,
 			Kind:    "Group",
-			Name:    qualifyName(grp.SAMAccountName, domainFQDN),
+			Name:    qualifyName(grp.SAMAccountName, gDom),
 			DN:      grp.DN,
-			Domain:  domainFQDN,
+			Domain:  gDom,
 			IsTier0: tier0,
 			Enabled: true,
 			Props: map[string]any{
@@ -308,9 +332,9 @@ func Build(data *model.ScanData) *Graph {
 	}
 
 	// Well-known low-priv groups often used as ACL start principals
-	if domainSID != "" {
-		ensurePrincipalNode(domainSID+"-513", "Domain Users@"+domainFQDN, "Group")
-		ensurePrincipalNode(domainSID+"-515", "Domain Computers@"+domainFQDN, "Group")
+	for _, d := range md.domains {
+		ensurePrincipalNode(d.sid+"-513", "Domain Users@"+d.fqdn, "Group")
+		ensurePrincipalNode(d.sid+"-515", "Domain Computers@"+d.fqdn, "Group")
 	}
 	ensurePrincipalNode("S-1-5-11", "NT AUTHORITY\\Authenticated Users", "Group")
 	ensurePrincipalNode("S-1-1-0", "Everyone", "Group")
@@ -391,6 +415,26 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
+	for _, d := range md.domains {
+		if d.primary || d.sid == "" {
+			continue
+		}
+		for _, l := range d.gpLinks {
+			if l.Disabled {
+				continue
+			}
+			if gpoID, ok := gpoByGUID[strings.Trim(strings.ToLower(l.GUID), "{}")]; ok {
+				addEdge(gpoID, d.sid, "GPLink", false, false, "GPO linked to the domain root "+d.fqdn,
+					"SharpGPOAbuse --AddComputerTask / pyGPOAbuse if principal controls GPO (runs on every domain computer, DCs included)",
+					"Restrict Edit/Write rights on domain-linked GPOs to Tier-0 admins")
+			}
+		}
+	}
+
+	pc := &postCtx{data: data, g: g, nodeMap: nodeMap, dnToID: dnToID, hostToID: hostToID, protected: protectedIDs,
+		md: md, addEdge: addEdge, ensure: ensurePrincipalNode, addNode: addNode}
+	pc.addContainerNodes()
+
 	// OU Contains edges (OU -> child OU / User / Computer / Group). Iterate in sorted ID order so
 	// edge IDs are stable from one build to the next. AdminSDHolder-protected objects do not
 	// inherit their OU's ACEs, so control of the OU does not reach them.
@@ -444,8 +488,8 @@ func Build(data *model.ScanData) *Graph {
 
 	for _, a := range data.Accounts {
 		src := goAccountID(a)
-		if a.PrimaryGroupID > 0 && domainSID != "" {
-			pgSID := fmt.Sprintf("%s-%d", domainSID, a.PrimaryGroupID)
+		if dsid := md.domainSIDFor(a.SID); a.PrimaryGroupID > 0 && dsid != "" {
+			pgSID := fmt.Sprintf("%s-%d", dsid, a.PrimaryGroupID)
 			ensurePrincipalNode(pgSID, "", "Group")
 			addMemberEdge(src, pgSID, "Primary group membership")
 		}
@@ -457,8 +501,8 @@ func Build(data *model.ScanData) *Graph {
 	}
 	for _, c := range data.Computers {
 		src := goComputerID(c)
-		if c.PrimaryGroupID > 0 && domainSID != "" {
-			pgSID := fmt.Sprintf("%s-%d", domainSID, c.PrimaryGroupID)
+		if dsid := md.domainSIDFor(c.SID); c.PrimaryGroupID > 0 && dsid != "" {
+			pgSID := fmt.Sprintf("%s-%d", dsid, c.PrimaryGroupID)
 			ensurePrincipalNode(pgSID, "", "Group")
 			addMemberEdge(src, pgSID, "Computer primary group membership")
 		}
@@ -473,6 +517,10 @@ func Build(data *model.ScanData) *Graph {
 		for _, memDN := range grp.Members {
 			if src, ok := dnToID[strings.ToLower(memDN)]; ok {
 				addMemberEdge(src, tgt, "Group member attribute")
+			} else if strings.HasPrefix(strings.ToUpper(memDN), "S-1-") {
+				// A member known only by SID: a well-known principal (Authenticated Users,
+				// INTERACTIVE) or an object outside the collected data (foreign security principal).
+				addMemberEdge(ensurePrincipalNode(memDN, "", ""), tgt, "Group member attribute (by SID)")
 			}
 		}
 	}
@@ -481,10 +529,12 @@ func Build(data *model.ScanData) *Graph {
 	resolveSPNTarget := func(spn string) string {
 		// BloodHound-style data may carry the target computer's SID instead of an SPN.
 		if strings.HasPrefix(strings.ToUpper(spn), "S-1-") {
-			if nodeMap[spn] != nil {
-				return spn
+			if nodeMap[spn] == nil {
+				// A delegation target that was not collected (deleted, or in another domain):
+				// keep it as a computer node, as BloodHound does, so the right stays visible.
+				ensurePrincipalNode(spn, "", "Computer")
 			}
-			return ""
+			return spn
 		}
 		parts := strings.Split(spn, "/")
 		if len(parts) < 2 {
@@ -543,6 +593,31 @@ func Build(data *model.ScanData) *Graph {
 				"msDS-AllowedToActOnBehalfOfOtherIdentity RBCD ACE",
 				fmt.Sprintf("getST.py -spn 'cifs/%s.%s' -impersonate Administrator ...", c.Name, domainFQDN),
 				"Clear msDS-AllowedToActOnBehalfOfOtherIdentity on computer object")
+		}
+	}
+	// A live LDAP scan keeps DC accounts out of data.Computers and stores their RBCD list on the
+	// DomainController; add those edges unless the same DC also came in as a computer above.
+	compDNs := make(map[string]bool, len(data.Computers))
+	for _, c := range data.Computers {
+		compDNs[strings.ToLower(c.DN)] = true
+	}
+	for _, dc := range data.DCs {
+		if len(dc.AllowedToActPrincipals) == 0 || (dc.DN != "" && compDNs[strings.ToLower(dc.DN)]) {
+			continue
+		}
+		dst := goDCIDForDN(data.DCs, dc.DN, "")
+		if dst == "" {
+			dst = dc.SID
+			if dst == "" {
+				dst = "DC:" + strings.ToUpper(dc.Hostname)
+			}
+		}
+		for _, allowedSID := range dc.AllowedToActPrincipals {
+			srcID := ensurePrincipalNode(allowedSID, "", "")
+			addEdge(srcID, dst, "AllowedToAct", true, false,
+				"msDS-AllowedToActOnBehalfOfOtherIdentity RBCD ACE on a domain controller",
+				fmt.Sprintf("getST.py -spn 'cifs/%s' -impersonate Administrator ...", dc.Hostname),
+				"Clear msDS-AllowedToActOnBehalfOfOtherIdentity on the domain controller account")
 		}
 	}
 
@@ -613,7 +688,7 @@ func Build(data *model.ScanData) *Graph {
 		case acl.OwnerRightsSID, "S-1-3-0", "S-1-5-18": // OWNER RIGHTS, CREATOR OWNER, SYSTEM are not attackers
 			return true
 		}
-		return sid == "" || dcSIDs[sid] || isPrivPrincipalSID(sid, domainSID)
+		return sid == "" || dcSIDs[sid] || isPriv(sid)
 	}
 
 	// Helper to emit ACL attack edges from parsed ACEs, plus the owner's edge
@@ -712,6 +787,9 @@ func Build(data *model.ScanData) *Graph {
 			tgtName = nodeMap[tgtID].Name
 		} else if n, ok := nodeMap[tgtID]; ok {
 			tgtName = n.Name
+			if objACL.ObjectType == "domain" || objACL.ObjectType == "adminsdholder" || objACL.ObjectType == "pki" {
+				n.IsTier0 = true // a container node made earlier for the same DN
+			}
 		}
 		emitACLAttackEdges(tgtID, tgtName, objACL.ObjectType, objACL.ACEs, objACL.OwnerSID)
 	}
@@ -747,7 +825,7 @@ func Build(data *model.ScanData) *Graph {
 	emitHostAccess := func(hostID, hostName string, admins, rdp, psr, dcom, sessions []string) {
 		addHostPriv := func(sids []string, kind, proof, poc, rem string) {
 			for _, sid := range sids {
-				if sid == "" || sid == hostID || isPrivPrincipalSID(sid, domainSID) {
+				if sid == "" || sid == hostID || isPriv(sid) {
 					continue
 				}
 				srcID := ensurePrincipalNode(sid, "", "")
@@ -906,7 +984,7 @@ func Build(data *model.ScanData) *Graph {
 			tgtName = n.Name
 		}
 		for _, ace := range bl.ACEs {
-			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPrivPrincipalSID(ace.PrincipalSID, domainSID) {
+			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPriv(ace.PrincipalSID) {
 				continue
 			}
 			m := ace.AccessMask
@@ -930,7 +1008,8 @@ func Build(data *model.ScanData) *Graph {
 	// forests or for external trusts, SID-history injection only works when filtering is off: an
 	// external trust without QUARANTINED_DOMAIN (0x4), or a forest trust (0x8) with
 	// TREAT_AS_EXTERNAL (0x40, SID history enabled). Our trusted-domain object only says how we
-	// filter SIDs coming from the partner, so a CrossForestTrust edge is only ever partner -> us.
+	// filter SIDs coming from the partner, so a SpoofSIDHistory edge (BloodHound's name for it;
+	// KeylineAD called it CrossForestTrust before) is only ever partner -> us.
 	if domTargetID := domainSID; domTargetID != "" || data.Domain != nil {
 		if domTargetID == "" {
 			domTargetID = "DOMAIN:" + domainFQDN
@@ -938,6 +1017,11 @@ func Build(data *model.ScanData) *Graph {
 		for _, tr := range data.Trusts {
 			if tr.TrustDirection == 0 {
 				continue
+			}
+			domTargetID, domainFQDN := domTargetID, domainFQDN
+			if tr.SourceDomainSID != "" {
+				domTargetID = strings.ToUpper(tr.SourceDomainSID)
+				domainFQDN = strings.ToUpper(tr.SourceDomain)
 			}
 			partnerFQDN := goTrustPartnerName(tr)
 			if partnerFQDN == "" {
@@ -951,12 +1035,14 @@ func Build(data *model.ScanData) *Graph {
 				continue
 			}
 			addNode(Node{
-				ID:      partnerID,
-				Kind:    "Domain",
-				Name:    strings.ToUpper(partnerFQDN),
-				DN:      dnFromFQDN(partnerFQDN),
-				Domain:  strings.ToUpper(partnerFQDN),
-				IsTier0: false,
+				ID:     partnerID,
+				Kind:   "Domain",
+				Name:   strings.ToUpper(partnerFQDN),
+				DN:     dnFromFQDN(partnerFQDN),
+				Domain: strings.ToUpper(partnerFQDN),
+				// Every domain root is Tier-0 (BloodHound's "Domain root object" selector),
+				// including a trusted domain the input did not collect.
+				IsTier0: true,
 				Enabled: true,
 				Props: map[string]any{
 					"trustDirection":  tr.TrustDirection,
@@ -996,8 +1082,18 @@ func Build(data *model.ScanData) *Graph {
 				noFilter = tr.TrustAttributes&0x4 == 0
 				why = "external trust without QUARANTINED_DOMAIN (0x4): SID filtering is off"
 			}
+			// AbuseTGTDelegation: the partner trusts us, so our DCs authenticate to its hosts, and
+			// our side of the trust lets TGTs be delegated across it (0x800). Whoever controls the
+			// partner coerces one of our DCs to an unconstrained-delegation host there and keeps
+			// the DC's TGT.
+			if inbound && tr.TrustAttributes&0x800 != 0 {
+				addEdge(partnerID, domTargetID, "AbuseTGTDelegation", false, false,
+					strings.ToUpper(partnerFQDN)+" trusts "+domainFQDN+" and the trust has CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION (0x800, trustAttributes="+attrs+"): a DC of "+domainFQDN+" coerced to an unconstrained-delegation host in "+strings.ToUpper(partnerFQDN)+" leaves its TGT there",
+					fmt.Sprintf("Rubeus monitor on an unconstrained host in %s; coercer coerce -t <%s DC> -l <that host>; Rubeus ptt; secretsdump.py -k <%s DC>", strings.ToLower(partnerFQDN), strings.ToLower(domainFQDN), strings.ToLower(domainFQDN)),
+					"Disable TGT delegation across the trust: netdom trust "+strings.ToLower(domainFQDN)+" /domain:"+strings.ToLower(partnerFQDN)+" /EnableTGTDelegation:No")
+			}
 			if noFilter && outbound {
-				addEdge(partnerID, domTargetID, "CrossForestTrust", false, false,
+				addEdge(partnerID, domTargetID, "SpoofSIDHistory", false, false,
 					domainFQDN+" trusts "+strings.ToUpper(partnerFQDN)+" (trustAttributes="+attrs+"); "+why,
 					fmt.Sprintf("ticketer.py -domain %s -aesKey <krbtgt_aes> -extra-sid %s-<rid_ge_1000> <user>", strings.ToLower(partnerFQDN), domTargetID),
 					"Enable SID filtering (netdom trust /quarantine:yes for external trusts) and clear TREAT_AS_EXTERNAL / SID history on forest trusts (netdom trust /enablesidhistory:no)")
@@ -1017,7 +1113,7 @@ func Build(data *model.ScanData) *Graph {
 		aces := map[string]model.ACE{}
 		for _, ace := range tmpl.ACEs {
 			sid := ace.PrincipalSID
-			if !adcs.EnrollRight(ace) || sid == "" || dcSIDs[sid] || isPrivPrincipalSID(sid, domainSID) {
+			if !adcs.EnrollRight(ace) || sid == "" || dcSIDs[sid] || isPriv(sid) {
 				continue
 			}
 			switch sid {
@@ -1033,7 +1129,7 @@ func Build(data *model.ScanData) *Graph {
 	templateControllers := func(tmpl model.CertTemplate) map[string]string {
 		out := map[string]string{}
 		for _, ace := range tmpl.ACEs {
-			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPrivPrincipalSID(ace.PrincipalSID, domainSID) {
+			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPriv(ace.PrincipalSID) {
 				continue
 			}
 			kind, _, _ := classifyACE("template", tmpl.Name, ace.PrincipalName, ace)
@@ -1108,6 +1204,13 @@ func Build(data *model.ScanData) *Graph {
 		for _, ace := range ca.CASecurityACEs {
 			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) || ace.PrincipalType == "Computer" {
 				continue
+			}
+			// A computer's own local Administrators group (<host SID>-544) runs the CA it
+			// hosts by default; the host is Tier-0, so this is not an ESC7 path.
+			if host := strings.TrimSuffix(ace.PrincipalSID, "-544"); host != ace.PrincipalSID {
+				if hn := nodeMap[host]; hn != nil && hn.Kind == "Computer" {
+					continue
+				}
 			}
 			m := ace.AccessMask &^ caDenied[ace.PrincipalSID]
 			if m&0x3 == 0 {
@@ -1250,6 +1353,9 @@ func Build(data *model.ScanData) *Graph {
 					"Certificate-Enrollment right on ESC13 template "+tmpl.Name, "", "")
 				for _, grpDN := range tmpl.LinkedGroups {
 					grpID := dnToID[strings.ToLower(grpDN)]
+					if grpID == "" && strings.HasPrefix(strings.ToUpper(grpDN), "S-1-") {
+						grpID = ensurePrincipalNode(grpDN, "", "Group") // linked group known only by SID
+					}
 					if grpID == "" {
 						grpID = "GROUP:" + strings.ToUpper(shortDNName(grpDN))
 						addNode(Node{
@@ -1307,6 +1413,15 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
+	pc.containsEdges()
+	pc.wellKnownLinks()
+	pc.sidHistoryEdges()
+	pc.coerceToTGTEdges()
+	pc.dcsyncEdges()
+	pc.tierZero()
+	pc.goldenCertEdges()
+	pc.weakMappingEdges()
+
 	for _, id := range goSortedNodeIDs(nodeMap) {
 		n := nodeMap[id]
 		g.Nodes = append(g.Nodes, *n)
@@ -1350,10 +1465,17 @@ func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, p
 			"Remove GenericWrite ACE from " + targetName
 	}
 	if ace.AccessMask&0x100 != 0 {
-		if strings.Contains(otLower, "1131f6ad") || strings.Contains(otLower, "1131f6aa") {
-			return "DCSync",
-				"secretsdump.py '<domain>/<user>:<pass>@<dc>' -just-dc-ntlm",
-				"Remove DS-Replication-Get-Changes(-All) ACE on domain root"
+		// One replication right alone does not allow DCSync: the post-processing pass turns a
+		// principal holding both (directly or through groups) into a DCSync edge.
+		if strings.Contains(otLower, "1131f6ad") {
+			return "GetChangesAll",
+				"Needs DS-Replication-Get-Changes as well for DCSync (secretsdump.py -just-dc-ntlm)",
+				"Remove DS-Replication-Get-Changes-All ACE on domain root"
+		}
+		if strings.Contains(otLower, "1131f6aa") {
+			return "GetChanges",
+				"Needs DS-Replication-Get-Changes-All as well for DCSync (secretsdump.py -just-dc-ntlm)",
+				"Remove DS-Replication-Get-Changes ACE on domain root"
 		}
 		if strings.Contains(otLower, "00299570") {
 			return "ForceChangePassword",

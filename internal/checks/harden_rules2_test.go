@@ -240,16 +240,25 @@ func TestR2ESC14(t *testing.T) {
 	r2Run(t, "kad-adcs-esc14", data, model.OutcomeVulnerable, "altSecurityIdentities on a DA")
 }
 
-func TestR2ESC3NeedsTarget(t *testing.T) {
+func TestR2ESC3AgentTemplate(t *testing.T) {
 	data := r2ADCSLab()
 	agent := r2Template("Agent", 2, ekuEnrollmentAgent)
 	data.CertTemplates = []model.CertTemplate{agent}
-	r2Run(t, "kad-adcs-esc3", data, model.OutcomeSecure, "agent template alone")
+	r := r2Run(t, "kad-adcs-esc3", data, model.OutcomeVulnerable, "agent template alone, as Certipy flags it")
+	if !strings.Contains(r.AffectedObjects[0].DisplayName, "no published template accepts agent requests") {
+		t.Fatalf("agent-only finding should say no target is published: %q", r.AffectedObjects[0].DisplayName)
+	}
+	data.CertTemplates[0].RequiresManagerApproval = true
+	r2Run(t, "kad-adcs-esc3", data, model.OutcomeSecure, "agent template behind manager approval")
+	data.CertTemplates[0].RequiresManagerApproval = false
 	target := r2Template("SignedUser", 2, ekuClientAuth)
 	target.AuthorizedSignatures = 1
 	target.RAApplicationPolicies = []string{ekuEnrollmentAgent}
 	data.CertTemplates = append(data.CertTemplates, target)
-	r2Run(t, "kad-adcs-esc3", data, model.OutcomeVulnerable, "agent + on-behalf-of target")
+	r = r2Run(t, "kad-adcs-esc3", data, model.OutcomeVulnerable, "agent + on-behalf-of target")
+	if !strings.Contains(r.AffectedObjects[0].DisplayName, "on behalf of via SignedUser") {
+		t.Fatalf("finding should name the target: %q", r.AffectedObjects[0].DisplayName)
+	}
 }
 
 func TestR2EnrollmentDenyAndKinds(t *testing.T) {

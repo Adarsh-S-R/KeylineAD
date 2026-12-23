@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,7 @@ import (
 type Server struct {
 	store *store.Store
 	hosts hostAllowlist
+	inv   invCache
 }
 
 // NewServer creates an API+UI server backed by s. Requests are only served
@@ -75,6 +77,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/scans/{id}/graph", s.handleGetGraph)
 	mux.HandleFunc("POST /api/v1/scans/{id}/cypher", s.handleCypher)
 	mux.HandleFunc("GET /api/v1/scans/{id}/pathfind", s.handlePathfind)
+	mux.HandleFunc("GET /api/v1/scans/{id}/paths", s.handleListPaths)
+	mux.HandleFunc("GET /api/v1/scans/{id}/export/paths.csv", s.handleExportPathsCSV)
 	mux.HandleFunc("GET /api/v1/scans/{id}/nodes", s.handleSearchNodes)
 	mux.HandleFunc("GET /api/v1/scans/{id}/nodes/{nodeId}/details", s.handleNodeDetails)
 	mux.HandleFunc("POST /api/v1/scans/{id}/nodes/{nodeId}/tag", s.handleNodeTag)
@@ -708,6 +712,55 @@ func (s *Server) handlePathfind(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view)
 }
 
+// handleListPaths pages through every principal's most likely Tier-0 route, riskiest first,
+// not only the 250 kept in full. ?q= filters on the start's name.
+func (s *Server) handleListPaths(w http.ResponseWriter, r *http.Request) {
+	_, g, _, err := s.store.GetScan(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	q := r.URL.Query()
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	writeJSON(w, http.StatusOK, graph.ListRoutes(g, q.Get("q"), offset, limit))
+}
+
+// handleExportPathsCSV writes every stored Tier-0 route as CSV, one row per start principal.
+func (s *Server) handleExportPathsCSV(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	_, g, _, err := s.store.GetScan(id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	}
+	list := graph.ListRoutes(g, "", 0, 0)
+	kind := map[string]string{}
+	for _, n := range g.Nodes {
+		kind[n.ID] = n.Kind
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="keylinead-%s-tier0-paths.csv"`, safeFileToken(id)))
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"rank", "start", "start_kind", "target", "hops", "likelihood", "path"})
+	for _, p := range list.Paths {
+		_ = cw.Write([]string{strconv.Itoa(p.RiskRank), csvCell(p.StartName), kind[p.StartID], csvCell(p.EndName),
+			strconv.Itoa(p.Length), strconv.FormatFloat(p.Likelihood, 'f', 3, 64), csvCell(p.Summary)})
+	}
+	cw.Flush()
+}
+
+// csvCell stops a spreadsheet from running a cell as a formula (AD names are attacker-chosen).
+func csvCell(v string) string {
+	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+		return "'" + v
+	}
+	return v
+}
+
 func (s *Server) handleSearchNodes(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	_, g, _, err := s.store.GetScan(id)
@@ -977,6 +1030,10 @@ func (s *Server) handleGetInventory(w http.ResponseWriter, r *http.Request) {
 	}
 	d := sr.ScanData
 	invType := r.URL.Query().Get("type")
+	if invType != "" && r.URL.Query().Has("page") {
+		s.writeInventoryPage(w, r, id, d, invType)
+		return
+	}
 	switch invType {
 	case "accounts":
 		writeJSON(w, http.StatusOK, map[string]any{"items": d.Accounts})

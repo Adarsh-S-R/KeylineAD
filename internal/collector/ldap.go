@@ -17,6 +17,7 @@ import (
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/patchlevel"
 	"github.com/go-ldap/ldap/v3"
 )
 
@@ -366,6 +367,9 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 			UAC:             uac,
 			OSBuild:         colOSBuild(e.GetAttributeValue("operatingSystemVersion")),
 		}
+		if dc.OperatingSystem != "" && !patchlevel.IsWindowsOS(dc.OperatingSystem) {
+			dc.OSBuild = "" // Samba: operatingSystemVersion is Samba's own version, not a Windows build
+		}
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
 			dc.SID = formatSID(sidBytes)
 		}
@@ -477,14 +481,9 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			acc.EntraConnectServer, acc.EntraTenant = model.ParseEntraConnectDescription(e.GetAttributeValue("description"))
 		}
 
-		// Description password check (simple heuristic)
-		desc := strings.ToLower(e.GetAttributeValue("description"))
-		for _, kw := range []string{"password", "passwd", "pwd", "pass ", "cred"} {
-			if strings.Contains(desc, kw) {
-				acc.DescriptionFlagged = true
-				break
-			}
-		}
+		// A credential left in the description: a keyword followed by a value, not a mention
+		// such as "password reset contact" (model.DescriptionHasCredential).
+		acc.DescriptionFlagged = model.DescriptionHasCredential(e.GetAttributeValue("description"))
 
 		acc.GroupCount = len(acc.MemberOf)
 		accounts = append(accounts, acc)

@@ -87,6 +87,13 @@ type Account struct {
 	// the DN of the dMSA that replaced this account in a dMSA migration. With the dMSA's own
 	// msDS-ManagedAccountPrecededByLink it forms the two-sided link patched KDCs require.
 	SupersededManagedAccountLink string `json:"supersededManagedAccountLink,omitempty"`
+
+	// Domain is the FQDN of the domain the account lives in, when the input covers more than one
+	// domain (a merged BloodHound forest export). Empty means the scan's primary domain.
+	Domain string `json:"domain,omitempty"`
+	// ACLProtected is true when the object blocks ACE inheritance (BloodHound isaclprotected),
+	// so control of its parent container or OU does not reach it.
+	ACLProtected bool `json:"aclProtected,omitempty"`
 }
 
 type Computer struct {
@@ -145,6 +152,11 @@ type Computer struct {
 	WhenCreated       *time.Time `json:"whenCreated,omitempty"`
 	SupportedEncTypes int        `json:"supportedEncTypes,omitempty"`
 	EncTypesSet       bool       `json:"encTypesSet,omitempty"`
+
+	// Domain is the FQDN of the computer's domain in a multi-domain input (empty: primary domain).
+	Domain       string   `json:"domain,omitempty"`
+	SIDHistory   []string `json:"sidHistory,omitempty"`
+	ACLProtected bool     `json:"aclProtected,omitempty"`
 }
 
 type DomainController struct {
@@ -240,6 +252,8 @@ type DomainController struct {
 	// (an RBCD backdoor on a DC is a domain takeover).
 	AllowedToActPrincipals []string `json:"allowedToActPrincipals,omitempty"`
 	UAC                    int64    `json:"uac,omitempty"`
+	// Domain is the FQDN of the DC's domain in a multi-domain input (empty: primary domain).
+	Domain string `json:"domain,omitempty"`
 }
 
 // CoercionSurface records which authentication-coercion RPC interfaces a host
@@ -265,6 +279,11 @@ type Group struct {
 	IsPrivileged   bool
 	Members        []string // DNs
 	AdminCount     int
+
+	// Domain is the FQDN of the group's domain in a multi-domain input (empty: primary domain).
+	Domain       string   `json:"domain,omitempty"`
+	SIDHistory   []string `json:"sidHistory,omitempty"`
+	ACLProtected bool     `json:"aclProtected,omitempty"`
 }
 
 type OU struct {
@@ -315,6 +334,10 @@ type Trust struct {
 	TrustPartner string `json:"trustPartner,omitempty"`
 	FlatName     string `json:"flatName,omitempty"`
 	PartnerSID   string `json:"partnerSID,omitempty"`
+	// SourceDomainSID / SourceDomain name the domain that holds this trusted-domain object when
+	// the input covers several domains; empty means the primary domain.
+	SourceDomainSID string `json:"sourceDomainSID,omitempty"`
+	SourceDomain    string `json:"sourceDomain,omitempty"`
 }
 
 // ADCS
@@ -655,6 +678,10 @@ type DomainInfo struct {
 	// AzureADKerberosDetected is true when the Entra Kerberos server objects (AzureADKerberos$
 	// computer or krbtgt_AzureAD account) exist in the domain.
 	AzureADKerberosDetected bool `json:"azureADKerberosDetected,omitempty"`
+
+	// GPLinks are the GPOs linked at this domain's root. Only ExtraDomains entries use it: the
+	// primary domain's links are ScanData.DomainGPLinks.
+	GPLinks []GPLink `json:"gpLinks,omitempty"`
 }
 
 // DisplaySpecifier holds the extension entries of one displaySpecifier object.
@@ -711,6 +738,13 @@ type ScanData struct {
 	// AD; SysvolListed is true when SYSVOL's Policies folder was listed.
 	SysvolOrphanFolders []string `json:"sysvolOrphanFolders,omitempty"`
 	SysvolListed        bool     `json:"sysvolListed,omitempty"`
+	// NetlogonScanned is true when SYSVOL's scripts folder (the NETLOGON share) was listed and
+	// its logon scripts read; NetlogonScripts counts the script files read.
+	// LogonScriptCredentials are the lines in those scripts that hold a literal credential,
+	// stored redacted.
+	NetlogonScanned        bool                    `json:"netlogonScanned,omitempty"`
+	NetlogonScripts        int                     `json:"netlogonScripts,omitempty"`
+	LogonScriptCredentials []LogonScriptCredential `json:"logonScriptCredentials,omitempty"`
 	// Coverage records what this scan actually collected, so rules can answer NotEvaluable
 	// instead of Secure when their input was never gathered. nil on data that predates it.
 	Coverage *Coverage `json:"coverage,omitempty"`
@@ -750,6 +784,22 @@ type ScanData struct {
 	// Events is authentication telemetry read from exported DC event logs (kad --evtx).
 	// nil = no logs were given.
 	Events *EventTelemetry `json:"events,omitempty"`
+
+	// ExtraDomains are the other domains of a multi-domain input (a merged BloodHound forest
+	// export). Domain stays the primary domain the rules evaluate; the attack graph models every
+	// domain listed here with its own domain node, Tier-0 groups and GPO links.
+	ExtraDomains []DomainInfo `json:"extraDomains,omitempty"`
+	// Containers are the AD containers (CN=Users, CN=Computers, CN=System and the like) read from
+	// the input. The graph gives each a node and Contains edges to the objects under it.
+	Containers []ADContainer `json:"containers,omitempty"`
+}
+
+// ADContainer is a non-OU container object.
+type ADContainer struct {
+	DN           string `json:"dn"`
+	Name         string `json:"name,omitempty"`
+	ObjectID     string `json:"objectId,omitempty"`
+	ACLProtected bool   `json:"aclProtected,omitempty"`
 }
 
 // EventTelemetry summarizes DC event logs (.evtx) for the rules that need event data.
@@ -888,9 +938,20 @@ type Coverage struct {
 	GroupMembers bool `json:"groupMembers,omitempty"`
 	// Notes lists steps that failed, in plain words, for the report's scope section.
 	Notes []string `json:"notes,omitempty"`
+	// ImportWarnings are the problems an import found in its input files (a file cut off, a
+	// record count that does not match meta.count, an empty file). They are also in Notes; this
+	// list lets the CLI and UI show them prominently.
+	ImportWarnings []string `json:"importWarnings,omitempty"`
 	// ScanAccount is the sAMAccountName the scan bound as (used to tell whether attributes that
 	// only administrators can read were visible to the scan).
 	ScanAccount string `json:"scanAccount,omitempty"`
+	// Descriptions is true when a BloodHound import carried user descriptions and the
+	// userpassword/unixpassword properties (SharpHound collects them), so the credential-hint
+	// rule can run on imported data.
+	Descriptions bool `json:"descriptions,omitempty"`
+	// TemplateFlags is true when a BloodHound import carried the certificate templates'
+	// enrollment flags (nosecurityextension / enrollmentflag), so ESC9 can run on imported data.
+	TemplateFlags bool `json:"templateFlags,omitempty"`
 	// LogonScripts is true when scriptPath was read with every account.
 	LogonScripts bool `json:"logonScripts,omitempty"`
 	// CredentialRoaming is true when the credential roaming attribute search ran.
@@ -987,4 +1048,13 @@ type ScanResult struct {
 	// ScoreAvailable is false when no rule could be evaluated: Score is then meaningless and is
 	// shown as "N/A" (results saved before this field existed: see scoring.Available).
 	ScoreAvailable bool `json:"ScoreAvailable,omitempty"`
+}
+
+// LogonScriptCredential is one script line in NETLOGON that holds a literal credential. File is
+// the path relative to the NETLOGON share with forward slashes; Line is redacted.
+type LogonScriptCredential struct {
+	File    string `json:"file"`
+	LineNum int    `json:"lineNum"`
+	Reason  string `json:"reason"`
+	Line    string `json:"line"`
 }

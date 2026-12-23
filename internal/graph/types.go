@@ -116,6 +116,18 @@ type Graph struct {
 	Paths       []AttackPath `json:"paths"`
 	ChokePoints []ChokePoint `json:"chokePoints,omitempty"`
 	Stats       GraphStats   `json:"stats"`
+	// Routes holds the most likely route of every principal that can reach Tier-0 (up to
+	// goMaxRoutes), in compact form. Paths keeps full detail, with alternatives, for the
+	// highest-risk 250 only; Routes lets the API list, search and export all of them.
+	Routes []PathRoute `json:"routes,omitempty"`
+}
+
+// PathRoute is one start's most likely route to Tier-0, stored compactly (short JSON keys:
+// a large domain can have tens of thousands of them).
+type PathRoute struct {
+	StartID    string   `json:"s"`
+	Likelihood float64  `json:"p"`
+	EdgeIDs    []string `json:"e"`
 }
 
 // GraphView is a filtered subgraph returned by the UI/API query modes.

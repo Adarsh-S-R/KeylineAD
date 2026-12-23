@@ -82,8 +82,12 @@ func registerADCSChecks() {
 		return r2Result(affected)
 	}
 
-	// ESC3 - Certificate Request Agent template plus a template that accepts
-	// enrollment-agent requests on behalf of another user.
+	// ESC3 - a Certificate Request Agent template that ordinary principals can enroll in. The
+	// agent certificate lets its holder request certificates on behalf of any user from every
+	// template that accepts agent requests (schema v1 templates such as the default User, or v2+
+	// templates that require one agent signature). Like Certipy, the agent template is flagged on
+	// its own: a target template can be published at any time, and the default User template is
+	// in most forests. The finding names the targets when the data shows some.
 	Registry["kad-adcs-esc3"] = func(data *model.ScanData) model.CheckResult {
 		if r, stop := r2TemplateRulePre(data); stop {
 			return r
@@ -98,11 +102,12 @@ func registerADCSChecks() {
 				!t.RequiresManagerApproval &&
 				t.AuthorizedSignatures == 0 &&
 				templateEnrollableByLowPriv(data, t, true) {
-				if len(targets) == 0 {
-					continue // an agent certificate is useless without a template that accepts it
-				}
 				o := escTemplateObj(data, t, true)
-				o.DisplayName += " -> on behalf of via " + strings.Join(r2Cap(targets, 3), ", ")
+				if len(targets) == 0 {
+					o.DisplayName += " (no published template accepts agent requests yet; publishing one, such as the default User template, completes the attack)"
+				} else {
+					o.DisplayName += " -> on behalf of via " + strings.Join(r2Cap(targets, 3), ", ")
+				}
 				affected = append(affected, o)
 			}
 		}
@@ -341,8 +346,8 @@ func registerADCSChecks() {
 		if r, stop := r2TemplateRulePre(data); stop {
 			return r
 		}
-		if fromBloodHound(data) {
-			return notEvaluable("msPKI-Enrollment-Flag is not in BloodHound data")
+		if fromBloodHound(data) && !data.Coverage.TemplateFlags {
+			return notEvaluable("msPKI-Enrollment-Flag is not in this BloodHound data (needs SharpHound CE v6+)")
 		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
@@ -435,8 +440,8 @@ func registerADCSChecks() {
 		if r, stop := r2TemplateRulePre(data); stop {
 			return r
 		}
-		if fromBloodHound(data) {
-			return notEvaluable("issuance policies and OID group links are not in BloodHound data")
+		if fromBloodHound(data) && !data.OIDLinksCollected {
+			return notEvaluable("issuance policies and OID group links are not in this BloodHound data (needs SharpHound CE v6+)")
 		}
 		var affected []model.AffectedObject
 		needLinks := false
@@ -737,12 +742,16 @@ func r2CAHostSIDs(data *model.ScanData, ca model.CertificateAuthority) map[strin
 		dns := strings.ToLower(strings.TrimSuffix(c.DNSHostName, "."))
 		if c.SID != "" && (dns == host || (dns == "" && strings.EqualFold(strings.TrimSuffix(c.Name, "$"), short))) {
 			out[c.SID] = true
+			// The host's own local Administrators group (SharpHound names it <host SID>-544)
+			// administers the CA by default: that is not an ESC7 misconfiguration.
+			out[c.SID+"-544"] = true
 		}
 	}
 	for _, dc := range data.DCs {
 		h := strings.ToLower(strings.TrimSuffix(dc.Hostname, "."))
 		if dc.SID != "" && (h == host || h == short) {
 			out[dc.SID] = true
+			out[dc.SID+"-544"] = true
 		}
 	}
 	return out

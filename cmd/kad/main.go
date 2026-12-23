@@ -302,7 +302,7 @@ func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, orig
 	}
 }
 
-const evtxFlagHelp = "Exported DC event logs (.evtx files or folders, repeatable) for the NTLMv1, LDAP binding and Kerberos RC4 rules; read locally"
+const evtxFlagHelp = "Exported DC event logs (.evtx files or folders, searched recursively; repeatable) for the NTLMv1, LDAP binding and Kerberos RC4 rules; read locally"
 
 // attachEvtx reads event logs into data.Events (no-op without paths).
 func attachEvtx(data *model.ScanData, paths []string) error {
@@ -379,7 +379,10 @@ func snapshotCmd() *cobra.Command {
 }
 
 func importCmd() *cobra.Command {
-	var dbPath string
+	var (
+		dbPath       string
+		allowPartial bool
+	)
 	cmd := &cobra.Command{
 		Use:   "import [sharphound.zip|bloodhound.json]",
 		Short: "Import a SharpHound / BloodHound CE archive into SQLite for Cypher & graph analysis",
@@ -398,16 +401,21 @@ func importCmd() *cobra.Command {
 
 			var data *model.ScanData
 			if strings.HasSuffix(strings.ToLower(args[0]), ".zip") {
-				data, err = input.ImportBloodHoundZip(f, info.Size())
+				data, err = input.ImportBloodHoundZipWith(f, info.Size(), input.ImportOptions{AllowPartial: allowPartial})
 			} else {
 				raw, readErr := os.ReadFile(args[0])
 				if readErr != nil {
 					return readErr
 				}
-				data, err = input.ImportBloodHoundJSON(raw)
+				data, err = input.ImportBloodHoundJSONWith(raw, input.ImportOptions{AllowPartial: allowPartial})
 			}
 			if err != nil {
 				return err
+			}
+			if data.Coverage != nil {
+				for _, w := range data.Coverage.ImportWarnings {
+					fmt.Fprintln(os.Stderr, "[!] "+w)
+				}
 			}
 
 			results := checks.RunAll(data)
@@ -442,6 +450,7 @@ func importCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path")
+	cmd.Flags().BoolVar(&allowPartial, "allow-partial", false, "Import what parsed when a JSON file is cut off or corrupted, instead of stopping (the broken file is named in the scan's notes)")
 	return cmd
 }
 
@@ -660,7 +669,7 @@ func reportCmd() *cobra.Command {
 func goSummaryLine(sr *model.ScanResult, g *graph.Graph) string {
 	paths := fmt.Sprint(g.Stats.TotalPaths)
 	if g.Stats.PathsTruncated {
-		paths = fmt.Sprintf("%d (first %d kept)", g.Stats.TotalPaths, len(g.Paths))
+		paths = fmt.Sprintf("%d (riskiest %d drawn in full, all listed in the UI and CSV)", g.Stats.TotalPaths, len(g.Paths))
 	}
 	line := fmt.Sprintf("[+] Score: %s | Vulnerable: %d of %d evaluated | Graph: %d nodes, %d edges, %s principal(s) with a Tier-0 path",
 		scoring.Label(sr.Score, scoring.Available(sr)), sr.Summary.Vulnerable, sr.Summary.Vulnerable+sr.Summary.Secure,
@@ -804,6 +813,11 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		if sv != nil {
 			gpos = collector.ApplyToGPOs(gpos, sv)
 			data.SysvolOrphanFolders, data.SysvolListed = sv.OrphanFolders, sv.Listed
+			data.NetlogonScanned, data.NetlogonScripts = sv.NetlogonListed, sv.NetlogonScripts
+			for _, f := range sv.NetlogonCredentials {
+				data.LogonScriptCredentials = append(data.LogonScriptCredentials,
+					model.LogonScriptCredential{File: f.File, LineNum: f.LineNum, Reason: f.Reason, Line: f.Line})
+			}
 			cov.Sysvol = sv.GPOsFound > 0 && sv.FilesParsed > 0
 			if !cov.Sysvol {
 				cov.Notes = append(cov.Notes, "No GPO policy files were found under the SYSVOL path; GPO file settings were not read.")

@@ -4,6 +4,7 @@ package telemetry
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,7 +16,12 @@ import (
 
 const maxGroups = 500
 
-// Load reads .evtx files (directories are searched one level deep for *.evtx).
+// maxEvtxFiles bounds a directory walk, so pointing --evtx at the wrong folder cannot run away.
+const maxEvtxFiles = 100000
+
+// Load reads .evtx files. A directory is searched recursively for *.evtx (any case), the way
+// log archives are usually laid out (one folder per host or per day); symbolic links to
+// directories are not followed.
 func Load(paths []string) (*model.EventTelemetry, error) {
 	var files []string
 	for _, p := range paths {
@@ -23,12 +29,28 @@ func Load(paths []string) (*model.EventTelemetry, error) {
 		if err != nil {
 			return nil, err
 		}
-		if fi.IsDir() {
-			m, _ := filepath.Glob(filepath.Join(p, "*.evtx"))
-			files = append(files, m...)
+		if !fi.IsDir() {
+			files = append(files, p)
 			continue
 		}
-		files = append(files, p)
+		var found []string
+		err = filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil // an unreadable subfolder is skipped, not fatal
+			}
+			if !d.IsDir() && d.Type().IsRegular() && strings.EqualFold(filepath.Ext(path), ".evtx") {
+				if len(files)+len(found) >= maxEvtxFiles {
+					return fmt.Errorf("more than %d .evtx files under %s; point --evtx at a smaller folder", maxEvtxFiles, p)
+				}
+				found = append(found, path)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		sort.Strings(found)
+		files = append(files, found...)
 	}
 	if len(files) == 0 {
 		return nil, fmt.Errorf("no .evtx files found in %s", strings.Join(paths, ", "))

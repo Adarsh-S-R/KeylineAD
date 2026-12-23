@@ -159,7 +159,7 @@ func TestHardenSharpHoundRightsAndMetadata(t *testing.T) {
 		if _, ok := want[e.Kind]; ok {
 			want[e.Kind] = true
 		}
-		if e.Kind == "CrossForestTrust" {
+		if e.Kind == "SpoofSIDHistory" {
 			t.Fatalf("parent/child and filtered forest trusts are not SID-filtering gaps: %+v", e)
 		}
 	}

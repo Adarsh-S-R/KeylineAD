@@ -17,7 +17,8 @@ import (
 
 // Store wraps SQLite persistence for scans, findings, custom crafted findings, and attack graphs.
 type Store struct {
-	db *sql.DB
+	db    *sql.DB
+	cache scanCache
 }
 
 // ScanMeta is a lightweight summary row returned by ListScans.
@@ -260,6 +261,7 @@ func (s *Store) SaveScan(sr *model.ScanResult, g *graph.Graph, profile, source s
 	if sr == nil {
 		return errors.New("nil ScanResult")
 	}
+	defer s.cache.drop(sr.ScanID)
 	if g == nil && sr.ScanData != nil {
 		g = graph.Build(sr.ScanData)
 	}
@@ -277,14 +279,6 @@ func (s *Store) SaveScan(sr *model.ScanResult, g *graph.Graph, profile, source s
 	if err != nil {
 		return err
 	}
-	scanDataB, err := json.Marshal(sr.ScanData)
-	if err != nil {
-		return err
-	}
-	graphB, err := json.Marshal(g)
-	if err != nil {
-		return err
-	}
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -292,6 +286,17 @@ func (s *Store) SaveScan(sr *model.ScanResult, g *graph.Graph, profile, source s
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// The scan data and the graph are each hundreds of MB of JSON at 100,000 users. They are
+	// stored gzip-compressed (see blob.go), in one INSERT: updating one column afterwards would
+	// rewrite the whole row and leave the old copy as free pages in the file.
+	graphB, err := encodeBlob(g)
+	if err != nil {
+		return err
+	}
+	scanDataB, err := encodeBlob(sr.ScanData)
+	if err != nil {
+		return err
+	}
 	_, err = tx.Exec(`
 		INSERT INTO scans (scan_id, domain, scanned_at, profile, source, score, summary_json, scan_data_json, graph_json, node_count, edge_count, path_count)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -301,11 +306,12 @@ func (s *Store) SaveScan(sr *model.ScanResult, g *graph.Graph, profile, source s
 			scan_data_json=excluded.scan_data_json, graph_json=excluded.graph_json,
 			node_count=excluded.node_count, edge_count=excluded.edge_count, path_count=excluded.path_count
 	`, sr.ScanID, sr.Domain, sr.ScannedAt.UTC().Format(time.RFC3339), profile, source, sr.Score,
-		string(summaryB), string(scanDataB), string(graphB),
+		string(summaryB), scanDataB, graphB,
 		len(g.Nodes), len(g.Edges), goTotalPaths(g))
 	if err != nil {
 		return err
 	}
+	scanDataB, graphB = nil, nil
 
 	for _, table := range []string{"findings", "graph_nodes", "graph_edges"} {
 		if _, err := tx.Exec("DELETE FROM "+table+" WHERE scan_id = ?", sr.ScanID); err != nil {
@@ -372,9 +378,21 @@ func (s *Store) ListScans() ([]ScanMeta, error) {
 }
 
 // GetScan loads a full ScanResult, solved Graph, and metadata by scanID.
+//
+// Decoding a large scan takes seconds (about 5 s at 100,000 users), and the UI makes several
+// calls per page, so the last few decoded scans are kept in memory and shared between callers.
+// Callers must treat the returned values as read-only; every Store method that changes a scan
+// drops it from the cache. Concurrent calls for the same scan wait for one decode.
 func (s *Store) GetScan(scanID string) (*model.ScanResult, *graph.Graph, *ScanMeta, error) {
+	return s.cache.get(scanID, s.getScanUncached)
+}
+
+// getScanUncached always decodes from SQLite. Methods that modify the returned values use it,
+// so the shared cached copy is never touched.
+func (s *Store) getScanUncached(scanID string) (*model.ScanResult, *graph.Graph, *ScanMeta, error) {
 	var m ScanMeta
-	var ts, sumJSON, dataJSON, graphJSON string
+	var ts, sumJSON string
+	var dataJSON, graphJSON []byte // scanned as bytes: decoding a string would copy it again
 	err := s.db.QueryRow(`
 		SELECT scan_id, domain, scanned_at, profile, source, score, summary_json, scan_data_json, graph_json, node_count, edge_count, path_count, notes
 		FROM scans WHERE scan_id = ?
@@ -385,17 +403,17 @@ func (s *Store) GetScan(scanID string) (*model.ScanResult, *graph.Graph, *ScanMe
 	m.ScannedAt, _ = time.Parse(time.RFC3339, ts)
 	_ = json.Unmarshal([]byte(sumJSON), &m.Summary)
 
-	var sd *model.ScanData
-	if dataJSON != "" && dataJSON != "null" {
-		sd = &model.ScanData{}
-		if err := json.Unmarshal([]byte(dataJSON), sd); err != nil {
+	var sd *model.ScanData // stays nil for a stored "null"
+	if len(dataJSON) > 0 {
+		if err := decodeBlob(dataJSON, &sd); err != nil {
 			return nil, nil, nil, err
 		}
 	}
 
 	g := &graph.Graph{}
-	if graphJSON != "" {
-		if err := json.Unmarshal([]byte(graphJSON), g); err != nil {
+	dataJSON = nil
+	if len(graphJSON) > 0 {
+		if err := decodeBlob(graphJSON, g); err != nil {
 			return nil, nil, nil, fmt.Errorf("decode stored graph for scan %s: %w", scanID, err)
 		}
 		origTotalPaths := g.Stats.TotalPaths
@@ -409,8 +427,8 @@ func (s *Store) GetScan(scanID string) (*model.ScanResult, *graph.Graph, *ScanMe
 		// exposure" for a scan that actually has Tier-0 paths.
 		g.Stats.Exposure, g.Stats.LikelyPaths, g.Stats.MaxLikelihood = goExposureStats(g)
 		if g.Stats.TotalPaths != origTotalPaths || (origExposure == 0 && g.Stats.Exposure > 0) {
-			if updated, merr := json.Marshal(g); merr == nil {
-				_, _ = s.db.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, string(updated), g.Stats.TotalPaths, scanID)
+			if updated, merr := encodeBlob(g); merr == nil {
+				_, _ = s.db.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, updated, g.Stats.TotalPaths, scanID)
 			}
 		}
 	}
@@ -471,6 +489,7 @@ func (s *Store) loadFindings(scanID string) ([]model.CheckResult, error) {
 // UpsertFinding adds a newly crafted custom finding or edits/overrides an existing finding,
 // then recalculates the scan's Score and Summary in SQLite.
 func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanResult, error) {
+	defer s.cache.drop(scanID)
 	if strings.TrimSpace(c.TestID) == "" {
 		return nil, errors.New("finding test ID is required")
 	}
@@ -559,6 +578,7 @@ func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanRe
 
 // DeleteFinding removes a custom crafted finding and recalculates the scan score.
 func (s *Store) DeleteFinding(scanID, testID string) (*model.ScanResult, error) {
+	defer s.cache.drop(scanID)
 	res, err := s.db.Exec(`DELETE FROM findings WHERE scan_id = ? AND test_id = ? AND is_custom = 1`, scanID, testID)
 	if err != nil {
 		return nil, err
@@ -579,6 +599,7 @@ func (s *Store) recomputeScanScore(scanID string) (*model.ScanResult, error) {
 	summary := scoring.Summarize(checks)
 	sumB, _ := json.Marshal(summary)
 
+	s.cache.drop(scanID)
 	if _, err := s.db.Exec(`UPDATE scans SET score = ?, summary_json = ? WHERE scan_id = ?`, score, string(sumB), scanID); err != nil {
 		return nil, err
 	}
@@ -588,7 +609,8 @@ func (s *Store) recomputeScanScore(scanID string) (*model.ScanResult, error) {
 
 // SetNodeTag updates IsOwned and/or IsTier0 on a node, recalculates attack paths, and persists to SQLite.
 func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Graph, error) {
-	_, g, _, err := s.GetScan(scanID)
+	defer s.cache.drop(scanID)
+	_, g, _, err := s.getScanUncached(scanID)
 	if err != nil {
 		return nil, err
 	}
@@ -610,7 +632,7 @@ func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Gr
 	}
 
 	graph.Analyze(g)
-	graphB, err := json.Marshal(g)
+	graphB, err := encodeBlob(g)
 	if err != nil {
 		return nil, err
 	}
@@ -621,7 +643,7 @@ func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Gr
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, string(graphB), goTotalPaths(g), scanID); err != nil {
+	if _, err := tx.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, graphB, goTotalPaths(g), scanID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -632,12 +654,14 @@ func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Gr
 
 // DeleteScan deletes a scan and all cascading findings/graph rows.
 func (s *Store) DeleteScan(scanID string) error {
+	defer s.cache.drop(scanID)
 	_, err := s.db.Exec(`DELETE FROM scans WHERE scan_id = ?`, scanID)
 	return err
 }
 
 // ClearAllScans removes all stored scans, findings, and graph data from SQLite.
 func (s *Store) ClearAllScans() error {
+	defer s.cache.clear()
 	_, err := s.db.Exec(`DELETE FROM scans`)
 	return err
 }

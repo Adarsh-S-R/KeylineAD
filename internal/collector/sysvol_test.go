@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
@@ -194,5 +195,53 @@ func TestRawLargeIntDecodesBinaryPeriodAttribute(t *testing.T) {
 	v := int64(binary.LittleEndian.Uint64(raw))
 	if got := filetimeIntervalToSpan(v); got != "99 years" {
 		t.Errorf("got %q, want \"99 years\"", got)
+	}
+}
+
+func TestWalkSYSVOLNetlogonScripts(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "Policies"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scripts := filepath.Join(root, "Scripts", "Dept")
+	if err := os.MkdirAll(scripts, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bat := "@echo off\r\nrem map department drives\r\nnet use S: \\\\fs01\\finance /user:AURORA\\svc.files Summer2026!Fs /persistent:no\r\nnet use T: \\\\fs01\\t %PW% /user:x\r\n"
+	if err := os.WriteFile(filepath.Join(root, "Scripts", "map-drives.bat"), []byte(bat), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ps := "$p = ConvertTo-SecureString 'Herbst2026!' -AsPlainText -Force\n"
+	u := utf16.Encode([]rune(ps))
+	raw := []byte{0xFF, 0xFE}
+	for _, c := range u {
+		raw = append(raw, byte(c), byte(c>>8))
+	}
+	if err := os.WriteFile(filepath.Join(scripts, "setup.ps1"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scripts, "readme.txt"), []byte("password: Winter2026!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := WalkSYSVOL(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.NetlogonListed || res.NetlogonScripts != 2 || len(res.NetlogonCredentials) != 2 {
+		t.Fatalf("listed=%v scripts=%d creds=%+v", res.NetlogonListed, res.NetlogonScripts, res.NetlogonCredentials)
+	}
+	for _, f := range res.NetlogonCredentials {
+		if strings.Contains(f.Line, "Summer2026") || strings.Contains(f.Line, "Herbst2026") {
+			t.Errorf("secret not redacted: %q", f.Line)
+		}
+	}
+	if res.NetlogonCredentials[0].File != "Dept/setup.ps1" && res.NetlogonCredentials[1].File != "Dept/setup.ps1" {
+		t.Errorf("relative path: %+v", res.NetlogonCredentials)
+	}
+	// No scripts folder: not listed.
+	root2 := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root2, "Policies"), 0o700)
+	if res, _ := WalkSYSVOL(root2, nil); res.NetlogonListed {
+		t.Fatal("NETLOGON reported listed without a scripts folder")
 	}
 }

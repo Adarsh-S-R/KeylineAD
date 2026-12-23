@@ -368,8 +368,8 @@ func TestHardenTrusts(t *testing.T) {
 	if n, ok := hdNode(g, "S-1-5-21-7-7-7"); !ok || n.Name != "FOREST.LOCAL" || n.DN != "DC=forest,DC=local" {
 		t.Fatalf("partner should be keyed by SID and named by FQDN: %+v", n)
 	}
-	if len(hdEdges(g, "CrossForestTrust")) != 1 || !hdHasEdge(g, "DOMAIN:SIDHIST.LOCAL", "CrossForestTrust", hdSID) {
-		t.Fatalf("only the outbound forest trust with SID history enabled is a SID-filtering gap: %+v", hdEdges(g, "CrossForestTrust"))
+	if len(hdEdges(g, "SpoofSIDHistory")) != 1 || !hdHasEdge(g, "DOMAIN:SIDHIST.LOCAL", "SpoofSIDHistory", hdSID) {
+		t.Fatalf("only the outbound forest trust with SID history enabled is a SID-filtering gap: %+v", hdEdges(g, "SpoofSIDHistory"))
 	}
 	// Outbound intra-forest trust: the partner reaches us, not the other way.
 	if !hdHasEdge(g, "DOMAIN:CHILD.CORP.LOCAL", "SameForestTrust", hdSID) || hdHasEdge(g, hdSID, "SameForestTrust", "DOMAIN:CHILD.CORP.LOCAL") {
@@ -405,5 +405,27 @@ func TestHardenOUOwnerFromObjectACL(t *testing.T) {
 	g := Build(d)
 	if !hdHasEdge(g, hdSID+"-1950", "Owns", "OU:OU=SVC,DC=CORP,DC=LOCAL") {
 		t.Fatal("OU owner should get an Owns edge")
+	}
+}
+
+// Live LDAP scans keep DC accounts out of data.Computers; RBCD on a DC must still become an
+// AllowedToAct edge into the DC node.
+func TestRBCDEdgeOnDCRecord(t *testing.T) {
+	dom := "S-1-5-21-7-7-7"
+	data := &model.ScanData{
+		Domain:    &model.DomainInfo{FQDN: "aurora.lab", SID: dom},
+		Computers: []model.Computer{{Name: "WKS-0042", SID: dom + "-2644", DN: "CN=WKS-0042,OU=W,DC=aurora,DC=lab", IsEnabled: true}},
+		DCs: []model.DomainController{{Hostname: "dc01.aurora.lab", SID: dom + "-1000", DN: "CN=DC01,OU=Domain Controllers,DC=aurora,DC=lab",
+			AllowedToActPrincipals: []string{dom + "-2644"}}},
+	}
+	g := Build(data)
+	n := 0
+	for _, e := range g.Edges {
+		if e.Kind == "AllowedToAct" && e.Source == dom+"-2644" && e.Target == dom+"-1000" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("want one AllowedToAct edge WKS-0042 -> DC01, got %d", n)
 	}
 }
