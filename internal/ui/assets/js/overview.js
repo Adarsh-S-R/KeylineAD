@@ -331,8 +331,8 @@ export function renderOverview(d) {
   qs("navVulnCount").textContent = String(sum.Vulnerable || 0);
   const navPaths = qs("navPathCount");
   navPaths.textContent = String(gs.totalPaths ?? gs.pathCount ?? 0);
+  navPaths.title = gs.pathsTruncated
     ? `${gs.totalPaths} principals can reach Tier-0; the ${gs.pathCount} riskiest are drawn in full, and every one can be searched or exported from the Paths tab`
-    ? `${gs.totalPaths} principals can reach Tier-0; the ${gs.pathCount} shortest paths are kept`
     : "Principals with a path to Tier-0";
 
   renderScoreGauge(d.score || 0, scoreOK);
