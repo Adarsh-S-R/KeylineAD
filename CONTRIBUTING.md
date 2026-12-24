@@ -24,7 +24,37 @@ Try the UI against a local database: `./kad ui --db keylinead.db --listen 127.0.
 
 ## Project layout
 
-See the layout section in [README.md](README.md). In short: collectors live in `internal/collector`, rules in `internal/checks`, rule metadata in `internal/config`, the attack graph in `internal/graph`, and the embedded UI in `internal/ui/assets`.
+Collectors live in `internal/collector`, rules in `internal/checks`, rule metadata in `internal/config`, the attack graph in `internal/graph`, and the embedded UI in `internal/ui/assets`.
+
+```text
+KeylineAD/
+├── cmd/kad/                # CLI entrypoint (scan, analyze, import, snapshot, kerberoast, ui, scans, report)
+├── docs/                   # Reference and README screenshots
+├── internal/
+│   ├── acl/                # Raw nTSecurityDescriptor parser, rights decoder, SID resolver, owner-rights model
+│   ├── adcs/               # Template/CA enrollment and NTAuth logic shared by rules and graph
+│   ├── adexplorer/         # AD Explorer snapshot (.dat) reader
+│   ├── api/                # net/http REST API + embedded UI router
+│   ├── checks/             # Posture evaluation engine, guidance, and rule checks
+│   ├── collector/          # LDAP/LDAPS client, SYSVOL/GPO parsers, DC probes
+│   ├── config/             # Rule catalog (IDs, weights, severities) and pending-rule reasons
+│   ├── dmsa/               # Windows Server 2025 dMSA (BadSuccessor) logic
+│   ├── evtx/               # Windows event log (.evtx) and BinXML reader
+│   ├── gposcope/           # Which GPOs apply where (link options, enforced, Block Inheritance, DC site links, WMI filters)
+│   ├── graph/              # Tier-0 attack graph builder, pathfinder, choke points, Cypher engine
+│   ├── input/              # SharpHound / BloodHound CE importer
+│   ├── kerberoast/         # Service ticket requests and hashcat-format output
+│   ├── model/              # ScanConfig, ScanData, CheckResult, and AD structs
+│   ├── patchlevel/         # AD-relevant CVE table and first fixed builds
+│   ├── relay/              # NTLM coerce-and-relay path conditions
+│   ├── output/             # Single-file HTML report, vector PDF exporter (headless Chrome), JSON writer, BloodHound CE exporter
+│   ├── simulate/           # Read-only remediation what-if simulator
+│   ├── scoring/            # Posture scoring and severity summaries
+│   ├── store/              # Pure-Go SQLite storage (scans, findings, overrides, graph)
+│   ├── telemetry/          # DC event log summary for the NTLM, LDAP binding and RC4 rules
+│   └── ui/                 # Embedded Web UI (HTML partials, CSS, ES modules, fonts)
+└── logo/                   # SVG, PNG, and favicon assets
+```
 
 ## Adding or changing a check
 
