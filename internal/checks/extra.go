@@ -147,7 +147,8 @@ func registerExtraChecks() {
 			if !a.IsEnabled || !a.IsPrivileged || strings.EqualFold(a.SAMAccountName, "krbtgt") {
 				continue
 			}
-			if a.IsProtectedUser || a.PrimaryGroupID == 525 || inPU(a) {
+			// Microsoft: never add service or computer accounts to Protected Users.
+			if a.IsProtectedUser || a.PrimaryGroupID == 525 || inPU(a) || r1IsGMSA(data, a) {
 				continue
 			}
 			affected = append(affected, accountObj(a))

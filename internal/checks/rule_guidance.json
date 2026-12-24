@@ -2891,5 +2891,37 @@
       "MITRE ATT&CK T1552.001: Unsecured Credentials in Files",
       "ASD: Detecting and mitigating Active Directory compromises (credentials in SYSVOL)"
     ]
+  },
+  {
+    "id": "kad-pam-047",
+    "name": "Privileged Rights Held Through Shadow Principals (PAM Trust)",
+    "description": "An msDS-ShadowPrincipal object (CN=Shadow Principal Configuration,CN=Services in the configuration partition) maps its members to the SID of a privileged group, normally in another forest that trusts this one over a PAM trust. Members receive that SID in their Kerberos tickets without being members of the group. The rule lists the members of shadow principals that carry a privileged SID, and non-Tier-0 principals that can modify one or create new ones. In a dedicated admin (bastion) forest some members are expected: confirm each one and override the finding.",
+    "hacker_insight": "Group reviews miss this access: the account is in no privileged group in either forest. An attacker who can write a shadow principal adds a controlled account as a member and gets the mapped group's rights at its next logon.",
+    "verification_cmd": "Get-ADObject -SearchBase \"CN=Shadow Principal Configuration,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(objectClass=msDS-ShadowPrincipal)' -Properties member,msDS-ShadowPrincipalSid",
+    "remediation_summary": "Remove members that are not approved for just-in-time administration, give the remaining ones time-limited membership (TTL), delete unused shadow principals, and allow only Tier-0 to write the container and its objects.",
+    "remediation_cli": "Set-ADObject -Identity '<shadow principal DN>' -Remove @{member='<member DN>'}",
+    "remediation_gui": "1. Open ADSI Edit and connect to the Configuration naming context. 2. Go to CN=Services > CN=Shadow Principal Configuration. 3. For each listed shadow principal review the member attribute and remove unapproved accounts. 4. Under Security > Advanced remove non-Tier-0 entries from the object and the container.",
+    "validation_cmd": "Rescan and confirm kad-pam-047 is Secure",
+    "references": [
+      "Microsoft [MS-ADTS] 3.1.1.9.2: Privileged Access Management Optional Feature",
+      "Microsoft [MS-ADA2]: Attribute msDS-ShadowPrincipalSid",
+      "Microsoft: The Active Directory 2016 PAM Trust, how it works and safety advisory"
+    ]
+  },
+  {
+    "id": "kad-pam-048",
+    "name": "Tier-0 Users Not Restricted by an Authentication Policy or Silo",
+    "description": "Enabled Tier-0 users have no enforced authentication policy that limits which devices they can log on from (msDS-UserAllowedToAuthenticateFrom), either assigned directly or through an authentication policy silo. A silo counts only when it is enforced, lists the account, and the account names the silo. The built-in Administrator, krbtgt and managed service accounts are not reported. Requires domain functional level 2012 R2.",
+    "hacker_insight": "Without this restriction a stolen Tier-0 password or hash works from any machine. With an enforced policy the KDC refuses a TGT unless the request comes from an allowed device, so credentials taken from a workstation cannot be used there.",
+    "verification_cmd": "Get-ADUser -Filter 'adminCount -eq 1' -Properties msDS-AssignedAuthNPolicy,msDS-AssignedAuthNPolicySilo | Select SamAccountName,msDS-AssignedAuthNPolicy,msDS-AssignedAuthNPolicySilo ; Get-ADAuthenticationPolicy -Filter * ; Get-ADAuthenticationPolicySilo -Filter *",
+    "remediation_summary": "Create an authentication policy that lets Tier-0 users log on only from privileged access workstations and domain controllers, run it in audit mode first, then enforce it. Kerberos armoring must be enabled on DCs and clients. Keep one monitored break-glass account outside the policy.",
+    "remediation_cli": "New-ADAuthenticationPolicySilo -Name Tier0 -UserAuthenticationPolicy <policy> -ComputerAuthenticationPolicy <policy> -ServiceAuthenticationPolicy <policy> ; Grant-ADAuthenticationPolicySiloAccess -Identity Tier0 -Account <user> ; Set-ADAccountAuthenticationPolicySilo -Identity <user> -AuthenticationPolicySilo Tier0 ; Set-ADAuthenticationPolicySilo -Identity Tier0 -Enforce $true",
+    "remediation_gui": "1. Open Active Directory Administrative Center > Authentication. 2. Create an authentication policy whose User Sign On conditions allow only Tier-0 devices. 3. Create a silo, add the Tier-0 users and their workstations, and assign the policy. 4. Review audit events, then switch from audit to enforce.",
+    "validation_cmd": "Rescan and confirm kad-pam-048 is Secure",
+    "references": [
+      "Microsoft: Authentication policies and authentication policy silos",
+      "Microsoft [MS-KILE] 3.3.5.4: Determining Authentication Policy Silo Membership",
+      "Microsoft [MS-KILE] 3.3.5.5: Determining Authentication Policy Settings"
+    ]
   }
 ]

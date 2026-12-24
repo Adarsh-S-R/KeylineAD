@@ -146,6 +146,7 @@ type bhRawNode struct {
 	AllowedToDelegate    []bhPrincipalRef       `json:"AllowedToDelegate"`
 	AllowedToAct         []bhPrincipalRef       `json:"AllowedToAct"`
 	HasSIDHistory        bhSIDRefList           `json:"HasSIDHistory"`
+	DumpSMSAPassword     []bhPrincipalRef       `json:"DumpSMSAPassword"`
 	EnabledCertTemplates *[]bhPrincipalRef      `json:"EnabledCertTemplates"`
 	Sessions             bhList[bhSessionRef]   `json:"Sessions"`
 	PrivilegedSessions   bhList[bhSessionRef]   `json:"PrivilegedSessions"`
@@ -1059,7 +1060,19 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		}
 		return out
 	}
+	// Standalone MSAs, listed on the computers they are installed on.
+	smsaHosts := map[string][]string{}
+	for _, c := range buckets["computers"] {
+		for _, ref := range c.DumpSMSAPassword {
+			if hostDN := sidToDN[c.ObjectIdentifier]; hostDN != "" {
+				smsaHosts[ref.ObjectIdentifier] = append(smsaHosts[ref.ObjectIdentifier], hostDN)
+			}
+		}
+	}
 	for i := range data.Accounts {
+		if hosts := smsaHosts[data.Accounts[i].SID]; len(hosts) > 0 {
+			data.Accounts[i].ManagedType, data.Accounts[i].InstalledOn = "smsa", hosts
+		}
 		data.Accounts[i].AllowedToDelegateTo = toSPN(data.Accounts[i].AllowedToDelegateTo)
 	}
 	for i := range data.Computers {

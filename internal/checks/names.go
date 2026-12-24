@@ -207,7 +207,14 @@ func fdCheckInvisibleUnicode(data *model.ScanData) model.CheckResult {
 	for _, g := range data.Groups {
 		check(fdPrincipal{g.SID, "group", g.SAMAccountName, g.DN}, map[string][]string{"sAMAccountName": {g.SAMAccountName}})
 	}
+	inAccounts := map[string]bool{}
+	for _, a := range data.Accounts {
+		inAccounts[strings.ToLower(a.DN)] = true
+	}
 	for _, g := range data.GMSAs {
+		if inAccounts[strings.ToLower(g.DN)] {
+			continue // already checked as an account
+		}
 		check(fdPrincipal{"", "gmsa", g.SAMAccountName, g.DN}, map[string][]string{"sAMAccountName": {g.SAMAccountName}, "SPN": g.SPNs})
 	}
 	if len(out) == 0 {

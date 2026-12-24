@@ -106,6 +106,9 @@ func scanCmd() *cobra.Command {
 				return fmt.Errorf("connect: %w", err)
 			}
 			defer client.Close()
+			if cfg.BoundAs != "" {
+				fmt.Fprintf(os.Stderr, "[+] Certificate accepted: logged on as %s\n", cfg.BoundAs)
+			}
 
 			fmt.Fprintf(os.Stderr, "[*] Collecting domain data (profile=%s)...\n", profile)
 			data, err := collect(client, cfg)
@@ -185,6 +188,10 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&cfg.Password, "password", "p", "", "Password")
 	cmd.Flags().StringVar(&cfg.NTHash, "nthash", "", "NT hash for pass-the-hash")
 	cmd.Flags().StringVar(&cfg.CCachePath, "ccache", "", "Kerberos .ccache path")
+	cmd.Flags().StringVar(&cfg.CertPath, "cert", "", "PEM client certificate for LDAPS certificate logon (LDAP only: add --sysvol for GPO files)")
+	cmd.Flags().StringVar(&cfg.KeyPath, "key", "", "PEM private key for --cert (omit when the --cert file holds both)")
+	cmd.Flags().StringVar(&cfg.PFXPath, "pfx", "", "PKCS#12 (.pfx/.p12) client certificate, instead of --cert/--key")
+	cmd.Flags().StringVar(&cfg.PFXPassword, "pfx-pass", "", "Password of the --pfx file")
 	cmd.Flags().StringVarP(&outFile, "output", "o", "report.html", "Output file")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Output format: html|pdf|json|bloodhound|sqlite")
 	cmd.Flags().StringVar(&profile, "profile", "standard", "Scan profile: passive|standard|full")
@@ -727,6 +734,9 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	cov.LogonScripts = true // scriptPath is read with every account
 	if cfg != nil {
 		cov.ScanAccount = collector.FDScanAccount(cfg.Username)
+		if cfg.BoundAs != "" {
+			cov.ScanAccount = collector.FDScanAccount(cfg.BoundAs)
+		}
 	}
 	if data.Computers, err = c.CollectComputers(); err != nil {
 		return nil, fmt.Errorf("computers: %w", err)
@@ -788,7 +798,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 			root, rootErr := collector.ResolveSysvolRoot(cfg.SysvolPath, di.FQDN)
 			failed("--sysvol", "The --sysvol path does not hold a SYSVOL Policies folder; GPO file settings were not read.", rootErr)
 			sysvolRoot = root
-		} else if cfg.Profile != model.ProfilePassive && cfg.CCachePath == "" && cfg.Username != "" && len(gpos) > 0 {
+		} else if cfg.Profile != model.ProfilePassive && cfg.CCachePath == "" && cfg.BoundAs == "" && cfg.Username != "" && len(gpos) > 0 {
 			host := cfg.Server
 			if host == "" {
 				host = cfg.Domain
@@ -833,6 +843,8 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		}
 	} else if cfg != nil && cfg.Profile == model.ProfilePassive && cfg.SysvolPath == "" {
 		cov.Notes = append(cov.Notes, "SYSVOL was not read (passive profile without --sysvol).")
+	} else if cfg != nil && cfg.BoundAs != "" && cfg.SysvolPath == "" {
+		cov.Notes = append(cov.Notes, "SYSVOL was not read (a certificate logon covers LDAP only; use --sysvol).")
 	}
 	data.GPOs = gpos
 
@@ -853,6 +865,14 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	kdsKeys, kdsErr := c.CollectKDSRootKeys()
 	failed("KDS root keys", "KDS root key objects could not be read.", kdsErr)
 	data.KDSRootKeys, data.KDSRootKeysCollected = kdsKeys, kdsErr == nil
+
+	shadows, shadowACL, shadowErr := c.CollectShadowPrincipals()
+	failed("shadow principals", "PAM shadow principals could not be read.", shadowErr)
+	data.ShadowPrincipals, data.ShadowContainerACL, data.ShadowPrincipalsCollected = shadows, shadowACL, shadowErr == nil
+
+	authPols, authSilos, authErr := c.CollectAuthNPolicies()
+	failed("authentication policies", "Authentication policies and silos could not be read.", authErr)
+	data.AuthNPolicies, data.AuthNSilos, data.AuthNPoliciesCollected = authPols, authSilos, authErr == nil
 
 	if delACL, delErr := c.CollectDeletedObjectsACL(); delErr == nil {
 		data.DeletedObjectsACL = delACL

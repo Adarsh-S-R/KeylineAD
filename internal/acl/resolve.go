@@ -138,6 +138,12 @@ func ResolveScanPrincipals(data *model.ScanData) {
 	for i := range data.KDSRootKeys {
 		resolveList(data.KDSRootKeys[i].ACEs)
 	}
+	for i := range data.ShadowPrincipals {
+		resolveList(data.ShadowPrincipals[i].ACEs)
+	}
+	if data.ShadowContainerACL != nil {
+		resolveList(data.ShadowContainerACL.ACEs)
+	}
 	if data.DeletedObjectsACL != nil {
 		resolveList(data.DeletedObjectsACL.ACEs)
 		noteUnresolved(data.DeletedObjectsACL.OwnerSID)

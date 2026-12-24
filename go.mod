@@ -11,6 +11,7 @@ require (
 	github.com/jcmturner/gokrb5/v8 v8.4.4
 	github.com/spf13/cobra v1.10.2
 	modernc.org/sqlite v1.64.0
+	software.sslmate.com/src/go-pkcs12 v0.8.0
 )
 
 require (

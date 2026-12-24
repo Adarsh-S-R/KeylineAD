@@ -98,9 +98,12 @@ kad scan -d corp.local -s 10.10.10.10 -u svc_audit -p 'Password!' \
 # Pass-the-Hash or Kerberos ccache
 kad scan -d corp.local -s 10.10.10.10 -u admin --nthash <nt_hash> --profile full -f bloodhound -o bh_export.zip
 kad scan -d corp.local -s dc01.corp.local --ccache /tmp/krb5cc_1000 --profile passive
+
+# Client certificate (PFX, or --cert/--key in PEM form)
+kad scan -d corp.local -s dc01.corp.local --pfx svc_audit.pfx --pfx-pass '<pass>'
 ```
 
-> `--sysvol <path>` uses a local or mounted copy of `SYSVOL\<domain>` instead of the SMB fetch (required for Kerberos-only `--ccache` scans). Only one of `-p`, `--nthash`, `--ccache` may be used.
+> `--sysvol <path>` uses a local or mounted copy of `SYSVOL\<domain>` instead of the SMB fetch (required for `--ccache` and certificate scans). Only one of `-p`, `--nthash`, `--ccache` and `--pfx`/`--cert` may be used.
 
 ### 3. Analyze offline data
 
@@ -159,20 +162,20 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox
 | Area | What you get |
 | :--- | :--- |
 | [**Collection**](#collection) | Live LDAP, SMB/SYSVOL and RPC, or offline from SharpHound, AD Explorer and event logs |
-| [**Posture rules**](#posture-rules) | 198-rule catalog (193 implemented), scored 0-100 |
+| [**Posture rules**](#posture-rules) | 200-rule catalog (195 implemented), scored 0-100 |
 | [**Attack graph**](#attack-graph) | Tier-0 paths with no hop limit, ranked by likelihood, plus choke points |
 | [**Cypher**](#cypher) | Built-in query engine with 15 presets, no Neo4j |
 | [**Reports and exports**](#reports-and-exports) | HTML, PDF, JSON, CSV, BloodHound CE `.zip` and a REST API |
 
 ### Collection
 
-**Authentication:** password, `--nthash` (NTLM pass-the-hash) or `--ccache` (Kerberos; needs the DC hostname in `-s`).
+**Authentication:** password, `--nthash` (NTLM pass-the-hash), `--ccache` (Kerberos; needs the DC hostname in `-s`), or a client certificate with `--pfx` or `--cert`/`--key` (LDAPS only; the scan stops if the DC does not map the certificate to an account).
 
 **Transport:** LDAPS is tried first with certificate verification (`--tls-verify=true` by default). TLS verification failures always fail closed. Plaintext LDAP (`389`) fallback for password binds requires `--insecure-ldap`.
 
 | Source | Enabled by | Collects |
 | :--- | :--- | :--- |
-| LDAP | every scan | Directory objects, security descriptors, ADCS, GPO links, DNS zones, replication metadata, SCCM, hybrid identity |
+| LDAP | every scan | Directory objects, security descriptors, ADCS, GPO links, DNS zones, replication metadata, SCCM, hybrid identity, managed service accounts, shadow principals, authentication policies and silos |
 | SYSVOL | `standard` and `full` profiles over SMB (password or `--nthash`), or `--sysvol` for a local copy | GPO settings, logon scripts and, over SMB only, NTFS permissions |
 | Full DACLs | `--all-acls` | Object DACLs for multi-hop ACL paths |
 | DC and CA probes | `--profile full` | Signing, channel binding, SMB, registry, patch level, WSUS, DNS transfer and coercion checks |
@@ -225,7 +228,7 @@ Rules have stable `kad-<area>-<nnn>` IDs, easy-win flags, and pentest and remedi
 | :--- | :--- |
 | **Authentication and Kerberos** | Roastable accounts, RC4 defaults (KB5073381), Kerberos armoring, SPN/UPN hygiene (UPN collisions, invisible-Unicode names, possible ghost SPNs), credential roaming |
 | **ADCS** | `ESC1`-`ESC11` and `ESC13`-`ESC17`, certificate mapping (`StrongCertificateBindingEnforcement`, `CertificateMappingMethods`, `altSecurityIdentities`), Certighost, CA audit settings |
-| **Privileged access** | Delegation, PAM, owner implicit rights, dMSA abuse (BadSuccessor, migrated dMSAs, KDS root key readers) |
+| **Privileged access** | Delegation, PAM, owner implicit rights, dMSA abuse (BadSuccessor, migrated dMSAs, KDS root key readers), PAM shadow principals, authentication policy and silo coverage of Tier-0 users |
 | **Group Policy and SYSVOL** | Link and path tampering, GPOs that apply nowhere, WMI filters, NTFS permissions on GPO files and scripts, RODC write access, off-SYSVOL logon scripts, cleartext credentials in NETLOGON scripts |
 | **NTLM and network** | Coercion, coerce-and-relay, DNS zone transfers, exposed FTP/Telnet/SSH/Redis/MongoDB |
 | **Patching and lifecycle** | DC and CA builds against a reviewed table of AD-relevant CVEs (`internal/patchlevel`); end-of-support DCs, CA servers and member computers |
@@ -265,6 +268,8 @@ The solver is a triage tool, not exhaustive path enumeration. Disabled accounts 
 | :--- | :--- |
 | **Ownership** | `Owns`, `OwnsLimitedRights`, `WriteOwnerLimitedRights` (honouring `BlockOwnerImplicitRights` and OWNER RIGHTS ACEs) |
 | **dMSA** | `BadSuccessor`, and `ReadGMSAPassword` for dMSA password readers |
+| **Standalone MSA** | `DumpSMSAPassword` from each computer the account is installed on |
+| **PAM trust** | `HasShadowPrincipal` from shadow principal members to the group whose SID they receive |
 | **Coerce-and-relay** | `CoerceAndRelayNTLMToSMB`, `ToLDAP`, `ToLDAPS`, `ToADCS`, `ToADCSRPC` (BloodHound CE names) |
 | **Host access** | `AdminTo`, `CanRDP`, `CanPSRemote`, `ExecuteDCOM`, `HasSession` |
 | **Group Policy** | `WriteGPLink` on OUs, the domain root and AD sites |
@@ -414,6 +419,7 @@ KeylineAD/
 - Replication metadata, hybrid identity, SCCM, WMI filter, SYSVOL permission, snapshot and event-log support are unit-tested against fixtures, the snapshot reader against a public DetectionLab snapshot and the event-log reader against public sample logs. They have not yet been run against a live lab domain.
 - Checks are unit-tested against fixtures. Validate results on a lab domain before relying on them.
 - `kad kerberoast` has no automated tests yet and has not been run against a live KDC.
+- Certificate logon is tested against a local TLS server, not yet against a live DC.
 
 ---
 

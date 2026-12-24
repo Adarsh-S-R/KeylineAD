@@ -217,6 +217,16 @@ func Build(data *model.ScanData) *Graph {
 			kind = "GMSA"
 			props["isGmsa"] = true
 		}
+		switch a.ManagedType {
+		case "gmsa":
+			kind = "GMSA"
+			props["isGmsa"] = true
+		case "dmsa":
+			kind = "GMSA"
+			props["isDmsa"] = true
+		case "smsa":
+			props["isSmsa"] = true
+		}
 		if a.DelegationType == "unconstrained" {
 			props["unconstrainedDelegation"] = true
 			props["highValue"] = true
@@ -665,8 +675,10 @@ func Build(data *model.ScanData) *Graph {
 			if n.Kind == "Computer" {
 				return "computer"
 			}
-			if gm, _ := n.Props["isGmsa"].(bool); gm {
-				return "gmsa"
+			for _, p := range []string{"isGmsa", "isDmsa", "isSmsa"} {
+				if set, _ := n.Props[p].(bool); set {
+					return "gmsa"
+				}
 			}
 		}
 		return targetKind
@@ -1416,6 +1428,8 @@ func Build(data *model.ScanData) *Graph {
 	pc.containsEdges()
 	pc.wellKnownLinks()
 	pc.sidHistoryEdges()
+	pc.shadowPrincipalEdges()
+	pc.standaloneMSAEdges()
 	pc.coerceToTGTEdges()
 	pc.dcsyncEdges()
 	pc.tierZero()

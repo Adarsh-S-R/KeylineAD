@@ -80,6 +80,9 @@ func (c *Client) CollectAllObjectACLs(have []model.ObjectACL) ([]model.ObjectACL
 				objType = "group"
 			}
 		}
+		if managedAccountType(e) != "" {
+			objType = "gmsa"
+		}
 		owner, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
 		if len(aces) == 0 {
 			continue

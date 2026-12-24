@@ -1,7 +1,6 @@
 package collector
 
 import (
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -115,8 +114,25 @@ func validateAuth(cfg *model.ScanConfig) error {
 	if cfg.CCachePath != "" {
 		kinds++
 	}
+	if hasCertCred(cfg) {
+		kinds++
+	}
 	if kinds > 1 {
-		return errors.New("use only one of --password, --nthash, --ccache")
+		return errors.New("use only one of --password, --nthash, --ccache, --cert/--pfx")
+	}
+	if cfg.CertPath != "" && cfg.PFXPath != "" {
+		return errors.New("use either --cert/--key or --pfx, not both")
+	}
+	if cfg.KeyPath != "" && cfg.CertPath == "" {
+		return errors.New("--key requires --cert")
+	}
+	if cfg.PFXPassword != "" && cfg.PFXPath == "" {
+		return errors.New("--pfx-pass requires --pfx")
+	}
+	if hasCertCred(cfg) {
+		if _, err := loadClientCert(cfg); err != nil {
+			return err
+		}
 	}
 	if cfg.NTHash != "" {
 		if cfg.Username == "" {
@@ -166,10 +182,14 @@ func dialAndBind(cfg *model.ScanConfig, server string, useTLS bool) (*ldap.Conn,
 	var conn *ldap.Conn
 	var err error
 	if useTLS {
+		tlsConf, err := ldapsTLSConfig(cfg, server)
+		if err != nil {
+			return nil, err
+		}
 		conn, err = ldap.DialURL(
 			"ldaps://"+net.JoinHostPort(server, "636"),
 			ldap.DialWithDialer(dialer),
-			ldap.DialWithTLSConfig(&tls.Config{InsecureSkipVerify: !cfg.TLSVerify, ServerName: server}),
+			ldap.DialWithTLSConfig(tlsConf),
 		)
 		if err != nil {
 			return nil, classifyLDAPSDialErr(err)
@@ -193,6 +213,12 @@ func dialAndBind(cfg *model.ScanConfig, server string, useTLS bool) (*ldap.Conn,
 
 func bind(conn *ldap.Conn, cfg *model.ScanConfig, server string) error {
 	switch {
+	case hasCertCred(cfg):
+		who, err := certIdentity(conn)
+		if err != nil {
+			return err
+		}
+		cfg.BoundAs = who
 	case cfg.CCachePath != "":
 		confPath, cleanup, err := writeKrb5Conf(cfg.Domain, server)
 		if err != nil {

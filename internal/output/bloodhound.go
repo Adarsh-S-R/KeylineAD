@@ -69,6 +69,7 @@ type bhComputer struct {
 	PrimaryGroupSID    string                        `json:"PrimaryGroupSID,omitempty"`
 	AllowedToDelegate  []bhTypedPrincipal            `json:"AllowedToDelegate"`
 	AllowedToAct       []bhTypedPrincipal            `json:"AllowedToAct"`
+	DumpSMSAPassword   []bhTypedPrincipal            `json:"DumpSMSAPassword"`
 	Aces               []bhACE                       `json:"Aces"`
 	Sessions           bhCollected[bhSession]        `json:"Sessions"`
 	LocalAdmins        bhCollected[bhTypedPrincipal] `json:"LocalAdmins"`
@@ -451,7 +452,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 				"pwdneverexpires":         a.PasswordNeverExpires,
 				"unconstraineddelegation": a.UAC&0x80000 != 0,
 				"trustedtoauth":           a.UAC&0x1000000 != 0,
-				"gmsa":                    len(gmsaReaders[strings.ToLower(a.DN)]) > 0,
+				"gmsa":                    a.ManagedType == "gmsa" || len(gmsaReaders[strings.ToLower(a.DN)]) > 0,
 				"lastlogontimestamp":      timeOr(a.LastLogon),
 				"pwdlastset":              timeOr(a.PasswordLastSet),
 				"whencreated":             timeOr(a.WhenCreated),
@@ -459,6 +460,16 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		})
 	}
 	out["users.json"] = bhFile{Data: nonNilSlice(users), Meta: bhMeta{Methods: 0x1FFFF, Type: "users", Count: len(users), Version: 5}}
+
+	smsaOn := map[string][]bhTypedPrincipal{}
+	for _, a := range data.Accounts {
+		for _, host := range a.InstalledOn {
+			if a.SID != "" {
+				k := strings.ToLower(host)
+				smsaOn[k] = append(smsaOn[k], bhTypedPrincipal{ObjectIdentifier: a.SID, ObjectType: "User"})
+			}
+		}
+	}
 
 	// Computers (regular + DCs)
 	var computers []bhComputer
@@ -477,6 +488,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			PrimaryGroupSID:    primaryGroup(0, 516),
 			AllowedToDelegate:  []bhTypedPrincipal{},
 			AllowedToAct:       nonNilSlice(actTargets),
+			DumpSMSAPassword:   nonNilSlice(smsaOn[strings.ToLower(dc.DN)]),
 			Aces:               objACEs(dc.DN, "computer", dc.ACEs, ""),
 			Sessions:           sessions(dc.SID, dc.ActiveSessions),
 			LocalAdmins:        principals(dc.LocalAdmins),
@@ -514,6 +526,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			PrimaryGroupSID:    primaryGroup(c.PrimaryGroupID, 0),
 			AllowedToDelegate:  delegTargets(c.AllowedToDelegateTo),
 			AllowedToAct:       nonNilSlice(actTargets),
+			DumpSMSAPassword:   nonNilSlice(smsaOn[strings.ToLower(c.DN)]),
 			Aces:               objACEs(c.DN, "computer", nil, ""),
 			Sessions:           sessions(c.SID, c.ActiveSessions),
 			LocalAdmins:        principals(c.LocalAdmins),

@@ -11,6 +11,11 @@ type ScanConfig struct {
 	PasswordSet   bool   // explicit --password (including empty -p '')
 	NTHash        string // Pass-the-Hash
 	CCachePath    string // Kerberos .ccache
+	CertPath      string // PEM client certificate for LDAPS certificate logon
+	KeyPath       string // PEM private key; empty when CertPath holds both
+	PFXPath       string // PKCS#12 bundle, instead of CertPath/KeyPath
+	PFXPassword   string
+	BoundAs       string // account the DC mapped the client certificate to; set by Connect
 	Profile       Profile
 	TLSVerify     bool
 	InsecureLDAP  bool   // opt-in: allow a bind credential to cross the network over plaintext LDAP:389 (connect fallback and the --profile full signing probe) when LDAPS is unreachable
@@ -87,6 +92,17 @@ type Account struct {
 	// the DN of the dMSA that replaced this account in a dMSA migration. With the dMSA's own
 	// msDS-ManagedAccountPrecededByLink it forms the two-sided link patched KDCs require.
 	SupersededManagedAccountLink string `json:"supersededManagedAccountLink,omitempty"`
+
+	// ManagedType is "gmsa", "smsa" or "dmsa" for a managed service account, "" for a person or
+	// an ordinary service account.
+	ManagedType string `json:"managedType,omitempty"`
+	// InstalledOn lists the DNs of the computers a standalone MSA is installed on
+	// (msDS-HostServiceAccountBL). Each keeps the password in its LSA secrets.
+	InstalledOn []string `json:"installedOn,omitempty"`
+	// AuthNPolicy and AuthNPolicySilo are the DNs of the authentication policy and the silo
+	// assigned to the account.
+	AuthNPolicy     string `json:"authNPolicy,omitempty"`
+	AuthNPolicySilo string `json:"authNPolicySilo,omitempty"`
 
 	// Domain is the FQDN of the domain the account lives in, when the input covers more than one
 	// domain (a merged BloodHound forest export). Empty means the scan's primary domain.
@@ -643,6 +659,37 @@ type KDSRootKey struct {
 	ACEs       []ACE      `json:"aces,omitempty"`
 }
 
+// ShadowPrincipal is an msDS-ShadowPrincipal object (PAM trust, Windows Server 2016). Its
+// members get ShadowSID in their Kerberos tickets without being members of that group.
+type ShadowPrincipal struct {
+	DN        string
+	Name      string
+	ShadowSID string
+	Members   []string `json:"members,omitempty"` // DNs
+	OwnerSID  string   `json:"ownerSID,omitempty"`
+	ACEs      []ACE    `json:"aces,omitempty"`
+}
+
+// AuthNPolicy is an msDS-AuthNPolicy object (Windows Server 2012 R2).
+type AuthNPolicy struct {
+	DN       string
+	Name     string
+	Enforced bool // false = audit only
+	// RestrictsUserLogon is true when msDS-UserAllowedToAuthenticateFrom is set, so a user the
+	// policy covers can only get a TGT from the devices it allows.
+	RestrictsUserLogon bool
+}
+
+// AuthNPolicySilo is an msDS-AuthNPolicySilo object. An account belongs to it only when the silo
+// lists the account and the account names the silo.
+type AuthNPolicySilo struct {
+	DN         string
+	Name       string
+	Enforced   bool
+	Members    []string `json:"members,omitempty"` // DNs
+	UserPolicy string   `json:"userPolicy,omitempty"`
+}
+
 // Domain environment
 type DomainInfo struct {
 	FQDN                           string
@@ -757,6 +804,15 @@ type ScanData struct {
 	// from a non-admin scan does not mean there is no key).
 	KDSRootKeys          []KDSRootKey `json:"kdsRootKeys,omitempty"`
 	KDSRootKeysCollected bool         `json:"kdsRootKeysCollected,omitempty"`
+	// ShadowPrincipals are the forest's PAM shadow principals and ShadowContainerACL the DACL of
+	// the container that holds them (nil when there is none or it was not readable).
+	ShadowPrincipals          []ShadowPrincipal `json:"shadowPrincipals,omitempty"`
+	ShadowContainerACL        *ObjectACL        `json:"shadowContainerACL,omitempty"`
+	ShadowPrincipalsCollected bool              `json:"shadowPrincipalsCollected,omitempty"`
+	// AuthNPolicies and AuthNSilos are the forest's authentication policies and policy silos.
+	AuthNPolicies          []AuthNPolicy     `json:"authNPolicies,omitempty"`
+	AuthNSilos             []AuthNPolicySilo `json:"authNSilos,omitempty"`
+	AuthNPoliciesCollected bool              `json:"authNPoliciesCollected,omitempty"`
 	// DeletedObjectsACL is the DACL of CN=Deleted Objects; nil when it could not be read.
 	DeletedObjectsACL *ObjectACL `json:"deletedObjectsACL,omitempty"`
 

@@ -30,6 +30,8 @@ const FAMILY_BY_KIND = {
   UnconstrainedDelegation: "delegation",
   CoerceToTGT: "delegation",
   HasSIDHistory: "member",
+  HasShadowPrincipal: "member",
+  DumpSMSAPassword: "credential",
   SelfGrantDelegation: "delegation",
   BadSuccessor: "delegation",
   Enroll: "adcs",
@@ -87,7 +89,7 @@ const DANGER_KINDS = new Set([
   "DCSync", "GenericAll", "WriteDacl", "WriteOwner", "Owns", "BadSuccessor", "AllExtendedRights",
   "ForceChangePassword", "AddKeyCredentialLink", "WriteAltSecurityIdentities", "AdminTo",
   "ReadLAPSPassword", "ReadGMSAPassword", "AllowedToAct", "WriteGPLink", "SelfGrantDelegation",
-  "CoerceToTGT", "HasSIDHistory"
+  "CoerceToTGT", "HasSIDHistory", "HasShadowPrincipal", "DumpSMSAPassword"
 ]);
 
 export function isDangerEdge(kind = "") {
@@ -136,6 +138,7 @@ const PROP_LABELS = {
   dcCount: "Domain controllers in site",
   isDmsa: "Delegated MSA (dMSA)",
   isGmsa: "Group-managed service account",
+  isSmsa: "Standalone managed service account",
   admincount: "adminCount set",
   delegation: "Delegation",
   dontreqpreauth: "No Kerberos pre-auth",

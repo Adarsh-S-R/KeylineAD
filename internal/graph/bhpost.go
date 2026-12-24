@@ -18,7 +18,7 @@ import (
 //   - Contains edges from containers and the domain root, not only OUs;
 //   - the well-known membership links (Domain Users and Domain Computers are Authenticated
 //     Users, which is Everyone), so a right granted to Authenticated Users is reachable;
-//   - HasSIDHistory and CoerceToTGT edges;
+//   - HasSIDHistory, DumpSMSAPassword and CoerceToTGT edges;
 //   - DCSync only for principals that hold both GetChanges and GetChangesAll (through groups);
 //   - Tier-0 tagging from BloodHound's Tier Zero selectors plus its expansion: members of
 //     Tier-0 groups, OU ancestors of Tier-0 objects, container ancestors of Tier-0 objects that
@@ -195,6 +195,40 @@ func (c *postCtx) sidHistoryEdges() {
 	}
 	for _, g := range c.data.Groups {
 		emit(goGroupID(g), g.SIDHistory)
+	}
+}
+
+// shadowPrincipalEdges: a member of a PAM shadow principal gets the shadow SID in its tickets.
+func (c *postCtx) shadowPrincipalEdges() {
+	for _, sp := range c.data.ShadowPrincipals {
+		for _, m := range sp.Members {
+			src := c.dnToID[strings.ToLower(m)]
+			if src == "" || sp.ShadowSID == "" {
+				continue
+			}
+			tgt := c.ensure(sp.ShadowSID, "", "")
+			c.addEdge(src, tgt, "HasShadowPrincipal", false, false,
+				c.nodeMap[src].Name+" is a member of shadow principal "+sp.Name+", so its tickets carry "+c.nodeMap[tgt].Name+" ("+sp.ShadowSID+")",
+				"Authenticate as "+c.nodeMap[src].Name+": the ticket's PAC includes the shadow SID",
+				"Remove "+c.nodeMap[src].Name+" from shadow principal "+sp.Name+" or make the membership time-limited")
+		}
+	}
+}
+
+// standaloneMSAEdges: a computer keeps the password of each standalone MSA installed on it in
+// its LSA secrets (BloodHound CE's DumpSMSAPassword).
+func (c *postCtx) standaloneMSAEdges() {
+	for _, a := range c.data.Accounts {
+		for _, host := range a.InstalledOn {
+			src, tgt := c.dnToID[strings.ToLower(host)], goAccountID(a)
+			if src == "" || c.nodeMap[tgt] == nil {
+				continue
+			}
+			c.addEdge(src, tgt, "DumpSMSAPassword", false, false,
+				"Standalone MSA "+a.SAMAccountName+" is installed on "+c.nodeMap[src].Name+", which stores its password in LSA secrets",
+				"As a local administrator on the host: secretsdump.py <domain>/<user>@"+strings.ToLower(c.nodeMap[src].Name)+" (LSA secret _SC_{262E99C9-6160-4871-ACEC-4E61736B6F21}_"+a.SAMAccountName+")",
+				"Replace the standalone MSA with a gMSA, or remove its rights beyond this host")
+		}
 	}
 }
 

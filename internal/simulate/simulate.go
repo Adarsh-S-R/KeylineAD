@@ -101,6 +101,7 @@ var findingEdges = map[string]edgeRule{
 	"kad-pam-036":  {kinds: []string{"AllowedToAct"}, scoped: true},
 	"kad-pam-039":  {kinds: []string{"HasSession"}, scoped: true},
 	"kad-pam-041":  {kinds: []string{"BadSuccessor"}, scoped: true, fallbackAll: true},
+	"kad-pam-047":  {kinds: []string{"HasShadowPrincipal"}, scoped: true},
 	"kad-pam-042":  {kinds: []string{"BadSuccessor", "ReadGMSAPassword"}, scoped: true},
 }
 

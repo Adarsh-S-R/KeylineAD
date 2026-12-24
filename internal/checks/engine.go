@@ -253,6 +253,9 @@ func r1IsSystemAccount(data *model.ScanData, a model.Account) bool {
 // r1IsGMSA reports whether an account is a (g)MSA (collected in GMSAs, or sitting in the
 // Managed Service Accounts container): its password is random and rotates on its own.
 func r1IsGMSA(data *model.ScanData, a model.Account) bool {
+	if a.ManagedType != "" {
+		return true
+	}
 	dn := strings.ToLower(a.DN)
 	if strings.Contains(dn, "cn=managed service accounts,") {
 		return true

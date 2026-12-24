@@ -58,6 +58,9 @@ func Connect(cfg *model.ScanConfig) (*Client, error) {
 
 	conn, err := dialAndBind(cfg, server, true)
 	if err != nil && errors.Is(err, errDial) {
+		if hasCertCred(cfg) {
+			return nil, fmt.Errorf("certificate logon needs LDAPS (636), which is unreachable on %s: %w", server, err)
+		}
 		if hasPasswordCred(cfg) && !cfg.InsecureLDAP {
 			return nil, fmt.Errorf(
 				"LDAPS (636) unreachable on %s, and a plaintext LDAP (389) fallback would send the "+
@@ -399,7 +402,9 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 func (c *Client) CollectAccounts() ([]model.Account, error) {
 	entries, err := c.search(
 		c.baseDN,
-		"(&(objectCategory=person)(objectClass=user))",
+		// Managed service accounts are not objectCategory=person. A class the schema does not know
+		// makes only its own OR branch undefined, so older forests still return their users.
+		"(|(&(objectCategory=person)(objectClass=user))(objectClass=msDS-GroupManagedServiceAccount)(objectClass=msDS-ManagedServiceAccount)(objectClass=msDS-DelegatedManagedServiceAccount))",
 		[]string{
 			"distinguishedName", "sAMAccountName", "displayName", "userPrincipalName",
 			"mail", "department", "title", "manager", "objectSid", "sIDHistory",
@@ -413,6 +418,8 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			"scriptPath", "msDS-SupersededManagedAccountLink",
 			// Entra Connect source anchor (presence only: the account is synchronized).
 			"mS-DS-ConsistencyGuid",
+			"objectClass", "msDS-HostServiceAccountBL",
+			"msDS-AssignedAuthNPolicy", "msDS-AssignedAuthNPolicySilo",
 		},
 	)
 	if err != nil {
@@ -448,6 +455,12 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 
 			ScriptPath:                   e.GetAttributeValue("scriptPath"),
 			SupersededManagedAccountLink: e.GetAttributeValue("msDS-SupersededManagedAccountLink"),
+			ManagedType:                  managedAccountType(e),
+			AuthNPolicy:                  e.GetAttributeValue("msDS-AssignedAuthNPolicy"),
+			AuthNPolicySilo:              e.GetAttributeValue("msDS-AssignedAuthNPolicySilo"),
+		}
+		if acc.ManagedType == "smsa" {
+			acc.InstalledOn = e.GetAttributeValues("msDS-HostServiceAccountBL")
 		}
 		acc.SupportedEncTypes, acc.EncTypesSet = colEncTypes(e)
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
@@ -504,7 +517,7 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 			"lastLogonTimestamp", "pwdLastSet", "whenCreated", "memberOf",
 			"servicePrincipalName", "msDS-AllowedToDelegateTo",
 			"msDS-AllowedToActOnBehalfOfOtherIdentity", "msDS-SupportedEncryptionTypes",
-			"ms-Mcs-AdmPwdExpirationTime", "msLAPS-PasswordExpirationTime", "primaryGroupID",
+			"ms-Mcs-AdmPwdExpirationTime", "msLAPS-PasswordExpirationTime", "primaryGroupID", "objectClass",
 		},
 	)
 	if err != nil {
@@ -514,6 +527,12 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 	now := time.Now()
 	var computers []model.Computer
 	for _, e := range entries {
+		// Managed service account classes derive from computer; CollectAccounts reads them. They
+		// are dropped here, not in the filter: a NOT on a class missing from the schema is
+		// undefined and would hide every computer.
+		if managedAccountType(e) != "" {
+			continue
+		}
 		uac := attrInt64(e, "userAccountControl")
 		comp := model.Computer{
 			DN:                  e.GetAttributeValue("distinguishedName"),

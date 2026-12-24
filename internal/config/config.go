@@ -175,7 +175,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-070", "GPOs Linked for Domain Controllers but Excluded by a WMI Filter", "Policy and Configuration Management", model.SeverityModerate, 2, 2, true},
 	{"kad-cfg-071", "Member Computers on End-of-Support Windows", "Policy and Configuration Management", model.SeverityModerate, 2, 3, false},
 	{"kad-cfg-072", "Cleartext Credentials in NETLOGON Logon Scripts", "Policy and Configuration Management", model.SeverityHigh, 5, 1, true},
-	// Privileged Access Management (46)
+	// Privileged Access Management (48)
 	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
 	{"kad-pam-003", "High Number of Privileged Users", "Privileged Access Management", model.SeverityHigh, 5, 3, false},
@@ -222,6 +222,8 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-044", "Credential Roaming Data Stored in Active Directory", "Privileged Access Management", model.SeverityModerate, 2, 2, true},
 	{"kad-pam-045", "Logon Scripts Run from Shares Outside SYSVOL/NETLOGON", "Privileged Access Management", model.SeverityModerate, 2, 2, true},
 	{"kad-pam-046", "Sensitive Attributes on Tier-0 Objects Changed in the Last 30 Days", "Privileged Access Management", model.SeverityModerate, 2, 2, false},
+	{"kad-pam-047", "Privileged Rights Held Through Shadow Principals (PAM Trust)", "Privileged Access Management", model.SeverityHigh, 5, 2, false},
+	{"kad-pam-048", "Tier-0 Users Not Restricted by an Authentication Policy or Silo", "Privileged Access Management", model.SeverityLow, 1, 4, false},
 }
 
 // AllChecks returns every rule in the catalog.

@@ -25,6 +25,8 @@ var defaultLikelihood = map[string]float64{
 	"Contains": 1.0,
 	"GPLink":   1.0,
 	"DCSync":   1.0,
+	// Shadow principal membership works like group membership.
+	"HasShadowPrincipal": 1.0,
 
 	// Full or near-full control of an object.
 	"GenericAll":                 0.95,
@@ -32,6 +34,7 @@ var defaultLikelihood = map[string]float64{
 	"AddSelf":                    0.95,
 	"ReadGMSAPassword":           0.95,
 	"ReadLAPSPassword":           0.95,
+	"DumpSMSAPassword":           0.9, // needs admin on the host to read LSA secrets
 	"AllExtendedRights":          0.9,
 	"WriteDacl":                  0.9,
 	"Owns":                       0.9,
