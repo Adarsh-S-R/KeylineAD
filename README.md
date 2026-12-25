@@ -55,7 +55,9 @@
 | :---: | :---: |
 | ![Overview, light theme](docs/screenshots/overview-light.webp) | ![Attack graph, light theme](docs/screenshots/attack-graph-light.webp) |
 
-![Report](docs/screenshots/report.webp)
+![PDF report: cover, summary and findings](docs/screenshots/report.webp)
+
+![HTML report](docs/screenshots/report-html.webp)
 
 </details>
 

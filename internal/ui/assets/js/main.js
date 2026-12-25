@@ -412,7 +412,7 @@ function bindUI() {
   });
   qs("exportPDFBtn").addEventListener("click", () => {
     if (state.activeScanId) {
-      showToast("Rendering PDF dossier...");
+      showToast("Making the PDF report...");
       window.open(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/export/pdf`, "_blank");
     }
   });
