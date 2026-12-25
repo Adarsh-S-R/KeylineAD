@@ -130,8 +130,8 @@ dd code{display:block;background:#f4f7fc;border-radius:4pt;padding:5pt 8pt;font-
 
 {{if .Vulnerable}}<section class="page">
   <h2>3. All {{len .Vulnerable}} findings</h2>
-  <table class="list"><thead><tr><th style="width:44pt">No.</th><th>Finding</th><th style="width:80pt">Rule</th><th class="r">Affected</th><th style="width:64pt;padding-left:12pt">Severity</th></tr></thead><tbody>
-  {{range .Vulnerable}}<tr><td class="mono nw">{{.FindingCode}}</td><td><a href="#f-{{slug .TestID}}">{{.Name}}</a></td><td class="mono nw">{{.TestID}}</td><td class="r">{{.AffectedCount}}</td><td class="sev {{.Severity}}" style="padding-left:12pt">{{.Severity}}</td></tr>{{end}}
+  <table class="list"><thead><tr><th style="width:44pt">No.</th><th>Finding</th><th style="width:80pt">Rule</th><th class="r">Affected</th><th style="width:76pt;padding-left:12pt">Severity</th></tr></thead><tbody>
+  {{range .Vulnerable}}<tr><td class="mono nw">{{.FindingCode}}</td><td><a href="#f-{{slug .TestID}}">{{.Name}}</a></td><td class="mono nw">{{.TestID}}</td><td class="r">{{.AffectedCount}}</td><td class="sev nw {{.Severity}}" style="padding-left:12pt">{{.Severity}}</td></tr>{{end}}
   </tbody></table>
 </section>
 <section class="page">
