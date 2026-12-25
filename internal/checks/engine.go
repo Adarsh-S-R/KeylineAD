@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,7 +57,7 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 			// and many would report a false "Secure" instead of "nothing was actually collected".
 			result = model.CheckResult{Outcome: model.OutcomeNotEvaluable, NotEvaluableReason: "no scan data collected (domain info missing)"}
 		} else {
-			result = fn(data)
+			result = evaluate(meta.TestID, fn, data)
 		}
 		// Fill metadata from catalog
 		result.TestID = meta.TestID
@@ -66,7 +67,6 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 		result.Weight = meta.Weight
 		result.StarRating = meta.StarRating
 		result.IsEasyWin = meta.IsEasyWin
-		r1NormalizeVulnerable(data, &result)
 		applyGuidance(&result)
 		results = append(results, result)
 	}
@@ -218,7 +218,7 @@ func r1HasPwdLastSet(data *model.ScanData, computers bool) bool {
 	return false
 }
 
-// r1DomainRID reports whether sid is RID rid of this domain (or of any domain when the domain
+// r1DomainRID reports whether sid is RID rid of a collected domain (or of any domain when the domain
 // SID is unknown). Built-in accounts and groups are matched by RID, never by their localizable
 // English names.
 func r1DomainRID(data *model.ScanData, sid string, rid int) bool {
@@ -230,7 +230,10 @@ func r1DomainRID(data *model.ScanData, sid string, rid int) bool {
 		return true
 	}
 	prefix := sid[:len(sid)-len(suffix)]
-	return prefix == data.Domain.SID || strings.HasSuffix(prefix, "-"+data.Domain.SID)
+	is := func(domain string) bool {
+		return domain != "" && (prefix == domain || strings.HasSuffix(prefix, "-"+domain))
+	}
+	return is(data.Domain.SID) || slices.ContainsFunc(data.ExtraDomains, func(d model.DomainInfo) bool { return is(d.SID) })
 }
 
 // r1BuiltinSID matches a BUILTIN or well-known SID (e.g. S-1-5-32-554), including the
@@ -304,16 +307,14 @@ func r1GroupClosure(data *model.ScanData, seed func(model.Group) bool) map[strin
 func r1Members(data *model.ScanData, groupDNs map[string]bool) map[string]bool {
 	out := map[string]bool{}
 	isGroup := map[string]bool{}
-	ridGroup := map[int]string{}
+	bySID := map[string]string{} // group SID -> DN: a primary group is a RID in the member's own domain
 	for _, g := range data.Groups {
 		isGroup[strings.ToLower(g.DN)] = true
 	}
 	for _, g := range data.Groups {
 		dn := strings.ToLower(g.DN)
-		if idx := strings.LastIndex(g.SID, "-"); idx > 0 && strings.Contains(g.SID, "-21-") {
-			if rid, err := strconv.Atoi(g.SID[idx+1:]); err == nil && r1DomainRID(data, g.SID, rid) {
-				ridGroup[rid] = dn
-			}
+		if i := strings.Index(g.SID, "S-1-5-21-"); i >= 0 {
+			bySID[g.SID[i:]] = dn
 		}
 		if !groupDNs[dn] {
 			continue
@@ -324,7 +325,7 @@ func r1Members(data *model.ScanData, groupDNs map[string]bool) map[string]bool {
 			}
 		}
 	}
-	memberOf := func(dn string, mo []string, pgid int) {
+	memberOf := func(dn, sid string, mo []string, pgid int) {
 		if dn == "" {
 			return
 		}
@@ -334,15 +335,15 @@ func r1Members(data *model.ScanData, groupDNs map[string]bool) map[string]bool {
 				return
 			}
 		}
-		if pgid > 0 && groupDNs[ridGroup[pgid]] {
+		if i := strings.LastIndex(sid, "-"); pgid > 0 && i > 0 && groupDNs[bySID[sid[:i+1]+strconv.Itoa(pgid)]] {
 			out[strings.ToLower(dn)] = true
 		}
 	}
 	for _, a := range data.Accounts {
-		memberOf(a.DN, a.MemberOf, a.PrimaryGroupID)
+		memberOf(a.DN, a.SID, a.MemberOf, a.PrimaryGroupID)
 	}
 	for _, c := range data.Computers {
-		memberOf(c.DN, c.MemberOf, c.PrimaryGroupID)
+		memberOf(c.DN, c.SID, c.MemberOf, c.PrimaryGroupID)
 	}
 	return out
 }

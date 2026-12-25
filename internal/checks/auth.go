@@ -196,6 +196,9 @@ func registerAuthChecks() {
 			if r1DomainRID(data, a.SID, 502) {
 				// unicodePwd's replication metadata shows when the key really changed, even when
 				// pwdLastSet was refreshed without a password change.
+				if ps == nil {
+					ps = a.PasswordLastSet
+				}
 				ps, real = rmPasswordSetTime(data, a.DN, a.SID, ps)
 				break
 			}

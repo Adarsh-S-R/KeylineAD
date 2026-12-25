@@ -842,7 +842,7 @@ type ScanData struct {
 	Events *EventTelemetry `json:"events,omitempty"`
 
 	// ExtraDomains are the other domains of a multi-domain input (a merged BloodHound forest
-	// export). Domain stays the primary domain the rules evaluate; the attack graph models every
+	// export). Rules that judge a domain as a whole run once for each; the attack graph models every
 	// domain listed here with its own domain node, Tier-0 groups and GPO links.
 	ExtraDomains []DomainInfo `json:"extraDomains,omitempty"`
 	// Containers are the AD containers (CN=Users, CN=Computers, CN=System and the like) read from

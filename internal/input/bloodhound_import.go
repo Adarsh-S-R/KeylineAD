@@ -707,8 +707,8 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		for _, l := range d.Links {
 			links = append(links, model.GPLink{GUID: "{" + strings.Trim(l.GUID, "{}") + "}", Enforced: l.IsEnforced})
 		}
-		// The first domain is the one the rules evaluate; any other domain of a merged forest
-		// export is kept for the attack graph, which models every domain.
+		// The first domain becomes the primary one; the others of a merged forest export are kept
+		// beside it. Rules and the attack graph cover every domain.
 		primary := false
 		if data.Domain == nil {
 			data.Domain = &info

@@ -225,6 +225,9 @@ func registerExtraChecks() {
 			}
 		}
 		for _, a := range data.Accounts {
+			if r1DomainRID(data, a.SID, 502) { // every domain's krbtgt has kadmin/changepw
+				continue
+			}
 			add(a.SPNs, accountObj(a))
 		}
 		for _, c := range data.Computers {

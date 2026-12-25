@@ -294,3 +294,27 @@ func r2BroadName(k string) bool {
 	}
 	return false
 }
+
+// r2LocalizedNames returns a function that turns a built-in group's name into its SID ("*S-1-...")
+// by looking it up in the directory, so names from a German or French Windows work without a list
+// of translations. Anything it does not know is returned unchanged.
+func r2LocalizedNames(data *model.ScanData) func(string) string {
+	sids := map[string]string{}
+	for _, g := range data.Groups {
+		if i := strings.Index(g.SID, "S-1-5-32-"); i >= 0 {
+			sids[strings.ToLower(g.SAMAccountName)] = "*" + g.SID[i:]
+		} else if r1DomainRID(data, g.SID, 513) || r1DomainRID(data, g.SID, 515) {
+			sids[strings.ToLower(g.SAMAccountName)] = "*" + g.SID
+		}
+	}
+	return func(name string) string {
+		n := strings.ToLower(strings.TrimSpace(name))
+		if i := strings.LastIndexByte(n, '\\'); i >= 0 {
+			n = n[i+1:]
+		}
+		if sid, ok := sids[n]; ok {
+			return sid
+		}
+		return name
+	}
+}

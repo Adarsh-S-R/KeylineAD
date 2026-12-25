@@ -116,7 +116,13 @@ func registerPAMChecks() {
 				affected = append(affected, accountObj(a))
 			}
 		}
-		if len(affected) > 5 {
+		// The limit is per domain: a forest of three small domains is not over it.
+		perDomain := map[string]int{}
+		for _, o := range affected {
+			perDomain[strings.ToLower(dnDomain(o.DN))]++
+		}
+		affected = keep(affected, func(o model.AffectedObject) bool { return perDomain[strings.ToLower(dnDomain(o.DN))] > 5 })
+		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
 		return secure()

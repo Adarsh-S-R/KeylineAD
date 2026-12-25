@@ -47,12 +47,15 @@ func MarkPrivileged(data *model.ScanData) {
 	if data == nil {
 		return
 	}
-	domSID := ""
-	if data.Domain != nil {
-		domSID = data.Domain.SID
+	domSIDs := map[string]bool{} // every collected domain
+	if data.Domain != nil && data.Domain.SID != "" {
+		domSIDs[data.Domain.SID] = true
+		for _, d := range data.ExtraDomains {
+			domSIDs[d.SID] = true
+		}
 	}
 	groupByDN := map[string]int{}
-	ridGroup := map[string]int{} // RID -> group index, for primaryGroupID lookups in this domain
+	groupBySID := map[string]int{} // for primaryGroupID, a RID in the account's own domain
 	var queue []string
 	privGroupDN := map[string]bool{}
 	for i := range data.Groups {
@@ -65,12 +68,11 @@ func MarkPrivileged(data *model.ScanData) {
 			groupByDN[dn] = i
 		}
 		if g.SID != "" {
-			if idx := strings.LastIndex(g.SID, "-"); idx > 0 {
-				prefix, rid := g.SID[:idx], g.SID[idx+1:]
-				if domSID == "" || prefix == domSID || strings.HasSuffix(prefix, "-"+domSID) {
-					ridGroup[rid] = i
-				}
+			sid := g.SID
+			if idx := strings.LastIndex(sid, "S-1-5-21-"); idx > 0 { // domain-prefixed form
+				sid = sid[idx:]
 			}
+			groupBySID[sid] = i
 		}
 		if g.IsPrivileged && dn != "" && !privGroupDN[dn] {
 			privGroupDN[dn] = true
@@ -102,7 +104,7 @@ func MarkPrivileged(data *model.ScanData) {
 	}
 	for i := range data.Accounts {
 		a := &data.Accounts[i]
-		priv := strings.HasSuffix(a.SID, "-500") && (domSID == "" || strings.HasPrefix(a.SID, domSID+"-"))
+		priv := strings.HasSuffix(a.SID, "-500") && (len(domSIDs) == 0 || domSIDs[strings.TrimSuffix(a.SID, "-500")])
 		if !priv && privMemberDN[strings.ToLower(a.DN)] {
 			priv = true
 		}
@@ -115,7 +117,8 @@ func MarkPrivileged(data *model.ScanData) {
 			}
 		}
 		if !priv && a.PrimaryGroupID > 0 {
-			if gi, ok := ridGroup[strconv.Itoa(a.PrimaryGroupID)]; ok && privGroupDN[strings.ToLower(data.Groups[gi].DN)] {
+			dom := a.SID[:max(0, strings.LastIndex(a.SID, "-"))]
+			if gi, ok := groupBySID[dom+"-"+strconv.Itoa(a.PrimaryGroupID)]; ok && privGroupDN[strings.ToLower(data.Groups[gi].DN)] {
 				priv = true
 			}
 		}

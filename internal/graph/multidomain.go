@@ -9,7 +9,7 @@ import (
 // Multi-domain identity.
 //
 // A merged BloodHound forest export holds several domains. ScanData keeps the first one in
-// Domain (the rules evaluate that one) and the rest in ExtraDomains; objects say which domain
+// Domain and the rest in ExtraDomains; objects say which domain
 // they belong to in their Domain field, or their SID says it. The graph names, tiers and links
 // every object by its own domain, so ARYA.STARK@NORTH stays in NORTH and each domain's Domain
 // Admins, Administrator and Domain Controllers count as Tier-0.

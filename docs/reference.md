@@ -126,7 +126,7 @@ Tier-0 follows BloodHound CE's Tier Zero selectors and their expansion, not a st
 - GPOs linked to Tier-0 OUs and domain roots
 - enterprise CA hosts, RODCs, Cert Publishers and the other default selectors
 
-Certificate templates stay ordinary nodes, because kad models ADCS paths as `Enroll` -> template -> `ESCn` -> CA. Unconstrained-delegation hosts are tagged high value and get a `CoerceToTGT` edge to their domain. A merged multi-domain export keeps every domain, with its own names, Tier-0 groups, GPO links and trusts.
+Certificate templates stay ordinary nodes, because kad models ADCS paths as `Enroll` -> template -> `ESCn` -> CA. Unconstrained-delegation hosts are tagged high value and get a `CoerceToTGT` edge to their domain. A merged multi-domain export keeps every domain, with its own names, Tier-0 groups, GPO links and trusts, and rules that judge a domain as a whole (krbtgt age, DCSync rights, number of DCs and similar) run once for each domain.
 
 ## Path ranking
 
