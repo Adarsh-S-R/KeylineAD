@@ -79,6 +79,9 @@ func Build(data *model.ScanData) *Graph {
 			return
 		}
 		edgeSeen[key] = true
+		if poc != "" {
+			poc = safePoC(poc, nodeMap[src], nodeMap[tgt])
+		}
 		g.Edges = append(g.Edges, Edge{
 			ID:          fmt.Sprintf("e-%d", len(g.Edges)+1),
 			Source:      src,

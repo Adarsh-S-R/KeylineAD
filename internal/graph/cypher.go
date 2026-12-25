@@ -159,11 +159,12 @@ type parsedMatch struct {
 const maxCountRows = 100000
 
 var (
-	reLimit = regexp.MustCompile(`(?i)\bLIMIT\s+(\d+)\s*$`)
-	reFull  = regexp.MustCompile(`(?is)^\s*MATCH\s+(.*?)(?:\s+WHERE\s+(.*?))?\s+RETURN\s+(.*?)\s*$`)
-	reNode  = regexp.MustCompile(`^\(\s*([A-Za-z0-9_]*)\s*(?::([A-Za-z0-9_]+))?\s*(?:\{([^}]*)\})?\s*\)$`)
-	reCount = regexp.MustCompile(`(?i)^count\s*\(\s*(\*|[A-Za-z_][A-Za-z0-9_]*)\s*\)(?:\s+AS\s+([A-Za-z_][A-Za-z0-9_]*))?$`)
-	reFunc  = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	reLimit       = regexp.MustCompile(`(?i)\bLIMIT\s+(\d+)\s*$`)
+	reAfterReturn = regexp.MustCompile(`(?i)\b(ORDER\s+BY|SKIP|UNION)\b`)
+	reFull        = regexp.MustCompile(`(?is)^\s*MATCH\s+(.*?)(?:\s+WHERE\s+(.*?))?\s+RETURN\s+(.*?)\s*$`)
+	reNode        = regexp.MustCompile(`^\(\s*([A-Za-z0-9_]*)\s*(?::([A-Za-z0-9_]+))?\s*(?:\{([^}]*)\})?\s*\)$`)
+	reCount       = regexp.MustCompile(`(?i)^count\s*\(\s*(\*|[A-Za-z_][A-Za-z0-9_]*)\s*\)(?:\s+AS\s+([A-Za-z_][A-Za-z0-9_]*))?$`)
+	reFunc        = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 )
 
 // ExecuteCypher parses and executes a BloodHound-style Cypher subset query against g.
@@ -544,6 +545,9 @@ func parseCypherPattern(raw string) (parsedMatch, error) {
 	}
 	pattern := strings.TrimSpace(m[1])
 	pm.whereClause = strings.TrimSpace(m[2])
+	if m := reAfterReturn.FindString(m[3]); m != "" {
+		return pm, fmt.Errorf("unsupported Cypher: %s is not supported after RETURN (only LIMIT is)", strings.ToUpper(strings.Join(strings.Fields(m), " ")))
+	}
 	for _, r := range strings.Split(m[3], ",") {
 		if t := strings.TrimSpace(r); t != "" {
 			pm.returnItems = append(pm.returnItems, t)
@@ -649,7 +653,7 @@ func parseNodeSpec(raw string) (nodeSpec, error) {
 		for _, pair := range splitTopLevel(propsRaw, ',') {
 			kv := strings.SplitN(pair, ":", 2)
 			if len(kv) != 2 {
-				continue
+				return nodeSpec{}, fmt.Errorf("invalid node properties {%s}: expected {name: value}", propsRaw)
 			}
 			k := strings.TrimSpace(kv[0])
 			v := parseLiteral(strings.TrimSpace(kv[1]))

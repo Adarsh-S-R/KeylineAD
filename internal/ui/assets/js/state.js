@@ -247,18 +247,20 @@ export function setContainerLoader(host, active, title = "Loading...", subtitle 
 
 export async function withBusy(btn, busyLabel, fn) {
   if (!btn) return fn();
-  const prevText = btn.textContent;
+  // Swap only the label: a button that holds an icon keeps it.
+  const label = btn.querySelector("svg") ? btn.querySelector("span") || btn : btn;
+  const prevText = label.textContent;
   const prevDisabled = btn.disabled;
   btn.disabled = true;
   btn.classList.add("is-busy");
   btn.setAttribute("aria-busy", "true");
-  if (busyLabel) btn.textContent = busyLabel;
+  if (busyLabel) label.textContent = busyLabel;
   try {
     return await fn();
   } finally {
     btn.classList.remove("is-busy");
     btn.removeAttribute("aria-busy");
-    btn.textContent = prevText;
+    label.textContent = prevText;
     btn.disabled = prevDisabled;
   }
 }

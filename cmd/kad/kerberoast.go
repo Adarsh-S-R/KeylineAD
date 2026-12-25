@@ -7,6 +7,7 @@ import (
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/kerberoast"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/output"
 	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -59,7 +60,7 @@ func kerberoastCmd() *cobra.Command {
 			if outFile == "" || outFile == "-" {
 				out = os.Stdout
 			} else {
-				f, err := os.Create(outFile)
+				f, err := output.CreatePrivate(outFile)
 				if err != nil {
 					return fmt.Errorf("create %s: %w", outFile, err)
 				}

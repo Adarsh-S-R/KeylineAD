@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -77,6 +78,9 @@ func Open(dbPath string) (*Store, error) {
 	if strings.Contains(dbPath, "?") {
 		return nil, fmt.Errorf("sqlite path %q must not contain '?'", dbPath)
 	}
+	if err := createPrivate(dbPath); err != nil {
+		return nil, fmt.Errorf("create %s: %w", dbPath, err)
+	}
 	// Pragmas go in the DSN so the driver applies them to every connection it opens: a
 	// foreign_keys pragma run once with Exec only covers the connection that ran it, and a
 	// reopened connection would silently stop cascading deletes.
@@ -106,6 +110,25 @@ func Open(dbPath string) (*Store, error) {
 	}
 	return s, nil
 }
+
+// createPrivate makes a new database file readable by its owner only (SQLite gives its -wal and
+// -shm files the same permissions). An existing file, and SQLite's special names, are left alone.
+func createPrivate(path string) error {
+	if strings.HasPrefix(path, ":") || strings.HasPrefix(path, "file:") {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// ErrScanNotFound is returned for a scan ID that is not in the database.
+var ErrScanNotFound = errors.New("scan not found")
 
 // migrateRuleIDs rewrites finding IDs saved by older releases to the current kad-<area>-<number> IDs.
 // It is idempotent and matches on rule name and category, so stored scans and analyst overrides survive.
@@ -655,8 +678,14 @@ func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Gr
 // DeleteScan deletes a scan and all cascading findings/graph rows.
 func (s *Store) DeleteScan(scanID string) error {
 	defer s.cache.drop(scanID)
-	_, err := s.db.Exec(`DELETE FROM scans WHERE scan_id = ?`, scanID)
-	return err
+	res, err := s.db.Exec(`DELETE FROM scans WHERE scan_id = ?`, scanID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return ErrScanNotFound
+	}
+	return nil
 }
 
 // ClearAllScans removes all stored scans, findings, and graph data from SQLite.

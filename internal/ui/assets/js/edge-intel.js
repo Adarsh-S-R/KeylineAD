@@ -17,6 +17,15 @@ function computerSam(name, fallback = "TARGET$") {
   return host.endsWith("$") ? host : `${host}$`;
 }
 
+// Names come from the directory, and the commands below are pasted into a shell. Characters that a
+// shell would act on are replaced, so an object named "WS$(...)" cannot run anything. A trailing $
+// (computer accounts) is harmless and stays.
+const SHELL_UNSAFE = /[\u0000-\u001f\u007f`'"\\;&|<>(){}]|\$(?=.)/g;
+
+export function commandSafe(name) {
+  return String(name || "").replace(SHELL_UNSAFE, "_");
+}
+
 export const EDGE_INTEL = {
   GetChanges: {
     category: "ACL Abuse",
@@ -1032,10 +1041,14 @@ export function getEdgeIntel({
   poc = "",
   remediation = ""
 }) {
-  const dom = (domain || "corp.local").toLowerCase();
-  const dc = (dcHost || "<dc_ip>").toLowerCase();
-  const srcSam = samFromPrincipal(srcName, "user");
-  const ctx = { kind, srcName, srcSam, srcKind, tgtName, tgtKind, dom, dc };
+  const dom = commandSafe(domain || "corp.local").toLowerCase();
+  const dc = dcHost && dcHost !== "<dc_ip>" ? commandSafe(dcHost).toLowerCase() : "<dc_ip>";
+  const safeSrc = commandSafe(srcName);
+  const safeTgt = commandSafe(tgtName);
+  const srcSam = samFromPrincipal(safeSrc, "user");
+  const ctx = { kind, srcName: safeSrc, srcSam, srcKind, tgtName: safeTgt, tgtKind, dom, dc };
+  const renamed = safeSrc !== String(srcName || "") || safeTgt !== String(tgtName || "");
+  const warn = renamed ? "# Characters a shell would run were replaced with _ in the names below: check the real names first.\n" : "";
 
   const base = EDGE_INTEL[kind] || {
     category: "Attack Relationship",
@@ -1058,8 +1071,8 @@ export function getEdgeIntel({
     mitre: base.mitre,
     summary: proof ? `${base.summary}\n\nEvidence: ${proof}` : base.summary,
     baseSummary: base.summary,
-    linuxAbuse: linuxCmd,
-    windowsAbuse: typeof base.windowsAbuse === "function" ? base.windowsAbuse(ctx) : base.windowsAbuse,
+    linuxAbuse: warn + linuxCmd,
+    windowsAbuse: warn + (typeof base.windowsAbuse === "function" ? base.windowsAbuse(ctx) : base.windowsAbuse),
     opsec: base.opsec,
     remediation: remediation || base.remediation,
     references: base.references || []

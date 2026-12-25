@@ -155,8 +155,9 @@ MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p L
 
 | Format | Notes |
 | :--- | :--- |
-| **HTML** | Standalone single-file report |
-| **PDF** | Print-ready A4 dossier with cover, table of contents and severity-coded findings. Needs local Chrome, Chromium or (on Windows) Edge on `PATH` |
+| **HTML** | Standalone single-file report with everything: scores by area, fix plan, attack paths hop by hop, every check (failed, passed and not assessed) with its objects, commands and evidence, and the environment. Searchable; works offline |
+| **PDF** | Short A4 report for readers who need the outcome: summary, scores by area, routes to domain control, the critical findings in detail and a list of every finding. Needs local Chrome, Chromium or (on Windows) Edge on `PATH` |
+| **Branding** | `--company`, `--client` and `--logo <png or jpeg>` put your name, the client and your logo on HTML and PDF reports (also with `kad ui`) |
 | **JSON** | Full scan result. `kad analyze` accepts this file back, or a raw `ScanData` object |
 | **CSV** | Every stored Tier-0 route, from the web UI or API |
 | **BloodHound CE** | `.zip` archive for import into BloodHound CE |
