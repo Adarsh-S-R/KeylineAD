@@ -708,7 +708,7 @@ func Build(data *model.ScanData) *Graph {
 	}
 	skipPrincipal := func(sid string) bool {
 		switch sid {
-		case acl.OwnerRightsSID, "S-1-3-0", "S-1-5-18": // OWNER RIGHTS, CREATOR OWNER, SYSTEM are not attackers
+		case acl.OwnerRightsSID, "S-1-3-0", "S-1-5-18", "S-1-5-10": // OWNER RIGHTS, CREATOR OWNER, SYSTEM and SELF are not attackers
 			return true
 		}
 		return sid == "" || dcSIDs[sid] || isPriv(sid)
@@ -927,20 +927,17 @@ func Build(data *model.ScanData) *Graph {
 	fgEmitWriteGPLinkEdges(fgc, gpoByGUID)
 	fgEmitGPOLocalGroupEdges(fgc)
 
-	// Inheritable OU delegations (often inherit-only, so absent from ou.ACEs). An unscoped
+	// Inheritable delegations on OUs and the domain root (often inherit-only, so absent from the
+	// container's own effective ACEs). An unscoped
 	// GenericAll/GenericWrite/WriteDacl/WriteOwner flows to every descendant: model it as
-	// BloodHound does, an edge to the OU marked as applying to descendants, with the OU's
+	// BloodHound does, an edge to the container marked as applying to descendants, with its
 	// Contains edges carrying it down. Scoped (InheritedObjectType) or attribute/extended-right
 	// grants become direct edges to the matching descendants. Protected objects never inherit.
-	for _, ou := range data.OUs {
-		if len(ou.InheritableACEs) == 0 {
-			continue
-		}
-		ouID := "OU:" + strings.ToUpper(ou.DN)
-		suffix := "," + strings.ToLower(ou.DN)
+	emitInheritable := func(boxID, boxDN, boxKind, boxLabel, boxName string, aces []model.ACE) {
+		suffix := "," + strings.ToLower(boxDN)
 		var descendants []*Node
 		descLoaded := false
-		for _, ace := range expandPropertySets(ou.InheritableACEs) {
+		for _, ace := range expandPropertySets(aces) {
 			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) {
 				continue
 			}
@@ -949,9 +946,9 @@ func Build(data *model.ScanData) *Graph {
 			scope := strings.TrimSpace(ace.InheritedObjectType)
 			if scope == "" {
 				if kind := goGenericControlKind(ace); kind != "" {
-					_, poc, rem := classifyACE("ou", ou.Name, srcName, ace)
-					addEdge(srcID, ouID, kind, true, true,
-						fmt.Sprintf("Inheritable %s ACE on OU %s applies to every descendant object", kind, ou.Name),
+					_, poc, rem := classifyACE(boxKind, boxName, srcName, ace)
+					addEdge(srcID, boxID, kind, true, true,
+						fmt.Sprintf("Inheritable %s ACE on %s %s applies to every descendant object", kind, boxLabel, boxName),
 						poc, rem)
 					continue
 				}
@@ -960,7 +957,12 @@ func Build(data *model.ScanData) *Graph {
 				descLoaded = true
 				for _, nid := range goSortedNodeIDs(nodeMap) {
 					n := nodeMap[nid]
-					if n.DN == "" || protectedIDs[n.ID] || !strings.HasSuffix(strings.ToLower(n.DN), suffix) {
+					if n.DN == "" || protectedIDs[n.ID] {
+						continue
+					}
+					// ACEs stop at the domain boundary: a child domain's DN also ends in its parent's.
+					rel, below := strings.CutSuffix(strings.ToLower(n.DN), suffix)
+					if !below || strings.HasPrefix(rel, "dc=") || strings.Contains(rel, ",dc=") {
 						continue
 					}
 					switch n.Kind {
@@ -982,9 +984,20 @@ func Build(data *model.ScanData) *Graph {
 					continue
 				}
 				addEdge(srcID, child.ID, kind, true, true,
-					fmt.Sprintf("%s ACE inherited from OU %s (%s)", strings.Join(ace.Rights, "|"), ou.Name, goScopeLabel(scope)),
+					fmt.Sprintf("%s ACE inherited from %s %s (%s)", strings.Join(ace.Rights, "|"), boxLabel, boxName, goScopeLabel(scope)),
 					poc, rem)
 			}
+		}
+	}
+	for _, ou := range data.OUs {
+		emitInheritable("OU:"+strings.ToUpper(ou.DN), ou.DN, "ou", "OU", ou.Name, ou.InheritableACEs)
+	}
+	for _, o := range data.ACLs {
+		if o.ObjectType != "domain" || len(o.InheritableACEs) == 0 {
+			continue
+		}
+		if domID := dnToID[strings.ToLower(o.ObjectDN)]; domID != "" {
+			emitInheritable(domID, o.ObjectDN, "domain", "domain", nodeMap[domID].Name, o.InheritableACEs)
 		}
 	}
 

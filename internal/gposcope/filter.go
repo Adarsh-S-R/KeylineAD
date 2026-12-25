@@ -37,18 +37,22 @@ func suffixSID(sid, wk string) bool { return sid == wk || strings.HasSuffix(sid,
 type Scope struct {
 	data     *model.ScanData
 	groupsOf func(string) map[string]bool
+	reach    func() reach
+	linked   map[string][]model.GPO // GPOs linked above an object, by site and parent container
 }
 
 // NewScope builds a Scope for data.
 func NewScope(data *model.ScanData) *Scope {
 	// Built on first use: most GPOs are filtered to broad groups and never need it.
 	closure := sync.OnceValue(func() func(string) map[string]bool { return groupClosure(data) })
-	return &Scope{data: data, groupsOf: func(sid string) map[string]bool {
+	groupsOf := func(sid string) map[string]bool {
 		if f := closure(); f != nil {
 			return f(sid)
 		}
 		return nil
-	}}
+	}
+	return &Scope{data: data, groupsOf: groupsOf, linked: map[string][]model.GPO{},
+		reach: sync.OnceValue(func() reach { return newReach(data, groupsOf) })}
 }
 
 // AppliesTo reports whether the GPO's security filtering lets it apply to the
@@ -58,11 +62,39 @@ func (s *Scope) AppliesTo(g model.GPO, sid string, isDC bool) bool {
 }
 
 // appliesToAny reports whether security filtering lets the GPO apply to at least one collected
-// computer. Without computers to test it answers yes.
+// computer. It answers yes when that cannot be ruled out: no computers were collected, or the GPO
+// is filtered to a principal that was not collected, whose members are unknown.
 func (s *Scope) appliesToAny(g model.GPO) bool {
 	if len(s.data.Computers)+len(s.data.DCs) == 0 {
 		return true
 	}
+	reach := s.reach()
+	allow, deny, reached := false, false, false
+	for _, a := range g.ACEs {
+		if !applyRight(a) {
+			continue
+		}
+		if !a.IsAllow {
+			deny = true
+			continue
+		}
+		allow = true
+		p := a.PrincipalSID
+		if strings.HasPrefix(p, "S-1-5-21-") && !reach.known[p] && !strings.HasSuffix(p, "-515") && !strings.HasSuffix(p, "-516") {
+			return true
+		}
+		reached = reached || reach.covered[p] || broadComputers(p)
+	}
+	if !allow {
+		return true // filtering not collected
+	}
+	if !reached {
+		return false
+	}
+	if !deny {
+		return true
+	}
+	// A Deny can take away what the Allow gives, so each computer has to be looked at.
 	for _, dc := range s.data.DCs {
 		if s.filterAllows(g, dc.SID, true) {
 			return true
@@ -74,6 +106,42 @@ func (s *Scope) appliesToAny(g model.GPO) bool {
 		}
 	}
 	return false
+}
+
+// broadComputers reports whether the SID stands for computers without listing them as members.
+func broadComputers(p string) bool {
+	return suffixSID(p, "S-1-1-0") || suffixSID(p, "S-1-5-11") || suffixSID(p, "S-1-5-9") ||
+		strings.HasSuffix(p, "-515") || strings.HasSuffix(p, "-516")
+}
+
+// reach holds what appliesToAny needs, worked out once for all GPOs: the principals that contain at
+// least one collected computer (itself included), and every collected principal.
+type reach struct{ covered, known map[string]bool }
+
+func newReach(data *model.ScanData, groupsOf func(string) map[string]bool) reach {
+	r := reach{covered: map[string]bool{}, known: map[string]bool{}}
+	add := func(sid string) {
+		if sid == "" {
+			return
+		}
+		r.known[sid], r.covered[sid] = true, true
+		for g := range groupsOf(sid) {
+			r.covered[g] = true
+		}
+	}
+	for _, dc := range data.DCs {
+		add(dc.SID)
+	}
+	for _, c := range data.Computers {
+		add(c.SID)
+	}
+	for _, a := range data.Accounts {
+		r.known[a.SID] = true
+	}
+	for _, g := range data.Groups {
+		r.known[g.SID] = true
+	}
+	return r
 }
 
 // filterAllows is AppliesTo without the WMI filter.
@@ -124,9 +192,14 @@ func (s *Scope) Effective(objectDN, objectSID string, isDC bool) ([]model.GPO, b
 	if isDC {
 		site = SiteOfDC(s.data, objectDN)
 	}
-	gpos, ok := EffectiveAt(s.data, objectDN, site)
+	// Links depend only on the containers above the object, so its siblings share them.
+	key := strings.ToLower(site + "|" + parentDN(objectDN))
+	gpos, ok := s.linked[key]
 	if !ok {
-		return nil, false
+		if gpos, ok = EffectiveAt(s.data, objectDN, site); !ok {
+			return nil, false
+		}
+		s.linked[key] = gpos
 	}
 	out := gpos[:0:0]
 	for _, g := range gpos {
@@ -135,6 +208,19 @@ func (s *Scope) Effective(objectDN, objectSID string, isDC bool) ([]model.GPO, b
 		}
 	}
 	return out, true
+}
+
+// parentDN returns the DN without its first component ("" when it has no parent).
+func parentDN(dn string) string {
+	for i := 0; i < len(dn); i++ {
+		switch dn[i] {
+		case '\\':
+			i++ // escaped character
+		case ',':
+			return dn[i+1:]
+		}
+	}
+	return ""
 }
 
 // groupClosure maps a principal SID to every group SID it belongs to, directly

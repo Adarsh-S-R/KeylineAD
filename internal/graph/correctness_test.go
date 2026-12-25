@@ -69,7 +69,7 @@ func TestPoCCannotRunDirectoryNames(t *testing.T) {
 	host := &Node{Kind: "Computer", Name: "FS$(TOUCH X).CORP.LOCAL", Domain: "CORP.LOCAL"}
 	user := &Node{Kind: "User", Name: "A';ID;'@CORP.LOCAL", Domain: "CORP.LOCAL"}
 	got := safePoC("nxc smb fs$(touch x).corp.local -u 'a';id;'' ; echo `id`", user, host)
-	if want := "nxc smb FS__TOUCH X_.corp.local -u 'A__ID__' ; echo _id_"; got != want {
+	if want := renamedNote + "nxc smb FS__TOUCH X_.corp.local -u 'A__ID__' ; echo _id_"; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 	plain := "nxc smb WS01.corp.local -u 'svc_sql$' -p '<pass>'"

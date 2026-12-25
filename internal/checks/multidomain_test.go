@@ -106,3 +106,42 @@ func TestRestrictedGroupsInAnyLanguage(t *testing.T) {
 		}
 	}
 }
+
+func TestGPOPathIsJudgedInTheGPOsOwnDomain(t *testing.T) {
+	const guid = "{31B2F340-016D-11D2-945F-00C04FB984F9}"
+	for _, first := range []int{0, 1} {
+		doms := []model.DomainInfo{{FQDN: "a.lab", SID: "S-1-5-21-1-1-1"}, {FQDN: "b.lab", SID: "S-1-5-21-2-2-2"}}
+		gpo := func(d, path string) model.GPO {
+			return model.GPO{GUID: guid, DN: "CN=" + guid + ",CN=Policies,CN=System,DC=" + d + ",DC=lab", FileSysPath: path}
+		}
+		d := &model.ScanData{Domain: &doms[first], ExtraDomains: doms[1-first : 2-first], GPOs: []model.GPO{
+			gpo("a", `\\a.lab\sysvol\a.lab\Policies\`+guid), gpo("b", `\\b.lab\SysVol\b.lab\Policies\`+guid)}}
+		if r := Registry["kad-cfg-065"](d); r.Outcome != model.OutcomeSecure {
+			t.Errorf("first=%s: normal paths: %s %+v", d.Domain.FQDN, r.Outcome, r.AffectedObjects)
+		}
+		d.GPOs[1].FileSysPath = `\\evil.lab\share\` + guid
+		if r := Registry["kad-cfg-065"](d); r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 1 {
+			t.Errorf("first=%s: redirected path: %s with %d", d.Domain.FQDN, r.Outcome, r.AffectedCount)
+		}
+	}
+}
+
+func TestESC5IgnoresARetiredCAsOwnCRLContainer(t *testing.T) {
+	const dom, pks = "S-1-5-21-1-1-1", ",CN=Public Key Services,CN=Services,CN=Configuration,DC=a,DC=lab"
+	d := &model.ScanData{
+		Domain:    &model.DomainInfo{FQDN: "a.lab", SID: dom},
+		CAs:       []model.CertificateAuthority{{Name: "CA", DN: "CN=CA,CN=Enrollment Services" + pks}},
+		Computers: []model.Computer{{Name: "OLDCA$", SID: dom + "-1100"}, {Name: "PC1$", SID: dom + "-1101"}},
+	}
+	for dn, want := range map[string]model.Outcome{
+		"CN=OLDCA,CN=CDP" + pks:             model.OutcomeSecure,
+		"CN=Old Root,CN=OLDCA,CN=CDP" + pks: model.OutcomeSecure,
+		"CN=PC1,CN=CDP" + pks:               model.OutcomeVulnerable,
+		"CN=NTAuthCertificates" + pks:       model.OutcomeVulnerable,
+	} {
+		d.ACLs = []model.ObjectACL{{ObjectDN: dn, ObjectType: "pkiother", ACEs: []model.ACE{{IsAllow: true, AccessMask: 0xF01FF, PrincipalSID: dom + "-1100"}}}}
+		if r := Registry["kad-adcs-esc5"](d); r.Outcome != want {
+			t.Errorf("%s: %s, want %s", dn, r.Outcome, want)
+		}
+	}
+}

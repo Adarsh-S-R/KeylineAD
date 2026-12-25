@@ -189,11 +189,19 @@ func registerADCSChecks() {
 				hosts[sid] = true
 			}
 		}
+		hostNames := map[string]string{} // computer SID -> name
+		for _, c := range data.Computers {
+			hostNames[c.SID] = strings.TrimSuffix(c.Name, "$")
+		}
 		seen := map[string]bool{}
 		var affected []model.AffectedObject
 		for _, o := range objs {
+			cdpHost := r2CDPHost(o.dn)
 			for _, ace := range o.aces {
 				sid := ace.PrincipalSID
+				if cdpHost != "" && strings.EqualFold(hostNames[sid], cdpHost) {
+					continue // a CA server, retired ones too, publishes its CRLs in the container named after it
+				}
 				if !ace.IsAllow || hosts[sid] || strings.HasSuffix(sid, "-517") || !enrollerIsLowPriv(sid, priv) {
 					continue // CA host and Cert Publishers hold these rights by design
 				}
@@ -707,6 +715,18 @@ func r2TemplateControl(a model.ACE) bool {
 		}
 	}
 	return false
+}
+
+// r2CDPHost returns the server a CRL distribution point object belongs to
+// ("CN=<ca>,CN=<server>,CN=CDP,CN=Public Key Services,..." or the server's own container), or "".
+func r2CDPHost(dn string) string {
+	l := strings.ToLower(dn)
+	i := strings.Index(l, ",cn=cdp,cn=public key services,")
+	if i < 0 {
+		return ""
+	}
+	parts := strings.Split(l[:i], ",")
+	return strings.TrimPrefix(strings.TrimSpace(parts[len(parts)-1]), "cn=")
 }
 
 // r2PKIControl reports whether an Allow ACE on a CA / PKI container object is

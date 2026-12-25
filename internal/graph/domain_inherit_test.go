@@ -1,0 +1,48 @@
+package graph
+
+import (
+	"testing"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+)
+
+// A "reset password on users" delegation at the domain root is usually inherit-only, so it grants
+// nothing on the root itself and reaches the users below it.
+func TestDomainRootDelegationReachesUsers(t *testing.T) {
+	const dom, child = "S-1-5-21-1-1-1", "S-1-5-21-2-2-2"
+	reset := func(sid string) model.ACE {
+		return model.ACE{PrincipalSID: sid, IsAllow: true, AccessMask: 0x100, Rights: []string{"ExtendedRight"},
+			ObjectType: "00299570-246d-11d0-a768-00aa006e0529", InheritedObjectType: "user", InheritOnly: true, Inheritable: true}
+	}
+	rbcdSelf := model.ACE{PrincipalSID: "S-1-5-10", IsAllow: true, AccessMask: 0x20, InheritOnly: true, Inheritable: true,
+		ObjectType: "3f78c3e5-f79a-46bd-a0b8-9d18116ddc79", InheritedObjectType: "computer"}
+	g := Build(&model.ScanData{
+		Domain:       &model.DomainInfo{FQDN: "corp.lab", SID: dom},
+		ExtraDomains: []model.DomainInfo{{FQDN: "north.corp.lab", SID: child}},
+		Accounts: []model.Account{
+			{SAMAccountName: "bob", SID: dom + "-1101", DN: "CN=bob,CN=Users,DC=corp,DC=lab", IsEnabled: true},
+			{SAMAccountName: "adm", SID: dom + "-1102", DN: "CN=adm,CN=Users,DC=corp,DC=lab", IsEnabled: true, AdminCount: 1},
+			{SAMAccountName: "jon", SID: child + "-1101", DN: "CN=jon,CN=Users,DC=north,DC=corp,DC=lab", IsEnabled: true},
+		},
+		Groups: []model.Group{
+			{SAMAccountName: "Domain Admins", SID: dom + "-512", DN: "CN=Domain Admins,CN=Users,DC=corp,DC=lab", Members: []string{"CN=adm,CN=Users,DC=corp,DC=lab"}},
+			{SAMAccountName: "helpdesk", SID: dom + "-1200", DN: "CN=helpdesk,CN=Users,DC=corp,DC=lab"},
+		},
+		Computers: []model.Computer{{Name: "PC1", SID: dom + "-1300", DN: "CN=PC1,CN=Computers,DC=corp,DC=lab", IsEnabled: true}},
+		ACLs: []model.ObjectACL{{ObjectDN: "DC=corp,DC=lab", ObjectType: "domain",
+			InheritableACEs: []model.ACE{reset(dom + "-1200"), reset(dom + "-512"), rbcdSelf}}},
+	})
+	var got []string
+	for _, e := range g.Edges {
+		if e.Kind == "ForceChangePassword" {
+			got = append(got, e.Source+" -> "+e.Target)
+		}
+		if e.Source == "S-1-5-10" {
+			t.Errorf("SELF is not an attacker: %s -> %s", e.Kind, e.Target)
+		}
+	}
+	// Not adm (protected by AdminSDHolder), not jon (another domain), not from Domain Admins.
+	if len(got) != 1 || got[0] != dom+"-1200 -> "+dom+"-1101" {
+		t.Errorf("reset password edges: %v, want only helpdesk -> bob", got)
+	}
+}

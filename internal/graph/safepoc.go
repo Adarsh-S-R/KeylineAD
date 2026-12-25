@@ -14,13 +14,17 @@ var (
 	shellVar    = regexp.MustCompile(`\$(.)`)
 )
 
+const renamedNote = "# Characters a shell would run were replaced with _ in the names below: check the real names first.\n"
+
 func shellSafe(name string) string {
 	return shellVar.ReplaceAllString(shellUnsafe.ReplaceAllString(name, "_"), "_$1")
 }
 
 // safePoC replaces the names of an edge's two ends inside its command with shell-safe forms, then
-// drops any command substitution left over from another name (no built-in command uses one).
+// drops any command substitution left over from another name (no built-in command uses one). A
+// changed command starts with a comment saying so, because it no longer names the real object.
 func safePoC(poc string, ends ...*Node) string {
+	orig := poc
 	for _, n := range ends {
 		if n == nil {
 			continue
@@ -34,5 +38,9 @@ func safePoC(poc string, ends ...*Node) string {
 			poc = regexp.MustCompile("(?i)"+regexp.QuoteMeta(local)).ReplaceAllLiteralString(poc, safe)
 		}
 	}
-	return strings.NewReplacer("$(", "_(", "${", "_{", "`", "_").Replace(poc)
+	poc = strings.NewReplacer("$(", "_(", "${", "_{", "`", "_").Replace(poc)
+	if poc != orig {
+		return renamedNote + poc
+	}
+	return poc
 }
