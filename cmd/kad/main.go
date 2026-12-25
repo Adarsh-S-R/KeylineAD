@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/adexplorer"
 	"github.com/Adarsh-S-R/KeylineAD/internal/api"
 	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
@@ -992,12 +993,12 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 				cov.Notes = append(cov.Notes, "No domain controller answered the DNS zone transfer probe; zone transfer exposure was not evaluated.")
 			}
 		}
-		if len(data.CAs) > 0 {
+		if total := len(adcs.EnterpriseCAs(data)); total > 0 {
 			var reached int
 			data.CAs, reached = collector.RunCAProbesCount(data.CAs, *cfg)
 			cov.CAProbes = reached > 0
-			if reached < len(data.CAs) {
-				cov.Notes = append(cov.Notes, fmt.Sprintf("%d of %d certificate authorities could not be probed.", len(data.CAs)-reached, len(data.CAs)))
+			if reached < total {
+				cov.Notes = append(cov.Notes, fmt.Sprintf("%d of %d certificate authorities could not be probed.", total-reached, total))
 			}
 		}
 		if data.Domain != nil && len(data.GPOs) > 0 {

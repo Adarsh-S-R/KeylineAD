@@ -90,3 +90,31 @@ func TestTemplatesStayInTheirForest(t *testing.T) {
 		t.Fatalf("ESC1 edges: %v, want only the vulnerable forest's template to its own CA", esc1)
 	}
 }
+
+// Writing a property set writes the attributes in it.
+func TestPropertySetWritesGiveTakeoverEdges(t *testing.T) {
+	const dom = "S-1-5-21-1-1-1"
+	for _, c := range []struct{ set, target, kind string }{
+		{"bc0ac240-79a9-11d0-9020-00c04fc2d4cf", dom + "-1105", "AddMember"},
+		{"4c164200-20c0-11d0-a768-00aa006e0529", dom + "-1200", "WriteAccountRestrictions"},
+		{"e48d0154-bcf8-11d1-8702-00c04fb96050", dom + "-1100", "WriteSPN"},
+		{"e48d0154-bcf8-11d1-8702-00c04fb96050", dom + "-1100", "WriteAltSecurityIdentities"},
+	} {
+		aces := []model.ACE{{PrincipalSID: dom + "-1300", IsAllow: true, AccessMask: 0x20, ObjectType: c.set}}
+		data := &model.ScanData{
+			Domain:    &model.DomainInfo{FQDN: "corp.example", SID: dom},
+			Groups:    []model.Group{{SID: dom + "-1105", SAMAccountName: "helpdesk", DN: "CN=helpdesk,DC=x"}},
+			Computers: []model.Computer{{SID: dom + "-1200", Name: "SRV1", DN: "CN=SRV1,DC=x"}},
+			Accounts:  []model.Account{{SID: dom + "-1100", SAMAccountName: "bob", DN: "CN=bob,DC=x"}, {SID: dom + "-1300", SAMAccountName: "eve", DN: "CN=eve,DC=x"}},
+			ACLs: []model.ObjectACL{{ObjectDN: "CN=helpdesk,DC=x", ObjectType: "group", ACEs: aces}, {ObjectDN: "CN=SRV1,DC=x", ObjectType: "computer", ACEs: aces},
+				{ObjectDN: "CN=bob,DC=x", ObjectType: "user", ACEs: aces}},
+		}
+		found := false
+		for _, e := range Build(data).Edges {
+			found = found || (e.Source == dom+"-1300" && e.Target == c.target && e.Kind == c.kind)
+		}
+		if !found {
+			t.Errorf("write to property set %s gives no %s edge", c.set, c.kind)
+		}
+	}
+}

@@ -130,6 +130,7 @@ func ResolveScanPrincipals(data *model.ScanData) {
 	}
 	for i := range data.CAs {
 		resolveList(data.CAs[i].ACEs)
+		resolveList(data.CAs[i].CASecurityACEs)
 	}
 	for i := range data.CertTemplates {
 		resolveList(data.CertTemplates[i].ACEs)

@@ -152,7 +152,7 @@ func IsHighPrivilege(mask uint32, objectTypeGUID string) bool {
 		}
 		for _, g := range []string{guidMember, guidKeyCredentialLink, guidSPN, guidGPCFileSysPath,
 			guidGPLink, guidAltSecIDs, guidAllowedToAct, guidScriptPath} {
-			if strings.Contains(guid, g) {
+			if CoversAttr(guid, g) {
 				return true
 			}
 		}

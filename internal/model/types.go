@@ -358,10 +358,12 @@ type Trust struct {
 
 // ADCS
 type CertificateAuthority struct {
-	Name               string
-	DN                 string
-	DNSName            string
-	CAType             int // 0=Enterprise Root, 1=Enterprise Sub, 3=Standalone Root
+	Name    string
+	DN      string
+	DNSName string
+	// RootOnly marks a CA known only from CN=Certification Authorities (an offline root).
+	RootOnly           bool `json:"rootOnly,omitempty"`
+	CAType             int  // 0=Enterprise Root, 1=Enterprise Sub, 3=Standalone Root
 	Subject            string
 	IssuedCertCount    int
 	EditFlags          int64

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/patchlevel"
 )
@@ -174,11 +175,11 @@ func init() {
 
 	// Certificate Authority Servers Missing AD CS Security Updates.
 	Registry["kad-cfg-050"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.CAs) == 0 {
+		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
-		hosts := make([]fpPatchHost, 0, len(data.CAs))
-		for _, ca := range data.CAs {
+		hosts := make([]fpPatchHost, 0, len(adcs.EnterpriseCAs(data)))
+		for _, ca := range adcs.EnterpriseCAs(data) {
 			ca := ca
 			hosts = append(hosts, fpPatchHost{name: fpCAName(ca), build: fpCABuild(data, ca),
 				obj: func(d string) model.AffectedObject {
@@ -190,7 +191,7 @@ func init() {
 
 	// Domain Controllers or CA Servers on End-of-Support Windows Server.
 	Registry["kad-cfg-051"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.DCs) == 0 && len(data.CAs) == 0 {
+		if len(data.DCs) == 0 && len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no domain controllers or CA servers collected")
 		}
 		now := fpNow()
@@ -225,7 +226,7 @@ func init() {
 			}
 			judge(fpBuildOf(dc.OSBuild, dc.OperatingSystem), dc.Hostname, func(d string) model.AffectedObject { return fpDCObj(dc, d) })
 		}
-		for _, ca := range data.CAs {
+		for _, ca := range adcs.EnterpriseCAs(data) {
 			ca := ca
 			if ca.DNSName != "" && seen[strings.ToLower(ca.DNSName)] {
 				continue // the CA runs on a DC already judged

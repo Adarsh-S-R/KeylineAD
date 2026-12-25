@@ -775,7 +775,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	out["certtemplates.json"] = bhFile{Data: nonNilSlice(certTemplates), Meta: bhMeta{Methods: 0x1FFFF, Type: "certtemplates", Count: len(certTemplates), Version: 5}}
 
 	var enterpriseCAs []bhEnterpriseCA
-	for _, ca := range data.CAs {
+	for _, ca := range adcs.EnterpriseCAs(data) {
 		// Templates this CA publishes: its own list, else every template naming it, else (when
 		// publication was never collected) all templates.
 		var refs []bhTypedPrincipal
@@ -962,10 +962,12 @@ func bhRightNamesFor(a model.ACE, kind string) []string {
 	}
 	if m&0x20 != 0 && ot != "" {
 		switch {
-		case strings.Contains(ot, "bf9679c0"):
+		case strings.Contains(ot, "bf9679c0") || strings.Contains(ot, "bc0ac240"): // member, or the Membership set
 			rights = append(rights, "AddMember")
 		case strings.Contains(ot, "5b47d60f"):
 			rights = append(rights, "AddKeyCredentialLink")
+		case strings.Contains(ot, "e48d0154"): // Public-Information holds both
+			rights = append(rights, "WriteSPN", "WriteAltSecurityIdentities")
 		case strings.Contains(ot, "f3a64788"):
 			rights = append(rights, "WriteSPN")
 		case strings.Contains(ot, "00fbf30c"):

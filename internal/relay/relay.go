@@ -367,7 +367,7 @@ func Analyze(data *model.ScanData) Result {
 			break
 		}
 	}
-	for _, ca := range data.CAs {
+	for _, ca := range adcs.EnterpriseCAs(data) {
 		web := ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding
 		rpc := ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted
 		if ca.WebEnrollmentNTLMNoBinding != nil || ca.RPCInterfaceUnencrypted != nil {

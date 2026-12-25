@@ -696,10 +696,12 @@ func Build(data *model.ScanData) *Graph {
 	limitedKinds := func(targetKind, targetName, srcName string, grants []model.ACE) []string {
 		seen := map[string]bool{}
 		var kinds []string
-		for _, a := range grants {
-			if k, _, _ := classifyACE(targetKind, targetName, srcName, a); k != "" && k != "WriteOwner" && !seen[k] {
-				seen[k] = true
-				kinds = append(kinds, k)
+		for _, grant := range grants {
+			for _, a := range acl.ExpandPropertySet(grant) {
+				if k, _, _ := classifyACE(targetKind, targetName, srcName, a); k != "" && k != "WriteOwner" && !seen[k] {
+					seen[k] = true
+					kinds = append(kinds, k)
+				}
 			}
 		}
 		return kinds
@@ -716,7 +718,7 @@ func Build(data *model.ScanData) *Graph {
 	// when ownerSID is known.
 	emitACLAttackEdges := func(targetID, targetName, targetKind string, aces []model.ACE, ownerSID string) {
 		objKind := ownerKind(targetID, targetKind)
-		for _, ace := range aces {
+		for _, ace := range expandPropertySets(aces) {
 			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) {
 				continue
 			}
@@ -787,6 +789,9 @@ func Build(data *model.ScanData) *Graph {
 
 	// ObjectACLs (Domain root, AdminSDHolder, PKI containers, privileged users/groups)
 	for _, objACL := range data.ACLs {
+		if objACL.ObjectType == "pkiother" {
+			continue // judged by the ESC5 rule; control over it is not control of the domain
+		}
 		tgtID := dnToID[strings.ToLower(objACL.ObjectDN)]
 		tgtName := objACL.ObjectDN
 		if tgtID == "" {
@@ -935,7 +940,7 @@ func Build(data *model.ScanData) *Graph {
 		suffix := "," + strings.ToLower(ou.DN)
 		var descendants []*Node
 		descLoaded := false
-		for _, ace := range ou.InheritableACEs {
+		for _, ace := range expandPropertySets(ou.InheritableACEs) {
 			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) {
 				continue
 			}
@@ -1172,6 +1177,9 @@ func Build(data *model.ScanData) *Graph {
 			if tmpl.RequiresManagerApproval || tmpl.AuthorizedSignatures > 0 || !hasAuthEKU(adcs.EffectiveEKUs(tmpl)) {
 				continue
 			}
+			if !adcs.SANAccepted(data, ca, tmpl) {
+				continue
+			}
 			published := false
 			for _, tc := range adcs.TemplateCAs(data, tmpl) {
 				if strings.EqualFold(tc.Name, ca.Name) {
@@ -1211,7 +1219,9 @@ func Build(data *model.ScanData) *Graph {
 				"esc16":   ca.SIDSecurityExtensionDisabled,
 			},
 		})
-		caIDs = append(caIDs, caID)
+		if !ca.RootOnly {
+			caIDs = append(caIDs, caID)
+		}
 		emitACLAttackEdges(caID, ca.Name, "ca", ca.ACEs, ownerByDN[strings.ToLower(ca.DN)])
 
 		// ESC7: ManageCA (CA_ACCESS_ADMIN 0x1) / ManageCertificates (CA_ACCESS_OFFICER 0x2) live
@@ -1250,7 +1260,9 @@ func Build(data *model.ScanData) *Graph {
 
 		// CA-level ESCs end in domain logon with the issued certificate, which
 		// DCs only accept from CAs in the NTAuth store.
+		// A CA that holds every request for a manager gives a relayed request nothing.
 		ntauth := adcs.NTAuthTrusted(data, ca)
+		relayable := ntauth && !adcs.CAPendsAll(ca)
 		if ca.ArbitrarySANAllowed && ntauth && domTargetID != "" {
 			for _, sid := range esc6Enrollers(ca) {
 				srcID := ensurePrincipalNode(sid, "", "")
@@ -1260,14 +1272,14 @@ func Build(data *model.ScanData) *Graph {
 					"Disable EDITF_ATTRIBUTESUBJECTALTNAME2 on CA policy EditFlags")
 			}
 		}
-		if ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding && ntauth && domTargetID != "" {
+		if ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding && relayable && domTargetID != "" {
 			lowPriv := firstLowPrivGroup(domainSID)
 			addEdge(lowPriv, caID, "ESC8", false, false,
 				"HTTP/HTTPS /certsrv/ allows NTLM without EPA",
 				fmt.Sprintf("impacket-ntlmrelayx -t http://%s/certsrv/certfnsh.asp -smb2support --adcs", ca.DNSName),
 				"Disable Web Enrollment or enforce HTTPS + EPA")
 		}
-		if ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted && ntauth && domTargetID != "" {
+		if ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted && relayable && domTargetID != "" {
 			lowPriv := firstLowPrivGroup(domainSID)
 			addEdge(lowPriv, caID, "ESC11", false, false,
 				"CA ICPR RPC interface allows unencrypted requests (IF_ENFORCEENCRYPTICERTREQUEST disabled)",
@@ -1590,6 +1602,14 @@ func classifyACERights(targetKind, targetName, srcName string, ace model.ACE) (k
 			"Remove non-Tier0 CreateChild ACE from OU " + targetName
 	}
 	return "", "", ""
+}
+
+func expandPropertySets(aces []model.ACE) []model.ACE {
+	out := make([]model.ACE, 0, len(aces))
+	for _, a := range aces {
+		out = append(out, acl.ExpandPropertySet(a)...)
+	}
+	return out
 }
 
 // caIDsFor maps CA names to graph IDs; with no names it keeps the fallback list.

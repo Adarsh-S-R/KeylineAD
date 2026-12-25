@@ -64,6 +64,9 @@ func untrustedPrincipal(sid string, priv map[string]bool) bool {
 	case "S-1-5-10", "S-1-3-0", "S-1-5-32-544": // SELF, CREATOR OWNER, Administrators
 		return false
 	}
+	if strings.HasPrefix(sid, "S-1-5-21-") && strings.HasSuffix(sid, "-502") {
+		return false // krbtgt: whoever has its key already owns the domain
+	}
 	return !(strings.HasSuffix(sid, "-526") || strings.HasSuffix(sid, "-527")) // Key Admins
 }
 

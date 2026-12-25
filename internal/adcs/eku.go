@@ -55,13 +55,17 @@ func HasAuthEKU(t model.CertTemplate) bool {
 	return false
 }
 
-// RequestDispositionPendAll is the "set the request status to pending" bit of
-// the default policy module's RequestDisposition registry value.
+// RequestDispositionPendAll is the REQDISP_PENDINGFIRST bit of the default policy module's
+// RequestDisposition registry value: every request waits for a CA manager.
 const RequestDispositionPendAll = 0x100
 
-// CAPendsAll reports whether the CA's policy module marks every request
-// pending, so a certificate manager must approve each one (the CA-wide
-// equivalent of a template's manager-approval flag).
+// CAPendsAll reports whether the CA issues nothing without a CA manager: REQDISP_PENDINGFIRST is
+// set, or the disposition itself (low byte) is pending (0) or deny (2) instead of issue (1).
+// False when the value was not read.
 func CAPendsAll(ca model.CertificateAuthority) bool {
-	return ca.RequestDispositionCollected && ca.RequestDisposition&RequestDispositionPendAll != 0
+	if !ca.RequestDispositionCollected {
+		return false
+	}
+	d := ca.RequestDisposition
+	return d&RequestDispositionPendAll != 0 || d&0xff == 0 || d&0xff == 2
 }

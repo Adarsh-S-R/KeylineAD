@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -226,7 +227,7 @@ func registerAdditionalChecks() {
 	// Enrollable Certificate Templates with Weak Key Size: RSA templates below 2048 bits, or ECC
 	// templates below 256 bits (msPKI-Minimal-Key-Size is the curve size for ECDSA/ECDH).
 	Registry["kad-cfg-032"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.CAs) == 0 {
+		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
 		if !templateACLsCollected(data) {

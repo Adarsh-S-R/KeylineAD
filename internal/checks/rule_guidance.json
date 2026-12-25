@@ -835,7 +835,7 @@
   {
     "id": "kad-adcs-esc5",
     "name": "Vulnerable PKI Object Access Control in ADCS (ESC5)",
-    "description": "A non-Tier-0 principal has full control, generic write, WriteDacl, WriteOwner, or a write to all properties or to cACertificate, certificateTemplates or msDS-OIDToGroupLink on a PKI object: the Public Key Services containers, NTAuthCertificates, Enrollment Services or a CA's own enrollment object. Each principal and object pair is listed. The CA's own computer account and Cert Publishers hold such rights by design and are not counted.",
+    "description": "A non-Tier-0 principal has full control, generic write, WriteDacl, WriteOwner, or a write to all properties or to cACertificate, certificateTemplates or msDS-OIDToGroupLink on a PKI object: the Public Key Services containers, NTAuthCertificates, root and intermediate CA certificates, CRL distribution points, issuance policies, Enrollment Services or a CA's own enrollment object. Each principal and object pair is listed. The CA's own computer account and Cert Publishers hold such rights by design and are not counted.",
     "hacker_insight": "Attackers gain control over the CA server or AD objects to issue certificates for any user, leading to total domain compromise.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "remediation_summary": "Audit and restrict permissions on all PKI-related objects in AD and the CA server.",
@@ -849,7 +849,7 @@
   {
     "id": "kad-adcs-esc6",
     "name": "Certificate Authority Allows Arbitrary SAN in ADCS (ESC6)",
-    "description": "The CA has EDITF_ATTRIBUTESUBJECTALTNAME2 set, so any requester can add a SAN to the request, and a non-Tier-0 principal can enroll in a logon template at that CA. If every domain controller was probed and is in Full Enforcement (StrongCertificateBindingEnforcement=2) with no Schannel UPN mapping, the DCs reject a certificate whose SID extension does not match the SAN, so kad reports Secure; the flag should still be removed.",
+    "description": "The CA has EDITF_ATTRIBUTESUBJECTALTNAME2 set, so any requester can add a SAN to the request, and a non-Tier-0 principal can enroll in a logon template at that CA. If every domain controller was probed and is in Full Enforcement (StrongCertificateBindingEnforcement=2) with no Schannel UPN mapping, the DCs reject a certificate whose SID extension does not match the SAN, so kad reports the CA only when the extension is also missing (ESC9 or ESC16), because the requester can then put the target's SID in the SAN; the flag should be removed either way.",
     "hacker_insight": "Attackers use tools like Certipy to request certificates with a spoofed UPN in the SAN, effectively escalating privileges to the target account. The blast radius is full domain compromise if a Domain Admin or high-privilege account is impersonated.",
     "verification_cmd": "certutil -config \"<CAHost>\\<CAName>\" -getreg policy\\EditFlags",
     "remediation_summary": "Remove EDITF_ATTRIBUTESUBJECTALTNAME2 from the CA policy module and restart the CA; put every DC in Full Enforcement for certificate binding.",
@@ -894,7 +894,7 @@
   {
     "id": "kad-adcs-esc9",
     "name": "Certificate Template Missing Security Extension in ADCS (ESC9)",
-    "description": "A published logon template has CT_FLAG_NO_SECURITY_EXTENSION, so issued certificates lack the requester's SID, needs no approval or signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA. With write access to another account's UPN this allows impersonation through implicit mapping. If every DC was probed and is in Full Enforcement (StrongCertificateBindingEnforcement=2) with no Schannel UPN mapping, implicit mapping is refused and kad reports Secure. BloodHound data does not carry the enrollment flag, so the rule is Not Evaluable there.",
+    "description": "A published logon template has CT_FLAG_NO_SECURITY_EXTENSION, so issued certificates lack the requester's SID, needs no approval or signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA. With write access to another account's UPN this allows impersonation through implicit mapping. If every DC was probed and is in Full Enforcement (StrongCertificateBindingEnforcement=2) with no Schannel UPN mapping, implicit mapping is refused and kad reports the template only when its CA also accepts a requester-supplied SAN (ESC6). BloodHound data does not carry the enrollment flag, so the rule is Not Evaluable there.",
     "hacker_insight": "Attackers identify templates with weak ACLs and use them to request certificates for impersonation. This is often used to bypass template-level security restrictions.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "remediation_summary": "Clear the CT_FLAG_NO_SECURITY_EXTENSION flag (0x80000) on the template so certificates carry the requester's SID, and limit who can enroll.",
@@ -950,7 +950,7 @@
   {
     "id": "kad-adcs-esc14",
     "name": "Weak Certificate Mapping Write Access in ADCS (ESC14)",
-    "description": "A non-Tier-0 principal can write altSecurityIdentities (explicitly or through full control, generic write or write-all-properties) on a privileged account or a domain controller, so it can map a certificate it holds to that account. Key credential writes are reported by kad-pam-013 and AdminSDHolder by kad-dir-027. Ordinary accounts are not counted.",
+    "description": "A non-Tier-0 principal can write altSecurityIdentities (explicitly, through the Public Information property set, or through full control, generic write or write-all-properties) on a privileged account or a domain controller, so it can map a certificate it holds to that account. Key credential writes are reported by kad-pam-013 and AdminSDHolder by kad-dir-027. Ordinary accounts are not counted.",
     "hacker_insight": "Attackers with write access to user objects modify the altSecurityIdentities attribute to link their certificate to a Domain Admin account.",
     "verification_cmd": "Get-ADUser -Identity <TargetUser> -Properties altSecurityIdentities",
     "remediation_summary": "Restrict write access to the altSecurityIdentities attribute to highly privileged administrators only.",
@@ -978,7 +978,7 @@
   {
     "id": "kad-adcs-esc16",
     "name": "Certificate Authority Disables SID Security Extension in ADCS (ESC16)",
-    "description": "The CA has the SID security extension (1.3.6.1.4.1.311.25.2) in DisableExtensionList, so no certificate it issues carries the requester's SID, and a non-Tier-0 principal can enroll in a logon template there. If every DC was probed and is in Full Enforcement with no Schannel UPN mapping, implicit mapping is refused and kad reports Secure. Evaluated only when DisableExtensionList was read on the CA (not available from BloodHound data).",
+    "description": "The CA has the SID security extension (1.3.6.1.4.1.311.25.2) in DisableExtensionList, so no certificate it issues carries the requester's SID, and a non-Tier-0 principal can enroll in a logon template there. If every DC was probed and is in Full Enforcement with no Schannel UPN mapping, implicit mapping is refused and kad reports the CA only when it also accepts a requester-supplied SAN (ESC6). Evaluated only when DisableExtensionList was read on the CA (not available from BloodHound data).",
     "hacker_insight": "Attackers exploit this to impersonate users by providing certificates that lack SID information, causing the DC to fall back to weaker authentication methods.",
     "verification_cmd": "certutil -config \"<CAHost>\\<CAName>\" -getreg policy\\DisableExtensionList",
     "remediation_summary": "Enable the SID security extension on the CA to ensure proper user identification.",
