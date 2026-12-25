@@ -14,8 +14,8 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-// WritePDFToWriter renders the short report (summary, scores, routes, the critical findings in
-// detail and a list of every finding; the HTML report holds the rest), then drives a headless Chrome
+// WritePDFToWriter renders the short report (cover, summary, scores, routes and every finding
+// in detail; the HTML report also holds the other checks, the hops and the environment), then drives a headless Chrome
 // (or Chromium) instance to print it to PDF using the template's own @page / @media print rules
 // (A4 pages with a running footer), and streams the PDF bytes to w.
 // Requires a Chrome, Chromium, or (on Windows) Microsoft Edge binary discoverable on PATH or at a

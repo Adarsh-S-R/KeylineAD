@@ -70,7 +70,7 @@ type reportRoadmapItem struct {
 	TestID      string
 	Name        string
 	Severity    string
-	Owner       string
+	Area        string
 	EffortLabel string
 	IsEasyWin   bool
 	Affected    int
@@ -201,7 +201,7 @@ func buildVerifiedStrengths(data *model.ScanData, env reportEnvStats, g *graph.G
 	if env.TotalDCs > 0 && env.SMBSigningDCs == env.TotalDCs {
 		add(fmt.Sprintf("SMB signing required across all %d probed DC(s)", env.TotalDCs))
 	}
-	if env.TotalUsers > 0 && !env.GuestEnabled {
+	if env.GuestSeen && !env.GuestEnabled {
 		add("Built-in Guest account disabled")
 	}
 	if env.TotalComputers > 0 && env.LAPSComputers > 0 {
@@ -214,7 +214,7 @@ func buildVerifiedStrengths(data *model.ScanData, env reportEnvStats, g *graph.G
 		// Fall back cleanly to highest-severity secure controls observed.
 		for _, c := range sec {
 			if c.Severity == model.SeverityCritical || c.Severity == model.SeverityHigh {
-				add(c.Name + " passed")
+				add("Not found: " + c.Name)
 			}
 			if len(out) >= 5 {
 				break
@@ -415,21 +415,6 @@ func resolveAttackPaths(g *graph.Graph) []reportAttackPath {
 	return out
 }
 
-func ownerForFinding(testID, category string) string {
-	switch {
-	case strings.HasPrefix(testID, "kad-adcs"):
-		return "PKI team"
-	case strings.Contains(category, "Privileged"):
-		return "Identity team"
-	case strings.Contains(category, "Authentication"):
-		return "Identity team"
-	case strings.Contains(category, "Directory"):
-		return "AD team"
-	default:
-		return "Server team"
-	}
-}
-
 func buildRoadmap(vuln []reportFindingItem, g *graph.Graph) []reportRoadmapPhase {
 	if len(vuln) == 0 {
 		return nil
@@ -465,7 +450,7 @@ func buildRoadmap(vuln []reportFindingItem, g *graph.Graph) []reportRoadmapPhase
 			TestID:      f.TestID,
 			Name:        f.Name,
 			Severity:    string(f.Severity),
-			Owner:       ownerForFinding(f.TestID, f.Category),
+			Area:        f.Area,
 			EffortLabel: f.EffortLabel,
 			IsEasyWin:   f.IsEasyWin,
 			Affected:    f.AffectedCount,

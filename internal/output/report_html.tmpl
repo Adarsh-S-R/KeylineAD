@@ -25,7 +25,7 @@ section{margin-bottom:46px}section>h2{margin-bottom:6px}section>.sub{margin-bott
 .nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:18px}.nums div{color:#51607a;font-size:13px}.nums b{display:block;font-size:26px;line-height:1.25;color:#11192c}
 .nums b.critical,.critical{color:#c62a2f}.nums b.high,.high{color:#b4540a}.nums b.moderate,.moderate{color:#806000}.nums b.low,.low{color:#51607a}
 .sev{font-weight:600;text-transform:capitalize}
-.Failed{color:#c62a2f}.Passed{color:#14703f}.Not{color:#51607a}
+.Finding{color:#c62a2f}.OK{color:#14703f}.Not{color:#51607a}
 .scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 th{text-align:left;font-size:12.5px;font-weight:600;color:#51607a;padding:10px 12px;border-bottom:1px solid #d5deec;white-space:nowrap}
@@ -58,7 +58,7 @@ summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:n
 <body>
 <nav aria-label="Report sections">
   <div class="brand">{{if .Brand.Logo}}<img src="{{.Brand.Logo}}" alt="{{.Brand.Company}}">{{else}}{{template "logo"}}{{end}}</div>
-  <a href="#summary">Summary</a><a href="#scores">Scores by area</a><a href="#plan">Fix plan</a><a href="#paths">Attack paths</a><a href="#checks">All checks</a><a href="#objects">Affected objects</a><a href="#environment">Environment</a><a href="#collected">What was collected</a>
+  <a href="#summary">Summary</a><a href="#scores">Scores by area</a><a href="#plan">Fix plan</a><a href="#paths">Attack paths</a><a href="#checks">Findings and checks</a><a href="#objects">Affected objects</a><a href="#environment">Environment</a><a href="#collected">What was collected</a>
 </nav>
 <main>
 <section id="summary">
@@ -66,23 +66,23 @@ summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:n
   <p class="muted" style="margin:4px 0 18px">Active Directory security report, {{.ScanDateFull}}{{if .Brand.Client}}, prepared for {{.Brand.Client}}{{end}}{{if .Brand.Company}}, {{.Brand.Company}}{{end}}</p>
   <div class="card pad score {{.GradeClass}}"><div class="n">{{.ScoreValue}}{{if .ScoreAvailable}}<small> / 100</small>{{end}}</div><p><strong>{{.GradeLabel}}, Grade {{.Grade}}.</strong> {{.PostureSummary}}</p></div>
   {{if .ExecutiveBrief}}<div class="card pad"><strong>Executive Brief (AI-generated, review before sharing)</strong><p>{{.ExecutiveBrief}}</p></div>{{end}}
-  <div class="card pad nums"><div><b class="critical">{{.SR.Summary.Critical}}</b>critical</div><div><b class="high">{{.SR.Summary.High}}</b>high</div><div><b class="moderate">{{.SR.Summary.Moderate}}</b>moderate</div><div><b class="low">{{.SR.Summary.Low}}</b>low</div><div><b>{{len .Secure}}</b>passed</div><div><b>{{len .NotEvaluable}}</b>not assessed</div><div><b>{{.PathTotal}}</b>with a Tier-0 path</div></div>
-  {{if .Worst}}<div class="card"><table><thead><tr><th>Worst problems</th><th>Fix</th><th>Owner</th><th>Effort</th></tr></thead><tbody>{{range .Worst}}<tr><td><a href="#finding-{{slug .TestID}}"><strong>{{.Name}}</strong></a></td><td>{{if .RemediationSummary}}{{.RemediationSummary}}{{else}}See the finding{{end}}</td><td>{{.Owner}}</td><td>{{.EffortLabel}}</td></tr>{{end}}</tbody></table></div>{{end}}
+  <div class="card pad nums"><div><b class="critical">{{.SR.Summary.Critical}}</b>critical</div><div><b class="high">{{.SR.Summary.High}}</b>high</div><div><b class="moderate">{{.SR.Summary.Moderate}}</b>moderate</div><div><b class="low">{{.SR.Summary.Low}}</b>low</div><div><b>{{len .Secure}}</b>checks OK</div><div><b>{{len .NotEvaluable}}</b>not checked</div><div><b>{{.PathTotal}}</b>with a Tier-0 path</div></div>
+  {{if .Worst}}<div class="card"><table><thead><tr><th>Worst problems</th><th>Fix</th><th>Area</th><th>Effort</th></tr></thead><tbody>{{range .Worst}}<tr><td><a href="#finding-{{slug .TestID}}"><strong>{{.Name}}</strong></a></td><td>{{if .RemediationSummary}}{{.RemediationSummary}}{{else}}See the finding{{end}}</td><td>{{.Area}}</td><td>{{.EffortLabel}}</td></tr>{{end}}</tbody></table></div>{{end}}
   {{if .Strengths}}<div class="card pad"><h3>Already in good shape</h3><ul style="margin-top:6px;padding-left:20px">{{range .Strengths}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
 </section>
 
 <section id="scores">
-  <h2>Scores by area</h2><p class="sub">{{.EvaluatedCount}} of {{.TotalChecks}} checks could be assessed ({{.CoveragePct}}%). The percentage counts assessed checks only.</p>
-  <div class="card scroll"><table><thead><tr><th>Area</th><th style="width:34%">Passed</th><th class="r">Passed</th><th class="r">Failed</th><th class="r">Not assessed</th></tr></thead><tbody>
-  {{range .Categories}}<tr><td><strong>{{.Name}}</strong></td><td><div class="bar"><i style="--w:{{.Percent}}%"></i><b>{{.Percent}}%</b></div></td><td class="r">{{.Secure}}</td><td class="r">{{.Vulnerable}}</td><td class="r">{{.NotEvaluable}}</td></tr>{{end}}
-  <tr><td><strong>All areas</strong></td><td><div class="bar"><i style="--w:{{.PassRate}}%"></i><b>{{.PassRate}}%</b></div></td><td class="r"><strong>{{len .Secure}}</strong></td><td class="r"><strong>{{len .Vulnerable}}</strong></td><td class="r"><strong>{{len .NotEvaluable}}</strong></td></tr>
+  <h2>Scores by area</h2><p class="sub">{{.EvaluatedCount}} of {{.TotalChecks}} checks could be made ({{.CoveragePct}}%). A finding is a problem that was found; OK means the check ran and the problem is not there.</p>
+  <div class="card scroll"><table><thead><tr><th>Area</th><th style="width:34%">Share OK</th><th class="r">OK</th><th class="r">Findings</th><th class="r">Not checked</th></tr></thead><tbody>
+  {{range .Categories}}<tr><td><strong>{{.Name}}</strong></td><td>{{if or .Secure .Vulnerable}}<div class="bar"><i style="--w:{{.Percent}}%"></i><b>{{.Percent}}%</b></div>{{else}}<span class="muted">Not checked</span>{{end}}</td><td class="r">{{.Secure}}</td><td class="r">{{.Vulnerable}}</td><td class="r">{{.NotEvaluable}}</td></tr>{{end}}
+  <tr><td><strong>All areas</strong></td><td>{{if or .Secure .Vulnerable}}<div class="bar"><i style="--w:{{.PassRate}}%"></i><b>{{.PassRate}}%</b></div>{{else}}<span class="muted">Not checked</span>{{end}}</td><td class="r"><strong>{{len .Secure}}</strong></td><td class="r"><strong>{{len .Vulnerable}}</strong></td><td class="r"><strong>{{len .NotEvaluable}}</strong></td></tr>
   </tbody></table></div>
 </section>
 
 <section id="plan">
-  <h2>Fix plan</h2><p class="sub">Critical and high findings in the order to handle them. Moderate and low ones are under All checks.</p>
+  <h2>Fix plan</h2><p class="sub">Critical and high findings in the order to handle them. Moderate and low ones are under Findings and checks.</p>
   {{range .Roadmap}}<h3 style="margin:14px 0 8px">{{.Title}}, {{.Horizon}} <span class="muted" style="font-weight:400">({{len .Items}})</span></h3>
-  <div class="card scroll"><table><thead><tr><th>Finding</th><th>Severity</th><th>Owner</th><th>Effort</th><th>Impact</th></tr></thead><tbody>{{range .Items}}<tr><td><a href="#finding-{{slug .TestID}}">{{.Name}}</a> <span class="mono muted">{{.FindingCode}}</span></td><td class="sev {{.Severity}}">{{.Severity}}</td><td>{{.Owner}}</td><td>{{.EffortLabel}}</td><td>{{.ImpactNote}}</td></tr>{{end}}</tbody></table></div>
+  <div class="card scroll"><table><thead><tr><th>Finding</th><th>Severity</th><th>Area</th><th>Effort</th><th>Impact</th></tr></thead><tbody>{{range .Items}}<tr><td><a href="#finding-{{slug .TestID}}">{{.Name}}</a> <span class="mono muted">{{.FindingCode}}</span></td><td class="sev {{.Severity}}">{{.Severity}}</td><td>{{.Area}}</td><td>{{.EffortLabel}}</td><td>{{.ImpactNote}}</td></tr>{{end}}</tbody></table></div>
   {{else}}<div class="card empty">No critical or high findings.</div>{{end}}
 </section>
 
@@ -98,21 +98,21 @@ summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:n
 </section>
 
 <section id="checks">
-  <h2>All {{.TotalChecks}} checks</h2><p class="sub">Every rule with its result. Open one for the reason, affected objects, commands and fix.</p>
-  <div class="tools" id="results"><button type="button" aria-pressed="true" data-v="">All {{.TotalChecks}}</button><button type="button" aria-pressed="false" data-v="Failed">Failed {{len .Vulnerable}}</button><button type="button" aria-pressed="false" data-v="Passed">Passed {{len .Secure}}</button><button type="button" aria-pressed="false" data-v="Not assessed">Not assessed {{len .NotEvaluable}}</button></div>
+  <h2>Findings and checks</h2><p class="sub">Findings are the problems in this domain. The other checks either ran and found nothing wrong (OK) or could not be made with the data collected. Open any row for its detail. Commands are examples: replace the names in them and read them before running. <code>dsacls /R</code> removes every explicit entry the named principal has on the object, so note the ones you want to keep first.</p>
+  <div class="tools" id="results"><button type="button" aria-pressed="true" data-v="Finding">Findings {{len .Vulnerable}}</button><button type="button" aria-pressed="false" data-v="OK">OK, not found {{len .Secure}}</button><button type="button" aria-pressed="false" data-v="Not checked">Not checked {{len .NotEvaluable}}</button><button type="button" aria-pressed="false" data-v="">Everything {{.TotalChecks}}</button></div>
   <div class="tools"><input type="search" id="q" placeholder="Search checks, rule IDs or objects" aria-label="Search checks"><select id="sev" aria-label="Severity"><option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="moderate">Moderate</option><option value="low">Low</option></select><select id="cat" aria-label="Area"><option value="">All areas</option>{{range .Categories}}<option>{{.Name}}</option>{{end}}</select><button type="button" id="easy" aria-pressed="false">Quick wins</button><button type="button" id="all">Open all shown</button></div>
   <p class="muted" id="shown" aria-live="polite" style="margin-bottom:8px"></p>
   <div class="card"><div class="head"><span>Result</span><span>Severity</span><span>Check</span><span>Rule</span><span>Affected</span><span></span></div>
-  {{range .AllChecks}}{{$o := outcome .Outcome}}<details class="check" id="finding-{{slug .TestID}}" data-o="{{$o}}" data-s="{{.Severity}}" data-c="{{.Category}}" data-e="{{.IsEasyWin}}" data-t="{{.SearchText}}"><summary class="row"><b class="{{$o}}">{{$o}}</b><span class="sev {{.Severity}}">{{.Severity}}</span><span class="t">{{.Name}}</span><span class="mono muted id">{{.TestID}}</span><span class="muted c">{{if eq $o "Failed"}}{{.AffectedCount}}{{else if eq $o "Passed"}}none{{else}}unknown{{end}}</span><span class="x" aria-hidden="true"></span></summary>
+  {{range .AllChecks}}{{$o := outcome .Outcome}}<details class="check" id="finding-{{slug .TestID}}" data-o="{{$o}}" data-s="{{.Severity}}" data-c="{{.Category}}" data-e="{{.IsEasyWin}}" data-t="{{.SearchText}}"><summary class="row"><b class="{{$o}}">{{$o}}</b><span class="sev {{.Severity}}">{{.Severity}}</span><span class="t">{{.Name}}</span><span class="mono muted id">{{.TestID}}</span><span class="muted c">{{if eq $o "Finding"}}{{.AffectedCount}}{{else if eq $o "OK"}}not found{{else}}unknown{{end}}</span><span class="x" aria-hidden="true"></span></summary>
     <dl class="kv"><dt>Area</dt><dd>{{.Category}}{{if .IsCustom}}, custom finding{{end}}</dd>
-    {{if eq $o "Not assessed"}}<dt>Not assessed</dt><dd>{{if .NotEvaluableReason}}{{.NotEvaluableReason}}{{else}}The data this check needs was not collected.{{end}}</dd>{{else if eq $o "Passed"}}<dt>Result</dt><dd>Checked. This problem was not found in the data collected.</dd>{{end}}
+    {{if eq $o "Not checked"}}<dt>Not checked</dt><dd>{{if .NotEvaluableReason}}{{.NotEvaluableReason}}{{else}}The data this check needs was not collected.{{end}}</dd>{{else if eq $o "OK"}}<dt>Result</dt><dd>Checked, and this problem was not found in the data collected. Nothing to do.</dd>{{end}}
     {{if .Description}}<dt>What it checks</dt><dd>{{.Description}}</dd>{{end}}
-    {{if and (eq $o "Failed") .HackerProse}}<dt>Why it matters</dt><dd>{{.HackerProse}}</dd>{{end}}
+    {{if and (eq $o "Finding") .HackerProse}}<dt>Why it matters</dt><dd>{{.HackerProse}}</dd>{{end}}
     {{if .AnalystNotes}}<dt>Analyst notes</dt><dd>{{.AnalystNotes}}</dd>{{end}}
     {{if .DisplayObjects}}<dt>Objects ({{len .AffectedObjects}})</dt><dd><div class="objs"><table><thead><tr><th>Object</th><th>Type</th><th>Distinguished name</th></tr></thead><tbody>{{range .DisplayObjects}}<tr><td><strong>{{.DisplayName}}</strong></td><td>{{.Type}}</td><td class="mono">{{if .DN}}{{.DN}}{{else}}{{.ID}}{{end}}</td></tr>{{end}}</tbody></table></div>{{if .ExtraObjects}}<p class="muted">{{.ExtraObjects}} more are in kad ui and the JSON export.</p>{{end}}</dd>{{end}}
     {{if .VerificationCLI}}<dt>Verify</dt><dd><div class="cmd"><code>{{.VerificationCLI}}</code></div></dd>{{end}}
-    {{if ne $o "Passed"}}{{if .RemediationSummary}}<dt>Fix</dt><dd>{{.RemediationSummary}}</dd>{{end}}{{if .RemediationCLI}}<dt>Fix command</dt><dd><div class="cmd"><code>{{.RemediationCLI}}</code></div></dd>{{end}}{{if .RemediationGUI}}<dt>GUI steps</dt><dd>{{.RemediationGUI}}</dd>{{end}}{{if .ValidationCmd}}<dt>Check after</dt><dd><div class="cmd"><code>{{.ValidationCmd}}</code></div></dd>{{end}}{{end}}
-    {{if eq $o "Failed"}}<dt>Effort</dt><dd>{{.EffortLabel}}{{if .IsEasyWin}}, quick win{{end}}. Owner: {{.Owner}}. Score weight {{.Weight}}.</dd>{{end}}
+    {{if eq $o "Finding"}}{{if .RemediationSummary}}<dt>Fix</dt><dd>{{.RemediationSummary}}</dd>{{end}}{{if .RemediationCLI}}<dt>Example command</dt><dd><div class="cmd"><code>{{.RemediationCLI}}</code></div></dd>{{end}}{{if .RemediationGUI}}<dt>GUI steps</dt><dd>{{.RemediationGUI}}</dd>{{end}}{{if .ValidationCmd}}<dt>Check after</dt><dd><div class="cmd"><code>{{.ValidationCmd}}</code></div></dd>{{end}}{{end}}
+    {{if eq $o "Finding"}}<dt>Effort</dt><dd>{{.EffortLabel}}{{if .IsEasyWin}}, quick win{{end}}. Score weight {{.Weight}}.</dd>{{end}}
     {{if .References}}<dt>References</dt><dd>{{range $i, $r := .References}}{{if $i}}<br>{{end}}{{$r}}{{end}}</dd>{{end}}</dl></details>
   {{else}}<div class="empty">No checks were run.</div>{{end}}</div>
 </section>
@@ -127,7 +127,7 @@ summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:n
   <div class="facts">
     <div class="card pad"><h3>Domain</h3><dl>{{if .Data.Domain}}<dt>Domain level</dt><dd>{{.Env.DFLName}}</dd><dt>Forest level</dt><dd>{{.Env.FFLName}}</dd><dt>Machine account quota</dt><dd>{{.Data.Domain.MachineAccountQuota}}</dd><dt>Entra ID sync</dt><dd>{{if .Data.Domain.EntraIDSyncDetected}}Detected{{else}}Not detected{{end}}</dd><dt>Recycle Bin</dt><dd>{{if .Data.Domain.RecycleBinCollected}}{{if .Data.Domain.IsRecycleBinEnabled}}On{{else}}Off{{end}}{{else}}Unknown{{end}}</dd><dt>krbtgt password age</dt><dd>{{if .Data.Domain.KRBTGTPasswordLastSet}}{{.Data.Domain.KRBTGTPasswordAge}} days{{else}}Unknown{{end}}</dd>{{else}}<dt>Domain</dt><dd>{{.Domain}}</dd>{{end}}</dl></div>
     <div class="card pad"><h3>Accounts and computers</h3><dl><dt>Users, enabled of all</dt><dd>{{.Env.EnabledUsers}} of {{.Env.TotalUsers}}</dd><dt>Privileged users</dt><dd>{{.Env.PrivilegedUsers}}</dd><dt>Password never expires</dt><dd>{{.Env.PwdNeverExpiresUsers}}</dd><dt>Never logged on</dt><dd>{{.Env.NeverLoggedOnUsers}}</dd><dt>Computers, enabled of all</dt><dd>{{.Env.EnabledComputers}} of {{.Env.TotalComputers}}</dd><dt>With LAPS</dt><dd>{{.Env.LAPSComputers}}</dd><dt>Stale / old Windows</dt><dd>{{.Env.StaleComputers}} / {{.Env.LegacyComputers}}</dd><dt>Groups, privileged of all</dt><dd>{{.Env.PrivilegedGroupsCount}} of {{.Env.TotalGroups}}</dd></dl></div>
-    <div class="card pad"><h3>Servers and policy</h3><dl><dt>Domain controllers</dt><dd>{{.Env.TotalDCs}}{{if .Env.RODCs}} ({{.Env.RODCs}} read-only){{end}}</dd><dt>DCs enforcing LDAP signing</dt><dd>{{.Env.LDAPSigningDCs}} of {{.Env.TotalDCs}}</dd><dt>DCs requiring SMB signing</dt><dd>{{.Env.SMBSigningDCs}} of {{.Env.TotalDCs}}</dd><dt>CAs / templates</dt><dd>{{.Env.TotalCAs}} / {{.Env.TotalTemplates}}</dd><dt>GPOs / OUs</dt><dd>{{.Env.TotalGPOs}} / {{.Env.TotalOUs}}</dd><dt>Trusts / DNS zones</dt><dd>{{.Env.TotalTrusts}} / {{.Env.TotalDNSZones}}</dd><dt>gMSAs</dt><dd>{{.Env.TotalGMSAs}}</dd></dl></div>
+    <div class="card pad"><h3>Servers and policy</h3><dl><dt>Domain controllers</dt><dd>{{.Env.TotalDCs}}{{if .Env.RODCs}} ({{.Env.RODCs}} read-only){{end}}</dd><dt>DCs enforcing LDAP signing</dt><dd>{{if .Env.LDAPSigningKnown}}{{.Env.LDAPSigningDCs}} of {{.Env.LDAPSigningKnown}} checked{{else}}Not checked{{end}}</dd><dt>DCs requiring SMB signing</dt><dd>{{if .Env.SMBSigningKnown}}{{.Env.SMBSigningDCs}} of {{.Env.SMBSigningKnown}} checked{{else}}Not checked{{end}}</dd><dt>CAs / templates</dt><dd>{{.Env.TotalCAs}} / {{.Env.TotalTemplates}}</dd><dt>GPOs / OUs</dt><dd>{{.Env.TotalGPOs}} / {{.Env.TotalOUs}}</dd><dt>Trusts / DNS zones</dt><dd>{{.Env.TotalTrusts}} / {{.Env.TotalDNSZones}}</dd><dt>gMSAs</dt><dd>{{.Env.TotalGMSAs}}</dd></dl></div>
     <div class="card pad"><h3>Password policy</h3><dl>{{if .Data.Domain}}{{with .Data.Domain.PasswordPolicy}}<dt>Minimum length</dt><dd>{{.MinLength}}</dd><dt>Maximum age</dt><dd>{{if .NeverExpires}}Never expires{{else}}{{.MaxAge}} days{{end}}</dd><dt>History</dt><dd>{{.HistoryCount}}</dd><dt>Complexity</dt><dd>{{if .ComplexityEnabled}}On{{else}}Off{{end}}</dd>{{else}}<dt>Password policy</dt><dd>Not collected</dd>{{end}}{{with .Data.Domain.LockoutPolicy}}<dt>Lockout after</dt><dd>{{if .Threshold}}{{.Threshold}} tries{{else}}Never{{end}}</dd><dt>Lockout lasts</dt><dd>{{if .UntilAdminUnlock}}Until unlocked{{else}}{{.Duration}} min{{end}}</dd>{{else}}<dt>Lockout policy</dt><dd>Not collected</dd>{{end}}{{else}}<dt>Policies</dt><dd>Not collected</dd>{{end}}</dl></div>
   </div>
   {{if .Data.DCs}}<div class="card scroll"><table><thead><tr><th>Domain controller</th><th>Operating system</th><th>Role</th></tr></thead><tbody>{{range .Data.DCs}}<tr><td><strong>{{.Hostname}}</strong></td><td>{{.OperatingSystem}}</td><td>{{if .IsRODC}}Read-only{{else}}Writable{{end}}</td></tr>{{end}}</tbody></table></div>{{end}}
@@ -137,7 +137,7 @@ summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:n
 </section>
 
 <section id="collected">
-  <h2>What was collected</h2><p class="sub">Checks that need data missing here are marked Not assessed.</p>
+  <h2>What was collected</h2><p class="sub">Checks that need data missing here are marked Not checked.</p>
   <div class="card scroll"><table><thead><tr><th>Source</th><th>Status</th><th>Detail</th></tr></thead><tbody>{{range .Telemetry}}<tr><td><strong>{{.Label}}</strong></td><td>{{.Value}}</td><td>{{.Detail}}</td></tr>{{end}}</tbody></table></div>
   {{if .CoverageNotes}}<div class="card pad"><h3>Notes from the collection</h3><ul style="margin-top:6px;padding-left:20px">{{range .CoverageNotes}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
   <p class="muted">Made with KeylineAD (Apache-2.0). Scan {{.ScanID}}.</p>
@@ -146,8 +146,8 @@ summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:n
 <script>
 (function(){
   var $=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))},id=function(i){return document.getElementById(i)};
-  var checks=$("details.check"),f={o:"",s:"",c:"",e:false,q:""};
-  function apply(){var n=0;checks.forEach(function(d){var x=d.dataset,ok=(!f.o||x.o===f.o)&&(!f.s||x.s===f.s)&&(!f.c||x.c===f.c)&&(!f.e||(x.e==="true"&&x.o==="Failed"))&&(!f.q||x.t.toLowerCase().indexOf(f.q)>=0);d.hidden=!ok;if(ok)n++});id("shown").textContent=n+" shown"}
+  var checks=$("details.check"),f={o:"Finding",s:"",c:"",e:false,q:""};
+  function apply(){var n=0;checks.forEach(function(d){var x=d.dataset,ok=(!f.o||x.o===f.o)&&(!f.s||x.s===f.s)&&(!f.c||x.c===f.c)&&(!f.e||(x.e==="true"&&x.o==="Finding"))&&(!f.q||x.t.toLowerCase().indexOf(f.q)>=0);d.hidden=!ok;if(ok)n++});id("shown").textContent=n+" shown"}
   $("#results button").forEach(function(b){b.onclick=function(){f.o=b.dataset.v;$("#results button").forEach(function(o){o.setAttribute("aria-pressed",o===b)});apply()}});
   id("q").oninput=function(){f.q=this.value.trim().toLowerCase();apply()};id("sev").onchange=function(){f.s=this.value;apply()};id("cat").onchange=function(){f.c=this.value;apply()};
   id("easy").onclick=function(){f.e=!f.e;this.setAttribute("aria-pressed",f.e);apply()};

@@ -29,7 +29,7 @@ var fontSemiBoldWOFF2 []byte
 var fontBoldWOFF2 []byte
 
 // The two reports share their data (buildReportView) and differ in scope: the HTML report holds
-// every check in full, the PDF is the short version for readers who need the outcome.
+// every check in full, the PDF is the document to hand over, with every finding explained.
 //
 //go:embed report_html.tmpl
 var htmlReportTemplate string
@@ -88,7 +88,7 @@ type reportFindingItem struct {
 	ValidationCmd      string
 	References         []string
 	EffortLabel        string
-	Owner              string
+	Area               string
 	SearchText         string
 	DisplayObjects     []model.AffectedObject
 	ExtraObjects       int
@@ -110,7 +110,9 @@ type reportEnvStats struct {
 	TotalDCs              int
 	RODCs                 int
 	LDAPSigningDCs        int
+	LDAPSigningKnown      int // DCs whose LDAP signing was actually read
 	SMBSigningDCs         int
+	SMBSigningKnown       int
 	TotalUsers            int
 	EnabledUsers          int
 	DisabledUsers         int
@@ -135,6 +137,7 @@ type reportEnvStats struct {
 	TotalTrusts           int
 	TotalGMSAs            int
 	TotalDNSZones         int
+	GuestSeen             bool
 	GuestEnabled          bool
 	DefaultAdminActive    bool
 }
@@ -163,9 +166,9 @@ type reportViewData struct {
 	EasyWins       []reportFindingItem
 	TopFindings    []reportFindingItem
 	Worst          []reportFindingItem // the three findings the summary leads with
-	Detailed       []reportFindingItem // findings the PDF explains in full
-	DetailedTitle  string
-	AllChecks      []reportFindingItem // failed, then passed, then not assessed
+	BySeverity     []reportSeverityGroup
+	AllChecks      []reportFindingItem // findings, then checks that are fine, then those not checked
+	CoverArt       template.HTML
 	KeyRoutes      []reportRoute
 	ReachNote      string
 	Brand          Branding
@@ -256,7 +259,7 @@ func enrichFinding(c model.CheckResult) reportFindingItem {
 		ValidationCmd:      valCmd,
 		References:         refs,
 		EffortLabel:        effortForRating(c.StarRating),
-		Owner:              ownerForFinding(c.TestID, c.Category),
+		Area:               shortCategoryName(c.Category),
 		SearchText:         buildFindingSearchText(c, desc),
 		DisplayObjects:     dispObjs,
 		ExtraObjects:       extraObjs,
@@ -344,6 +347,12 @@ func computeEnvStats(data *model.ScanData) reportEnvStats {
 		if dc.IsRODC {
 			env.RODCs++
 		}
+		if dc.LDAPSigningEnforced != nil {
+			env.LDAPSigningKnown++
+		}
+		if dc.SMBSigningRequired != nil {
+			env.SMBSigningKnown++
+		}
 		if dc.LDAPSigningEnforced != nil && *dc.LDAPSigningEnforced {
 			env.LDAPSigningDCs++
 		}
@@ -373,8 +382,9 @@ func computeEnvStats(data *model.ScanData) reportEnvStats {
 		if len(a.SIDHistory) > 0 {
 			env.SIDHistoryUsers++
 		}
-		if (strings.HasSuffix(a.SID, "-501") || strings.EqualFold(a.SAMAccountName, "Guest")) && a.IsEnabled {
-			env.GuestEnabled = true
+		if strings.HasSuffix(a.SID, "-501") || strings.EqualFold(a.SAMAccountName, "Guest") {
+			env.GuestSeen = true
+			env.GuestEnabled = env.GuestEnabled || a.IsEnabled
 		}
 		if (strings.HasSuffix(a.SID, "-500") || strings.EqualFold(a.SAMAccountName, "Administrator")) && a.IsEnabled {
 			env.DefaultAdminActive = true
@@ -548,7 +558,6 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph)
 	env := computeEnvStats(data)
 	worst := pickWorst(vuln, g)
 	recovery := computeRecoveryForecast(sr, g, worst)
-	detailed, detailedTitle := pickDetailed(vuln)
 
 	view := reportViewData{
 		SR:             sr,
@@ -574,8 +583,8 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph)
 		EasyWins:       easy,
 		TopFindings:    topN,
 		Worst:          worst,
-		Detailed:       detailed,
-		DetailedTitle:  detailedTitle,
+		BySeverity:     groupBySeverity(vuln),
+		CoverArt:       buildAttackGraphMotifSVG(),
 		AllChecks:      allChecks(vuln, sec, ne),
 		KeyRoutes:      keyRoutes(g),
 		ReachNote:      reachNote(g),

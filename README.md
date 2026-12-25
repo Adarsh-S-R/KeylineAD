@@ -33,7 +33,7 @@
 - **Attack graph:** trace paths to Tier-0, rank choke points, run Cypher, and copy abuse commands per edge.
 - **Fix preview:** see how a fix changes the score and Tier-0 paths before touching production.
 - **History and overrides:** compare scans, adjust outcomes and severities, and add custom findings.
-- **Reports:** a short PDF for decision makers, a self-contained HTML report with every check, your own branding (`--company`, `--client`, `--logo`), and BloodHound CE export or direct upload.
+- **Reports:** a PDF that explains every finding, a self-contained HTML report with every check, your own branding (`--company`, `--client`, `--logo`), and BloodHound CE export or direct upload.
 
 ---
 

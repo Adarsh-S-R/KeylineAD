@@ -108,14 +108,14 @@ func TestWriteHTMLToWriterLightReport(t *testing.T) {
 		`grade-C`,
 		`Scores by area`,
 		`Fix plan`,
-		`All 3 checks`,
+		`Findings and checks`,
 		`AS-REP Roastable Accounts`,
 		`CRIT-1`,
 		`id="finding-kad-auth-001"`,
 		`Why it matters`,
 		`GUI steps`,
 		`SYSVOL not mounted`,
-		`This problem was not found`,
+		`this problem was not found`,
 		`Affected objects`,
 		`Windows Server 2016 (7)`,
 		`John Doe`,
@@ -249,5 +249,20 @@ func TestAIEnrichmentFallbacks(t *testing.T) {
 	}
 	if strings.Contains(sentBody, "Custom Unhardened SPN") || strings.Contains(sentBody, "Custom test finding") {
 		t.Fatalf("custom finding text was sent to the AI endpoint: %s", sentBody)
+	}
+}
+
+// An area with no completed check must not be shown as "0% OK": nothing was measured.
+func TestAreaWithoutChecksIsNotZeroPercent(t *testing.T) {
+	sr := &model.ScanResult{Domain: "x.local", Checks: []model.CheckResult{{
+		TestID: "kad-auth-001", Name: "AS-REP Roastable Accounts", Category: "Authentication and Authorization", Severity: model.SeverityHigh,
+		Outcome: model.OutcomeNotEvaluable, NotEvaluableReason: "accounts not collected",
+	}}}
+	var buf bytes.Buffer
+	if err := WriteHTMLToWriter(sr, &model.ScanData{}, nil, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "<b>0%</b>") {
+		t.Error("an area where nothing was checked is shown as 0% OK")
 	}
 }

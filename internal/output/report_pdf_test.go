@@ -22,7 +22,7 @@ func exampleScan(t *testing.T) (*model.ScanResult, *model.ScanData, *graph.Graph
 	return &model.ScanResult{Domain: "corp.local", ScanID: "KL-1", Score: score, ScoreAvailable: ok, Summary: scoring.Summarize(res), Checks: res, ScanData: d}, d, graph.Build(d)
 }
 
-// The PDF lists every finding but explains only the critical ones; the HTML holds every check.
+// The PDF lists and explains every finding; the HTML also holds the checks that are not findings.
 func TestReportScopes(t *testing.T) {
 	sr, d, g := exampleScan(t)
 	var pdf, html bytes.Buffer
@@ -35,8 +35,8 @@ func TestReportScopes(t *testing.T) {
 	if n := strings.Count(html.String(), `<details class="check"`); n != len(sr.Checks) {
 		t.Errorf("HTML shows %d checks, want all %d", n, len(sr.Checks))
 	}
-	if n := strings.Count(pdf.String(), "<article>"); n != sr.Summary.Critical {
-		t.Errorf("PDF details %d findings, want the %d critical ones", n, sr.Summary.Critical)
+	if n := strings.Count(pdf.String(), "<article "); n != sr.Summary.Vulnerable {
+		t.Errorf("PDF details %d findings, want all %d", n, sr.Summary.Vulnerable)
 	}
 	for _, c := range sr.Checks {
 		if listed := strings.Contains(pdf.String(), `<td class="mono nw">`+c.TestID+`</td>`); listed != (c.Outcome == model.OutcomeVulnerable) {
@@ -89,7 +89,7 @@ func TestBranding(t *testing.T) {
 	if err := renderReport(pdfReportTemplate, buildReportView(sr, d, g), &buf); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"prepared for Acme by Mantrix &lt;b&gt;", `src="data:image/png;base64,`} {
+	for _, want := range []string{"Prepared for<b>Acme</b>", "Prepared by<b>Mantrix &lt;b&gt;</b>", `src="data:image/png;base64,`} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("missing %q", want)
 		}

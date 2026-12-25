@@ -856,7 +856,7 @@ bloodyAD -d ${dom} -u '${srcSam}' -p '<pass>' --host <dc> set object '${stripDom
     windowsAbuse: () =>
       `kerberos::golden /user:<user> /domain:<src_domain> /sid:<src_sid> /krbtgt:<trust_or_krbtgt> /sids:<target_sid>-<rid_ge_1000> /ptt`,
     opsec: "Cross-forest TGS requests carrying injected RID >= 1000 SIDHistory values across the trust boundary.",
-    remediation: "Enable SID filtering (Set-ADTrust -SIDFilteringQuarantined Enabled) and disable TREAT_AS_EXTERNAL.",
+    remediation: "Disable TREAT_AS_EXTERNAL and SID history on the trust (netdom trust <trusting> /domain:<trusted> /enablesidhistory:no), or turn on quarantine for an external trust (/quarantine:yes).",
     references: ["MITRE ATT&CK T1484.002"]
   },
 

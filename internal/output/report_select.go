@@ -95,30 +95,27 @@ func pickWorst(vuln []reportFindingItem, g *graph.Graph) []reportFindingItem {
 	return list
 }
 
-// maxDetailed keeps the PDF short on a badly configured domain.
-const maxDetailed = 15
-
-// pickDetailed returns the findings the PDF explains in full: the critical ones or, when there
-// are none, the first three of whatever was found.
-func pickDetailed(vuln []reportFindingItem) ([]reportFindingItem, string) {
-	var crit []reportFindingItem
-	for _, f := range vuln {
-		if f.Severity == model.SeverityCritical {
-			crit = append(crit, f)
-		}
-	}
-	switch {
-	case len(crit) > maxDetailed:
-		return append([]reportFindingItem(nil), crit[:maxDetailed]...), fmt.Sprintf("Critical findings in detail (%d of %d)", maxDetailed, len(crit))
-	case len(crit) > 0:
-		return crit, "Critical findings in detail"
-	case len(vuln) > 3:
-		return append([]reportFindingItem(nil), vuln[:3]...), "Most important findings in detail"
-	}
-	return append([]reportFindingItem(nil), vuln...), "Findings in detail"
+// reportSeverityGroup is one severity's findings, in report order.
+type reportSeverityGroup struct {
+	Severity model.Severity
+	Findings []reportFindingItem
 }
 
-// allChecks lists every rule for the HTML report: failed (already sorted), passed, not assessed.
+// groupBySeverity splits the sorted findings where the severity changes.
+func groupBySeverity(vuln []reportFindingItem) []reportSeverityGroup {
+	var out []reportSeverityGroup
+	for _, f := range vuln {
+		if len(out) == 0 || out[len(out)-1].Severity != f.Severity {
+			out = append(out, reportSeverityGroup{Severity: f.Severity})
+		}
+		g := &out[len(out)-1]
+		g.Findings = append(g.Findings, f)
+	}
+	return out
+}
+
+// allChecks lists every rule for the HTML report: findings (already sorted), checks that
+// are fine, checks that could not be made.
 func allChecks(vuln []reportFindingItem, sec, ne []model.CheckResult) []reportFindingItem {
 	out := append([]reportFindingItem(nil), vuln...)
 	for _, list := range [][]model.CheckResult{sec, ne} {
@@ -129,14 +126,16 @@ func allChecks(vuln []reportFindingItem, sec, ne []model.CheckResult) []reportFi
 	return out
 }
 
+// outcomeLabel names a check's result. Only a failed check is a finding; rules are named after the
+// problem they look for, so a check that found nothing is "OK", not "passed <problem>".
 func outcomeLabel(o model.Outcome) string {
 	switch o {
 	case model.OutcomeVulnerable:
-		return "Failed"
+		return "Finding"
 	case model.OutcomeSecure:
-		return "Passed"
+		return "OK"
 	}
-	return "Not assessed"
+	return "Not checked"
 }
 
 // reportRoute is one line of the "routes to domain control" table.
