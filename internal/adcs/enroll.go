@@ -320,17 +320,36 @@ func NTAuthTrusted(data *model.ScanData, ca model.CertificateAuthority) bool {
 	return false
 }
 
-// TemplateCAs returns the CAs that publish the template (all CAs when the
+// ForestOf returns the lower-case DN of the forest root that a template or CA object belongs to
+// (what follows CN=Configuration in its DN), or "" when the DN does not show it.
+func ForestOf(dn string) string {
+	const nc = "cn=configuration,"
+	l := strings.ToLower(dn)
+	if i := strings.LastIndex(l, nc); i >= 0 {
+		return l[i+len(nc):]
+	}
+	return ""
+}
+
+// SameForest reports whether two Configuration-partition objects can belong to one forest. A
+// merged input can hold several forests, each with its own template called "User"; a CA only
+// issues from the templates of its own forest. An unknown forest matches any.
+func SameForest(dnA, dnB string) bool {
+	a, b := ForestOf(dnA), ForestOf(dnB)
+	return a == "" || b == "" || a == b
+}
+
+// TemplateCAs returns the CAs that publish the template (all CAs of its forest when the
 // published list is unknown).
 func TemplateCAs(data *model.ScanData, t model.CertTemplate) []model.CertificateAuthority {
 	if len(t.PublishedOnCAs) == 0 {
 		if data.PublishedTemplatesCollected {
 			return nil
 		}
-		return data.CAs
+		return forestCAs(data, t)
 	}
 	var out []model.CertificateAuthority
-	for _, ca := range data.CAs {
+	for _, ca := range forestCAs(data, t) {
 		for _, name := range t.PublishedOnCAs {
 			if strings.EqualFold(ca.Name, name) {
 				out = append(out, ca)
@@ -340,7 +359,63 @@ func TemplateCAs(data *model.ScanData, t model.CertTemplate) []model.Certificate
 	}
 	if len(out) == 0 {
 		// Published on a CA we have no object for: keep the old behaviour.
-		return data.CAs
+		return forestCAs(data, t)
+	}
+	return out
+}
+
+// EnterpriseCAs returns the CAs that issue certificates for the domain. A root CA known only from
+// its certificate in CN=Certification Authorities (an offline root) has no server, templates or
+// registry to judge.
+func EnterpriseCAs(data *model.ScanData) []model.CertificateAuthority {
+	var out []model.CertificateAuthority
+	for _, ca := range data.CAs {
+		if !ca.RootOnly {
+			out = append(out, ca)
+		}
+	}
+	return out
+}
+
+// DCsFullyEnforced reports whether every DC was probed and is in Full Enforcement
+// (StrongCertificateBindingEnforcement = 2) with no Schannel UPN mapping
+// (CertificateMappingMethods bit 0x4). Such DCs refuse certificates that map only implicitly
+// (UPN/DNS in the SAN).
+func DCsFullyEnforced(data *model.ScanData) bool {
+	if len(data.DCs) == 0 {
+		return false
+	}
+	for _, dc := range data.DCs {
+		if dc.StrongCertBinding == nil || *dc.StrongCertBinding != 2 {
+			return false
+		}
+		if dc.CertMappingMethods != nil && *dc.CertMappingMethods&0x4 != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// NoSIDExtension reports whether certificates from this template at this CA lack the SID security
+// extension: the template sets CT_FLAG_NO_SECURITY_EXTENSION (ESC9) or the CA disables it (ESC16).
+func NoSIDExtension(ca model.CertificateAuthority, t model.CertTemplate) bool {
+	return ca.SIDSecurityExtensionDisabled || t.EnrollmentFlag&0x80000 != 0
+}
+
+// SANAccepted reports whether the DCs would accept a requester-chosen SAN (ESC6) on a certificate
+// from this template at this CA. Under Full Enforcement the SID extension overrides the SAN; when
+// the extension is missing, the requester can put the target's SID in the SAN itself
+// (URL=tag:microsoft.com,2022-09-14:sid:...), which counts as a strong mapping.
+func SANAccepted(data *model.ScanData, ca model.CertificateAuthority, t model.CertTemplate) bool {
+	return !DCsFullyEnforced(data) || NoSIDExtension(ca, t)
+}
+
+func forestCAs(data *model.ScanData, t model.CertTemplate) []model.CertificateAuthority {
+	var out []model.CertificateAuthority
+	for _, ca := range EnterpriseCAs(data) {
+		if SameForest(ca.DN, t.DN) {
+			out = append(out, ca)
+		}
 	}
 	return out
 }
@@ -348,12 +423,12 @@ func TemplateCAs(data *model.ScanData, t model.CertTemplate) []model.Certificate
 // AnyNTAuthTrusted reports whether at least one Enterprise CA can issue logon
 // certificates (true when unknown).
 func AnyNTAuthTrusted(data *model.ScanData) bool {
-	for _, ca := range data.CAs {
+	for _, ca := range EnterpriseCAs(data) {
 		if NTAuthTrusted(data, ca) {
 			return true
 		}
 	}
-	return len(data.CAs) == 0
+	return len(EnterpriseCAs(data)) == 0
 }
 
 // Enrollment returns the principals (from lowPrivEnrollers, SID -> anything)

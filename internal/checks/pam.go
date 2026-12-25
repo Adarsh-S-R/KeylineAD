@@ -116,7 +116,13 @@ func registerPAMChecks() {
 				affected = append(affected, accountObj(a))
 			}
 		}
-		if len(affected) > 5 {
+		// The limit is per domain: a forest of three small domains is not over it.
+		perDomain := map[string]int{}
+		for _, o := range affected {
+			perDomain[strings.ToLower(dnDomain(o.DN))]++
+		}
+		affected = keep(affected, func(o model.AffectedObject) bool { return perDomain[strings.ToLower(dnDomain(o.DN))] > 5 })
+		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
 		return secure()
@@ -146,7 +152,7 @@ func registerPAMChecks() {
 			switch {
 			case !c.HasLAPS:
 				missing = append(missing, computerObj(c))
-			case c.LAPSExpiry != nil && r1Older(c.LAPSExpiry, 30, 0) && c.LastLogon != nil && !r1Older(c.LastLogon, 30, r1ReplSlack):
+			case c.LAPSExpiry != nil && r1Older(data, c.LAPSExpiry, 30, 0) && c.LastLogon != nil && !r1Older(data, c.LastLogon, 30, r1ReplSlack):
 				o := computerObj(c)
 				o.DisplayName = c.Name + " (LAPS password expired " + r1Date(c.LAPSExpiry) + ", not rotating)"
 				missing = append(missing, o)
@@ -364,7 +370,7 @@ func registerPAMChecks() {
 			if interval <= 0 {
 				interval = 30
 			}
-			if r1Older(g.PasswordLastSet, interval+7, 0) {
+			if r1Older(data, g.PasswordLastSet, interval+7, 0) {
 				affected = append(affected, model.AffectedObject{
 					Type:        "account",
 					DisplayName: fmt.Sprintf("%s (password set %s, interval %d days)", g.SAMAccountName, r1Date(g.PasswordLastSet), interval),
@@ -391,7 +397,7 @@ func registerPAMChecks() {
 			if !r1DomainRID(data, a.SID, 500) {
 				continue
 			}
-			if a.IsEnabled && r1Older(a.PasswordLastSet, 180, 0) {
+			if a.IsEnabled && r1Older(data, a.PasswordLastSet, 180, 0) {
 				return vulnerable(1, r1Annotated(a, "RID 500, password set "+r1Date(a.PasswordLastSet)))
 			}
 			return secure()
@@ -637,9 +643,9 @@ func registerPAMChecks() {
 				continue
 			}
 			switch {
-			case r1Older(a.LastLogon, 90, r1ReplSlack):
+			case r1Older(data, a.LastLogon, 90, r1ReplSlack):
 				affected = append(affected, r1Annotated(a, "last logon "+r1Date(a.LastLogon)))
-			case r1NeverLoggedOn(a):
+			case r1NeverLoggedOn(data, a):
 				affected = append(affected, r1Annotated(a, "never logged on"))
 			}
 		}

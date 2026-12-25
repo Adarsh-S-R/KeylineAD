@@ -38,6 +38,17 @@ type Client struct {
 	server     string
 	// forestRootDN is rootDSE rootDomainNamingContext (ForestDnsZones lives under it).
 	forestRootDN string
+	// refTime is when the directory was read: zero for a live connection (ages are measured from
+	// now), the capture time for an AD Explorer snapshot.
+	refTime time.Time
+}
+
+// now is the moment ages are measured from.
+func (c *Client) now() time.Time {
+	if !c.refTime.IsZero() {
+		return c.refTime
+	}
+	return time.Now()
 }
 
 // Connect establishes an LDAP connection and authenticates with the credential type in cfg.
@@ -299,7 +310,7 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 	if len(krbtgtEntries) > 0 {
 		if ps := fileTimeToTime(krbtgtEntries[0].GetAttributeValue("pwdLastSet")); ps != nil {
 			info.KRBTGTPasswordLastSet = ps
-			info.KRBTGTPasswordAge = int(time.Since(*ps).Hours() / 24)
+			info.KRBTGTPasswordAge = int(c.now().Sub(*ps).Hours() / 24)
 		}
 	}
 
@@ -426,7 +437,7 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 		return nil, err
 	}
 
-	now := time.Now()
+	now := c.now()
 	var accounts []model.Account
 	for _, e := range entries {
 		uac := attrInt64(e, "userAccountControl")
@@ -524,7 +535,7 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 		return nil, err
 	}
 
-	now := time.Now()
+	now := c.now()
 	var computers []model.Computer
 	for _, e := range entries {
 		// Managed service account classes derive from computer; CollectAccounts reads them. They
@@ -709,22 +720,14 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 	)
 
 	publishedByTemplate := map[string][]string{}
-	caMap := map[string]*model.CertificateAuthority{}
-	for _, e := range caEntries {
-		cn := e.GetAttributeValue("cn")
-		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-		sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
-		caMap[cn] = &model.CertificateAuthority{
-			Name:               cn,
-			DN:                 e.GetAttributeValue("distinguishedName"),
-			ACEs:               aces,
-			SignatureAlgorithm: sigAlg,
-			PublicKeyAlgorithm: keyAlg,
-			PublicKeyBits:      keyBits,
-		}
-	}
+	// One entry per enrollment service. A root CA certificate object often has the same name as the
+	// enterprise CA (a single-tier PKI); it is a different object with its own permissions, which
+	// CollectCriticalACLs reads.
+	var cas []model.CertificateAuthority
+	enterprise := map[string]bool{}
 	for _, e := range esEntries {
 		cn := e.GetAttributeValue("cn")
+		enterprise[strings.ToLower(cn)] = true
 		enabledTpls := e.GetAttributeValues("certificateTemplates")
 		for _, tName := range enabledTpls {
 			key := strings.ToLower(strings.TrimSpace(tName))
@@ -733,35 +736,37 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 			}
 		}
 		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-		thumbs := certThumbprints(e.GetRawAttributeValues("cACertificate"))
-		if ca, ok := caMap[cn]; ok {
-			ca.DNSName = e.GetAttributeValue("dNSHostName")
-			ca.EnabledTemplates = enabledTpls
-			ca.CertThumbprints = thumbs
-			if len(aces) > 0 {
-				ca.ACEs = aces
-			}
-		} else {
-			sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
-			caMap[cn] = &model.CertificateAuthority{
-				Name:               cn,
-				DN:                 e.GetAttributeValue("distinguishedName"),
-				DNSName:            e.GetAttributeValue("dNSHostName"),
-				EnabledTemplates:   enabledTpls,
-				ACEs:               aces,
-				CertThumbprints:    thumbs,
-				SignatureAlgorithm: sigAlg,
-				PublicKeyAlgorithm: keyAlg,
-				PublicKeyBits:      keyBits,
-			}
+		sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
+		cas = append(cas, model.CertificateAuthority{
+			Name:               cn,
+			DN:                 e.GetAttributeValue("distinguishedName"),
+			DNSName:            e.GetAttributeValue("dNSHostName"),
+			EnabledTemplates:   enabledTpls,
+			ACEs:               aces,
+			CertThumbprints:    certThumbprints(e.GetRawAttributeValues("cACertificate")),
+			SignatureAlgorithm: sigAlg,
+			PublicKeyAlgorithm: keyAlg,
+			PublicKeyBits:      keyBits,
+		})
+	}
+	for _, e := range caEntries {
+		cn := e.GetAttributeValue("cn")
+		if enterprise[strings.ToLower(cn)] {
+			continue
 		}
+		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+		sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
+		cas = append(cas, model.CertificateAuthority{
+			Name:               cn,
+			DN:                 e.GetAttributeValue("distinguishedName"),
+			RootOnly:           esErr == nil, // no enrollment service of that name
+			ACEs:               aces,
+			SignatureAlgorithm: sigAlg,
+			PublicKeyAlgorithm: keyAlg,
+			PublicKeyBits:      keyBits,
+		})
 	}
 	publishedCollected := esErr == nil && len(esEntries) > 0
-
-	var cas []model.CertificateAuthority
-	for _, ca := range caMap {
-		cas = append(cas, *ca)
-	}
 
 	// Enterprise OID issuance policies linked to AD groups (msDS-OIDToGroupLink)
 	oidToGroup := map[string]string{}
@@ -988,6 +993,25 @@ func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 			ACEs:            aces,
 			InheritableACEs: inheritable,
 		})
+	}
+
+	// Every other PKI object: issuance policies, root and intermediate certificates, CRL
+	// distribution points. Templates and enrollment services are read by CollectADCS.
+	have := map[string]bool{}
+	for _, a := range acls {
+		have[strings.ToLower(a.ObjectDN)] = true
+	}
+	if entries, err := c.searchWithSDFlags(pkiBase,
+		"(|(objectClass=container)(objectClass=certificationAuthority)(objectClass=cRLDistributionPoint)(objectClass=msPKI-Enterprise-Oid))",
+		[]string{"distinguishedName", "nTSecurityDescriptor"}); err == nil {
+		for _, e := range entries {
+			dn := e.GetAttributeValue("distinguishedName")
+			if dn == "" || have[strings.ToLower(dn)] {
+				continue
+			}
+			owner, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+			acls = append(acls, model.ObjectACL{ObjectDN: dn, ObjectType: "pkiother", OwnerSID: owner, OwnerName: acl.WellKnownSIDName(owner), ACEs: aces})
+		}
 	}
 
 	// Privileged groups & users (adminCount=1) ACLs for graph + PAM checks

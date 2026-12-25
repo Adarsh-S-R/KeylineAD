@@ -200,7 +200,7 @@ func registerRemainingChecks() {
 			// Prefer unicodePwd's replication metadata: it shows when the Kerberos key really
 			// rolled over, which a refreshed pwdLastSet would hide.
 			set, real := rmPasswordSetTime(data, c.DN, c.SID, c.PasswordLastSet)
-			if set == nil || time.Since(*set) > 30*24*time.Hour {
+			if set == nil || rmRefTime(data).Sub(*set) > 30*24*time.Hour {
 				o := computerObj(c)
 				if real && set != nil {
 					o.DisplayName = fmt.Sprintf("%s (key last rolled over %s, from replication metadata)", c.Name, set.Format("2006-01-02"))
@@ -525,6 +525,7 @@ func registerRemainingChecks() {
 	Registry["kad-cfg-013"] = func(data *model.ScanData) model.CheckResult {
 		collected := false
 		var affected []model.AffectedObject
+		bySID := r2LocalizedNames(data)
 		applies := gpoAppliesFn(data)
 		for _, g := range data.GPOs {
 			if g.RestrictedGroups == nil && !g.LocalGroupsCollected {
@@ -541,7 +542,7 @@ func registerRemainingChecks() {
 					continue
 				}
 				for _, m := range lg.Add {
-					if broadSID(m.SID) || (m.SID == "" && r2BroadName(m.Name)) {
+					if broadSID(m.SID) || (m.SID == "" && (r2BroadName(m.Name) || broadSID(bySID(m.Name)))) {
 						who := m.Name
 						if who == "" {
 							who = acl.WellKnownSIDName(m.SID)
@@ -555,22 +556,22 @@ func registerRemainingChecks() {
 				switch {
 				case strings.HasSuffix(k, "__members"):
 					// <group>__Members = list: a broad principal placed in an admin-class group.
-					if !r2AdminClassLocalGroup(strings.TrimSuffix(k, "__members")) {
+					if !r2AdminClassLocalGroup(bySID(strings.TrimSuffix(k, "__members"))) {
 						continue
 					}
 					for _, m := range members {
-						if broadSID(m) {
+						if broadSID(bySID(m)) {
 							affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + acl.WellKnownSIDName(strings.TrimPrefix(strings.TrimSpace(m), "*")) + " in " + key, DN: g.DN})
 						}
 					}
 				case strings.HasSuffix(k, "__memberof"):
 					// <member>__Memberof = list: a broad principal made a member of admin-class groups.
 					member := strings.ToUpper(strings.TrimSuffix(k, "__memberof"))
-					if !broadSID(member) && !r2BroadName(member) {
+					if !broadSID(member) && !broadSID(bySID(member)) && !r2BroadName(member) {
 						continue
 					}
 					for _, grp := range members {
-						if r2AdminClassLocalGroup(strings.ToLower(strings.TrimSpace(grp))) {
+						if r2AdminClassLocalGroup(bySID(grp)) {
 							affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + key + " -> " + strings.TrimSpace(grp), DN: g.DN})
 						}
 					}

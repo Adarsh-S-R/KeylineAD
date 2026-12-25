@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -174,7 +175,7 @@ type bhEnterpriseCA struct {
 func WriteBloodHound(data *model.ScanData, path string) error {
 	if strings.HasSuffix(strings.ToLower(path), ".json") {
 		files := buildBloodHoundFiles(data)
-		f, err := os.Create(path)
+		f, err := CreatePrivate(path)
 		if err != nil {
 			return err
 		}
@@ -188,7 +189,7 @@ func WriteBloodHound(data *model.ScanData, path string) error {
 
 // WriteBloodHoundZip creates a multi-file BloodHound CE v5 zip archive at path.
 func WriteBloodHoundZip(data *model.ScanData, path string) error {
-	f, err := os.Create(path)
+	f, err := CreatePrivate(path)
 	if err != nil {
 		return err
 	}
@@ -741,8 +742,11 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 
 	// ADCS CertTemplates & EnterpriseCAs
 	var certTemplates []bhCertTemplate
-	tmplRef := map[string]bhTypedPrincipal{} // lower-case template name -> ref
-	var allTemplateRefs []bhTypedPrincipal
+	type namedRef struct {
+		dn  string
+		ref bhTypedPrincipal
+	}
+	tmplRefs := map[string][]namedRef{} // lower-case template name -> one ref per forest
 	for _, t := range data.CertTemplates {
 		id := deterministicGUID(t.DN)
 		aces := toBHACEsFor(t.ACEs, "template", bhID)
@@ -766,21 +770,22 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			},
 		})
 		ref := bhTypedPrincipal{ObjectIdentifier: id, ObjectType: "CertTemplate"}
-		tmplRef[strings.ToLower(t.Name)] = ref
-		allTemplateRefs = append(allTemplateRefs, ref)
+		tmplRefs[strings.ToLower(t.Name)] = append(tmplRefs[strings.ToLower(t.Name)], namedRef{t.DN, ref})
 	}
 	out["certtemplates.json"] = bhFile{Data: nonNilSlice(certTemplates), Meta: bhMeta{Methods: 0x1FFFF, Type: "certtemplates", Count: len(certTemplates), Version: 5}}
 
 	var enterpriseCAs []bhEnterpriseCA
-	for _, ca := range data.CAs {
+	for _, ca := range adcs.EnterpriseCAs(data) {
 		// Templates this CA publishes: its own list, else every template naming it, else (when
 		// publication was never collected) all templates.
 		var refs []bhTypedPrincipal
 		seen := map[string]bool{}
 		addRef := func(name string) {
-			if r, ok := tmplRef[strings.ToLower(name)]; ok && !seen[r.ObjectIdentifier] {
-				seen[r.ObjectIdentifier] = true
-				refs = append(refs, r)
+			for _, r := range tmplRefs[strings.ToLower(name)] {
+				if adcs.SameForest(r.dn, ca.DN) && !seen[r.ref.ObjectIdentifier] {
+					seen[r.ref.ObjectIdentifier] = true
+					refs = append(refs, r.ref)
+				}
 			}
 		}
 		for _, n := range ca.EnabledTemplates {
@@ -794,7 +799,9 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			}
 		}
 		if len(refs) == 0 && !data.PublishedTemplatesCollected {
-			refs = allTemplateRefs
+			for _, t := range data.CertTemplates {
+				addRef(t.Name)
+			}
 		}
 		var reg bhCARegistryData
 		if ca.CASecurityCollected {
@@ -955,10 +962,12 @@ func bhRightNamesFor(a model.ACE, kind string) []string {
 	}
 	if m&0x20 != 0 && ot != "" {
 		switch {
-		case strings.Contains(ot, "bf9679c0"):
+		case strings.Contains(ot, "bf9679c0") || strings.Contains(ot, "bc0ac240"): // member, or the Membership set
 			rights = append(rights, "AddMember")
 		case strings.Contains(ot, "5b47d60f"):
 			rights = append(rights, "AddKeyCredentialLink")
+		case strings.Contains(ot, "e48d0154"): // Public-Information holds both
+			rights = append(rights, "WriteSPN", "WriteAltSecurityIdentities")
 		case strings.Contains(ot, "f3a64788"):
 			rights = append(rights, "WriteSPN")
 		case strings.Contains(ot, "00fbf30c"):

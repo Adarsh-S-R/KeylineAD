@@ -30,7 +30,8 @@ func NormGUID(g string) string { return strings.Trim(strings.ToLower(strings.Tri
 func ComputerEnabled(g model.GPO) bool { return g.Flags&gpoFlagComputerDisabled == 0 }
 
 // Applied returns the GPOs whose computer settings apply somewhere: an
-// enabled link on the domain root, an OU or a site, and computer settings on.
+// enabled link on the domain root, an OU or a site, computer settings on, and
+// security filtering that lets at least one collected computer apply it.
 func Applied(data *model.ScanData) []model.GPO {
 	if data == nil {
 		return nil
@@ -59,9 +60,10 @@ func Applied(data *model.ScanData) []model.GPO {
 			}
 		}
 	}
+	scope := NewScope(data)
 	var out []model.GPO
 	for _, g := range data.GPOs {
-		if linked[NormGUID(g.GUID)] && ComputerEnabled(g) {
+		if linked[NormGUID(g.GUID)] && ComputerEnabled(g) && scope.appliesToAny(g) {
 			out = append(out, g)
 		}
 	}

@@ -2,7 +2,6 @@ package output
 
 import (
 	"fmt"
-	"html/template"
 	"math"
 	"sort"
 	"strings"
@@ -14,15 +13,13 @@ import (
 )
 
 type reportRecoveryForecast struct {
-	Available     bool
-	SimScore      int
-	SimGrade      string
-	SimGradeClass string
-	ScoreDelta    int
-	FixedChecks   int
-	EdgesRemoved  int
-	PathsBefore   int
-	PathsAfter    int
+	Available   bool
+	SimScore    int
+	ScoreDelta  int
+	FixedChecks int
+	ChokePoints int
+	PathsBefore int
+	PathsAfter  int
 }
 
 type reportTelemetryItem struct {
@@ -48,13 +45,12 @@ type reportAttackHop struct {
 }
 
 type reportAttackPath struct {
-	ID          string
-	Summary     string
-	StartName   string
-	EndName     string
-	Length      int
-	Hops        []reportAttackHop
-	DefaultOpen bool
+	ID        string
+	Summary   string
+	StartName string
+	EndName   string
+	Length    int
+	Hops      []reportAttackHop
 	// LikelihoodPct is the route's estimated likelihood as a whole percent (0 when unknown, for
 	// graphs saved before ranking), and Alternatives the number of other routes found.
 	LikelihoodPct int
@@ -66,7 +62,6 @@ type reportRoadmapPhase struct {
 	Title    string
 	Horizon  string
 	Subtitle string
-	BadgeCls string
 	Items    []reportRoadmapItem
 }
 
@@ -75,10 +70,8 @@ type reportRoadmapItem struct {
 	TestID      string
 	Name        string
 	Severity    string
-	Owner       string
+	Area        string
 	EffortLabel string
-	EffortClass string
-	StarRating  int
 	IsEasyWin   bool
 	Affected    int
 	ImpactNote  string
@@ -99,50 +92,25 @@ type reportHotObject struct {
 	Refs        []reportFindingRef
 }
 
-// The HTML hero's ASCII horizon texture is a pre-rendered static raster (report.go embeds
-// ascii_wash.webp as a data URI) hidden in @media print: drawing ~5,400 vector <text> glyphs
-// caused scroll stutter, and PDF exports instead use the pure-vector banner from
-// buildAttackGraphMotifSVG.
-
-func computeRecoveryForecast(sr *model.ScanResult, g *graph.Graph, vuln []reportFindingItem) reportRecoveryForecast {
+// computeRecoveryForecast simulates fixing the findings the summary leads with, plus the five
+// highest-impact choke points.
+func computeRecoveryForecast(sr *model.ScanResult, g *graph.Graph, worst []reportFindingItem) reportRecoveryForecast {
 	out := reportRecoveryForecast{
 		SimScore:    sr.Score,
 		PathsBefore: g.Stats.TotalPaths,
 		PathsAfter:  g.Stats.TotalPaths,
 	}
-	if len(vuln) == 0 && len(g.ChokePoints) == 0 {
-		out.SimGrade, _, out.SimGradeClass = gradeForScore(out.SimScore)
+	if len(worst) == 0 && len(g.ChokePoints) == 0 {
 		return out
 	}
 
-	// Prioritize easy wins and highest-severity rules (up to 6 checks) plus top 3 choke points.
-	candidates := append([]reportFindingItem(nil), vuln...)
-	sevOrder := map[model.Severity]int{
-		model.SeverityCritical: 0,
-		model.SeverityHigh:     1,
-		model.SeverityModerate: 2,
-		model.SeverityLow:      3,
-	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].IsEasyWin != candidates[j].IsEasyWin {
-			return candidates[i].IsEasyWin
-		}
-		if sevOrder[candidates[i].Severity] != sevOrder[candidates[j].Severity] {
-			return sevOrder[candidates[i].Severity] < sevOrder[candidates[j].Severity]
-		}
-		return candidates[i].Weight > candidates[j].Weight
-	})
-
-	var fixIDs []string
-	for _, c := range candidates {
-		fixIDs = append(fixIDs, c.TestID)
-		if len(fixIDs) >= 6 {
-			break
-		}
+	fixIDs := make([]string, 0, len(worst))
+	for _, f := range worst {
+		fixIDs = append(fixIDs, f.TestID)
 	}
 	topChokes := len(g.ChokePoints)
-	if topChokes > 3 {
-		topChokes = 3
+	if topChokes > 5 {
+		topChokes = 5
 	}
 
 	res, err := simulate.Run(sr, g, simulate.Request{
@@ -150,7 +118,6 @@ func computeRecoveryForecast(sr *model.ScanResult, g *graph.Graph, vuln []report
 		TopChokePoints: topChokes,
 	})
 	if err != nil || res == nil {
-		out.SimGrade, _, out.SimGradeClass = gradeForScore(out.SimScore)
 		return out
 	}
 
@@ -158,14 +125,13 @@ func computeRecoveryForecast(sr *model.ScanResult, g *graph.Graph, vuln []report
 	out.SimScore = res.After.Score
 	out.ScoreDelta = res.After.Score - res.Before.Score
 	out.FixedChecks = len(res.FixedChecks)
-	out.EdgesRemoved = len(res.RemovedEdges)
+	out.ChokePoints = topChokes
 	out.PathsBefore = res.Before.Tier0Paths
 	out.PathsAfter = res.After.Tier0Paths
-	out.SimGrade, _, out.SimGradeClass = gradeForScore(out.SimScore)
 	return out
 }
 
-func buildDeterministicTakeaway(sr *model.ScanResult, g *graph.Graph, vuln []reportFindingItem, easy []reportFindingItem, rec reportRecoveryForecast) string {
+func buildDeterministicTakeaway(sr *model.ScanResult, g *graph.Graph, vuln []reportFindingItem, rec reportRecoveryForecast) string {
 	var parts []string
 	scoreText := scoring.Label(sr.Score, scoring.Available(sr))
 	switch {
@@ -203,11 +169,9 @@ func buildDeterministicTakeaway(sr *model.ScanResult, g *graph.Graph, vuln []rep
 	}
 	if rec.Available && (rec.ScoreDelta > 0 || rec.PathsAfter < rec.PathsBefore) {
 		parts = append(parts, fmt.Sprintf(
-			"Simulated remediation of the top %d quick-win/critical checks and %d choke edge(s) projects a score recovery to %d/100 (+%d pts) with %d principal(s) still reaching Tier-0.",
-			rec.FixedChecks, rec.EdgesRemoved, rec.SimScore, rec.ScoreDelta, rec.PathsAfter,
+			"Fixing the %d worst finding(s) and the top %d choke point(s) would raise the score to %d/100 (+%d) and leave %d principal(s) with a path to Tier-0.",
+			rec.FixedChecks, rec.ChokePoints, rec.SimScore, rec.ScoreDelta, rec.PathsAfter,
 		))
-	} else if len(easy) > 0 {
-		parts = append(parts, fmt.Sprintf("%d low-friction quick win(s) can be addressed first for immediate risk reduction.", len(easy)))
 	}
 	return strings.Join(parts, " ")
 }
@@ -237,7 +201,7 @@ func buildVerifiedStrengths(data *model.ScanData, env reportEnvStats, g *graph.G
 	if env.TotalDCs > 0 && env.SMBSigningDCs == env.TotalDCs {
 		add(fmt.Sprintf("SMB signing required across all %d probed DC(s)", env.TotalDCs))
 	}
-	if env.TotalUsers > 0 && !env.GuestEnabled {
+	if env.GuestSeen && !env.GuestEnabled {
 		add("Built-in Guest account disabled")
 	}
 	if env.TotalComputers > 0 && env.LAPSComputers > 0 {
@@ -250,7 +214,7 @@ func buildVerifiedStrengths(data *model.ScanData, env reportEnvStats, g *graph.G
 		// Fall back cleanly to highest-severity secure controls observed.
 		for _, c := range sec {
 			if c.Severity == model.SeverityCritical || c.Severity == model.SeverityHigh {
-				add(c.Name + " passed")
+				add("Not found: " + c.Name)
 			}
 			if len(out) >= 5 {
 				break
@@ -406,14 +370,13 @@ func resolveAttackPaths(g *graph.Graph) []reportAttackPath {
 		return ri < rj
 	})
 	out := make([]reportAttackPath, 0, len(ordered))
-	for idx, p := range ordered {
+	for _, p := range ordered {
 		rp := reportAttackPath{
 			ID:            p.ID,
 			Summary:       p.Summary,
 			StartName:     p.StartName,
 			EndName:       p.EndName,
 			Length:        p.Length,
-			DefaultOpen:   idx < 2,
 			LikelihoodPct: int(math.Round(p.Likelihood * 100)),
 			Alternatives:  len(p.Alternatives),
 		}
@@ -452,21 +415,6 @@ func resolveAttackPaths(g *graph.Graph) []reportAttackPath {
 	return out
 }
 
-func ownerForFinding(testID, category string) string {
-	switch {
-	case strings.HasPrefix(testID, "kad-adcs"):
-		return "PKI / ADCS Owners"
-	case strings.Contains(category, "Privileged"):
-		return "AD Tier-0 / IAM"
-	case strings.Contains(category, "Authentication"):
-		return "Identity & Auth"
-	case strings.Contains(category, "Directory"):
-		return "AD Core / DNS Ops"
-	default:
-		return "GPO & Server Ops"
-	}
-}
-
 func buildRoadmap(vuln []reportFindingItem, g *graph.Graph) []reportRoadmapPhase {
 	if len(vuln) == 0 {
 		return nil
@@ -495,17 +443,15 @@ func buildRoadmap(vuln []reportFindingItem, g *graph.Graph) []reportRoadmapPhase
 		if chokes > 0 {
 			impact = fmt.Sprintf("Cuts %d principal(s) off from Tier-0", chokes)
 		} else if f.IsEasyWin {
-			impact = fmt.Sprintf("Quick win · %d affected", f.AffectedCount)
+			impact = fmt.Sprintf("Quick win, %d affected", f.AffectedCount)
 		}
 		item := reportRoadmapItem{
 			FindingCode: f.FindingCode,
 			TestID:      f.TestID,
 			Name:        f.Name,
 			Severity:    string(f.Severity),
-			Owner:       ownerForFinding(f.TestID, f.Category),
+			Area:        f.Area,
 			EffortLabel: f.EffortLabel,
-			EffortClass: f.EffortClass,
-			StarRating:  f.StarRating,
 			IsEasyWin:   f.IsEasyWin,
 			Affected:    f.AffectedCount,
 			ImpactNote:  impact,
@@ -524,20 +470,18 @@ func buildRoadmap(vuln []reportFindingItem, g *graph.Graph) []reportRoadmapPhase
 	if len(p1) > 0 {
 		phases = append(phases, reportRoadmapPhase{
 			Key:      "phase-1",
-			Title:    "Phase 1 · Immediate Containment",
-			Horizon:  "0-7 Days",
+			Title:    "Phase 1: contain now",
+			Horizon:  "0 to 7 days",
 			Subtitle: "Critical exposures, Tier-0 choke breakers, and quick-win High fixes.",
-			BadgeCls: "critical",
 			Items:    p1,
 		})
 	}
 	if len(p2) > 0 {
 		phases = append(phases, reportRoadmapPhase{
 			Key:      "phase-2",
-			Title:    "Phase 2 · High-Risk Hardening",
-			Horizon:  "7-30 Days",
+			Title:    "Phase 2: harden",
+			Horizon:  "7 to 30 days",
 			Subtitle: "Remaining High-severity protocol, delegation, and privilege exposures.",
-			BadgeCls: "high",
 			Items:    p2,
 		})
 	}
@@ -658,139 +602,4 @@ func buildFindingSearchText(c model.CheckResult, desc string) string {
 		}
 	}
 	return b.String()
-}
-
-// buildAttackGraphMotifSVG builds a pure-vector upper cover banner for the PDF cover page:
-// a sweeping dot-matrix arc, outlined hexagons, and an ascending attack-graph keyline toward
-// a Tier-0 amber node. Using flat hex fills/strokes without SVG gradients or opacity masks keeps
-// PDF exports 100% vector with zero raster bitmaps or scroll lag.
-func buildAttackGraphMotifSVG() template.HTML {
-	type node struct {
-		x, y, r float64
-		col     string
-		ring    string
-	}
-	// Ascending constellation confined to the upper cover band (viewBox 1000x430).
-	nodes := []node{
-		{90, 290, 4.5, "#93c5fd", ""},
-		{175, 235, 5.5, "#60a5fa", ""},
-		{210, 325, 4.0, "#bfdbfe", ""},
-		{285, 265, 7.5, "#0684c4", "#e0f2fe"},
-		{265, 165, 4.5, "#93c5fd", ""},
-		{385, 225, 8.0, "#1d4ed8", "#dbeafe"},
-		{445, 130, 5.0, "#60a5fa", ""},
-		{515, 195, 6.5, "#0684c4", ""},
-		{560, 95, 5.0, "#93c5fd", ""},
-		{620, 165, 7.5, "#1d4ed8", "#dbeafe"},
-		{685, 82, 5.5, "#60a5fa", ""},
-		{755, 138, 8.5, "#0684c4", "#e0f2fe"},
-		{845, 92, 10.5, "#d97706", "#fef3c7"}, // Tier-0 focal crown node
-		{525, 305, 4.5, "#bfdbfe", ""},
-		{630, 275, 5.5, "#93c5fd", ""},
-		{740, 240, 5.0, "#60a5fa", ""},
-		{915, 155, 5.0, "#93c5fd", ""},
-	}
-	edges := [][2]int{
-		{0, 1}, {1, 2}, {1, 3}, {2, 3}, {3, 4}, {3, 5}, {4, 5}, {5, 6}, {5, 7},
-		{5, 13}, {6, 7}, {7, 8}, {7, 9}, {8, 9}, {9, 10}, {9, 11}, {10, 11},
-		{13, 14}, {14, 7}, {14, 15}, {15, 11}, {11, 16},
-	}
-	// Highlighted escalation spine from standard perimeter node to Tier-0 amber target.
-	keylineEdges := [][2]int{
-		{3, 5}, {5, 7}, {7, 9}, {9, 11}, {11, 12},
-	}
-	hexes := []struct {
-		cx, cy, r, rot float64
-		col            string
-	}{
-		{140, 120, 68, 0, "#e2e8f0"},
-		{460, 290, 58, 15, "#e2e8f0"},
-		{690, 185, 84, 8, "#dbeafe"},
-		{845, 92, 108, 0, "#fde68a"},
-		{930, 270, 64, 22, "#e2e8f0"},
-	}
-
-	hexPoints := func(cx, cy, r, rotDeg float64) string {
-		var pts strings.Builder
-		for i := 0; i < 6; i++ {
-			ang := (math.Pi/180)*rotDeg + float64(i)*math.Pi/3
-			x := cx + r*math.Cos(ang)
-			y := cy + r*math.Sin(ang)
-			if i > 0 {
-				pts.WriteByte(' ')
-			}
-			fmt.Fprintf(&pts, "%.1f,%.1f", x, y)
-		}
-		return pts.String()
-	}
-
-	var b strings.Builder
-	b.Grow(12000)
-	b.WriteString(`<svg class="kad-graph-motif-svg" width="100%" height="100%" viewBox="0 0 1000 430" preserveAspectRatio="xMidYMin slice" aria-hidden="true">`)
-
-	// Sweeping architectural arcs echoing concentric signal curves without blur/gradients.
-	b.WriteString(`<path d="M -40 40 C 240 245, 580 355, 1040 165" fill="none" stroke="#dbeafe" stroke-width="26"/>`)
-	b.WriteString(`<path d="M 40 -20 C 310 185, 620 275, 1040 115" fill="none" stroke="#eff6ff" stroke-width="18"/>`)
-	b.WriteString(`<path d="M -40 120 C 260 320, 600 405, 1040 230" fill="none" stroke="#f1f5f9" stroke-width="12"/>`)
-
-	// Sparse vector dot-matrix wave confined strictly along the upper arc band (< 120 primitives).
-	for row := 0; row < 10; row++ {
-		y := 24.0 + float64(row)*34.0
-		for col := 0; col < 26; col++ {
-			x := 22.0 + float64(col)*38.0
-			curveY := 55.0 + 185.0*math.Sin(float64(col)*0.088) + 40.0*math.Cos(float64(col)*0.176)
-			dist := math.Abs(y - curveY)
-			if dist > 86 {
-				continue
-			}
-			r := 1.25
-			colHex := "#e2e8f0"
-			if dist < 34 {
-				r = 1.9
-				colHex = "#bfdbfe"
-			} else if dist < 60 {
-				r = 1.5
-				colHex = "#dbeafe"
-			}
-			if (row*7+col*13)%3 == 0 {
-				continue
-			}
-			fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="%.2f" fill="%s"/>`, x, y, r, colHex)
-		}
-	}
-
-	// Crisp geometric hex lattice.
-	for _, h := range hexes {
-		fmt.Fprintf(&b, `<polygon points="%s" fill="none" stroke="%s" stroke-width="1.4"/>`,
-			hexPoints(h.cx, h.cy, h.r, h.rot), h.col)
-	}
-
-	// Perimeter graph edges.
-	for _, e := range edges {
-		a, c := nodes[e[0]], nodes[e[1]]
-		fmt.Fprintf(&b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#93c5fd" stroke-width="1.5"/>`,
-			a.x, a.y, c.x, c.y)
-	}
-
-	// Primary Keyline escalation spine.
-	for _, e := range keylineEdges {
-		a, c := nodes[e[0]], nodes[e[1]]
-		col := "#0684c4"
-		if c.col == "#d97706" {
-			col = "#d97706"
-		}
-		fmt.Fprintf(&b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="2.4"/>`,
-			a.x, a.y, c.x, c.y, col)
-	}
-
-	// Crisp nodes on top.
-	for _, n := range nodes {
-		if n.ring != "" {
-			fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s"/>`, n.x, n.y, n.r+4.5, n.ring)
-		}
-		fmt.Fprintf(&b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s"/>`, n.x, n.y, n.r, n.col)
-	}
-
-	b.WriteString(`</svg>`)
-	return template.HTML(b.String()) //nolint:gosec // deterministic vector SVG from static coordinates and hex colors
 }

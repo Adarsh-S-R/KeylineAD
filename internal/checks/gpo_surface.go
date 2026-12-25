@@ -174,8 +174,19 @@ func init() {
 		if data.Domain == nil || data.Domain.FQDN == "" {
 			return notEvaluable("domain name not collected")
 		}
-		hosts := fgDomainHosts(data)
-		dom := strings.ToLower(data.Domain.FQDN)
+		// A GPO's files belong in the SYSVOL of the GPO's own domain.
+		type sysvol struct {
+			domain string
+			hosts  map[string]bool
+		}
+		own := sysvol{strings.ToLower(data.Domain.FQDN), fgDomainHosts(data)}
+		others := map[string]sysvol{}
+		if len(data.ExtraDomains) > 0 {
+			for _, v := range domainViews(data) {
+				d := strings.ToLower(v.Domain.FQDN)
+				others[d] = sysvol{d, fgDomainHosts(v)}
+			}
+		}
 		collected := false
 		var affected []model.AffectedObject
 		for _, g := range data.GPOs {
@@ -184,7 +195,11 @@ func init() {
 				continue
 			}
 			collected = true
-			if !fgDefaultGPOPath(p, dom, g.GUID, hosts) {
+			sv, ok := others[strings.ToLower(dnDomain(g.DN))]
+			if !ok {
+				sv = own
+			}
+			if !fgDefaultGPOPath(p, sv.domain, g.GUID, sv.hosts) {
 				affected = append(affected, model.AffectedObject{ID: g.GUID, Type: "gpo", DisplayName: g.Name + ": " + p, DN: g.DN})
 			}
 		}

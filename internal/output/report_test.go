@@ -105,26 +105,18 @@ func TestWriteHTMLToWriterLightReport(t *testing.T) {
 		`color-scheme: light`,
 		`font-family:"Plus Jakarta Sans"`,
 		`data:font/woff2;base64,`,
-		`class="pdf-cover"`,
-		`class="pdf-toc"`,
-		`Table of Contents`,
-		`cover-hero-band`,
-		`cover-meta-grid`,
-		`kad-ascii-svg`,
-		`@page :first`,
-		`What-If Recovery Forecast`,
-		`Namespace Scorecard`,
-		`Priority Remediation Plan`,
-		`Top Hot Objects Cross-Reference`,
-		`keyline-chain`,
+		`grade-C`,
+		`Scores by area`,
+		`Fix plan`,
+		`Findings and checks`,
 		`AS-REP Roastable Accounts`,
 		`CRIT-1`,
-		`kl-find-code`,
-		`Exposure &amp; verification`,
+		`id="finding-kad-auth-001"`,
+		`Why it matters`,
 		`GUI steps`,
-		`At a Glance`,
-		`Checks Not Assessed`,
-		`Passed Controls`,
+		`SYSVOL not mounted`,
+		`this problem was not found`,
+		`Affected objects`,
 		`Windows Server 2016 (7)`,
 		`John Doe`,
 	} {
@@ -133,18 +125,17 @@ func TestWriteHTMLToWriterLightReport(t *testing.T) {
 		}
 	}
 
-	// Empty scan renders embedded shield art in empty-state boxes.
 	var emptyBuf bytes.Buffer
 	if err := WriteHTMLToWriter(&model.ScanResult{Domain: "empty.local"}, &model.ScanData{}, nil, &emptyBuf); err != nil {
 		t.Fatalf("empty WriteHTMLToWriter failed: %v", err)
 	}
-	if !strings.Contains(emptyBuf.String(), `empty-spot`) || !strings.Contains(emptyBuf.String(), `data:image/webp;base64,`) {
-		t.Fatalf("expected embedded shield empty-state art on empty scan")
+	if !strings.Contains(emptyBuf.String(), "No checks were run.") || strings.Contains(emptyBuf.String(), "ZgotmplZ") {
+		t.Fatal("empty scan: expected a clean empty state")
 	}
 
-	for _, unwanted := range []string{`data-theme="dark"`, `themeToggle`, `Switch to Dark`, `ir-finding-hero`, `ZgotmplZ`, `#i-kad-attack-art`, `kad-attack-img`} {
+	for _, unwanted := range []string{`data-theme="dark"`, `ZgotmplZ`, `src="http`, `href="http`} {
 		if strings.Contains(html, unwanted) {
-			t.Fatalf("light-only KeylineAD report must not contain %q", unwanted)
+			t.Fatalf("self-contained light report must not contain %q", unwanted)
 		}
 	}
 }
@@ -258,5 +249,20 @@ func TestAIEnrichmentFallbacks(t *testing.T) {
 	}
 	if strings.Contains(sentBody, "Custom Unhardened SPN") || strings.Contains(sentBody, "Custom test finding") {
 		t.Fatalf("custom finding text was sent to the AI endpoint: %s", sentBody)
+	}
+}
+
+// An area with no completed check must not be shown as "0% OK": nothing was measured.
+func TestAreaWithoutChecksIsNotZeroPercent(t *testing.T) {
+	sr := &model.ScanResult{Domain: "x.local", Checks: []model.CheckResult{{
+		TestID: "kad-auth-001", Name: "AS-REP Roastable Accounts", Category: "Authentication and Authorization", Severity: model.SeverityHigh,
+		Outcome: model.OutcomeNotEvaluable, NotEvaluableReason: "accounts not collected",
+	}}}
+	var buf bytes.Buffer
+	if err := WriteHTMLToWriter(sr, &model.ScanData{}, nil, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "<b>0%</b>") {
+		t.Error("an area where nothing was checked is shown as 0% OK")
 	}
 }

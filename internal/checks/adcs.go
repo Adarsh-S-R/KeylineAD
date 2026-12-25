@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -92,7 +93,6 @@ func registerADCSChecks() {
 		if r, stop := r2TemplateRulePre(data); stop {
 			return r
 		}
-		targets := r2AgentTargets(data)
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
 			if !templatePublished(data, t) {
@@ -103,6 +103,7 @@ func registerADCSChecks() {
 				t.AuthorizedSignatures == 0 &&
 				templateEnrollableByLowPriv(data, t, true) {
 				o := escTemplateObj(data, t, true)
+				targets := r2AgentTargets(data, t)
 				if len(targets) == 0 {
 					o.DisplayName += " (no published template accepts agent requests yet; publishing one, such as the default User template, completes the attack)"
 				} else {
@@ -116,7 +117,7 @@ func registerADCSChecks() {
 
 	// ESC4 - Non-privileged write rights over a template (or a non-privileged owner)
 	Registry["kad-adcs-esc4"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.CAs) == 0 {
+		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
 		if !templateACLsCollected(data) {
@@ -169,7 +170,7 @@ func registerADCSChecks() {
 		}
 		var objs []obj
 		for _, o := range data.ACLs {
-			if o.ObjectType == "ca" || o.ObjectType == "pki" {
+			if o.ObjectType == "ca" || o.ObjectType == "pki" || o.ObjectType == "pkiother" {
 				objs = append(objs, obj{o.ObjectDN, o.ObjectType, o.ACEs})
 			}
 		}
@@ -188,11 +189,19 @@ func registerADCSChecks() {
 				hosts[sid] = true
 			}
 		}
+		hostNames := map[string]string{} // computer SID -> name
+		for _, c := range data.Computers {
+			hostNames[c.SID] = strings.TrimSuffix(c.Name, "$")
+		}
 		seen := map[string]bool{}
 		var affected []model.AffectedObject
 		for _, o := range objs {
+			cdpHost := r2CDPHost(o.dn)
 			for _, ace := range o.aces {
 				sid := ace.PrincipalSID
+				if cdpHost != "" && strings.EqualFold(hostNames[sid], cdpHost) {
+					continue // a CA server, retired ones too, publishes its CRLs in the container named after it
+				}
 				if !ace.IsAllow || hosts[sid] || strings.HasSuffix(sid, "-517") || !enrollerIsLowPriv(sid, priv) {
 					continue // CA host and Cert Publishers hold these rights by design
 				}
@@ -217,12 +226,12 @@ func registerADCSChecks() {
 
 	// ESC6 - CA has EDITF_ATTRIBUTESUBJECTALTNAME2 set (arbitrary SAN)
 	Registry["kad-adcs-esc6"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.CAs) == 0 {
+		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
 		unknown := 0
 		var affected []model.AffectedObject
-		for _, ca := range data.CAs {
+		for _, ca := range adcs.EnterpriseCAs(data) {
 			if !r2EditFlagsKnown(ca) {
 				unknown++
 				continue
@@ -230,14 +239,11 @@ func registerADCSChecks() {
 			if !ca.ArbitrarySANAllowed || !caNTAuthTrusted(data, ca) {
 				continue
 			}
-			if tmpls := r2CAAuthTemplates(data, ca); len(tmpls) > 0 {
+			if tmpls := r2CAAuthTemplates(data, ca, func(t model.CertTemplate) bool { return adcs.SANAccepted(data, ca, t) }); len(tmpls) > 0 {
 				affected = append(affected, model.AffectedObject{Type: "ca", DisplayName: ca.Name + " (SAN via " + strings.Join(r2Cap(tmpls, 3), ", ") + ")", DN: ca.DN})
 			}
 		}
 		if len(affected) > 0 {
-			if r2DCsFullyEnforced(data) {
-				return secure() // every DC refuses a certificate whose SID extension does not match the SAN
-			}
 			return r2Result(affected)
 		}
 		if unknown > 0 {
@@ -248,13 +254,13 @@ func registerADCSChecks() {
 
 	// ESC7 - CA security descriptor grants ManageCA or ManageCertificates to non-admins
 	Registry["kad-adcs-esc7"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.CAs) == 0 {
+		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
 		priv := privilegedSIDs(data)
 		unknown := 0
 		var affected []model.AffectedObject
-		for _, ca := range data.CAs {
+		for _, ca := range adcs.EnterpriseCAs(data) {
 			if !ca.CASecurityCollected {
 				// ManageCA / ManageCertificates exist only in the CA's own security
 				// descriptor; the AD object's DACL uses different bits.
@@ -305,13 +311,13 @@ func registerADCSChecks() {
 
 	// ESC8 - Web enrollment accepts NTLM without channel binding (relay)
 	Registry["kad-adcs-esc8"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.CAs) == 0 {
+		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
 		probed := false
 		var httpsOnly []string
 		var affected []model.AffectedObject
-		for _, ca := range data.CAs {
+		for _, ca := range adcs.EnterpriseCAs(data) {
 			if ca.WebEnrollmentNTLMNoBinding == nil && ca.WebEnrollmentNTLMWithBinding == nil {
 				continue
 			}
@@ -349,19 +355,27 @@ func registerADCSChecks() {
 		if fromBloodHound(data) && !data.Coverage.TemplateFlags {
 			return notEvaluable("msPKI-Enrollment-Flag is not in this BloodHound data (needs SharpHound CE v6+)")
 		}
+		// Full Enforcement refuses certificates that only map implicitly, unless the requester can
+		// name the target's SID in the SAN (a CA that is also open to ESC6).
+		enforced := adcs.DCsFullyEnforced(data)
+		onSANCA := func(t model.CertTemplate) bool {
+			for _, ca := range adcs.TemplateCAs(data, t) {
+				if ca.ArbitrarySANAllowed && slices.Contains(r2CAAuthTemplates(data, ca, nil), t.Name) {
+					return true
+				}
+			}
+			return false
+		}
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
 			if !templatePublished(data, t) {
 				continue
 			}
-			if t.EnrollmentFlag&0x80000 != 0 && // CT_FLAG_NO_SECURITY_EXTENSION
+			if t.EnrollmentFlag&0x80000 != 0 && (!enforced || onSANCA(t)) && // CT_FLAG_NO_SECURITY_EXTENSION
 				!t.RequiresManagerApproval && t.AuthorizedSignatures == 0 &&
 				templateHasAuthEKU(t) && templateEnrollableByLowPriv(data, t, true) {
 				affected = append(affected, escTemplateObj(data, t, true))
 			}
-		}
-		if len(affected) > 0 && r2DCsFullyEnforced(data) {
-			return secure() // Full Enforcement refuses certificates that only map implicitly
 		}
 		return r2Result(affected)
 	}
@@ -369,7 +383,7 @@ func registerADCSChecks() {
 	// ESC10 - Weak certificate mapping on DCs: StrongCertificateBindingEnforcement = 0
 	// (case 1) or Schannel CertificateMappingMethods with the UPN bit 0x4 (case 2).
 	Registry["kad-adcs-esc10"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.CAs) == 0 {
+		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
 		if !anyCANTAuthTrusted(data) {
@@ -412,12 +426,12 @@ func registerADCSChecks() {
 
 	// ESC11 - CA RPC interface does not enforce encryption
 	Registry["kad-adcs-esc11"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.CAs) == 0 {
+		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
 		unknown := 0
 		var affected []model.AffectedObject
-		for _, ca := range data.CAs {
+		for _, ca := range adcs.EnterpriseCAs(data) {
 			if !r2InterfaceFlagsKnown(ca) {
 				unknown++
 				continue
@@ -471,7 +485,7 @@ func registerADCSChecks() {
 	// ESC14 - Writable altSecurityIdentities (explicit certificate mapping) on privileged targets
 	Registry["kad-adcs-esc14"] = func(data *model.ScanData) model.CheckResult {
 		// ESC14 is explicit-certificate-mapping abuse via issued certs, which needs a CA.
-		if len(data.CAs) == 0 {
+		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
 		if len(data.ACLs) == 0 {
@@ -496,8 +510,7 @@ func registerADCSChecks() {
 					continue
 				}
 				m := ace.AccessMask
-				otLower := strings.ToLower(ace.ObjectType)
-				writeProp := m&aceWriteProp != 0 && (otLower == "" || strings.Contains(otLower, altSecGUID))
+				writeProp := m&aceWriteProp != 0 && (ace.ObjectType == "" || acl.CoversAttr(ace.ObjectType, altSecGUID))
 				if m&aceGenericAll != 0 || m&0xF01FF == 0xF01FF || m&aceGenericWrit != 0 || writeProp {
 					key := ace.PrincipalSID + "|" + objectACL.ObjectDN
 					if seen[key] {
@@ -537,12 +550,12 @@ func registerADCSChecks() {
 
 	// ESC16 - CA has the SID security extension disabled (DisableExtensionList)
 	Registry["kad-adcs-esc16"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.CAs) == 0 {
+		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
 		unknown := 0
 		var affected []model.AffectedObject
-		for _, ca := range data.CAs {
+		for _, ca := range adcs.EnterpriseCAs(data) {
 			if !r2DisableExtKnown(data, ca) {
 				unknown++
 				continue
@@ -550,14 +563,14 @@ func registerADCSChecks() {
 			if !ca.SIDSecurityExtensionDisabled || !caNTAuthTrusted(data, ca) {
 				continue
 			}
-			if tmpls := r2CAAuthTemplates(data, ca); len(tmpls) > 0 {
+			if adcs.DCsFullyEnforced(data) && !ca.ArbitrarySANAllowed {
+				continue // Full Enforcement refuses a certificate with neither the extension nor a SID in its SAN
+			}
+			if tmpls := r2CAAuthTemplates(data, ca, nil); len(tmpls) > 0 {
 				affected = append(affected, model.AffectedObject{Type: "ca", DisplayName: ca.Name + " (enroll: " + strings.Join(r2Cap(tmpls, 3), ", ") + ")", DN: ca.DN})
 			}
 		}
 		if len(affected) > 0 {
-			if r2DCsFullyEnforced(data) {
-				return secure() // Full Enforcement refuses certificates without the SID extension
-			}
 			return r2Result(affected)
 		}
 		if unknown > 0 {
@@ -636,7 +649,7 @@ func isNonAttackerADCSSID(sid string) bool {
 
 // r2TemplateRulePre runs the shared preconditions of the template ESC rules.
 func r2TemplateRulePre(data *model.ScanData) (model.CheckResult, bool) {
-	if len(data.CAs) == 0 {
+	if len(adcs.EnterpriseCAs(data)) == 0 {
 		return notEvaluable("no ADCS CA found in domain"), true
 	}
 	if !templateACLsCollected(data) {
@@ -702,6 +715,18 @@ func r2TemplateControl(a model.ACE) bool {
 		}
 	}
 	return false
+}
+
+// r2CDPHost returns the server a CRL distribution point object belongs to
+// ("CN=<ca>,CN=<server>,CN=CDP,CN=Public Key Services,..." or the server's own container), or "".
+func r2CDPHost(dn string) string {
+	l := strings.ToLower(dn)
+	i := strings.Index(l, ",cn=cdp,cn=public key services,")
+	if i < 0 {
+		return ""
+	}
+	parts := strings.Split(l[:i], ",")
+	return strings.TrimPrefix(strings.TrimSpace(parts[len(parts)-1]), "cn=")
 }
 
 // r2PKIControl reports whether an Allow ACE on a CA / PKI container object is
@@ -787,11 +812,11 @@ func r2InterfaceFlagsKnown(ca model.CertificateAuthority) bool {
 
 // r2CAAuthTemplates returns the templates published on the CA that a
 // non-Tier-0 principal can enroll in there without approval or signatures and
-// that yield a logon certificate (what ESC6 and ESC16 need).
-func r2CAAuthTemplates(data *model.ScanData, ca model.CertificateAuthority) []string {
+// that yield a logon certificate (what ESC6 and ESC16 need). keep, when set, narrows them.
+func r2CAAuthTemplates(data *model.ScanData, ca model.CertificateAuthority, keep func(model.CertTemplate) bool) []string {
 	var out []string
 	for _, t := range data.CertTemplates {
-		if t.RequiresManagerApproval || t.AuthorizedSignatures > 0 || !templateHasAuthEKU(t) {
+		if t.RequiresManagerApproval || t.AuthorizedSignatures > 0 || !templateHasAuthEKU(t) || (keep != nil && !keep(t)) {
 			continue
 		}
 		_, cas := templateEnrollment(data, t, true)
@@ -806,34 +831,15 @@ func r2CAAuthTemplates(data *model.ScanData, ca model.CertificateAuthority) []st
 	return out
 }
 
-// r2DCsFullyEnforced reports whether every DC was probed and is in Full
-// Enforcement (StrongCertificateBindingEnforcement = 2) with no Schannel UPN
-// mapping (CertificateMappingMethods bit 0x4). Such DCs refuse certificates that
-// map only implicitly (UPN/DNS in the SAN), which defeats ESC6, ESC9 and ESC16.
-func r2DCsFullyEnforced(data *model.ScanData) bool {
-	if len(data.DCs) == 0 {
-		return false
-	}
-	for _, dc := range data.DCs {
-		if dc.StrongCertBinding == nil || *dc.StrongCertBinding != 2 {
-			return false
-		}
-		if dc.CertMappingMethods != nil && *dc.CertMappingMethods&0x4 != 0 {
-			return false
-		}
-	}
-	return true
-}
-
 // r2AgentTargets returns published templates an enrollment agent can request
 // on behalf of another user and that yield a logon certificate: schema v1
 // templates (no signature requirement is enforced), or v2+ templates requiring
 // exactly one authorized signature whose RA application policy is the
 // Certificate Request Agent EKU.
-func r2AgentTargets(data *model.ScanData) []string {
+func r2AgentTargets(data *model.ScanData, agent model.CertTemplate) []string {
 	var out []string
 	for _, t := range data.CertTemplates {
-		if !templatePublished(data, t) || t.RequiresManagerApproval || !templateHasAuthEKU(t) {
+		if !adcs.SameForest(t.DN, agent.DN) || !templatePublished(data, t) || t.RequiresManagerApproval || !templateHasAuthEKU(t) {
 			continue
 		}
 		ok := t.SchemaVersion == 1

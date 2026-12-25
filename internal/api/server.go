@@ -360,7 +360,10 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteScan(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.store.DeleteScan(id); err != nil {
+	if err := s.store.DeleteScan(id); errors.Is(err, store.ErrScanNotFound) {
+		writeErr(w, http.StatusNotFound, "scan not found")
+		return
+	} else if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -497,6 +500,10 @@ func (s *Server) handleCraftFinding(w http.ResponseWriter, r *http.Request) {
 	if f.Outcome == "" {
 		f.Outcome = model.OutcomeVulnerable
 	}
+	if f.Weight < 0 || f.Weight > maxWeight || f.AffectedCount < 0 {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("weight must be 1-%d (0 or absent follows the severity) and affectedCount must not be negative", maxWeight))
+		return
+	}
 	if !scoring.IsOutcome(f.Outcome) || !scoring.IsSeverity(f.Severity) {
 		writeErr(w, http.StatusBadRequest, "outcome must be Vulnerable, Secure or NotEvaluable and severity critical, high, moderate or low")
 		return
@@ -515,6 +522,9 @@ func (s *Server) handleCraftFinding(w http.ResponseWriter, r *http.Request) {
 		"summary":        sr.Summary,
 	})
 }
+
+// maxWeight is the top of the rule weight scale (model.CheckResult.Weight).
+const maxWeight = 10
 
 func (s *Server) handleUpdateFinding(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -559,6 +569,14 @@ func (s *Server) handleUpdateFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid patch JSON: "+err.Error())
 		return
 	}
+	if patch.Name != nil && strings.TrimSpace(*patch.Name) == "" {
+		writeErr(w, http.StatusBadRequest, "name must not be empty")
+		return
+	}
+	if patch.Weight != nil && (*patch.Weight < 1 || *patch.Weight > maxWeight) {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("weight must be 1-%d", maxWeight))
+		return
+	}
 	if patch.Name != nil {
 		existing.Name = *patch.Name
 	}
@@ -582,7 +600,7 @@ func (s *Server) handleUpdateFinding(w http.ResponseWriter, r *http.Request) {
 	if patch.NotEvaluableReason != nil {
 		existing.NotEvaluableReason = *patch.NotEvaluableReason
 	}
-	if patch.Weight != nil && *patch.Weight > 0 {
+	if patch.Weight != nil {
 		existing.Weight = *patch.Weight
 	}
 	if patch.IsEasyWin != nil {

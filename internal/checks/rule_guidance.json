@@ -48,9 +48,9 @@
     "name": "Kerberoastable Service Accounts",
     "description": "Enabled user accounts with registered ServicePrincipalNames (SPNs) allow any authenticated user to request TGS tickets. These tickets are encrypted with the account's password hash, which can be cracked offline.",
     "hacker_insight": "Attackers use tools like GetUserSPNs.py to identify these accounts and extract TGS tickets for offline cracking. This is a primary method for escalating to service account privileges.",
-    "verification_cmd": "Get-ADUser -Filter 'ServicePrincipalName -ne $null' -Properties ServicePrincipalName",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(&(servicePrincipalName=*)(!(sAMAccountName=krbtgt)))' -Properties servicePrincipalName,msDS-SupportedEncryptionTypes,PasswordLastSet",
     "remediation_summary": "Migrate service accounts to gMSAs or enforce long, complex passwords with AES-only encryption.",
-    "remediation_cli": "Set-ADUser -Identity <User> -Replace @{msDS-SupportedEncryptionTypes=24}",
+    "remediation_cli": "Set-ADUser -Identity <User> -KerberosEncryptionType AES128,AES256; Set-ADAccountPassword -Identity <User> -Reset",
     "remediation_gui": "1. Open ADUC. 2. Enable Advanced Features. 3. Open Attribute Editor for the user. 4. Set msDS-SupportedEncryptionTypes to 24.",
     "validation_cmd": "Get-ADUser -Identity <User> -Properties msDS-SupportedEncryptionTypes",
     "references": [
@@ -79,7 +79,7 @@
     "hacker_insight": "Attackers who have obtained the KRBTGT hash can forge tickets for any user in the domain. Rotating the password twice invalidates existing forged tickets.",
     "verification_cmd": "Get-ADUser -Identity krbtgt -Properties PasswordLastSet",
     "remediation_summary": "Rotate the KRBTGT password twice using the official Microsoft script to ensure all old tickets are invalidated.",
-    "remediation_cli": "Invoke-WebRequest -Uri https://aka.ms/New-KrbtgtKeys.ps1 -OutFile New-KrbtgtKeys.ps1; .\\New-KrbtgtKeys.ps1",
+    "remediation_cli": "git clone https://github.com/microsoft/New-KrbtgtKeys.ps1 ; .\\New-KrbtgtKeys.ps1\\New-KrbtgtKeys.ps1   # reset once, wait at least 10 hours and for replication, then reset again",
     "remediation_gui": "N/A - Use the official Microsoft PowerShell script.",
     "validation_cmd": "Get-ADUser -Identity krbtgt -Properties PasswordLastSet",
     "references": [
@@ -189,11 +189,11 @@
     "name": "Anonymous LDAP Enumeration Allowed",
     "description": "Allowing anonymous LDAP queries (dSHeuristics 7th character = 2, fLDAPBlockAnonOps off) enables attackers to enumerate domain users, groups, and computers without authentication. Not Evaluable when dSHeuristics could not be read.",
     "hacker_insight": "Attackers use anonymous LDAP to map the network, identify targets, and gather information for further exploitation.",
-    "verification_cmd": "nxc ldap <dc> -u '' -p '' --null-session",
-    "remediation_summary": "Restrict anonymous access to the directory by modifying the 'RestrictAnonymous' registry key.",
-    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name 'RestrictAnonymous' -Value 1",
-    "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Controllers Policy. 3. Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options > Network access: Restrict anonymous access to Named Pipes and Shares.",
-    "validation_cmd": "nxc ldap <dc> -u '' -p '' --null-session",
+    "verification_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics",
+    "remediation_summary": "Set the 7th character of dSHeuristics back to 0, so anonymous clients can read only the rootDSE. Keep the other characters as they are.",
+    "remediation_cli": "$ds = \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\"; $h = (Get-ADObject $ds -Properties dSHeuristics).dSHeuristics; Set-ADObject $ds -Replace @{dSHeuristics = $h.Remove(6,1).Insert(6,'0')}",
+    "remediation_gui": "1. Open ADSI Edit and connect to the Configuration partition. 2. Open CN=Directory Service,CN=Windows NT,CN=Services. 3. Edit dSHeuristics and set its 7th character to 0.",
+    "validation_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics   # 7th character is 0, or the value is empty",
     "references": [
       "Microsoft Learn: Restrict Anonymous Access"
     ]
@@ -217,9 +217,9 @@
     "name": "Accounts with SID History",
     "description": "SID History allows an account to inherit permissions from another account. If an account has a high-privilege SID in its history, it can be used for privilege escalation.",
     "hacker_insight": "Attackers inject high-privilege SIDs into the SID History of a compromised account to gain unauthorized access to resources.",
-    "verification_cmd": "Get-ADUser -Filter 'SIDHistory -ne $null' -Properties SIDHistory",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(sIDHistory=*)' -Properties sIDHistory | Select-Object Name,ObjectClass,sIDHistory",
     "remediation_summary": "Clear the SID History of accounts that do not require it for migration purposes.",
-    "remediation_cli": "Set-ADUser -Identity <User> -Clear SIDHistory",
+    "remediation_cli": "Get-ADUser -Identity <User> -Properties sIDHistory | ForEach-Object { Set-ADUser -Identity $_ -Remove @{sIDHistory = $_.sIDHistory.Value} }",
     "remediation_gui": "1. Open ADUC. 2. Open Attribute Editor. 3. Clear the SIDHistory attribute.",
     "validation_cmd": "Get-ADUser -Identity <User> -Properties SIDHistory",
     "references": [
@@ -245,11 +245,11 @@
     "name": "Reversible Password Encryption Enabled on Users",
     "description": "Storing passwords with reversible encryption allows the password to be recovered if the database is compromised. This is a significant security risk.",
     "hacker_insight": "Attackers who gain access to the NTDS.dit file can easily recover passwords stored with reversible encryption.",
-    "verification_cmd": "Get-ADUser -Filter 'msDS-UserPasswordEncryptionType -eq 1' -Properties msDS-UserPasswordEncryptionType",
-    "remediation_summary": "Disable reversible password encryption for all users.",
-    "remediation_cli": "Set-ADUser -Identity <User> -Clear msDS-UserPasswordEncryptionType",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(userAccountControl:1.2.840.113556.1.4.803:=128)' | Select-Object SamAccountName,Enabled",
+    "remediation_summary": "Turn off 'Store password using reversible encryption' on each account, then reset its password: the stored copy goes away only when the password changes.",
+    "remediation_cli": "Set-ADAccountControl -Identity <User> -AllowReversiblePasswordEncryption $false; Set-ADAccountPassword -Identity <User> -Reset",
     "remediation_gui": "1. Open ADUC. 2. Open Account tab. 3. Uncheck 'Store password using reversible encryption'.",
-    "validation_cmd": "Get-ADUser -Identity <User> -Properties msDS-UserPasswordEncryptionType",
+    "validation_cmd": "Get-ADUser -Identity <User> -Properties AllowReversiblePasswordEncryption | Select-Object AllowReversiblePasswordEncryption",
     "references": [
       "Microsoft Learn: Password Storage"
     ]
@@ -275,9 +275,9 @@
     "hacker_insight": "Attackers exploit the weakness of DES to quickly recover cleartext passwords from captured traffic.",
     "verification_cmd": "Get-ADUser -LDAPFilter '(userAccountControl:1.2.840.113556.1.4.803:=2097152)' -Properties msDS-SupportedEncryptionTypes",
     "remediation_summary": "Update accounts to support modern encryption types and remove DES support.",
-    "remediation_cli": "Set-ADUser -Identity <User> -Replace @{msDS-SupportedEncryptionTypes=24}",
+    "remediation_cli": "Set-ADAccountControl -Identity <User> -UseDESKeyOnly $false; Set-ADUser -Identity <User> -KerberosEncryptionType AES128,AES256; Set-ADAccountPassword -Identity <User> -Reset",
     "remediation_gui": "1. Open ADUC. 2. Open Attribute Editor. 3. Set msDS-SupportedEncryptionTypes to 24.",
-    "validation_cmd": "Get-ADUser -Identity <User> -Properties msDS-SupportedEncryptionTypes",
+    "validation_cmd": "Get-ADUser -Identity <User> -Properties UseDESKeyOnly,msDS-SupportedEncryptionTypes",
     "references": [
       "Microsoft Learn: Kerberos Encryption Types"
     ]
@@ -287,11 +287,11 @@
     "name": "Entra ID Sync Account Detected",
     "description": "Entra ID (Azure AD) Connect accounts exist in the domain: the MSOL_ AD DS connector account, which holds directory replication (DCSync) rights, the AZUREADSSOACC$ Seamless SSO computer account, whose key can forge Kerberos tickets to Entra ID, and Cloud Sync agent gMSAs. They are Tier-0 assets and are listed so they get Tier-0 protection; Secure means none were found.",
     "hacker_insight": "Attackers target the MSOL_ account to perform DCSync attacks or manipulate cloud-synced attributes. The blast radius includes full control over the hybrid identity bridge.",
-    "verification_cmd": "Get-ADUser -Filter 'SamAccountName -like \"MSOL_*\"'",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(sAMAccountName=MSOL_*)' -Properties Description; Get-ADComputer -LDAPFilter '(sAMAccountName=AZUREADSSOACC$)' -Properties PasswordLastSet",
     "remediation_summary": "Treat the sync server and these accounts as Tier 0: restrict who can log on to the Entra Connect server, rotate the AZUREADSSOACC$ key regularly (Update-AzureADSSOForest) and monitor the MSOL_ account's logons.",
-    "remediation_cli": "Set-ADUser -Identity MSOL_AccountName -AccountDescription 'AD Connect Sync Account - Restricted Access'",
+    "remediation_cli": "Import-Module \"$env:ProgramFiles\\Microsoft Azure Active Directory Connect\\AzureADSSO.psd1\"; New-AzureADSSOAuthenticationContext; Update-AzureADSSOForest -OnPremCredentials (Get-Credential)   # on the Entra Connect server",
     "remediation_gui": "1. Open ADUC. 2. Locate the MSOL_ account. 3. Restrict permissions to the AD Connect server computer object only.",
-    "validation_cmd": "Get-ACL 'AD:\\CN=MSOL_...,CN=Users,DC=domain,DC=com' | Select-Object -ExpandProperty Access",
+    "validation_cmd": "(Get-Acl 'AD:\\<MSOL account DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights",
     "references": [
       "Microsoft Learn: AD Connect Security Best Practices"
     ]
@@ -299,13 +299,13 @@
   {
     "id": "kad-auth-022",
     "name": "SSO Account Stale Password",
-    "description": "Service accounts used for Single Sign-On (SSO) often have long-lived or non-expiring passwords. Stale passwords increase the risk of credential harvesting and unauthorized access if the account is compromised.",
+    "description": "The AZUREADSSOACC$ computer account holds the Kerberos key for Entra Seamless SSO, and Windows never rolls that key over by itself. kad flags it when the key is older than 30 days. Anyone who obtains an old key can forge SSO tickets for synced users until it changes.",
     "hacker_insight": "Attackers perform password spraying or look for cleartext credentials in scripts to exploit stale SSO accounts. This provides a persistent foothold in the environment.",
-    "verification_cmd": "Search-ADAccount -ServiceAccount -PasswordNeverExpires | Select-Object Name, PasswordLastSet",
-    "remediation_summary": "Rotate passwords for all SSO service accounts and implement Group Managed Service Accounts (gMSA) to automate password management.",
-    "remediation_cli": "Set-ADAccountPassword -Identity 'SSO_Account' -NewPassword (Read-Host -AsSecureString)",
-    "remediation_gui": "1. Open ADUC. 2. Locate the service account. 3. Uncheck 'Password never expires' and set a complex password.",
-    "validation_cmd": "Get-ADUser -Identity 'SSO_Account' -Properties PasswordLastSet",
+    "verification_cmd": "Get-ADComputer -Identity AZUREADSSOACC -Properties PasswordLastSet | Select-Object Name,PasswordLastSet",
+    "remediation_summary": "Roll over the AZUREADSSOACC$ key with Update-AzureADSSOForest at least every 30 days. If nobody uses Seamless SSO any more, turn it off and delete the account.",
+    "remediation_cli": "Import-Module \"$env:ProgramFiles\\Microsoft Azure Active Directory Connect\\AzureADSSO.psd1\"; New-AzureADSSOAuthenticationContext; Update-AzureADSSOForest -OnPremCredentials (Get-Credential)   # on the Entra Connect server",
+    "remediation_gui": "There is no GUI for the rollover. To turn the feature off: open Microsoft Entra Connect, choose Change user sign-in, and clear 'Enable single sign-on'.",
+    "validation_cmd": "Get-ADComputer -Identity AZUREADSSOACC -Properties PasswordLastSet | Select-Object PasswordLastSet",
     "references": [
       "Microsoft Learn: Securing Service Accounts"
     ]
@@ -317,7 +317,7 @@
     "hacker_insight": "Attackers exploit the absence of CA policies to perform credential stuffing or session hijacking from any location. The blast radius is the entire identity perimeter.",
     "verification_cmd": "Get-MgIdentityConditionalAccessPolicy",
     "remediation_summary": "Implement Conditional Access policies in Entra ID to enforce MFA and device compliance for all users.",
-    "remediation_cli": "New-MgIdentityConditionalAccessPolicy -DisplayName 'Require MFA' -State Enabled",
+    "remediation_cli": "New-MgIdentityConditionalAccessPolicy -BodyParameter @{ displayName='Require MFA'; state='enabledForReportingButNotEnforced'; conditions=@{ users=@{ includeUsers=@('All'); excludeUsers=@('<break-glass user id>') }; applications=@{ includeApplications=@('All') } }; grantControls=@{ operator='OR'; builtInControls=@('mfa') } }   # check the sign-in logs, then set state to 'enabled'",
     "remediation_gui": "1. Open Entra ID Admin Center. 2. Navigate to Protection > Conditional Access. 3. Create a new policy requiring MFA.",
     "validation_cmd": "Get-MgIdentityConditionalAccessPolicy | Where-Object {$_.State -eq 'Enabled'}",
     "references": [
@@ -330,8 +330,8 @@
     "description": "Protocols like NTLMv1 and LM are vulnerable to relay and cracking attacks. Their presence allows attackers to bypass modern authentication protections. KeylineAD reads DC Security logs exported with --evtx and lists logons (event 4624) whose LmPackageName is NTLM V1 or LM, grouped by account and source workstation.",
     "hacker_insight": "Attackers use Responder or NTLM relay tools to capture and relay hashes. The blast radius includes lateral movement and privilege escalation.",
     "verification_cmd": "Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4624} | Where-Object { $_.Properties[14].Value -in 'NTLM V1','LM' }",
-    "remediation_summary": "Disable legacy protocols and enforce Kerberos-only authentication via Group Policy.",
-    "remediation_cli": "Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force",
+    "remediation_summary": "Fix the clients that still send LM or NTLMv1, then set LmCompatibilityLevel to 5 on every DC so it refuses them.",
+    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name LmCompatibilityLevel -Value 5 -Type DWord   # on DCs, or through the DC policy GPO, once the listed clients are fixed",
     "remediation_gui": "1. Open GPMC. 2. Edit the Default Domain Policy. 3. Navigate to Computer Configuration > Windows Settings > Security Settings > Local Policies > Security Options.",
     "validation_cmd": "No 4624 events with LmPackageName NTLM V1 or LM; rescan with fresh --evtx logs",
     "references": [
@@ -346,9 +346,9 @@
     "hacker_insight": "Attackers use pre2k auth -d <domain> -u user -p pass or try <host$>:<lowercase hostname> via nxc/kerbrute. The blast radius is unauthorized domain access.",
     "verification_cmd": "Get-ADComputer -Filter 'PasswordNotRequired -eq $true'",
     "remediation_summary": "Join or delete unused pre-staged accounts, reset their passwords, and clear PASSWD_NOTREQD.",
-    "remediation_cli": "Set-ADAccountControl -Identity 'ComputerName' -PasswordNotRequired $false",
+    "remediation_cli": "Set-ADAccountControl -Identity '<ComputerName>$' -PasswordNotRequired $false; Set-ADAccountPassword -Identity '<ComputerName>$' -Reset",
     "remediation_gui": "1. Open ADUC. 2. Locate the computer object. 3. Uncheck 'Password not required' in the Account tab.",
-    "validation_cmd": "Get-ADComputer -Identity 'ComputerName' -Properties PasswordNotRequired",
+    "validation_cmd": "Get-ADComputer -Identity '<ComputerName>' -Properties PasswordNotRequired",
     "references": [
       "Microsoft Learn: AD DS Security Best Practices"
     ]
@@ -418,7 +418,7 @@
     "remediation_summary": "Set the tombstone lifetime to the recommended 180 days.",
     "remediation_cli": "Set-ADObject -Identity 'CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,DC=domain,DC=com' -Replace @{tombstoneLifetime=180}",
     "remediation_gui": "1. Open ADSI Edit. 2. Navigate to Configuration partition. 3. Edit the 'tombstoneLifetime' attribute.",
-    "validation_cmd": "Get-ADObject -Identity '...' -Properties tombstoneLifetime",
+    "validation_cmd": "Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties tombstoneLifetime | Select-Object tombstoneLifetime",
     "references": [
       "Microsoft Learn: Tombstone Lifetime"
     ]
@@ -444,7 +444,7 @@
     "hacker_insight": "Attackers use trusts to pivot between domains. Inactive trusts are often overlooked and poorly monitored.",
     "verification_cmd": "Get-ADTrust -Filter * | Select-Object Name,Direction; Get-ADUser -LDAPFilter '(userAccountControl:1.2.840.113556.1.4.803:=2048)' -Properties PasswordLastSet",
     "remediation_summary": "Remove all unused or inactive trusts.",
-    "remediation_cli": "Remove-ADTrust -Identity 'TrustName'",
+    "remediation_cli": "netdom trust <TrustingDomain> /domain:<TrustedDomain> /remove",
     "remediation_gui": "1. Open AD Domains and Trusts. 2. Right-click the domain. 3. Select Properties > Trusts > Remove.",
     "validation_cmd": "Get-ADTrust -Filter *",
     "references": [
@@ -470,9 +470,9 @@
     "name": "Unsecured DNS Zone Configuration",
     "description": "A domain controller answered an unauthenticated zone transfer (AXFR) request for an AD-integrated zone with the zone's records. Anyone on the network can then download every host name and address in the zone. kad tests this only with --profile full, by sending one AXFR request per zone to a DC and reading the first reply; without it the rule is not evaluated.",
     "hacker_insight": "A zone transfer hands an attacker a full map of the network in one request: every server, workstation, service alias and IP address, which speeds up target selection for relay, coercion and lateral movement. AD-integrated zones replicate through Active Directory, so they rarely need zone transfers at all; an open transfer is usually a leftover from a secondary DNS setup.",
-    "verification_cmd": "dig axfr <zone> @<dc>   (or: nslookup, then server <dc>, then ls -d <zone>)",
+    "verification_cmd": "dig axfr <zone> @<dc>   # or: nslookup, then server <dc>, then ls -d <zone>",
     "remediation_summary": "Disable zone transfers on AD-integrated zones, or allow them only to the named secondary servers that need them.",
-    "remediation_cli": "Set-DnsServerPrimaryZone -Name '<zone>' -SecureSecondaries NoTransfer   (or -SecureSecondaries TransferToSecureServers -SecondaryServers <ip>)",
+    "remediation_cli": "Set-DnsServerPrimaryZone -Name '<zone>' -SecureSecondaries NoTransfer   # or: -SecureSecondaries TransferToSecureServers -SecondaryServers <ip>",
     "remediation_gui": "1. Open DNS Manager. 2. Right-click the zone > Properties > Zone Transfers. 3. Clear 'Allow zone transfers', or choose 'Only to the following servers' and list the secondaries.",
     "validation_cmd": "Get-DnsServerZone -Name '<zone>' | Select-Object ZoneName,SecureSecondaries",
     "references": [
@@ -485,11 +485,11 @@
     "name": "Azure AD Kerberos Not Configured",
     "description": "Azure AD Kerberos allows for passwordless authentication to on-premises resources. Lack of configuration limits the ability to modernize authentication.",
     "hacker_insight": "Attackers exploit legacy NTLM authentication. Modernizing to Kerberos reduces the risk of relay attacks.",
-    "verification_cmd": "Get-AzureADKerberosServer",
+    "verification_cmd": "Get-AzureADKerberosServer -Domain <domain> -CloudCredential (Get-Credential) -DomainCredential (Get-Credential)",
     "remediation_summary": "Configure Azure AD Kerberos for hybrid environments.",
-    "remediation_cli": "New-AzureADKerberosServer -DomainName 'domain.com'",
+    "remediation_cli": "Install-Module AzureADHybridAuthenticationManagement; Set-AzureADKerberosServer -Domain <domain> -CloudCredential (Get-Credential) -DomainCredential (Get-Credential)",
     "remediation_gui": "1. Open Entra ID Admin Center. 2. Navigate to Hybrid Join settings. 3. Configure Kerberos.",
-    "validation_cmd": "Get-AzureADKerberosServer",
+    "validation_cmd": "Get-AzureADKerberosServer -Domain <domain> -CloudCredential (Get-Credential) -DomainCredential (Get-Credential)",
     "references": [
       "Microsoft Learn: Azure AD Kerberos"
     ]
@@ -499,11 +499,11 @@
     "name": "Missing AD Sites and Services Config",
     "description": "Properly configured AD sites ensure efficient replication and authentication traffic flow. Misconfiguration can lead to performance issues and security gaps.",
     "hacker_insight": "Attackers exploit inefficient replication to hide malicious changes. Proper configuration ensures consistent security state.",
-    "verification_cmd": "Get-ADReplicationSite -Filter *",
+    "verification_cmd": "Get-ADReplicationSubnet -Filter *",
     "remediation_summary": "Define AD sites and subnets to match the physical network topology.",
-    "remediation_cli": "New-ADReplicationSite -Name 'SiteName'",
+    "remediation_cli": "New-ADReplicationSubnet -Name '<10.0.0.0/24>' -Site '<SiteName>'",
     "remediation_gui": "1. Open AD Sites and Services. 2. Right-click Sites > New Site.",
-    "validation_cmd": "Get-ADReplicationSite -Filter *",
+    "validation_cmd": "Get-ADReplicationSubnet -Filter * | Select-Object Name,Site",
     "references": [
       "Microsoft Learn: AD Sites and Services"
     ]
@@ -515,7 +515,7 @@
     "hacker_insight": "Attackers may use stale DC objects to inject malicious replication data. Cleaning them up reduces the attack surface.",
     "verification_cmd": "Get-ADDomainController -Filter *",
     "remediation_summary": "Remove stale DC objects using ntdsutil.",
-    "remediation_cli": "ntdsutil 'metadata cleanup' 'remove selected server'",
+    "remediation_cli": "ntdsutil \"metadata cleanup\" \"remove selected server CN=<dc>,CN=Servers,CN=<site>,CN=Sites,CN=Configuration,DC=<domain>,DC=<tld>\" quit quit",
     "remediation_gui": "1. Open AD Sites and Services. 2. Navigate to the server. 3. Delete the server object.",
     "validation_cmd": "Get-ADDomainController -Filter *",
     "references": [
@@ -541,11 +541,11 @@
     "name": "Bidirectional Trust Misconfiguration",
     "description": "Bidirectional trusts allow two-way authentication. If one domain is compromised, the other is at risk. Misconfiguration can exacerbate this risk.",
     "hacker_insight": "Attackers use bidirectional trusts to move laterally between domains. Limiting trust scope is critical.",
-    "verification_cmd": "Get-ADTrust -Filter * | Select-Object Name, Direction",
-    "remediation_summary": "Review and restrict trust scope using SID filtering.",
-    "remediation_cli": "Set-ADTrust -Identity 'TrustName' -SIDFilteringEnabled $true",
+    "verification_cmd": "Get-ADTrust -Filter * | Select-Object Name,Direction,SelectiveAuthentication,IntraForest",
+    "remediation_summary": "Make the trust one-way if both directions are not needed. Otherwise turn on selective authentication, so partner users reach only the servers you allow.",
+    "remediation_cli": "netdom trust <TrustingDomain> /domain:<TrustedDomain> /SelectiveAUTH:yes",
     "remediation_gui": "1. Open AD Domains and Trusts. 2. Right-click the trust. 3. Select Properties > Enable SID filtering.",
-    "validation_cmd": "Get-ADTrust -Identity 'TrustName' | Select-Object SIDFilteringEnabled",
+    "validation_cmd": "Get-ADTrust -Identity '<TrustName>' | Select-Object Direction,SelectiveAuthentication",
     "references": [
       "Microsoft Learn: Managing Trusts"
     ]
@@ -557,9 +557,9 @@
     "hacker_insight": "Attackers use SID history injection to escalate privileges across domain boundaries. SID filtering is a mandatory defense.",
     "verification_cmd": "Get-ADTrust -Filter * | Where-Object { -not $_.ForestTransitive -and -not $_.IntraForest -and $_.Direction -ne 'Inbound' } | Select-Object Name,SIDFilteringQuarantined",
     "remediation_summary": "Enable SID filtering on all external trusts.",
-    "remediation_cli": "Set-ADTrust -Identity 'TrustName' -SIDFilteringEnabled $true",
+    "remediation_cli": "netdom trust <TrustingDomain> /domain:<TrustedDomain> /quarantine:yes",
     "remediation_gui": "1. Open AD Domains and Trusts. 2. Right-click the trust. 3. Select Properties > Enable SID filtering.",
-    "validation_cmd": "Get-ADTrust -Identity 'TrustName' | Select-Object SIDFilteringEnabled",
+    "validation_cmd": "Get-ADTrust -Identity '<TrustName>' | Select-Object SIDFilteringQuarantined",
     "references": [
       "Microsoft Learn: SID Filtering"
     ]
@@ -584,11 +584,11 @@
     "name": "RODC Configuration Issues",
     "description": "Read-Only Domain Controllers (RODCs) must have restricted Password Replication Policies (PRP) to prevent credential caching for unauthorized users. kad flags an RODC with no msDS-NeverRevealGroup deny list, no ManagedBy delegation, or an Allowed list that names a broad principal (Everyone, Authenticated Users, BUILTIN\\Users, Domain Users or Domain Computers, by SID or exact DN). The default Allowed RODC Password Replication Group is not broad.",
     "hacker_insight": "Attackers compromise the RODC host to extract cached credentials from the NTDS.dit file. This provides lateral movement paths into the production environment.",
-    "verification_cmd": "Get-ADDomainController -Filter * | Where-Object {$_.ReadOnly -eq $true} | Get-ADDomainControllerPasswordReplicationPolicy",
+    "verification_cmd": "Get-ADDomainController -Filter 'IsReadOnly -eq $true' | ForEach-Object { Get-ADDomainControllerPasswordReplicationPolicy -Identity $_ -Allowed }",
     "remediation_summary": "Configure the Password Replication Policy to only allow necessary accounts to cache credentials.",
-    "remediation_cli": "Add-ADDomainControllerPasswordReplicationPolicy -Identity <RODCName> -AllowedPrincipals <GroupSID>",
+    "remediation_cli": "Remove-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -AllowedList '<broad group>'; Add-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -DeniedList 'Denied RODC Password Replication Group'",
     "remediation_gui": "1. Open AD Users and Computers. 2. Navigate to the Domain Controllers OU. 3. Right-click the RODC and select Properties. 4. Configure the Password Replication Policy tab.",
-    "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODCName> -Allowed",
+    "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Allowed",
     "references": [
       "Microsoft Learn: RODC Password Replication Policy"
     ]
@@ -626,11 +626,11 @@
     "name": "DisplaySpecifiers Backdoor",
     "description": "The DisplaySpecifiers container holds configuration for AD object UI representation. Modifying these objects can execute arbitrary code or scripts when an administrator opens AD management tools. Secure state requires strict ACLs on the DisplaySpecifiers container.",
     "hacker_insight": "Attackers inject malicious scripts into display specifiers to achieve code execution on the workstations of domain administrators. This is a high-impact persistence mechanism.",
-    "verification_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,CN=Configuration,DC=<Domain>\" -Filter * -Properties *",
-    "remediation_summary": "Audit and restrict write access to the DisplaySpecifiers container to Domain Admins only.",
-    "remediation_cli": "Remove-ADPermission -Identity \"CN=DisplaySpecifiers,CN=Configuration,DC=<Domain>\" -User <NonAdminUser> -AccessRights WriteProperty",
+    "verification_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
+    "remediation_summary": "Find out who added each listed menu or property page entry and what it runs. Remove the ones that no product you use needs.",
+    "remediation_cli": "Set-ADObject '<listed DN>' -Remove @{adminContextMenu='<listed value>'}   # or adminPropertyPages, whichever holds the value",
     "remediation_gui": "1. Open ADSI Edit. 2. Connect to Configuration naming context. 3. Navigate to CN=DisplaySpecifiers. 4. Check Security tab for unauthorized write permissions.",
-    "validation_cmd": "Get-Acl \"AD:\\CN=DisplaySpecifiers,CN=Configuration,DC=<Domain>\" | Format-List",
+    "validation_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
     "references": [
       "Microsoft Learn: Display Specifiers"
     ]
@@ -640,11 +640,11 @@
     "name": "Custom AD Display Specifiers",
     "description": "Custom display specifiers can be used to hide malicious objects or modify the behavior of AD management consoles. These should be reviewed for unauthorized or unexpected entries. Secure state involves only using standard Microsoft-provided display specifiers.",
     "hacker_insight": "Attackers use custom specifiers to hide backdoored objects from standard administrative views. This facilitates stealthy persistence.",
-    "verification_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,CN=Configuration,DC=<Domain>\" -Filter 'name -notlike \"*\"'",
-    "remediation_summary": "Remove any custom or unrecognized display specifiers that do not align with standard schema.",
-    "remediation_cli": "Remove-ADObject -Identity <DistinguishedNameOfCustomSpecifier>",
+    "verification_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
+    "remediation_summary": "Find out who added each listed menu or property page entry and what it runs. Remove the ones that no product you use needs.",
+    "remediation_cli": "Set-ADObject '<listed DN>' -Remove @{adminContextMenu='<listed value>'}   # or adminPropertyPages, whichever holds the value",
     "remediation_gui": "1. Open ADSI Edit. 2. Navigate to CN=DisplaySpecifiers. 3. Identify and delete non-standard objects.",
-    "validation_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,CN=Configuration,DC=<Domain>\" -Filter *",
+    "validation_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
     "references": [
       "Microsoft Learn: AD Schema"
     ]
@@ -656,7 +656,7 @@
     "hacker_insight": "Attackers target accounts with weak passwords to gain initial access or escalate privileges. Lack of FGPP makes brute-forcing easier.",
     "verification_cmd": "Get-ADFineGrainedPasswordPolicy -Filter *",
     "remediation_summary": "Implement FGPP for high-privileged groups to enforce stricter password requirements.",
-    "remediation_cli": "New-ADFineGrainedPasswordPolicy -Name \"AdminPolicy\" -ComplexityEnabled $true -PasswordLength 15",
+    "remediation_cli": "New-ADFineGrainedPasswordPolicy -Name 'AdminPolicy' -Precedence 10 -ComplexityEnabled $true -MinPasswordLength 15; Add-ADFineGrainedPasswordPolicySubject -Identity 'AdminPolicy' -Subjects 'Domain Admins'",
     "remediation_gui": "1. Open AD Administrative Center. 2. Navigate to System > Password Settings Container. 3. Create a new Password Settings object.",
     "validation_cmd": "Get-ADFineGrainedPasswordPolicy -Identity \"AdminPolicy\"",
     "references": [
@@ -668,11 +668,11 @@
     "name": "GPO Inheritance Blocked on OUs",
     "description": "Blocking GPO inheritance prevents security policies from applying to specific OUs, potentially bypassing critical security controls. While sometimes necessary, it is often used to hide malicious activity or bypass hardening. Secure state requires minimal use of Block Inheritance.",
     "hacker_insight": "Attackers block inheritance on OUs containing their backdoored accounts to prevent security GPOs from resetting their permissions or auditing settings.",
-    "verification_cmd": "Get-ADOrganizationalUnit -Filter * -Properties BlockInheritance | Where-Object {$_.BlockInheritance -eq $true}",
+    "verification_cmd": "Get-ADOrganizationalUnit -Filter * | ForEach-Object { Get-GPInheritance -Target $_.DistinguishedName } | Where-Object GpoInheritanceBlocked | Select-Object Path",
     "remediation_summary": "Remove Block Inheritance settings unless there is a documented business requirement.",
-    "remediation_cli": "Set-ADOrganizationalUnit -Identity <OUPath> -BlockInheritance $false",
+    "remediation_cli": "Set-GPInheritance -Target '<OU DN>' -IsBlocked No",
     "remediation_gui": "1. Open GPMC. 2. Right-click the OU. 3. Uncheck Block Inheritance.",
-    "validation_cmd": "Get-ADOrganizationalUnit -Identity <OUPath> -Properties BlockInheritance",
+    "validation_cmd": "Get-GPInheritance -Target '<OU DN>' | Select-Object GpoInheritanceBlocked",
     "references": [
       "Microsoft Learn: GPO Inheritance"
     ]
@@ -684,7 +684,7 @@
     "hacker_insight": "Attackers target exposed DCs to perform network-based exploitation of RPC or SMB services, leading to full domain compromise.",
     "verification_cmd": "Get-ADDomainController -Filter * | Select-Object Name, IPv4Address",
     "remediation_summary": "Move writable DCs to a secure internal network segment and restrict access via firewall.",
-    "remediation_cli": "N/A (Requires network infrastructure changes)",
+    "remediation_cli": "New-NetFirewallRule -DisplayName 'Block DMZ to DC' -Direction Inbound -RemoteAddress <dmz-subnet> -Action Block   # stopgap on the DC; the real fix is to move it, or replace it with an RODC",
     "remediation_gui": "1. Reconfigure network VLANs. 2. Update firewall rules to block all traffic to the DC except from trusted internal subnets.",
     "validation_cmd": "Test-NetConnection -ComputerName <DCName> -Port 445",
     "references": [
@@ -698,9 +698,9 @@
     "hacker_insight": "Attackers register malicious records for existing services to intercept traffic or perform relay attacks.",
     "verification_cmd": "Get-DnsServerZone | Select-Object ZoneName, DynamicUpdate",
     "remediation_summary": "Configure DNS zones to only accept secure dynamic updates.",
-    "remediation_cli": "Set-DnsServerZone -Name <ZoneName> -DynamicUpdate Secure",
+    "remediation_cli": "Set-DnsServerPrimaryZone -Name '<zone>' -DynamicUpdate Secure",
     "remediation_gui": "1. Open DNS Manager. 2. Right-click the zone and select Properties. 3. Set Dynamic updates to Secure only.",
-    "validation_cmd": "Get-DnsServerZone -Name <ZoneName> | Select-Object DynamicUpdate",
+    "validation_cmd": "Get-DnsServerZone -Name '<zone>' | Select-Object ZoneName,DynamicUpdate",
     "references": [
       "Microsoft Learn: DNS Security"
     ]
@@ -724,11 +724,11 @@
     "name": "AdminSDHolder ACL Modified",
     "description": "The AdminSDHolder object defines the permissions for all protected groups and users in AD. Unauthorized modifications to this ACL allow attackers to maintain persistent access to all high-privileged accounts. Secure state requires strict, default-only ACLs.",
     "hacker_insight": "Attackers add their own accounts to the AdminSDHolder ACL to ensure they retain Domain Admin rights even if their group membership is removed.",
-    "verification_cmd": "Get-Acl \"AD:\\CN=AdminSDHolder,CN=System,DC=<Domain>\" | Format-List",
-    "remediation_summary": "Restore the AdminSDHolder ACL to its default state.",
-    "remediation_cli": "dsacls \"CN=AdminSDHolder,CN=System,DC=<Domain>\" /reset",
+    "verification_cmd": "(Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
+    "remediation_summary": "Remove the entries that are not part of the default AdminSDHolder permissions. Do not use dsacls /resetDefaultDACL here: it applies the generic container defaults, not the AdminSDHolder ones.",
+    "remediation_cli": "dsacls \"CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Open ADSI Edit. 2. Navigate to CN=AdminSDHolder,CN=System. 3. Compare ACL with a known clean domain.",
-    "validation_cmd": "Get-Acl \"AD:\\CN=AdminSDHolder,CN=System,DC=<Domain>\" | Format-List",
+    "validation_cmd": "(Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "references": [
       "Microsoft Learn: AdminSDHolder"
     ]
@@ -750,13 +750,13 @@
   {
     "id": "kad-dir-029",
     "name": "LDAP Null Base Search Allowed",
-    "description": "Allowing null base LDAP searches enables unauthenticated users to query the root of the directory. This provides attackers with information about the domain structure and configuration. Secure state requires disabling anonymous LDAP access.",
+    "description": "kad could read the domain object on this DC without logging in. Every DC lets anonymous clients read the rootDSE, which is normal; reading the domain itself is not, and gives outsiders information about the domain. It usually means the 7th character of dSHeuristics is 2.",
     "hacker_insight": "Attackers use null base searches to enumerate domain information, including domain controllers and policies, without authentication.",
-    "verification_cmd": "ldapsearch -x -h <DC> -b \"\" -s base \"(objectClass=*)\" namingContexts",
-    "remediation_summary": "Disable anonymous LDAP access in the NTDS settings.",
-    "remediation_cli": "Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters\" -Name \"AllowAnonymousAccess\" -Value 0",
-    "remediation_gui": "1. Open ADSI Edit. 2. Navigate to CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration. 3. Set dsHeuristics to disable anonymous access.",
-    "validation_cmd": "ldapsearch -x -h <DC> -b \"\" -s base \"(objectClass=*)\"",
+    "verification_cmd": "ldapsearch -x -H ldap://<dc> -b \"DC=<domain>,DC=<tld>\" -s base \"(objectClass=*)\"",
+    "remediation_summary": "Set the 7th character of dSHeuristics back to 0, and remove Everyone and ANONYMOUS LOGON from Pre-Windows 2000 Compatible Access.",
+    "remediation_cli": "$ds = \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\"; $h = (Get-ADObject $ds -Properties dSHeuristics).dSHeuristics; Set-ADObject $ds -Replace @{dSHeuristics = $h.Remove(6,1).Insert(6,'0')}",
+    "remediation_gui": "1. Open ADSI Edit and connect to the Configuration partition. 2. Open CN=Directory Service,CN=Windows NT,CN=Services. 3. Edit dSHeuristics and set its 7th character to 0.",
+    "validation_cmd": "ldapsearch -x -H ldap://<dc> -b \"DC=<domain>,DC=<tld>\" -s base \"(objectClass=*)\"   # expect an operations error asking for a bind",
     "references": [
       "Microsoft Learn: LDAP Security"
     ]
@@ -780,11 +780,11 @@
     "name": "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)",
     "description": "A published template lets the enrollee supply the subject (CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT), issues a logon-capable certificate (Client Authentication, Smart Card Logon, PKINIT, Any Purpose or no EKU; for schema v2+ templates the application policies decide), needs no manager approval or authorized signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA that publishes it. A CA whose policy module pends every request (RequestDisposition) is not counted.",
     "hacker_insight": "Attackers use certipy to request a certificate for a high-privileged user, then use it for Kerberos authentication (PKINIT).",
-    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
+    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "remediation_summary": "Disable Enrollee-Supplied Subject or require Manager Approval for the template.",
     "remediation_cli": "Set-ADObject -Identity \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Replace @{'msPKI-Certificate-Name-Flag'=0x02000000}",
     "remediation_gui": "1. Open Certificate Templates Console. 2. Right-click template > Properties. 3. Subject Name tab > Uncheck 'Supply in the request'.",
-    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
+    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "references": [
       "SpecterOps: Certified Pre-Owned",
       "MITRE ATT&CK T1649"
@@ -795,11 +795,11 @@
     "name": "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)",
     "description": "A published template issues certificates with the Any Purpose EKU or no EKU at all (schema v2+ templates are judged by their application policies), needs no manager approval and no authorized signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA. Such a certificate works for client authentication and as an enrollment agent certificate.",
     "hacker_insight": "Attackers use these templates to generate certificates that can be used for any authentication scenario, effectively impersonating any user.",
-    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
+    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "remediation_summary": "Remove 'Any Purpose' EKU and define specific, necessary EKUs for the template.",
-    "remediation_cli": "Review EKUs in certtmpl.msc and scope pKIExtendedKeyUsage on CN=<Template>,CN=Certificate Templates to specific required OIDs (remove Any Purpose 2.5.29.37.0).",
+    "remediation_cli": "Set-ADObject -Identity \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Replace @{pKIExtendedKeyUsage='<needed EKU OID>'; 'msPKI-Certificate-Application-Policy'='<needed EKU OID>'}",
     "remediation_gui": "1. Open Certificate Templates Console. 2. Extensions tab > Application Policies. 3. Remove 'Any Purpose' and add specific EKUs.",
-    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
+    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "references": [
       "SpecterOps: Certified Pre-Owned"
     ]
@@ -809,11 +809,11 @@
     "name": "Misconfigured Enrollment Agent Templates in ADCS (ESC3)",
     "description": "A published template issues Certificate Request Agent certificates to non-Tier-0 principals without approval or signatures, and another published logon template accepts enrollment-agent requests (a schema v1 template, or a v2+ template that requires one authorized signature with the Certificate Request Agent application policy). The agent certificate lets the attacker request a logon certificate on behalf of any user, including Domain Admins.",
     "hacker_insight": "Attackers use the Enrollment Agent certificate to sign requests for other users, effectively bypassing authentication.",
-    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
+    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "remediation_summary": "Restrict enrollment on Certificate Request Agent templates to dedicated, trusted accounts, and configure enrollment agent restrictions on the CA (Restrict Enrollment Agents tab) so agents can only enroll for the intended users and templates.",
-    "remediation_cli": "Set-ADPermission -Identity <Template> -User <AuthorizedUser> -AccessRights ExtendedRight -ExtendedRights \"Enroll\"",
+    "remediation_cli": "dsacls \"<template DN>\" /R \"<DOMAIN>\\<principal>\" ; dsacls \"<template DN>\" /G \"<DOMAIN>\\<enrollment agents>:CA;Enroll\"",
     "remediation_gui": "1. Open Certificate Templates Console. 2. Security tab > Restrict enrollment to specific groups.",
-    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
+    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "references": [
       "SpecterOps: Certified Pre-Owned"
     ]
@@ -823,11 +823,11 @@
     "name": "Unrestricted Certificate Template Modification Rights in ADCS (ESC4)",
     "description": "A non-Tier-0 principal can reconfigure a certificate template: full control, generic write, WriteDacl, WriteOwner, ownership of the template, or a write to all properties or to an attribute that decides issuance (msPKI-Certificate-Name-Flag, msPKI-Enrollment-Flag, pKIExtendedKeyUsage, msPKI-Certificate-Application-Policy, msPKI-RA-Signature). Writes scoped to other attributes are not counted. Unpublished templates are marked, since the attacker also needs a CA that publishes them.",
     "hacker_insight": "Attackers modify a template they have access to, turn it into an ESC1-style template, request a certificate, and then revert the changes to hide their tracks.",
-    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
+    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "remediation_summary": "Remove all write/modify permissions for non-admin users on certificate template objects.",
-    "remediation_cli": "Remove-ADPermission -Identity <Template> -User <NonAdminUser> -AccessRights WriteProperty",
+    "remediation_cli": "dsacls \"<template DN>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Open ADSI Edit. 2. Navigate to CN=Certificate Templates,CN=Public Key Services. 3. Check Security tab for template objects.",
-    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
+    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "references": [
       "SpecterOps: Certified Pre-Owned"
     ]
@@ -835,13 +835,13 @@
   {
     "id": "kad-adcs-esc5",
     "name": "Vulnerable PKI Object Access Control in ADCS (ESC5)",
-    "description": "A non-Tier-0 principal has full control, generic write, WriteDacl, WriteOwner, or a write to all properties or to cACertificate, certificateTemplates or msDS-OIDToGroupLink on a PKI object: the Public Key Services containers, NTAuthCertificates, Enrollment Services or a CA's own enrollment object. Each principal and object pair is listed. The CA's own computer account and Cert Publishers hold such rights by design and are not counted.",
+    "description": "A non-Tier-0 principal has full control, generic write, WriteDacl, WriteOwner, or a write to all properties or to cACertificate, certificateTemplates or msDS-OIDToGroupLink on a PKI object: the Public Key Services containers, NTAuthCertificates, root and intermediate CA certificates, CRL distribution points, issuance policies, Enrollment Services or a CA's own enrollment object. Each principal and object pair is listed. The CA's own computer account and Cert Publishers hold such rights by design and are not counted.",
     "hacker_insight": "Attackers gain control over the CA server or AD objects to issue certificates for any user, leading to total domain compromise.",
-    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
+    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "remediation_summary": "Audit and restrict permissions on all PKI-related objects in AD and the CA server.",
-    "remediation_cli": "Remove non-admin Write/Full Control ACEs on CN=Public Key Services objects via ADSIEdit / Get-Acl & Set-Acl.",
+    "remediation_cli": "dsacls \"<PKI object DN>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Review permissions on the CA server. 2. Review permissions on the Enrollment Services container in ADSI Edit.",
-    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -vulnerable",
+    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "references": [
       "SpecterOps: Certified Pre-Owned"
     ]
@@ -849,11 +849,11 @@
   {
     "id": "kad-adcs-esc6",
     "name": "Certificate Authority Allows Arbitrary SAN in ADCS (ESC6)",
-    "description": "The CA has EDITF_ATTRIBUTESUBJECTALTNAME2 set, so any requester can add a SAN to the request, and a non-Tier-0 principal can enroll in a logon template at that CA. If every domain controller was probed and is in Full Enforcement (StrongCertificateBindingEnforcement=2) with no Schannel UPN mapping, the DCs reject a certificate whose SID extension does not match the SAN, so kad reports Secure; the flag should still be removed.",
+    "description": "The CA has EDITF_ATTRIBUTESUBJECTALTNAME2 set, so any requester can add a SAN to the request, and a non-Tier-0 principal can enroll in a logon template at that CA. If every domain controller was probed and is in Full Enforcement (StrongCertificateBindingEnforcement=2) with no Schannel UPN mapping, the DCs reject a certificate whose SID extension does not match the SAN, so kad reports the CA only when the extension is also missing (ESC9 or ESC16), because the requester can then put the target's SID in the SAN; the flag should be removed either way.",
     "hacker_insight": "Attackers use tools like Certipy to request certificates with a spoofed UPN in the SAN, effectively escalating privileges to the target account. The blast radius is full domain compromise if a Domain Admin or high-privilege account is impersonated.",
-    "verification_cmd": "certutil -getreg policy\\EditFlags",
+    "verification_cmd": "certutil -config \"<CAHost>\\<CAName>\" -getreg policy\\EditFlags",
     "remediation_summary": "Remove EDITF_ATTRIBUTESUBJECTALTNAME2 from the CA policy module and restart the CA; put every DC in Full Enforcement for certificate binding.",
-    "remediation_cli": "certutil -config 'CA_NAME' -setreg policy\\EditFlags -EDITF_ATTRIBUTESUBJECTALTNAME2 && net stop certsvc && net start certsvc",
+    "remediation_cli": "certutil -config \"<CAHost>\\<CAName>\" -setreg policy\\EditFlags -EDITF_ATTRIBUTESUBJECTALTNAME2 ; Restart-Service CertSvc   # restart on the CA",
     "remediation_gui": "1. Open Certification Authority console. 2. Right-click CA name and select Properties. 3. Navigate to Policy Module tab. 4. Click Properties and ensure 'Allow supply in the request' is unchecked.",
     "validation_cmd": "certutil -getreg policy\\EditFlags",
     "references": [
@@ -866,11 +866,11 @@
     "name": "Risky Certificate Authority Access Control in ADCS (ESC7)",
     "description": "The CA's own security descriptor (CertSvc configuration Security value, read over MS-RRP) grants Manage CA or Manage Certificates to a principal outside Tier 0. Only the CA's own security descriptor holds these rights; the AD object's DACL is judged by ESC5. Without the registry read kad reports Not Evaluable. The CA host's own computer account is not counted.",
     "hacker_insight": "Attackers with these permissions can enable templates, modify CA security descriptors, or issue certificates for arbitrary users. This often leads to full control over the PKI infrastructure.",
-    "verification_cmd": "certipy find -u <user> -p <pass> -dc-ip <ip> -v",
+    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "remediation_summary": "Audit and restrict CA management permissions to only authorized PKI administrators.",
-    "remediation_cli": "certutil -config '<CAHost>\\<CAName>' -setreg CA\\Security # Remove non-admin ManageCA / ManageCertificates permissions",
+    "remediation_cli": "certsrv.msc   # right-click the CA > Properties > Security: clear 'Manage CA' and 'Issue and Manage Certificates' for the listed principals",
     "remediation_gui": "1. Open Certification Authority console. 2. Right-click CA name and select Properties. 3. Navigate to Security tab. 4. Remove unnecessary users/groups from Manage CA and Manage Certificates roles.",
-    "validation_cmd": "certutil -getreg CA\\Security",
+    "validation_cmd": "certutil -config \"<CAHost>\\<CAName>\" -getreg CA\\Security",
     "references": [
       "SpecterOps ADCS ESC7",
       "Microsoft Learn: Securing ADCS"
@@ -881,11 +881,11 @@
     "name": "Web Enrollment Allows NTLM Relay in ADCS (ESC8)",
     "description": "The CA's web enrollment endpoint (/certsrv) accepts NTLM over HTTP, so a coerced machine's authentication can be relayed to it to obtain a certificate for that machine. When only HTTPS answers NTLM, kad cannot tell whether Extended Protection for Authentication (channel binding) is required and reports Not Evaluable; check EPA manually. CAs that pend every request are not counted.",
     "hacker_insight": "Attackers use impacket-ntlmrelayx to relay captured NTLM hashes to the /certsrv/ endpoint. This allows them to obtain valid certificates for any user, bypassing standard authentication.",
-    "verification_cmd": "nxc http <ca-ip> --web-auth",
+    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "remediation_summary": "Disable Web Enrollment if not required or enforce HTTPS with Extended Protection for Authentication (EPA) in IIS.",
-    "remediation_cli": "Set-WebConfigurationProperty -PSPath 'IIS:\\Sites\\Default Web Site\\certsrv' -Filter 'system.webServer/security/authentication/windowsAuthentication/extendedProtection' -Name tokenChecking -Value Require",
+    "remediation_cli": "Set-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Location 'Default Web Site/CertSrv' -Filter 'system.webServer/security/authentication/windowsAuthentication/extendedProtection' -Name tokenChecking -Value Require   # and require SSL on the site, or remove the role: Uninstall-WindowsFeature ADCS-Web-Enrollment",
     "remediation_gui": "1. Open IIS Manager. 2. Select the CertSrv application. 3. Open Windows Authentication. 4. Set Extended Protection to Required.",
-    "validation_cmd": "Get-WebConfigurationProperty -Filter /system.webServer/security/authentication/windowsAuthentication -Name extendedProtection.tokenChecking",
+    "validation_cmd": "Get-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Location 'Default Web Site/CertSrv' -Filter 'system.webServer/security/authentication/windowsAuthentication/extendedProtection' -Name tokenChecking",
     "references": [
       "SpecterOps ADCS ESC8",
       "Microsoft Security Advisory ADV210003"
@@ -894,13 +894,13 @@
   {
     "id": "kad-adcs-esc9",
     "name": "Certificate Template Missing Security Extension in ADCS (ESC9)",
-    "description": "A published logon template has CT_FLAG_NO_SECURITY_EXTENSION, so issued certificates lack the requester's SID, needs no approval or signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA. With write access to another account's UPN this allows impersonation through implicit mapping. If every DC was probed and is in Full Enforcement (StrongCertificateBindingEnforcement=2) with no Schannel UPN mapping, implicit mapping is refused and kad reports Secure. BloodHound data does not carry the enrollment flag, so the rule is Not Evaluable there.",
+    "description": "A published logon template has CT_FLAG_NO_SECURITY_EXTENSION, so issued certificates lack the requester's SID, needs no approval or signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA. With write access to another account's UPN this allows impersonation through implicit mapping. If every DC was probed and is in Full Enforcement (StrongCertificateBindingEnforcement=2) with no Schannel UPN mapping, implicit mapping is refused and kad reports the template only when its CA also accepts a requester-supplied SAN (ESC6). BloodHound data does not carry the enrollment flag, so the rule is Not Evaluable there.",
     "hacker_insight": "Attackers identify templates with weak ACLs and use them to request certificates for impersonation. This is often used to bypass template-level security restrictions.",
-    "verification_cmd": "certipy find -v",
-    "remediation_summary": "Ensure all sensitive certificate templates have the 'No Security Extension' flag enabled and strict ACLs.",
-    "remediation_cli": "Set-ADObject -Identity \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Replace @{'msPKI-Enrollment-Flag'=0x00000000} # Clear CT_FLAG_NO_SECURITY_EXTENSION (0x80000)",
-    "remediation_gui": "1. Open Certificate Templates console. 2. Right-click template and select Properties. 3. Ensure Security tab restricts enrollment to authorized groups only.",
-    "validation_cmd": "Get-CertificateTemplate -Identity <TemplateName> | Select-Object SecurityDescriptor",
+    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
+    "remediation_summary": "Clear the CT_FLAG_NO_SECURITY_EXTENSION flag (0x80000) on the template so certificates carry the requester's SID, and limit who can enroll.",
+    "remediation_cli": "$t = Get-ADObject \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties msPKI-Enrollment-Flag; Set-ADObject $t -Replace @{'msPKI-Enrollment-Flag' = ($t.'msPKI-Enrollment-Flag' -band (-bnot 0x80000))}   # clears only CT_FLAG_NO_SECURITY_EXTENSION",
+    "remediation_gui": "The Certificate Templates console does not show this flag. In ADSI Edit, open the template under CN=Certificate Templates,CN=Public Key Services,CN=Services in the Configuration partition and subtract 0x80000 (524288) from msPKI-Enrollment-Flag.",
+    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "references": [
       "SpecterOps ADCS ESC9"
     ]
@@ -910,11 +910,11 @@
     "name": "Weak Certificate Mapping on Domain Controllers in ADCS (ESC10)",
     "description": "A domain controller maps certificates weakly: StrongCertificateBindingEnforcement=0 (case 1, strong binding disabled) or Schannel CertificateMappingMethods includes the UPN bit 0x4 (case 2). Value 1 (compatibility mode) is not ESC10 by itself. When the DC probe ran and a key is absent, the OS default applies (Full Enforcement on builds patched since February 2025).",
     "hacker_insight": "Attackers use certificates with spoofed identities to authenticate to the DC. If the DC accepts weak mappings, the attacker gains the privileges of the mapped user.",
-    "verification_cmd": "Get-ADDomainController | Select-Object Name, CertificateMappingMethods",
+    "verification_cmd": "reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v StrongCertificateBindingEnforcement ; reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\Schannel /v CertificateMappingMethods",
     "remediation_summary": "Configure Domain Controllers to require strong certificate mapping (e.g., via SID or X.509 Subject Key Identifier).",
-    "remediation_cli": "reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v StrongCertificateBindingEnforcement /t REG_DWORD /d 2 /f",
+    "remediation_cli": "reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v StrongCertificateBindingEnforcement /t REG_DWORD /d 2 /f ; reg add HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\Schannel /v CertificateMappingMethods /t REG_DWORD /d 0x18 /f",
     "remediation_gui": "1. Open Active Directory Users and Computers. 2. Navigate to the Domain Controllers OU. 3. Configure Certificate Mapping properties to enforce strong validation.",
-    "validation_cmd": "Get-ADDomainController | Select-Object CertificateMappingMethods",
+    "validation_cmd": "reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v StrongCertificateBindingEnforcement ; reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\Schannel /v CertificateMappingMethods",
     "references": [
       "SpecterOps ADCS ESC10"
     ]
@@ -924,11 +924,11 @@
     "name": "Unencrypted Certificate Authority RPC Enrollment in ADCS (ESC11)",
     "description": "The CA does not enforce encryption on its RPC enrollment interface (IF_ENFORCEENCRYPTICERTREQUEST not set in InterfaceFlags), so NTLM authentication can be relayed to ICertPassage to obtain certificates. Evaluated only when InterfaceFlags was read on the CA. CAs that pend every request are not counted.",
     "hacker_insight": "Attackers intercept RPC traffic to modify certificate requests or capture authentication tokens. This can lead to unauthorized certificate issuance.",
-    "verification_cmd": "certutil -getreg CA\\InterfaceFlags",
-    "remediation_summary": "Enable RPC encryption and require SMB signing for all CA communication.",
-    "remediation_cli": "certutil -config '<CAHost>\\<CAName>' -setreg CA\\InterfaceFlags +IF_ENFORCEENCRYPTEDRPC && net stop certsvc && net start certsvc",
+    "verification_cmd": "certutil -config \"<CAHost>\\<CAName>\" -getreg CA\\InterfaceFlags",
+    "remediation_summary": "Turn on IF_ENFORCEENCRYPTICERTREQUEST on the CA and restart Certificate Services, so it refuses unencrypted RPC requests.",
+    "remediation_cli": "certutil -config \"<CAHost>\\<CAName>\" -setreg CA\\InterfaceFlags +IF_ENFORCEENCRYPTICERTREQUEST ; Restart-Service CertSvc   # restart on the CA",
     "remediation_gui": "1. Open Registry Editor on the CA. 2. Navigate to HKLM\\SYSTEM\\CurrentControlSet\\Services\\CertSvc\\Configuration. 3. Set InterfaceFlags to include IF_ENFORCEENCRYPTEDRPC.",
-    "validation_cmd": "certutil -getreg CA\\InterfaceFlags",
+    "validation_cmd": "certutil -config \"<CAHost>\\<CAName>\" -getreg CA\\InterfaceFlags",
     "references": [
       "SpecterOps ADCS ESC11"
     ]
@@ -938,11 +938,11 @@
     "name": "Certificate Template Grants Group Membership via Issuance Policy in ADCS (ESC13)",
     "description": "A published logon template carries an issuance policy that msDS-OIDToGroupLink links to a group, needs no approval or signature, and a non-Tier-0 principal can enroll in it. Authenticating with the certificate adds that group to the user's token. When the OID group links were not read, kad reports Not Evaluable instead of guessing.",
     "hacker_insight": "Attackers request certificates with specific issuance policies to automatically join sensitive AD groups. This provides a path to privilege escalation.",
-    "verification_cmd": "certipy find -v",
+    "verification_cmd": "Get-ADObject -SearchBase \"CN=OID,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(msDS-OIDToGroupLink=*)' -Properties displayName,msDS-OIDToGroupLink | Select-Object DistinguishedName,displayName,msDS-OIDToGroupLink",
     "remediation_summary": "Remove issuance policies that map to sensitive AD group memberships.",
-    "remediation_cli": "Inspect msPKI-RA-Application-Policies and issuance OID group links (msDS-OIDToGroupLink) in AD Configuration NC and remove unapproved group mappings.",
+    "remediation_cli": "Set-ADObject '<issuance policy OID object DN>' -Clear msDS-OIDToGroupLink",
     "remediation_gui": "1. Open Certificate Templates console. 2. Check Issuance Requirements and Extensions. 3. Remove any policies linked to AD groups.",
-    "validation_cmd": "Get-CertificateTemplate -Identity <TemplateName>",
+    "validation_cmd": "Get-ADObject -SearchBase \"CN=OID,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(msDS-OIDToGroupLink=*)' -Properties displayName,msDS-OIDToGroupLink | Select-Object DistinguishedName,displayName,msDS-OIDToGroupLink",
     "references": [
       "SpecterOps ADCS ESC13"
     ]
@@ -950,13 +950,13 @@
   {
     "id": "kad-adcs-esc14",
     "name": "Weak Certificate Mapping Write Access in ADCS (ESC14)",
-    "description": "A non-Tier-0 principal can write altSecurityIdentities (explicitly or through full control, generic write or write-all-properties) on a privileged account or a domain controller, so it can map a certificate it holds to that account. Key credential writes are reported by kad-pam-013 and AdminSDHolder by kad-dir-027. Ordinary accounts are not counted.",
+    "description": "A non-Tier-0 principal can write altSecurityIdentities (explicitly, through the Public Information property set, or through full control, generic write or write-all-properties) on a privileged account or a domain controller, so it can map a certificate it holds to that account. Key credential writes are reported by kad-pam-013 and AdminSDHolder by kad-dir-027. Ordinary accounts are not counted.",
     "hacker_insight": "Attackers with write access to user objects modify the altSecurityIdentities attribute to link their certificate to a Domain Admin account.",
     "verification_cmd": "Get-ADUser -Identity <TargetUser> -Properties altSecurityIdentities",
     "remediation_summary": "Restrict write access to the altSecurityIdentities attribute to highly privileged administrators only.",
-    "remediation_cli": "Set-ADPermission -Identity <UserDN> -User <User> -AccessRights WriteProperty -Properties altSecurityIdentities -Deny",
+    "remediation_cli": "dsacls \"<listed object DN>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Open ADUC with Advanced Features. 2. Right-click user object and select Properties. 3. Security tab -> Advanced. 4. Remove write permissions for non-admin users.",
-    "validation_cmd": "Get-ADPermission -Identity <UserDN> | Where-Object {$_.ExtendedRights -like '*altSecurityIdentities*'}",
+    "validation_cmd": "(Get-Acl 'AD:\\<listed object DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "references": [
       "SpecterOps ADCS ESC14"
     ]
@@ -966,11 +966,11 @@
     "name": "Schema V1 Certificate Template Allows Arbitrary Application Policy in ADCS (ESC15)",
     "description": "A published schema version 1 template lets the enrollee supply the subject and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA. On an unpatched CA the requester can add any application policy to the request (CVE-2024-49019, 'EKUwu'), such as Client Authentication or Certificate Request Agent, whatever the template's own EKUs say. The November 2024 security update on the CA blocks the injection; kad cannot read the CA's patch level, so the template is still reported.",
     "hacker_insight": "Attackers request certificates with extended key usages (EKUs) that grant them elevated access, such as smart card logon or code signing.",
-    "verification_cmd": "certipy find -v",
+    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "remediation_summary": "Install the November 2024 (or later) security update on every CA, and duplicate schema v1 templates that allow an enrollee-supplied subject to v2+ templates or remove the flag and restrict enrollment.",
-    "remediation_cli": "Duplicate the Schema v1 template to a Schema v2 template in certtmpl.msc and restrict CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT / Enrollment ACLs.",
+    "remediation_cli": "certutil -config \"<CAHost>\\<CAName>\" -SetCATemplates -<Template>   # unpublish the v1 template after publishing its v2 duplicate",
     "remediation_gui": "1. Open Certificate Templates console. 2. Identify V1 templates. 3. Create new V2 templates with restricted EKUs and delete the V1 versions.",
-    "validation_cmd": "Get-CertificateTemplate | Where-Object {$_.SchemaVersion -eq 1}",
+    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "references": [
       "SpecterOps ADCS ESC15"
     ]
@@ -978,13 +978,13 @@
   {
     "id": "kad-adcs-esc16",
     "name": "Certificate Authority Disables SID Security Extension in ADCS (ESC16)",
-    "description": "The CA has the SID security extension (1.3.6.1.4.1.311.25.2) in DisableExtensionList, so no certificate it issues carries the requester's SID, and a non-Tier-0 principal can enroll in a logon template there. If every DC was probed and is in Full Enforcement with no Schannel UPN mapping, implicit mapping is refused and kad reports Secure. Evaluated only when DisableExtensionList was read on the CA (not available from BloodHound data).",
+    "description": "The CA has the SID security extension (1.3.6.1.4.1.311.25.2) in DisableExtensionList, so no certificate it issues carries the requester's SID, and a non-Tier-0 principal can enroll in a logon template there. If every DC was probed and is in Full Enforcement with no Schannel UPN mapping, implicit mapping is refused and kad reports the CA only when it also accepts a requester-supplied SAN (ESC6). Evaluated only when DisableExtensionList was read on the CA (not available from BloodHound data).",
     "hacker_insight": "Attackers exploit this to impersonate users by providing certificates that lack SID information, causing the DC to fall back to weaker authentication methods.",
-    "verification_cmd": "certutil -getreg CA\\DisableSIDExtension",
+    "verification_cmd": "certutil -config \"<CAHost>\\<CAName>\" -getreg policy\\DisableExtensionList",
     "remediation_summary": "Enable the SID security extension on the CA to ensure proper user identification.",
-    "remediation_cli": "certutil -config '<CAHost>\\<CAName>' -setreg policy\\DisableExtensionList -1.3.6.1.4.1.311.25.2 && net stop certsvc && net start certsvc",
+    "remediation_cli": "certutil -config \"<CAHost>\\<CAName>\" -setreg policy\\DisableExtensionList -1.3.6.1.4.1.311.25.2 ; Restart-Service CertSvc   # restart on the CA",
     "remediation_gui": "1. Open Registry Editor on the CA. 2. Navigate to HKLM\\SYSTEM\\CurrentControlSet\\Services\\CertSvc\\Configuration. 3. Set DisableSIDExtension to 0.",
-    "validation_cmd": "certutil -getreg CA\\DisableSIDExtension",
+    "validation_cmd": "certutil -config \"<CAHost>\\<CAName>\" -getreg policy\\DisableExtensionList",
     "references": [
       "SpecterOps ADCS ESC16"
     ]
@@ -994,11 +994,11 @@
     "name": "Server Authentication Template with Enrollee-Supplied Subject in ADCS (ESC17)",
     "description": "A published template with the Server Authentication EKU (application policies on schema v2+) lets the enrollee supply the subject, needs no approval or signature, and a non-Tier-0 principal can enroll in it, so the requester can obtain a TLS certificate for any host name (for example a DC or an internal web service) and use it for man-in-the-middle attacks.",
     "hacker_insight": "Attackers request a certificate for a sensitive server (e.g., a DC) and use it to intercept traffic or impersonate the server in the network.",
-    "verification_cmd": "certipy find -v",
+    "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "remediation_summary": "Configure templates to use 'Build from this Active Directory information' for the subject name.",
-    "remediation_cli": "Set-ADObject -Identity \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Replace @{'msPKI-Certificate-Name-Flag'=0x02000000} # Clear ENROLLEE_SUPPLIES_SUBJECT",
+    "remediation_cli": "Set-ADObject -Identity \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Replace @{'msPKI-Certificate-Name-Flag'=0x08000000}   # clears ENROLLEE_SUPPLIES_SUBJECT, builds the DNS name from AD",
     "remediation_gui": "1. Open Certificate Templates console. 2. Select template properties. 3. Subject Name tab -> Select 'Build from this Active Directory information'.",
-    "validation_cmd": "Get-CertificateTemplate -Identity <TemplateName> | Select-Object SubjectNameOption",
+    "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "references": [
       "SpecterOps ADCS ESC17"
     ]
@@ -1008,11 +1008,11 @@
     "name": "Password in GPO",
     "description": "Storing passwords in Group Policy Preferences (GPP) creates a critical vulnerability. These passwords are encrypted with a static key and can be easily decrypted by any domain user.",
     "hacker_insight": "Attackers scan SYSVOL for Groups.xml or other GPP files containing 'cpassword' attributes. Decrypting these provides cleartext credentials for local or domain accounts.",
-    "verification_cmd": "Get-GPPPassword",
-    "remediation_summary": "Remove all passwords from GPP and use LAPS or Managed Service Accounts.",
-    "remediation_cli": "Remove-Item -Path 'C:\\Windows\\SYSVOL\\domain\\Policies\\*\\Preferences\\*\\*.xml' -Recurse",
+    "verification_cmd": "findstr /S /I /M cpassword \\\\<domain>\\SYSVOL\\<domain>\\Policies\\*.xml",
+    "remediation_summary": "Reset every password found in a preference file, then delete the preference item that holds it. Use LAPS or gMSAs instead.",
+    "remediation_cli": "Set-ADAccountPassword -Identity <exposed account> -Reset; Remove-Item '<listed XML file>'   # back up the GPO first; the file may hold other preferences you still need",
     "remediation_gui": "1. Open GPMC. 2. Navigate to the GPO. 3. Edit the GPO and remove the password from the Preferences section.",
-    "validation_cmd": "Get-GPPPassword",
+    "validation_cmd": "findstr /S /I /M cpassword \\\\<domain>\\SYSVOL\\<domain>\\Policies\\*.xml",
     "references": [
       "MS14-025",
       "MITRE ATT&CK T1552.001"
@@ -1040,9 +1040,9 @@
     "hacker_insight": "Attackers use tools like Hashcat or John the Ripper to crack captured hashes. Shorter passwords significantly reduce the time required for successful recovery.",
     "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object MinPasswordLength; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,MinPasswordLength",
     "remediation_summary": "Update the Default Domain Policy to enforce a minimum password length of 14 characters.",
-    "remediation_cli": "net accounts /minpwlen:14",
+    "remediation_cli": "Set-ADDefaultDomainPasswordPolicy -Identity <domain> -MinPasswordLength 14",
     "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Policy. 3. Navigate to Computer Configuration -> Policies -> Windows Settings -> Security Settings -> Account Policies -> Password Policy.",
-    "validation_cmd": "net accounts",
+    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object MinPasswordLength",
     "references": [
       "Microsoft Learn: Password Policy Best Practices"
     ]
@@ -1052,11 +1052,11 @@
     "name": "Exchange Not Hardened",
     "description": "Exchange servers are high-value targets that often run with excessive privileges. Failure to harden Exchange (e.g., removing unnecessary roles, applying security updates) exposes the domain to critical vulnerabilities.",
     "hacker_insight": "Attackers exploit unpatched Exchange vulnerabilities (e.g., ProxyLogon) to gain SYSTEM-level access, then use the Exchange Windows Permissions group to escalate to Domain Admin.",
-    "verification_cmd": "Get-ExchangeServer | Select-Object Name, AdminDisplayVersion",
-    "remediation_summary": "Apply all security updates and remove the Exchange Windows Permissions group from the Domain Admins ACL.",
-    "remediation_cli": "Setup.exe /PrepareAD /IAcceptExchangeServerLicenseTerms",
+    "verification_cmd": "(Get-Acl 'AD:\\DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited | Where-Object IdentityReference -match 'Exchange'",
+    "remediation_summary": "Run PrepareAD from a current Exchange cumulative update. It limits the Exchange groups' right to change permissions to child objects, so it no longer applies to the domain root itself. Run PrepareDomain in the other domains.",
+    "remediation_cli": "Setup.exe /PrepareAD /IAcceptExchangeServerLicenseTerms_DiagnosticDataOFF   # from a current Exchange cumulative update; also: /PrepareDomain in other domains",
     "remediation_gui": "1. Run the Exchange Server Health Checker script. 2. Apply all recommended patches. 3. Review and restrict permissions for the Exchange Trusted Subsystem.",
-    "validation_cmd": "Get-ExchangeServer | Select-Object Name, AdminDisplayVersion",
+    "validation_cmd": "(Get-Acl 'AD:\\DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited | Where-Object IdentityReference -match 'Exchange'",
     "references": [
       "Microsoft Security Response Center: Exchange Server Security",
       "CVE-2021-26855"
@@ -1067,11 +1067,11 @@
     "name": "Computers with SMB Signing Not Required",
     "description": "SMB signing is disabled or not required, allowing attackers to perform man-in-the-middle attacks. This enables relaying of NTLM authentication across the network.",
     "hacker_insight": "Attackers use Responder or ntlmrelayx to intercept and relay SMB traffic, gaining unauthorized access to systems without needing to crack passwords.",
-    "verification_cmd": "Get-SmbServerConfiguration | Select-Object RequireMessageSigning",
+    "verification_cmd": "Get-SmbServerConfiguration | Select-Object RequireSecuritySignature",
     "remediation_summary": "Enable SMB signing on all workstations and servers via GPO.",
-    "remediation_cli": "Set-SmbServerConfiguration -RequireMessageSigning $true",
+    "remediation_cli": "Set-SmbServerConfiguration -RequireSecuritySignature $true -Force",
     "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration -> Windows Settings -> Security Settings -> Local Policies -> Security Options. 3. Set 'Microsoft network server: Digitally sign communications (always)' to Enabled.",
-    "validation_cmd": "Get-SmbServerConfiguration | Select-Object RequireMessageSigning",
+    "validation_cmd": "Get-SmbServerConfiguration | Select-Object RequireSecuritySignature",
     "references": [
       "Microsoft Learn: SMB Signing Requirements"
     ]
@@ -1081,11 +1081,11 @@
     "name": "Dangerous User Rights Assigned by GPO",
     "description": "Assigning sensitive user rights (e.g., SeDebugPrivilege, SeBackupPrivilege) to non-administrative users allows them to bypass security controls and access sensitive data.",
     "hacker_insight": "Attackers with SeBackupPrivilege can read the NTDS.dit file, enabling offline password cracking. SeDebugPrivilege allows process injection into high-privileged services.",
-    "verification_cmd": "secedit /export /cfg C:\\sec.cfg",
+    "verification_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf",
     "remediation_summary": "Audit and remove dangerous user rights from non-privileged accounts via GPO.",
-    "remediation_cli": "secedit /configure /cfg C:\\secure.cfg /db C:\\secure.sdb",
+    "remediation_cli": "secedit /configure /db C:\\rights.sdb /cfg C:\\rights.inf /areas USER_RIGHTS   # for one host; fix the listed GPO for all",
     "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration -> Windows Settings -> Security Settings -> Local Policies -> User Rights Assignment. 3. Restrict sensitive rights to Administrators.",
-    "validation_cmd": "whoami /priv",
+    "validation_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf",
     "references": [
       "MITRE ATT&CK T1078.002"
     ]
@@ -1095,11 +1095,11 @@
     "name": "Domain Controllers with SMB Signing Not Required",
     "description": "Domain Controllers not requiring SMB signing are vulnerable to NTLM relay attacks, which can lead to immediate domain compromise.",
     "hacker_insight": "Attackers relay authentication to the DC's SMB service to execute commands or extract sensitive information.",
-    "verification_cmd": "Get-SmbServerConfiguration | Select-Object RequireMessageSigning",
+    "verification_cmd": "Get-SmbServerConfiguration | Select-Object RequireSecuritySignature",
     "remediation_summary": "Enforce SMB signing on all Domain Controllers via GPO.",
-    "remediation_cli": "Set-SmbServerConfiguration -RequireMessageSigning $true",
+    "remediation_cli": "Set-SmbServerConfiguration -RequireSecuritySignature $true -Force",
     "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Controllers Policy. 3. Navigate to Security Options and enable 'Microsoft network server: Digitally sign communications (always)'.",
-    "validation_cmd": "Get-SmbServerConfiguration | Select-Object RequireMessageSigning",
+    "validation_cmd": "Get-SmbServerConfiguration | Select-Object RequireSecuritySignature",
     "references": [
       "Microsoft Learn: SMB Signing Requirements"
     ]
@@ -1123,11 +1123,11 @@
     "name": "Insecure dSHeuristics Configuration",
     "description": "dSHeuristics enables an insecure behaviour: anonymous LDAP operations (7th character = 2), anonymous NSPI address-book access (8th = 1), operator groups excluded from AdminSDHolder protection (16th character not 0) or UPN/SPN uniqueness checks disabled (21st not 0).",
     "hacker_insight": "Attackers check dSHeuristics to see if they can perform anonymous LDAP queries to map the domain structure.",
-    "verification_cmd": "Get-ADObject -Identity 'CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,DC=domain,DC=com' -Properties dSHeuristics",
-    "remediation_summary": "Ensure dSHeuristics is configured to secure defaults and does not enable anonymous access.",
-    "remediation_cli": "Set-ADObject -Identity 'CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,DC=domain,DC=com' -Replace @{dSHeuristics='0000000001'}",
+    "verification_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics",
+    "remediation_summary": "Set each listed character of dSHeuristics back to 0 and leave the others alone, because some of them hold settings you want to keep.",
+    "remediation_cli": "$ds = \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\"; $h = (Get-ADObject $ds -Properties dSHeuristics).dSHeuristics; $p = <listed character number> - 1; Set-ADObject $ds -Replace @{dSHeuristics = $h.Remove($p,1).Insert($p,'0')}",
     "remediation_gui": "1. Open ADSI Edit. 2. Connect to Configuration partition. 3. Navigate to CN=Directory Service. 4. Edit dSHeuristics attribute.",
-    "validation_cmd": "Get-ADObject -Identity 'CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,DC=domain,DC=com' -Properties dSHeuristics",
+    "validation_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics",
     "references": [
       "Microsoft Learn: dSHeuristics Attribute"
     ]
@@ -1152,11 +1152,11 @@
     "name": "Overly Permissive GPO-Deployed File",
     "description": "GPOs deploy their settings from files in SYSVOL: security templates (GptTmpl.inf), Registry.pol, Group Policy Preferences XML and the GPO folders that hold them. KeylineAD reads the NTFS owner and DACL of the SYSVOL root, the Policies folder, each GPO folder and its Machine/User folders, and each policy file it parses, over the same SMB session as the SYSVOL fetch (read-only, READ_CONTROL), and lists those that a non-Tier-0 principal can write, delete or re-permission, or owns. If these files have weak NTFS permissions, anyone with that access changes what the GPO deploys without touching the GPO object in AD.",
     "hacker_insight": "Attackers enumerate SYSVOL for GPO-deployed files and check ACLs for write access. If found, they inject malicious payloads into scripts or configuration files to achieve persistence or privilege escalation.",
-    "verification_cmd": "Get-ChildItem -Path '\\\\domain.com\\SYSVOL\\domain.com\\Policies' -Recurse | Get-Acl | Where-Object {$_.Access -match 'Everyone|Authenticated Users'}",
+    "verification_cmd": "icacls \"<listed path>\"",
     "remediation_summary": "Restrict NTFS permissions on GPO-deployed files to only allow necessary administrative access.",
-    "remediation_cli": "$acl = Get-Acl 'C:\\Path\\To\\File'; $acl.SetAccessRuleProtection($true, $false); Set-Acl 'C:\\Path\\To\\File' $acl",
+    "remediation_cli": "icacls \"<listed path>\" /remove:g \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Navigate to the file location in SYSVOL. 2. Right-click Properties > Security. 3. Remove unnecessary groups and restrict access to Administrators.",
-    "validation_cmd": "icacls \\\\<domain>\\SYSVOL\\<domain>\\Policies\\{GUID} ; rescan (SYSVOL fetched over SMB, not --sysvol)",
+    "validation_cmd": "icacls \\\\<domain>\\SYSVOL\\<domain>\\Policies\\{GUID} ; rescan   # SYSVOL fetched over SMB, not --sysvol",
     "references": [
       "MITRE ATT&CK T1548",
       "Microsoft Learn: GPO Security"
@@ -1181,9 +1181,9 @@
     "name": "Risky GPO Assignment to Local Groups",
     "description": "A GPO's Restricted Groups place a broad principal (Everyone, Authenticated Users, Domain Users, Domain Computers, Users) in a local admin-class group (Administrators, Remote Desktop Users, Remote Management Users, Backup Operators), either as '<group>__Members' or as '<principal>__Memberof'. Every user then gets that access on every computer the GPO applies to.",
     "hacker_insight": "Attackers identify domain groups with local admin rights via GPO and target those accounts for compromise to gain full control over the workstation fleet.",
-    "verification_cmd": "Get-GPOReport -All -Xml | Select-String 'RestrictedGroups'",
+    "verification_cmd": "Get-GPOReport -All -ReportType Xml | Select-String 'RestrictedGroups'",
     "remediation_summary": "Audit and remove unnecessary domain accounts from local administrative groups via GPO.",
-    "remediation_cli": "Remove-GPO -Name 'GPO_Name'",
+    "remediation_cli": "gpmc.msc   # edit the listed GPO: Computer Configuration > Policies > Windows Settings > Security Settings > Restricted Groups",
     "remediation_gui": "1. Open GPMC. 2. Edit the relevant GPO. 3. Navigate to Computer Configuration > Policies > Windows Settings > Security Settings > Restricted Groups. 4. Remove unauthorized members.",
     "validation_cmd": "Get-LocalGroupMember -Group 'Administrators'",
     "references": [
@@ -1195,9 +1195,9 @@
     "name": "Risky GPO Control Permissions",
     "description": "If non-privileged users have 'Edit' or 'Full Control' permissions on a GPO, they can modify its settings to gain elevated privileges. This is a common vector for privilege escalation.",
     "hacker_insight": "Attackers use tools like BloodHound to identify GPOs where they have write access, then modify the GPO to add a malicious startup script or local admin user.",
-    "verification_cmd": "Get-GPPermission -All -TargetType GPO | Where-Object {$_.Permission -match 'GpoEdit'}",
+    "verification_cmd": "Get-GPO -All | ForEach-Object { $g = $_; Get-GPPermission -Guid $g.Id -All | Where-Object Permission -match 'GpoEdit' | Select-Object @{n='GPO';e={$g.DisplayName}},Trustee,Permission }",
     "remediation_summary": "Restrict GPO delegation to only authorized Domain Admins or specific GPO management groups.",
-    "remediation_cli": "Set-GPPermission -Name 'GPO_Name' -PermissionLevel None -TargetName 'User_Or_Group' -TargetType Group",
+    "remediation_cli": "Set-GPPermission -Name '<GPO>' -PermissionLevel None -TargetName '<User or group>' -TargetType Group -Replace",
     "remediation_gui": "1. Open GPMC. 2. Select the GPO. 3. Click the Delegation tab. 4. Remove unauthorized users or groups.",
     "validation_cmd": "Get-GPPermission -Name 'GPO_Name' -All",
     "references": [
@@ -1209,11 +1209,11 @@
     "name": "Risky GPO Login Script Permissions",
     "description": "Login scripts stored in SYSVOL must be protected from unauthorized modification. If a user can write to these scripts, they can execute code as any user who logs into the machine. KeylineAD reads the NTFS permissions of the scripts folder (NETLOGON), executable files under it, and each GPO's Machine/User Scripts folders and files over SMB, and lists any a non-Tier-0 principal can write, delete or re-permission, or owns.",
     "hacker_insight": "Attackers modify login scripts to include malicious commands that execute when a user logs in, often leading to credential harvesting or further lateral movement.",
-    "verification_cmd": "Get-Acl '\\\\domain.com\\SYSVOL\\domain.com\\Policies\\{GUID}\\User\\Scripts\\Logon' | Select-Object -ExpandProperty Access",
+    "verification_cmd": "icacls \"<listed path>\"",
     "remediation_summary": "Ensure only Domain Admins have write access to the scripts folder within the SYSVOL share.",
-    "remediation_cli": "$acl = Get-Acl 'Path'; $acl.SetAccessRuleProtection($true, $false); Set-Acl 'Path' $acl",
+    "remediation_cli": "icacls \"<listed path>\" /remove:g \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Navigate to the script path in SYSVOL. 2. Right-click Properties > Security. 3. Remove write permissions for non-admin users.",
-    "validation_cmd": "icacls \\\\<domain>\\NETLOGON\\* ; rescan (SYSVOL fetched over SMB, not --sysvol)",
+    "validation_cmd": "icacls \\\\<domain>\\NETLOGON\\* ; rescan   # SYSVOL fetched over SMB, not --sysvol",
     "references": [
       "MITRE ATT&CK T1037.001"
     ]
@@ -1237,11 +1237,11 @@
     "name": "DES/RC4 Support Enabled",
     "description": "DES and RC4 are legacy, weak encryption algorithms. They are vulnerable to modern cryptanalysis and should be disabled in favor of AES.",
     "hacker_insight": "Attackers exploit weak encryption to perform Kerberoasting or downgrade attacks, making it easier to crack service account passwords.",
-    "verification_cmd": "Get-ADDomain | Select-Object -ExpandProperty MinPasswordLength",
-    "remediation_summary": "Disable support for DES and RC4 in the domain and enforce AES encryption.",
-    "remediation_cli": "Set-ADDomain -Identity 'domain.com' -SupportedEncryptionTypes 31",
+    "verification_cmd": "Get-ADComputer -SearchBase \"OU=Domain Controllers,$((Get-ADDomain).DistinguishedName)\" -Filter * -Properties msDS-SupportedEncryptionTypes | Select-Object Name,msDS-SupportedEncryptionTypes",
+    "remediation_summary": "Give every account AES keys first, then allow only AES128, AES256 and future types on the DCs through the policy 'Configure encryption types allowed for Kerberos'.",
+    "remediation_cli": "Set-GPRegistryValue -Name '<DC policy GPO>' -Key 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Kerberos\\Parameters' -ValueName SupportedEncryptionTypes -Type DWord -Value 0x7ffffff8",
     "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration > Windows Settings > Security Settings > Local Policies > Security Options. 3. Set 'Network security: Configure encryption types allowed for Kerberos' to AES only.",
-    "validation_cmd": "Get-ADDomain | Select-Object SupportedEncryptionTypes",
+    "validation_cmd": "Get-ADComputer -SearchBase \"OU=Domain Controllers,$((Get-ADDomain).DistinguishedName)\" -Filter * -Properties msDS-SupportedEncryptionTypes | Select-Object Name,msDS-SupportedEncryptionTypes   # 24 means AES only",
     "references": [
       "Microsoft Learn: Kerberos Encryption Types"
     ]
@@ -1253,7 +1253,7 @@
     "hacker_insight": "Attackers exploit unhardened UNC paths to intercept traffic or perform relay attacks against file shares.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\NetworkProvider\\HardenedPaths'",
     "remediation_summary": "Enable Hardened UNC Paths via GPO for sensitive shares.",
-    "remediation_cli": "New-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\NetworkProvider\\HardenedPaths' -Name '*' -Value 'RequireMutualAuthentication=1,RequireIntegrity=1'",
+    "remediation_cli": "'\\\\*\\SYSVOL','\\\\*\\NETLOGON' | ForEach-Object { Set-GPRegistryValue -Name '<GPO>' -Key 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\NetworkProvider\\HardenedPaths' -ValueName $_ -Type String -Value 'RequireMutualAuthentication=1, RequireIntegrity=1' }",
     "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration > Administrative Templates > Network > Network Provider > Hardened UNC Paths. 3. Enable and configure required paths.",
     "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\NetworkProvider\\HardenedPaths'",
     "references": [
@@ -1265,11 +1265,11 @@
     "name": "LDAP Client Signing Disabled by GPO",
     "description": "LDAP signing ensures that LDAP traffic is not tampered with in transit. Disabling it allows attackers to perform man-in-the-middle attacks.",
     "hacker_insight": "Attackers intercept LDAP traffic to modify queries or inject malicious data, potentially leading to unauthorized access.",
-    "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity'",
-    "remediation_summary": "Enable LDAP signing and channel binding on all Domain Controllers.",
-    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity' -Value 2",
-    "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration > Windows Settings > Security Settings > Local Policies > Security Options. 3. Set 'Domain controller: LDAP server signing requirements' to Require signing.",
-    "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' | Select-Object LDAPServerIntegrity",
+    "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LDAP' -Name LDAPClientIntegrity",
+    "remediation_summary": "Set 'Network security: LDAP client signing requirements' to Negotiate signing, or Require signing, in the listed GPO.",
+    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LDAP' -Name LDAPClientIntegrity -Value 1 -Type DWord   # 1 = negotiate signing, 2 = require it",
+    "remediation_gui": "1. Open GPMC and edit the listed GPO. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options. 3. Set 'Network security: LDAP client signing requirements' to Negotiate signing or Require signing.",
+    "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LDAP' -Name LDAPClientIntegrity",
     "references": [
       "Microsoft Learn: LDAP Signing Requirements"
     ]
@@ -1279,11 +1279,11 @@
     "name": "WSUS Configured with User Proxy",
     "description": "Since the September 2020 update, Windows Update clients use only the system proxy unless SetProxyBehaviorForUpdateDetection=1 lets them fall back to the user's proxy. With an http:// WSUS server that fallback lets a low-privileged user's proxy intercept and inject updates (WSUSpect-style) that run as SYSTEM. kad flags GPOs that set the value to 1 for an http:// server; HTTPS servers and the default are not flagged.",
     "hacker_insight": "Attackers exploit proxy configurations to intercept or redirect update traffic to malicious WSUS servers.",
-    "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name 'ProxyServer'",
-    "remediation_summary": "Use system-level proxy settings or direct connections for WSUS.",
-    "remediation_cli": "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name 'ProxyServer'",
-    "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration > Administrative Templates > Windows Components > Windows Update. 3. Remove user-specific proxy settings.",
-    "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate'",
+    "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' | Select-Object WUServer,SetProxyBehaviorForUpdateDetection",
+    "remediation_summary": "Use only the system proxy for update detection, and move WSUS to HTTPS.",
+    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name SetProxyBehaviorForUpdateDetection -Value 0 -Type DWord   # set it in the listed GPO",
+    "remediation_gui": "1. Open GPMC and edit the listed GPO. 2. Go to Computer Configuration > Administrative Templates > Windows Components > Windows Update. 3. In 'Specify intranet Microsoft update service location', choose the option that uses only the system proxy.",
+    "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' | Select-Object WUServer,SetProxyBehaviorForUpdateDetection",
     "references": [
       "Microsoft Learn: WSUS Security"
     ]
@@ -1307,11 +1307,11 @@
     "name": "Custom AD Display Specifiers",
     "description": "Custom AD display specifiers can be used to hide objects or modify the UI in ways that facilitate malicious activity.",
     "hacker_insight": "Attackers modify display specifiers to hide backdoors or malicious objects from administrators.",
-    "verification_cmd": "Get-ADObject -Filter 'objectClass -eq \"displaySpecifier\"' -SearchBase 'CN=DisplaySpecifiers,CN=Configuration,DC=domain,DC=com'",
-    "remediation_summary": "Audit and revert unauthorized changes to AD display specifiers.",
-    "remediation_cli": "Remove-ADObject -Identity 'CN=CustomSpecifier,CN=DisplaySpecifiers,...'",
+    "verification_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
+    "remediation_summary": "Find out who added each listed menu or property page entry and what it runs. Remove the ones that no product you use needs.",
+    "remediation_cli": "Set-ADObject '<listed DN>' -Remove @{adminContextMenu='<listed value>'}   # or adminPropertyPages, whichever holds the value",
     "remediation_gui": "1. Open ADSI Edit. 2. Navigate to Configuration > CN=DisplaySpecifiers. 3. Review and remove unauthorized objects.",
-    "validation_cmd": "Get-ADObject -Filter 'objectClass -eq \"displaySpecifier\"'",
+    "validation_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
     "references": [
       "Microsoft Learn: AD Display Specifiers"
     ]
@@ -1321,11 +1321,11 @@
     "name": "Fine-Grained Password Policy Not Applied",
     "description": "Fine-Grained Password Policies (FGPP) allow for different password requirements for different groups. Not using them limits the ability to enforce stronger policies for privileged accounts.",
     "hacker_insight": "Attackers target accounts with weak password policies to gain initial access or escalate privileges.",
-    "verification_cmd": "Get-ADFineGrainedPasswordPolicy -Filter *",
-    "remediation_summary": "Implement FGPP for privileged accounts to enforce stronger password requirements.",
-    "remediation_cli": "New-ADFineGrainedPasswordPolicy -Name 'PrivilegedPolicy' -ComplexityEnabled $true -PasswordLength 14",
+    "verification_cmd": "Get-ADFineGrainedPasswordPolicy -Filter * -Properties AppliesTo | Select-Object Name,AppliesTo",
+    "remediation_summary": "Apply each listed policy to the groups it was written for, or delete it if it is not needed.",
+    "remediation_cli": "Add-ADFineGrainedPasswordPolicySubject -Identity '<policy>' -Subjects '<group>'   # or delete it: Remove-ADFineGrainedPasswordPolicy -Identity '<policy>'",
     "remediation_gui": "1. Open ADAC. 2. Navigate to Password Settings Container. 3. Create and apply a new policy to privileged groups.",
-    "validation_cmd": "Get-ADFineGrainedPasswordPolicy -Filter *",
+    "validation_cmd": "Get-ADFineGrainedPasswordPolicy -Filter * -Properties AppliesTo | Select-Object Name,AppliesTo",
     "references": [
       "Microsoft Learn: FGPP"
     ]
@@ -1349,11 +1349,11 @@
     "name": "Net Session Enumeration Allowed",
     "description": "Allowing net session enumeration enables attackers to map active sessions on servers, facilitating lateral movement.",
     "hacker_insight": "Attackers use 'net session' to identify which servers have active administrative sessions, allowing them to target those machines for credential theft.",
-    "verification_cmd": "net session",
-    "remediation_summary": "Restrict access to the Server service and session enumeration.",
-    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters' -Name 'RestrictNullSessionAccess' -Value 1",
-    "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration > Windows Settings > Security Settings > Local Policies > Security Options. 3. Configure 'Network access: Restrict anonymous access to Named Pipes and Shares'.",
-    "validation_cmd": "net session",
+    "verification_cmd": "$b = (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\DefaultSecurity').SrvsvcSessionInfo; (New-Object System.Security.AccessControl.CommonSecurityDescriptor $true,$false,$b,0).DiscretionaryAcl | Select-Object SecurityIdentifier,AccessMask",
+    "remediation_summary": "Remove Authenticated Users (S-1-5-11) from the permissions in the SrvsvcSessionInfo registry value on each DC, then restart the Server service.",
+    "remediation_cli": "$k = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\DefaultSecurity'; $sd = New-Object System.Security.AccessControl.CommonSecurityDescriptor $true,$false,(Get-ItemProperty $k).SrvsvcSessionInfo,0; $sd.DiscretionaryAcl.Purge([System.Security.Principal.SecurityIdentifier]'S-1-5-11'); $b = New-Object byte[] $sd.BinaryLength; $sd.GetBinaryForm($b,0); Set-ItemProperty $k -Name SrvsvcSessionInfo -Value $b; Restart-Service LanmanServer -Force   # export the key first",
+    "remediation_gui": "The value is binary, so there is no GUI for it. Deploy the changed value with a Group Policy registry preference.",
+    "validation_cmd": "$b = (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\DefaultSecurity').SrvsvcSessionInfo; (New-Object System.Security.AccessControl.CommonSecurityDescriptor $true,$false,$b,0).DiscretionaryAcl | Select-Object SecurityIdentifier,AccessMask   # S-1-5-11 is gone",
     "references": [
       "Microsoft Learn: Net Session Security"
     ]
@@ -1363,11 +1363,11 @@
     "name": "WSUS Certificate Pinning Disabled",
     "description": "Disabling certificate pinning for WSUS allows attackers to present fraudulent certificates to clients, leading to malicious update deployment.",
     "hacker_insight": "Attackers use spoofed certificates to bypass WSUS security checks and push malicious updates to clients.",
-    "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name 'AcceptTrustedPublisherCerts'",
+    "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name DoNotEnforceEnterpriseTLSCertPinningForUpdateDetection",
     "remediation_summary": "Enable certificate pinning for WSUS to ensure update integrity.",
-    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name 'AcceptTrustedPublisherCerts' -Value 0",
+    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name DoNotEnforceEnterpriseTLSCertPinningForUpdateDetection -Value 0 -Type DWord",
     "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration > Administrative Templates > Windows Components > Windows Update. 3. Enable 'Allow signed updates from an intranet Microsoft update service location'.",
-    "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate'",
+    "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name DoNotEnforceEnterpriseTLSCertPinningForUpdateDetection",
     "references": [
       "Microsoft Learn: WSUS Security"
     ]
@@ -1391,11 +1391,11 @@
     "name": "Weak Certificate Encryption or Signing",
     "description": "Using weak algorithms for certificate signing (e.g., SHA-1) makes certificates vulnerable to forgery.",
     "hacker_insight": "Attackers forge certificates using weak signing algorithms to impersonate trusted services or sign malicious code.",
-    "verification_cmd": "certutil -store My",
-    "remediation_summary": "Replace certificates using weak algorithms with those using SHA-256 or higher.",
-    "remediation_cli": "certreq -new request.inf",
-    "remediation_gui": "1. Open Certificate Authority console. 2. Issue new certificates using strong templates (e.g., SHA-256).",
-    "validation_cmd": "certutil -store My",
+    "verification_cmd": "certutil -config \"<CAHost>\\<CAName>\" -ca.cert ca.cer ; certutil -dump ca.cer",
+    "remediation_summary": "Move the CA to SHA-256 and a key of at least 2048 bits, renew its certificate, and reissue certificates signed the old way.",
+    "remediation_cli": "certutil -setreg CA\\CSP\\CNGHashAlgorithm SHA256 ; Restart-Service CertSvc ; certutil -renewCert   # on the CA; this makes a new key pair, so publish the new CA certificate",
+    "remediation_gui": "1. Open the Certification Authority console on the CA. 2. After changing the hash algorithm, right-click the CA > All Tasks > Renew CA Certificate. 3. Choose to generate a new key pair.",
+    "validation_cmd": "certutil -config \"<CAHost>\\<CAName>\" -ca.cert ca.cer ; certutil -dump ca.cer",
     "references": [
       "Microsoft Learn: Certificate Security"
     ]
@@ -1405,11 +1405,11 @@
     "name": "Weak Hashing Algorithm in Use",
     "description": "Domain controllers that keep LM hashes (NoLmHash=0) or accept LM/NTLMv1 authentication (LmCompatibilityLevel 0-2) expose credentials to cheap offline cracking and downgrade attacks. kad reads the DC registry when probed; otherwise it judges the NoLmHash and LmCompatibilityLevel values that win among the GPOs applying to each DC.",
     "hacker_insight": "Attackers exploit hash collisions to replace legitimate files or data with malicious versions that produce the same hash.",
-    "verification_cmd": "Get-FileHash -Algorithm MD5 C:\\Path\\To\\File",
-    "remediation_summary": "Migrate all hashing processes to SHA-256 or stronger.",
-    "remediation_cli": "Get-FileHash -Algorithm SHA256 C:\\Path\\To\\File",
-    "remediation_gui": "1. Update application configurations to use SHA-256. 2. Re-hash existing files.",
-    "validation_cmd": "Get-FileHash -Algorithm SHA256 C:\\Path\\To\\File",
+    "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' | Select-Object NoLMHash,LmCompatibilityLevel",
+    "remediation_summary": "Set NoLMHash to 1 and LmCompatibilityLevel to 5 on every DC through the DC policy. Accounts that still have an LM hash lose it at their next password change.",
+    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name NoLMHash -Value 1 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name LmCompatibilityLevel -Value 5 -Type DWord",
+    "remediation_gui": "1. Open GPMC and edit the policy linked to the Domain Controllers OU. 2. Go to Security Settings > Local Policies > Security Options. 3. Enable 'Network security: Do not store LAN Manager hash value on next password change'. 4. Set 'Network security: LAN Manager authentication level' to 'Send NTLMv2 response only. Refuse LM & NTLM'.",
+    "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' | Select-Object NoLMHash,LmCompatibilityLevel",
     "references": [
       "NIST: Hash Function Security"
     ]
@@ -1434,11 +1434,11 @@
     "name": "Unprivileged Control over OUs and GPO Links",
     "description": "A non-Tier-0 principal holds explicit full control, generic write, WriteDacl, WriteOwner, or a write to all properties, gPLink or gPOptions on an OU (or the same rights flowing to its child OUs), so it can link a malicious GPO, block inheritance or take over everything beneath it. Delegations that flow to computer objects under an OU holding domain controllers are reported too, since they give control of the DCs. Ordinary delegations scoped to users or computers elsewhere are not flagged.",
     "hacker_insight": "Check for WriteProperty on gPLink or GenericAll/WriteDacl on OUs, then link an attacker-controlled GPO or take over child objects. This provides a direct path to domain-wide configuration control.",
-    "verification_cmd": "Get-Acl 'AD:\\OU=Users,DC=domain,DC=com' | Select-Object -ExpandProperty Access",
+    "verification_cmd": "(Get-Acl 'AD:\\<OU DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "remediation_summary": "Remove direct ACEs for non-admin principals on OUs; use scoped delegation groups limited to the intended object classes.",
-    "remediation_cli": "Remove-ADPermission -Identity 'OU=Users,DC=domain,DC=com' -User 'TargetUser' -AccessRights GenericAll",
+    "remediation_cli": "dsacls \"<OU DN>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Right-click OU > Properties > Security. 3. Remove unnecessary principals or restrict permissions to specific object types.",
-    "validation_cmd": "Get-Acl 'AD:\\OU=Users,DC=domain,DC=com' | Where-Object {$_.IdentityReference -eq 'TargetUser'}",
+    "validation_cmd": "(Get-Acl 'AD:\\<OU DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "references": [
       "MITRE ATT&CK T1098",
       "Microsoft Learn: AD DS Security Best Practices"
@@ -1467,7 +1467,7 @@
     "hacker_insight": "A gPLink entry with an unknown domain such as DC=ouned,DC=corp,DC=com is the footprint of OUned: the attacker points the link at a fake domain controller they run and serves a GPO with an immediate scheduled task. A link to a GPO GUID that no longer exists is a takeover in waiting: anyone allowed to create GPO containers (Group Policy Creator Owners, or a delegated CreateChild on CN=Policies) can create one with that GUID.",
     "verification_cmd": "Get-ADObject -LDAPFilter '(gPLink=*)' -SearchBase (Get-ADDomain).DistinguishedName -Properties gPLink | Select-Object DistinguishedName,gPLink; Get-ADObject -LDAPFilter '(gPLink=*)' -SearchBase ('CN=Sites,' + (Get-ADRootDSE).configurationNamingContext) -Properties gPLink | Select-Object DistinguishedName,gPLink",
     "remediation_summary": "Remove the listed gPLink entries. Treat a link to an unknown domain or server as a sign of compromise: find who changed gPLink (Event ID 5136 on the container) and investigate the accounts and DNS records involved.",
-    "remediation_cli": "Set-ADObject '<container DN>' -Replace @{gPLink='<the gPLink value without the bad [LDAP://...;N] entry>'}  ; for a link to a deleted GPO: Remove-GPLink -Guid <GUID> -Target '<container DN>'",
+    "remediation_cli": "Set-ADObject '<container DN>' -Replace @{gPLink='<the gPLink value without the bad entry>'}   # for a link to a deleted GPO: Remove-GPLink -Guid <GUID> -Target '<container DN>'",
     "remediation_gui": "1. Open ADSI Edit and connect to the default naming context (or Configuration for sites). 2. Open the container's properties and edit gPLink. 3. Remove the [LDAP://...;N] entry that points outside the domain or to the missing GPO and save. 4. Check the security log for Event ID 5136 on the container to see who made the change.",
     "validation_cmd": "Get-ADObject '<container DN>' -Properties gPLink | Select-Object -ExpandProperty gPLink",
     "references": [
@@ -1495,11 +1495,11 @@
     "name": "Enrollable Certificate Templates with Weak Key Size",
     "description": "Published templates that low-privileged users can enroll in for authentication certificates allow keys below 2048 bits (RSA) or below 256 bits (ECC, read from the template's CNG key algorithm). Weak keys are susceptible to factorization attacks, allowing for impersonation. Not Evaluable on BloodHound data, which lacks the minimum key size.",
     "hacker_insight": "certipy find -u user -p pass -dc-ip <dc> and review minimum key size on enrollable templates. Attackers exploit weak keys to forge certificates and bypass authentication mechanisms.",
-    "verification_cmd": "certutil -v -template <TemplateName> | findstr 'msPKI-Minimal-Key-Size'",
+    "verification_cmd": "Get-ADObject \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties msPKI-Minimal-Key-Size | Select-Object Name,msPKI-Minimal-Key-Size",
     "remediation_summary": "Raise the template minimum key size to 2048 bits or higher (preferably 3072/ECDSA P-256+) and re-issue affected certificates.",
-    "remediation_cli": "certutil -setreg Template\\<TemplateName>\\msPKI-Minimal-Key-Size 2048",
+    "remediation_cli": "Set-ADObject \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Replace @{'msPKI-Minimal-Key-Size'=2048}",
     "remediation_gui": "1. Open Certificate Templates console (certtmpl.msc). 2. Right-click template > Properties. 3. Go to Cryptography tab and set Minimum key size to 2048.",
-    "validation_cmd": "certutil -v -template <TemplateName> | findstr 'msPKI-Minimal-Key-Size'",
+    "validation_cmd": "Get-ADObject \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties msPKI-Minimal-Key-Size | Select-Object Name,msPKI-Minimal-Key-Size",
     "references": [
       "MITRE ATT&CK T1649",
       "Microsoft Learn: Certificate Template Security"
@@ -1510,11 +1510,11 @@
     "name": "Dangerous Control over Privileged Objects",
     "description": "Unprivileged users or groups hold rights that hand over a privileged object (Domain Admins and other protected groups, privileged accounts, DCs, AdminSDHolder or the domain root): full control, generic write, WriteDacl, WriteOwner, write-all-properties, all extended rights, writes to member or the Membership property set, Self-Membership, password reset, or SPN / key credential / RBCD / altSecurityIdentities / scriptPath writes. Replication rights are reported by the DCSync rule.",
     "hacker_insight": "Attackers use tools like BloodHound to identify paths to Domain Admin via object control. Once identified, they modify the DACL to grant themselves full control.",
-    "verification_cmd": "Get-ADObject -Filter 'MemberOf -like \"*Domain Admins*\"' -Properties nTSecurityDescriptor | Select-Object Name, nTSecurityDescriptor",
+    "verification_cmd": "(Get-Acl 'AD:\\<object DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "remediation_summary": "Remove unauthorized principals from the DACLs of privileged groups and users.",
-    "remediation_cli": "Remove-ADPermission -Identity 'CN=Domain Admins,CN=Users,DC=domain,DC=com' -User 'TargetUser' -AccessRights GenericAll",
+    "remediation_cli": "dsacls \"<object DN>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Open ADUC with Advanced Features. 2. Locate the privileged group. 3. Properties > Security > Remove unauthorized users.",
-    "validation_cmd": "Get-Acl 'AD:\\CN=Domain Admins,CN=Users,DC=domain,DC=com' | Select-Object -ExpandProperty Access",
+    "validation_cmd": "(Get-Acl 'AD:\\<object DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "references": [
       "MITRE ATT&CK T1098",
       "Microsoft Learn: Securing Domain Admins"
@@ -1555,11 +1555,11 @@
     "name": "LAPS Not in Use",
     "description": "Computers lack Local Administrator Password Solution (LAPS) expiry metadata, risking shared static local administrator credentials across endpoints. This allows lateral movement via credential harvesting. Secure state requires deploying LAPS to manage unique, rotating local admin passwords.",
     "hacker_insight": "Check local admin hash reuse across subnets: nxc smb <cidr> -u Administrator -H <nt_hash> --local-auth. If successful, the attacker gains local admin on all machines.",
-    "verification_cmd": "Get-ADComputer -Filter * -Properties ms-MCS-AdmPwd | Select-Object Name, ms-MCS-AdmPwd",
+    "verification_cmd": "Get-ADComputer -LDAPFilter '(&(!(msLAPS-PasswordExpirationTime=*))(!(ms-Mcs-AdmPwdExpirationTime=*)))' | Select-Object Name   # drop an attribute the schema does not have",
     "remediation_summary": "Deploy Windows LAPS (msLAPS) via GPO and restrict ReadPassword rights to Tiered admin groups.",
-    "remediation_cli": "Install-WindowsFeature RSAT-AD-PowerShell; Set-LapsADPasswordExpirationProtection -Enabled $true",
+    "remediation_cli": "Update-LapsADSchema; Set-LapsADComputerSelfPermission -Identity '<OU DN>'; Set-LapsADReadPasswordPermission -Identity '<OU DN>' -AllowedPrincipals '<DOMAIN>\\<admin group>'   # then enable 'Configure password backup directory' in a GPO",
     "remediation_gui": "1. Install LAPS. 2. Create GPO for LAPS settings. 3. Link GPO to computer OUs.",
-    "validation_cmd": "Get-ADComputer -Filter 'ms-MCS-AdmPwd -ne $null'",
+    "validation_cmd": "Get-LapsADPassword -Identity '<ComputerName>'",
     "references": [
       "MITRE ATT&CK T1552.001",
       "Microsoft Learn: Windows LAPS"
@@ -1570,11 +1570,11 @@
     "name": "Non-Administrative Users Can Add Computer Accounts",
     "description": "ms-DS-MachineAccountQuota > 0 lets standard authenticated users join up to 10 arbitrary machine accounts for RBCD, Kerberos relay, or SPN-based attacks. This is a common vector for privilege escalation. Secure state requires setting this quota to 0.",
     "hacker_insight": "bloodyAD -u <user> -p '<pass>' -d <domain> --host <dc> add computer 'FAKEPC$' 'Pass123!'. Attackers use these accounts to perform Kerberos-based attacks.",
-    "verification_cmd": "Get-ADDomain | Select-Object ms-DS-MachineAccountQuota",
-    "remediation_summary": "Set-ADDomain -Identity (Get-ADDomain) -Replace @{'ms-DS-MachineAccountQuota'='0'}",
+    "verification_cmd": "Get-ADObject (Get-ADDomain).DistinguishedName -Properties ms-DS-MachineAccountQuota | Select-Object ms-DS-MachineAccountQuota",
+    "remediation_summary": "Set ms-DS-MachineAccountQuota to 0 and give the right to join computers only to the accounts that need it.",
     "remediation_cli": "Set-ADDomain -Identity (Get-ADDomain) -Replace @{'ms-DS-MachineAccountQuota'='0'}",
     "remediation_gui": "1. Use ADSI Edit. 2. Connect to Default Naming Context. 3. Right-click Domain object > Properties. 4. Set ms-DS-MachineAccountQuota to 0.",
-    "validation_cmd": "Get-ADDomain | Select-Object ms-DS-MachineAccountQuota",
+    "validation_cmd": "Get-ADObject (Get-ADDomain).DistinguishedName -Properties ms-DS-MachineAccountQuota | Select-Object ms-DS-MachineAccountQuota",
     "references": [
       "MITRE ATT&CK T1098",
       "Microsoft Learn: Machine Account Quota"
@@ -1585,11 +1585,11 @@
     "name": "Possible DCShadow Activity",
     "description": "Signs of a rogue domain controller registration: an object with SERVER_TRUST_ACCOUNT (userAccountControl 0x2000) outside OU=Domain Controllers, or a non-DC computer that carries the DRS replication SPN (E3514235-4B06-11D1-AB04-00C04FC2DCD2/...) or a GC/ SPN. DCShadow adds exactly these to push changes through replication without normal logging.",
     "hacker_insight": "Attackers use DCShadow to modify object attributes (like group membership or SIDHistory) without triggering standard audit logs. This is a stealthy persistence mechanism.",
-    "verification_cmd": "Get-ADDomainController -Filter * | Select-Object Name, IPv4Address",
-    "remediation_summary": "Audit and restrict the 'Replicating Directory Changes' permission to authorized Domain Controllers only.",
-    "remediation_cli": "Get-ADDomain | Get-Acl | Select-Object -ExpandProperty Access",
-    "remediation_gui": "1. Open ADUC. 2. View Security on the Domain object. 3. Ensure only authorized DCs have replication rights.",
-    "validation_cmd": "Get-ADDomainController -Filter *",
+    "verification_cmd": "Get-ADComputer -LDAPFilter '(|(userAccountControl:1.2.840.113556.1.4.803:=8192)(servicePrincipalName=E3514235-4B06-11D1-AB04-00C04FC2DCD2/*)(servicePrincipalName=GC/*))' -Properties servicePrincipalName,userAccountControl",
+    "remediation_summary": "Treat this as a possible intrusion until explained. Find out who registered the object and when, check what was replicated from it, then remove the rogue registration and the replication rights of the account behind it.",
+    "remediation_cli": "Get-ADReplicationAttributeMetadata -Object '<listed DN>' -Server <dc> | Sort-Object LastOriginatingChangeTime -Descending   # collect evidence first, then: Set-ADComputer <computer> -Remove @{servicePrincipalName='<the listed SPN>'}",
+    "remediation_gui": "1. Open ADSI Edit. 2. Under the Configuration partition, check CN=Sites for server objects that are not real DCs. 3. On the listed computer, review servicePrincipalName and userAccountControl.",
+    "validation_cmd": "Rescan and confirm kad-pam-006 no longer lists the object",
     "references": [
       "MITRE ATT&CK T1207",
       "Microsoft Learn: DCShadow"
@@ -1600,11 +1600,11 @@
     "name": "Privileged Objects with Unprivileged Owners",
     "description": "Privileged objects (groups/users) owned by unprivileged accounts allow the owner to modify the object's DACL, effectively granting themselves full control. Secure state requires that privileged objects are owned by highly privileged accounts (e.g., Domain Admins).",
     "hacker_insight": "Attackers look for objects where they have 'Take Ownership' rights or are the current owner to escalate privileges by modifying the object's security descriptor.",
-    "verification_cmd": "Get-Acl 'AD:\\CN=Domain Admins,CN=Users,DC=domain,DC=com' | Select-Object Owner",
+    "verification_cmd": "Get-Acl 'AD:\\<object DN>' | Select-Object Owner",
     "remediation_summary": "Change the owner of privileged objects to a secure, administrative account.",
-    "remediation_cli": "$acl = Get-Acl 'AD:\\CN=Domain Admins,CN=Users,DC=domain,DC=com'; $acl.SetOwner([System.Security.Principal.NTAccount]'Domain Admins'); Set-Acl -Path 'AD:\\CN=Domain Admins,CN=Users,DC=domain,DC=com' -AclObject $acl",
+    "remediation_cli": "$dn = 'AD:\\<object DN>'; $acl = Get-Acl $dn; $acl.SetOwner([System.Security.Principal.NTAccount]'<DOMAIN>\\Domain Admins'); Set-Acl -Path $dn -AclObject $acl",
     "remediation_gui": "1. Open ADUC. 2. Properties > Security > Advanced. 3. Change Owner to a privileged account.",
-    "validation_cmd": "Get-Acl 'AD:\\CN=Domain Admins,CN=Users,DC=domain,DC=com' | Select-Object Owner",
+    "validation_cmd": "Get-Acl 'AD:\\<object DN>' | Select-Object Owner",
     "references": [
       "MITRE ATT&CK T1098",
       "Microsoft Learn: AD Object Security"
@@ -1615,9 +1615,9 @@
     "name": "Privileged SIDs in sIDHistory",
     "description": "Accounts carry a Tier-0 SID in sIDHistory: Domain/Enterprise/Schema Admins, Administrators, the RID-500 account, Domain Controllers, Enterprise or read-only DC groups, Key Admins or the operator groups, from this or another domain. SID history grants that SID's access at logon.",
     "hacker_insight": "Attackers use sIDHistory to maintain persistence or escalate privileges by injecting the SID of a Domain Admin into a compromised account's history.",
-    "verification_cmd": "Get-ADUser -Filter * -Properties sIDHistory | Where-Object {$_.sIDHistory -ne $null}",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(sIDHistory=*)' -Properties sIDHistory | Select-Object Name,ObjectClass,sIDHistory",
     "remediation_summary": "Clear unauthorized sIDHistory entries from all accounts.",
-    "remediation_cli": "Set-ADUser -Identity <User> -Clear sIDHistory",
+    "remediation_cli": "Set-ADUser -Identity <User> -Remove @{sIDHistory = '<listed SID>'}",
     "remediation_gui": "1. Open ADUC. 2. Enable Advanced Features. 3. Properties > Attribute Editor > Clear sIDHistory.",
     "validation_cmd": "Get-ADUser -Identity <User> -Properties sIDHistory",
     "references": [
@@ -1631,7 +1631,7 @@
     "description": "Enabled privileged accounts (effective members of a protected group) are not marked 'Account is sensitive and cannot be delegated' (NOT_DELEGATED, userAccountControl 0x100000) and are not in Protected Users (nested membership counted). Any service trusted for delegation can then impersonate them.",
     "hacker_insight": "Add-ADGroupMember / S4U2Self impersonation when constrained delegation trusts target services. Attackers use this to impersonate admins to access sensitive services.",
     "verification_cmd": "Get-ADUser -Filter 'AccountNotDelegated -eq $false' -Properties AccountNotDelegated",
-    "remediation_summary": "Set-ADUser -Identity <user> -AccountNotDelegated $true and add to Protected Users.",
+    "remediation_summary": "Mark each privileged account 'sensitive and cannot be delegated', or add it to Protected Users.",
     "remediation_cli": "Set-ADUser -Identity <user> -AccountNotDelegated $true",
     "remediation_gui": "1. Open ADUC. 2. Properties > Account. 3. Check 'Account is sensitive and cannot be delegated'.",
     "validation_cmd": "Get-ADUser -Identity <user> -Properties AccountNotDelegated",
@@ -1645,11 +1645,11 @@
     "name": "RODC Privileged Users Exposed",
     "description": "Read-Only Domain Controllers (RODCs) may cache credentials for users who are not authorized to be on the RODC. If the RODC is compromised, these credentials can be extracted. Secure state requires strict control over the Password Replication Policy (PRP).",
     "hacker_insight": "Attackers compromise an RODC and extract cached credentials of users who have authenticated against it, leading to further lateral movement.",
-    "verification_cmd": "Get-ADDomainController -Filter 'IsReadOnly -eq $true' | Get-ADDomainControllerPasswordReplicationPolicy",
-    "remediation_summary": "Configure the Password Replication Policy to deny caching for sensitive accounts.",
-    "remediation_cli": "Add-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -AllowedPrincipals <Group>",
+    "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicyUsage -Identity <RODC> -RevealedAccounts",
+    "remediation_summary": "Deny caching for privileged accounts on the RODC, then reset the password of each listed account, because the RODC already holds the current one.",
+    "remediation_cli": "Add-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -DeniedList '<PrivilegedGroup>'; Set-ADAccountPassword -Identity <cached account> -Reset",
     "remediation_gui": "1. Open ADUC. 2. RODC Properties > Password Replication Policy. 3. Configure allowed/denied groups.",
-    "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC>",
+    "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Denied",
     "references": [
       "MITRE ATT&CK T1003",
       "Microsoft Learn: RODC Security"
@@ -1660,11 +1660,11 @@
     "name": "RODC with SYSVOL Write Access",
     "description": "RODCs should not have write access to SYSVOL. If they do, they could potentially be used to modify GPOs, leading to domain-wide compromise. KeylineAD reads the NTFS permissions of SYSVOL folders, GPO files and scripts over SMB and flags any that grant write, delete or DACL/owner change to an RODC computer account or to the Read-only Domain Controllers or Enterprise Read-only Domain Controllers groups. SYSVOL permissions replicate between DCs, so the writable DC's view is the RODC's view.",
     "hacker_insight": "Attackers exploit write access on an RODC to inject malicious scripts into GPOs, which are then replicated to all clients.",
-    "verification_cmd": "Get-SmbShare -Name SYSVOL",
+    "verification_cmd": "icacls \\\\<domain>\\SYSVOL\\<domain>\\Policies /T | findstr /i \"<RODC>$ Read-only\"",
     "remediation_summary": "Ensure SYSVOL is configured as read-only for RODCs.",
-    "remediation_cli": "Set-SmbShare -Name SYSVOL -ChangeAccess 'Domain Admins'",
+    "remediation_cli": "icacls \"<listed path>\" /remove:g \"<DOMAIN>\\<RODC>$\"",
     "remediation_gui": "1. Check share permissions on SYSVOL. 2. Ensure RODC computer accounts only have Read access.",
-    "validation_cmd": "Get-SmbShareAccess -Name SYSVOL",
+    "validation_cmd": "icacls \"<listed path>\"",
     "references": [
       "MITRE ATT&CK T1484",
       "Microsoft Learn: SYSVOL Security"
@@ -1677,7 +1677,7 @@
     "hacker_insight": "secretsdump.py '<domain>/<user>:<pass>@<dc>' -just-dc-ntlm. Attackers use this to dump all domain hashes, effectively gaining full control.",
     "verification_cmd": "(Get-Acl 'AD:\\DC=domain,DC=com').Access | Where-Object { $_.ObjectType -in '1131f6aa-9c07-11d1-f79f-00c04fc2dcd2','1131f6ad-9c07-11d1-f79f-00c04fc2dcd2' -or $_.ActiveDirectoryRights -match 'GenericAll|ExtendedRight' }",
     "remediation_summary": "Remove non-DC/non-Enterprise-Admin replication ACEs on the domain root object ACL.",
-    "remediation_cli": "Remove-ADPermission -Identity 'DC=domain,DC=com' -User 'TargetUser' -AccessRights ExtendedRight -ExtendedRights 'DS-Replication-Get-Changes-All'",
+    "remediation_cli": "dsacls \"DC=<domain>,DC=<tld>\" /R \"<DOMAIN>\\<principal>\"   # removes every explicit entry that principal has on the domain root",
     "remediation_gui": "1. Open ADUC. 2. Security on Domain root. 3. Remove replication rights from non-admin users.",
     "validation_cmd": "Get-Acl 'AD:\\DC=domain,DC=com' | Select-Object -ExpandProperty Access",
     "references": [
@@ -1690,11 +1690,11 @@
     "name": "Shadow Credential Write Access on Privileged Objects",
     "description": "Users with write access to the msDS-KeyCredentialLink attribute can add their own public keys to an account, allowing them to authenticate as that account. This is a powerful privilege escalation vector. Secure state requires removing write access to this attribute for all non-privileged users.",
     "hacker_insight": "Attackers use this to perform 'Shadow Credentials' attacks, gaining persistent access to high-value accounts without needing the original password.",
-    "verification_cmd": "Get-Acl 'AD:\\CN=Admin,DC=domain,DC=com' | Select-Object -ExpandProperty Access",
+    "verification_cmd": "(Get-Acl 'AD:\\<object DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "remediation_summary": "Remove write access to msDS-KeyCredentialLink for non-privileged users.",
-    "remediation_cli": "Remove-ADPermission -Identity <Target> -User <User> -AccessRights WriteProperty -Properties 'msDS-KeyCredentialLink'",
+    "remediation_cli": "dsacls \"<object DN>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Open ADUC. 2. Security on target object. 3. Remove WriteProperty for msDS-KeyCredentialLink.",
-    "validation_cmd": "Get-Acl 'AD:\\CN=Admin,DC=domain,DC=com' | Select-Object -ExpandProperty Access",
+    "validation_cmd": "(Get-Acl 'AD:\\<object DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "references": [
       "MITRE ATT&CK T1098",
       "Microsoft Learn: Shadow Credentials"
@@ -1720,11 +1720,11 @@
     "name": "gMSA Password Readable by Unprivileged Principals",
     "description": "A gMSA's password (msDS-ManagedPassword) can be retrieved by a non-Tier-0 user, a broad group (Everyone, Authenticated Users, Domain Users, Domain Computers), or a non-Tier-0 group that contains users. Computers and groups made only of computers are the intended readers and are not flagged; Tier-0 principals are not flagged.",
     "hacker_insight": "Attackers read the gMSA password to gain access to services running under that account, often leading to further privilege escalation.",
-    "verification_cmd": "Get-Acl 'AD:\\CN=gMSA,CN=Managed Service Accounts,DC=domain,DC=com' | Select-Object -ExpandProperty Access",
-    "remediation_summary": "Restrict read access on msDS-GroupMSAPassword to the service account only.",
-    "remediation_cli": "Remove-ADPermission -Identity <gMSA> -User <UnprivilegedUser> -AccessRights ReadProperty -Properties 'msDS-GroupMSAPassword'",
+    "verification_cmd": "Get-ADServiceAccount -Identity <gMSA> -Properties PrincipalsAllowedToRetrieveManagedPassword | Select-Object Name,PrincipalsAllowedToRetrieveManagedPassword",
+    "remediation_summary": "Limit PrincipalsAllowedToRetrieveManagedPassword to the computer accounts that run the service.",
+    "remediation_cli": "Set-ADServiceAccount -Identity <gMSA> -PrincipalsAllowedToRetrieveManagedPassword '<group of the hosts that run the service>'",
     "remediation_gui": "1. Open ADUC. 2. Security on gMSA object. 3. Remove Read access for unauthorized users.",
-    "validation_cmd": "Get-Acl 'AD:\\CN=gMSA,CN=Managed Service Accounts,DC=domain,DC=com' | Select-Object -ExpandProperty Access",
+    "validation_cmd": "Get-ADServiceAccount -Identity <gMSA> -Properties PrincipalsAllowedToRetrieveManagedPassword | Select-Object Name,PrincipalsAllowedToRetrieveManagedPassword",
     "references": [
       "MITRE ATT&CK T1552",
       "Microsoft Learn: gMSA Security"
@@ -1735,7 +1735,7 @@
     "name": "Administrator Accounts with Email Addresses",
     "description": "Administrator accounts with email addresses are more susceptible to phishing and social engineering attacks. Secure state requires removing email addresses from highly privileged accounts to reduce the risk of targeted phishing.",
     "hacker_insight": "Attackers use the email address to send targeted phishing emails to administrators, aiming to compromise their credentials.",
-    "verification_cmd": "Get-ADUser -Filter 'MemberOf -like \"*Domain Admins*\"' -Properties mail | Where-Object {$_.mail -ne $null}",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(&(adminCount=1)(mail=*))' -Properties mail | Select-Object SamAccountName,mail",
     "remediation_summary": "Remove email addresses from privileged accounts.",
     "remediation_cli": "Set-ADUser -Identity <AdminUser> -Clear mail",
     "remediation_gui": "1. Open ADUC. 2. Properties > General. 3. Clear the E-mail field.",
@@ -1807,11 +1807,11 @@
     "name": "Privileged Group Contains Foreign Security Principal",
     "description": "Foreign Security Principals (FSPs) in privileged groups indicate cross-domain trust risks.",
     "hacker_insight": "Attackers can leverage cross-domain trusts to escalate privileges from a less secure domain to a more secure one.",
-    "verification_cmd": "Get-ADGroupMember -Identity 'Domain Admins' | Where-Object {$_.objectClass -eq 'foreignSecurityPrincipal'}",
+    "verification_cmd": "(Get-ADGroup -Identity '<PrivilegedGroup>' -Properties member).member | Where-Object { $_ -like '*CN=ForeignSecurityPrincipals*' }",
     "remediation_summary": "Review and remove unnecessary FSPs from privileged groups.",
-    "remediation_cli": "Remove-ADGroupMember -Identity 'Domain Admins' -Members 'FSP_Name'",
+    "remediation_cli": "Set-ADGroup -Identity '<PrivilegedGroup>' -Remove @{member='<foreign security principal DN>'}",
     "remediation_gui": "Open ADUC, check group members for objects with 'ForeignSecurityPrincipal' class and remove if not required.",
-    "validation_cmd": "Get-ADGroupMember -Identity 'Domain Admins' | Where-Object {$_.objectClass -eq 'foreignSecurityPrincipal'}",
+    "validation_cmd": "(Get-ADGroup -Identity '<PrivilegedGroup>' -Properties member).member | Where-Object { $_ -like '*CN=ForeignSecurityPrincipals*' }",
     "references": [
       "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/"
     ]
@@ -1821,11 +1821,11 @@
     "name": "Privileged Groups Missing from RODC Denied List",
     "description": "Tier-0 groups (Domain/Enterprise/Schema Admins, Administrators, Account/Server/Backup Operators) must be kept off RODCs, either through the Denied RODC Password Replication Group (directly or nested) or through every RODC's msDS-NeverRevealGroup list, where Administrators and the operator groups sit by default. Domain Controllers, Read-only Domain Controllers, Key Admins, Enterprise Key Admins, Print Operators and Replicator are not required here (privileged members of any group are still covered by kad-pam-024).",
     "hacker_insight": "If a RODC is compromised, credentials of users in privileged groups cached on it can be extracted.",
-    "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity 'RODC_Name' -Allowed",
-    "remediation_summary": "Add sensitive groups to the RODC Denied RODC Password Replication Group.",
-    "remediation_cli": "Add-ADDomainControllerPasswordReplicationPolicy -Identity 'RODC_Name' -AllowedGroup 'Group_Name'",
+    "verification_cmd": "Get-ADGroupMember -Identity 'Denied RODC Password Replication Group'",
+    "remediation_summary": "Add the listed privileged groups to the Denied RODC Password Replication Group, or to the denied list of every RODC.",
+    "remediation_cli": "Add-ADGroupMember -Identity 'Denied RODC Password Replication Group' -Members '<PrivilegedGroup>'",
     "remediation_gui": "Open ADUC, go to the RODC computer object, Password Replication Policy tab, and add groups to Denied.",
-    "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity 'RODC_Name' -Denied",
+    "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Denied",
     "references": [
       "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/rodc-guidance"
     ]
@@ -1849,11 +1849,11 @@
     "name": "RODC Privileged Groups Can Be Exposed",
     "description": "An RODC may cache the password of a privileged account or group: the account is (transitively) in the RODC's Allowed list (msDS-RevealOnDemandGroup) and not (transitively) in its Denied list (msDS-NeverRevealGroup) or the Denied RODC Password Replication Group. Deny wins on an RODC, so allowed-but-denied accounts are not reported.",
     "hacker_insight": "Exposure of privileged credentials on RODCs allows attackers to bypass domain security.",
-    "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity 'RODC_Name' -Allowed",
+    "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Allowed",
     "remediation_summary": "Remove privileged groups from the RODC Allowed list.",
-    "remediation_cli": "Remove-ADDomainControllerPasswordReplicationPolicy -Identity 'RODC_Name' -AllowedGroup 'PrivilegedGroup'",
+    "remediation_cli": "Remove-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -AllowedList '<PrivilegedGroup>'",
     "remediation_gui": "Open ADUC, RODC properties, Password Replication Policy, remove groups from Allowed.",
-    "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity 'RODC_Name' -Allowed",
+    "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Allowed",
     "references": [
       "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/rodc-guidance"
     ]
@@ -1863,11 +1863,11 @@
     "name": "Risky AdminSDHolder Permissions",
     "description": "The AdminSDHolder object controls permissions for protected groups; unauthorized changes are critical.",
     "hacker_insight": "Modifying AdminSDHolder allows attackers to maintain persistence by injecting backdoors into all protected objects.",
-    "verification_cmd": "Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=domain,DC=com' | Select-Object -ExpandProperty Access",
-    "remediation_summary": "Reset AdminSDHolder permissions to default.",
-    "remediation_cli": "Use dsacls to reset permissions to standard defaults.",
+    "verification_cmd": "(Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
+    "remediation_summary": "Remove the listed entries from AdminSDHolder. SDProp copies its permissions to every protected account and group about once an hour.",
+    "remediation_cli": "dsacls \"CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "Use ADSI Edit to inspect and reset ACLs on the AdminSDHolder container.",
-    "validation_cmd": "Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=domain,DC=com' | Select-Object -ExpandProperty Access",
+    "validation_cmd": "(Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "references": [
       "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-accounts-manager-accounts"
     ]
@@ -1877,11 +1877,11 @@
     "name": "Risky LAPS Read Permissions",
     "description": "A non-Tier-0 principal holds full control or all extended rights on an OU or the domain root, directly or through a delegation that flows to computer objects, which lets it read LAPS passwords of the computers beneath it.",
     "hacker_insight": "Unauthorized access to LAPS passwords allows attackers to compromise local administrator accounts on workstations.",
-    "verification_cmd": "Get-ADPermission -Identity 'OU=Workstations,DC=domain,DC=com' -User 'Authenticated Users'",
-    "remediation_summary": "Restrict 'ms-MCS-AdmPwd' read permissions to a specific security group.",
-    "remediation_cli": "Remove-ADPermission -Identity 'OU=Workstations,DC=domain,DC=com' -User 'Authenticated Users' -AccessRights ReadProperty -Properties 'ms-MCS-AdmPwd'",
+    "verification_cmd": "Find-LapsADExtendedRights -Identity '<OU DN>'",
+    "remediation_summary": "Remove read access to the LAPS password attributes from everyone except the group that needs it.",
+    "remediation_cli": "dsacls \"<OU DN>\" /R \"<DOMAIN>\\<principal>\" ; Set-LapsADReadPasswordPermission -Identity '<OU DN>' -AllowedPrincipals '<DOMAIN>\\<LAPS readers>'",
     "remediation_gui": "Use ADUC with Advanced Features enabled, go to OU properties, Security tab, and remove unnecessary permissions.",
-    "validation_cmd": "Get-ADPermission -Identity 'OU=Workstations,DC=domain,DC=com' -User 'Authenticated Users'",
+    "validation_cmd": "Find-LapsADExtendedRights -Identity '<OU DN>'",
     "references": [
       "https://learn.microsoft.com/en-us/windows-server/identity/laps/laps-overview"
     ]
@@ -1891,11 +1891,11 @@
     "name": "gMSA with Stale Password",
     "description": "gMSAs should rotate passwords automatically; stale passwords indicate a failure in the rotation mechanism.",
     "hacker_insight": "Stale passwords may indicate that the gMSA is not being managed correctly, potentially leading to service disruption or security gaps.",
-    "verification_cmd": "Get-ADServiceAccount -Properties msDS-PasswordInterval | Where-Object {$_.msDS-PasswordInterval -gt 30}",
-    "remediation_summary": "Force a password reset for the gMSA.",
-    "remediation_cli": "Reset-ADServiceAccountPassword -Identity 'gMSA_Name'",
-    "remediation_gui": "Use PowerShell to reset the gMSA password.",
-    "validation_cmd": "Get-ADServiceAccount -Properties msDS-PasswordInterval",
+    "verification_cmd": "Get-ADServiceAccount -Filter * -Properties PasswordLastSet,ManagedPasswordIntervalInDays | Select-Object Name,PasswordLastSet,ManagedPasswordIntervalInDays",
+    "remediation_summary": "A gMSA password rolls over when an authorised host next asks for it, so an old one usually means nobody uses the account. Check the hosts that should run it, and delete the gMSA if it is unused.",
+    "remediation_cli": "Test-ADServiceAccount -Identity <gMSA>   # on a host that runs the service; if nothing uses the account: Remove-ADServiceAccount -Identity <gMSA>",
+    "remediation_gui": "There is no GUI for this. Check the service's hosts, then run the commands shown.",
+    "validation_cmd": "Get-ADServiceAccount -Filter * -Properties PasswordLastSet,ManagedPasswordIntervalInDays | Select-Object Name,PasswordLastSet,ManagedPasswordIntervalInDays",
     "references": [
       "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/gMSA/group-managed-service-accounts-overview"
     ]
@@ -1907,7 +1907,7 @@
     "hacker_insight": "Excessive membership allows unauthorized users to enumerate sensitive AD information.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Pre-Windows 2000 Compatible Access'",
     "remediation_summary": "Remove unnecessary members from the group.",
-    "remediation_cli": "Remove-ADGroupMember -Identity 'Pre-Windows 2000 Compatible Access' -Members 'User'",
+    "remediation_cli": "net localgroup \"Pre-Windows 2000 Compatible Access\" \"<member>\" /delete   # on a DC",
     "remediation_gui": "Open ADUC, locate group, remove unnecessary members.",
     "validation_cmd": "Get-ADGroupMember -Identity 'Pre-Windows 2000 Compatible Access'",
     "references": [
@@ -1935,7 +1935,7 @@
     "hacker_insight": "Over-permissioning allows attackers to gather reconnaissance data about the domain.",
     "verification_cmd": "Get-ADGroupMember -Identity 'S-1-5-32-554'",
     "remediation_summary": "Remove Everyone and ANONYMOUS LOGON from the group, and Authenticated Users too unless a legacy application needs it.",
-    "remediation_cli": "Remove-ADGroupMember -Identity 'S-1-5-32-554' -Members 'S-1-5-7','S-1-1-0'",
+    "remediation_cli": "net localgroup \"Pre-Windows 2000 Compatible Access\" \"Everyone\" /delete ; net localgroup \"Pre-Windows 2000 Compatible Access\" \"ANONYMOUS LOGON\" /delete   # on a DC",
     "remediation_gui": "Use ADUC to modify security settings on the domain object.",
     "validation_cmd": "Get-ADGroupMember -Identity 'S-1-5-32-554'",
     "references": [
@@ -1977,7 +1977,7 @@
     "hacker_insight": "Standard service accounts often have static, long-lived passwords that are easily compromised.",
     "verification_cmd": "Get-ADServiceAccount -Filter *",
     "remediation_summary": "Transition service accounts to gMSAs.",
-    "remediation_cli": "New-ADServiceAccount -Name 'NewgMSA'",
+    "remediation_cli": "New-ADServiceAccount -Name '<gmsa>' -DNSHostName '<gmsa>.<domain>' -PrincipalsAllowedToRetrieveManagedPassword '<group of service hosts>'",
     "remediation_gui": "Use PowerShell to create and deploy gMSAs.",
     "validation_cmd": "Get-ADServiceAccount -Filter *",
     "references": [
@@ -1989,9 +1989,9 @@
     "name": "Orphaned adminCount Accounts",
     "description": "Accounts keep adminCount=1 after leaving every AdminSDHolder-protected group (including Key Admins and Enterprise Key Admins, nested groups and primary-group membership). Operator groups excluded through dSHeuristics dwAdminSDExMask no longer protect their members. These accounts are often overlooked by security audits and may retain excessive permissions or stale credentials.",
     "hacker_insight": "Attackers target these accounts because they often have legacy permissions or weak passwords while appearing as high-value targets in enumeration tools. They serve as persistent backdoors that bypass standard group-based security monitoring.",
-    "verification_cmd": "Get-ADUser -LDAPFilter '(adminCount=1)' | Where-Object {!(Get-ADPrincipalGroupMembership $_.DistinguishedName | Where-Object {$_.DistinguishedName -like '*CN=AdminSDHolder*'})}",
-    "remediation_summary": "Verify the account is no longer privileged, set the adminCount attribute to 0, and re-enable ACL inheritance.",
-    "remediation_cli": "Set-ADUser -Identity <Identity> -Clear adminCount; dsacls <DistinguishedName> /resetDefaultDACL",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(adminCount=1)' -Properties adminCount,memberOf | Select-Object Name,ObjectClass,memberOf",
+    "remediation_summary": "Check that the account is really no longer privileged, then clear adminCount, reset its permissions and turn ACL inheritance back on.",
+    "remediation_cli": "Set-ADUser -Identity <Identity> -Clear adminCount; dsacls \"<object DN>\" /resetDefaultDACL; dsacls \"<object DN>\" /P:N   # /P:N turns ACL inheritance back on",
     "remediation_gui": "1. Open ADUC. 2. Enable Advanced Features. 3. Locate the user. 4. Clear the adminCount attribute via Attribute Editor. 5. Go to Security tab, click Advanced, and click Enable Inheritance.",
     "validation_cmd": "Get-ADUser -Identity <Identity> -Properties adminCount",
     "references": [
@@ -2004,7 +2004,7 @@
     "name": "Kerberoastable Privileged Accounts",
     "description": "Privileged accounts with a ServicePrincipalName (SPN) allow any authenticated user to request a service ticket for offline cracking. This creates a direct path from a standard user to domain compromise.",
     "hacker_insight": "Attackers use tools like Rubeus or GetUserSPNs.py to request TGS tickets for these accounts and crack them offline. The blast radius is total domain compromise if the account is a Domain Admin or equivalent.",
-    "verification_cmd": "Get-ADUser -Filter 'ServicePrincipalName -like \"*\"' -Properties ServicePrincipalName | Where-Object {$_.MemberOf -match 'Administrators|Domain Admins'}",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(&(adminCount=1)(servicePrincipalName=*)(!(sAMAccountName=krbtgt)))' -Properties servicePrincipalName,memberOf",
     "remediation_summary": "Remove unnecessary SPNs or migrate the service to a gMSA to eliminate the risk of offline password cracking.",
     "remediation_cli": "Set-ADUser -Identity <Identity> -Clear ServicePrincipalName",
     "remediation_gui": "1. Open ADUC. 2. Enable Advanced Features. 3. Open the user properties. 4. Navigate to Attribute Editor. 5. Clear the servicePrincipalName attribute.",
@@ -2051,7 +2051,7 @@
     "hacker_insight": "nxc smb <dc> -u Guest -p '' --shares, then smbclient.py '<domain>/Guest:@<dc>' use <share> && mget *; credential vaults, backups and scripts left on such shares are a common initial foothold for a full domain compromise.",
     "verification_cmd": "nxc smb <dc> -u Guest -p '' --shares",
     "remediation_summary": "Disable the Guest account, disable null-session SMB access, and require authentication on the share's ACL.",
-    "remediation_cli": "net user Guest /active:no; Set-SmbServerConfiguration -RejectUnencryptedAccess $true -EnableSMB1Protocol $false",
+    "remediation_cli": "Revoke-SmbShareAccess -Name '<share>' -AccountName 'Everyone' -Force; Revoke-SmbShareAccess -Name '<share>' -AccountName 'Guest' -Force; Disable-ADAccount -Identity Guest",
     "remediation_gui": "1. Open Computer Management > Shared Folders > Shares. 2. Open the share's Properties > Share Permissions. 3. Remove Everyone/Guest and grant only specific authenticated groups.",
     "validation_cmd": "nxc smb <dc> -u Guest -p '' --shares",
     "references": [
@@ -2096,7 +2096,7 @@
     "hacker_insight": "nxc smb <dc> -u Guest -p '' --shares, then smbclient.py '<domain>/Guest:@<dc>' to upload a malicious .lnk/.scf/.url for NetNTLM hash capture when someone browses the folder, or a backdoored script a scheduled task or another user will later execute.",
     "verification_cmd": "nxc smb <dc> -u Guest -p '' --shares",
     "remediation_summary": "Disable the Guest account and null-session access (RestrictAnonymous=1 or higher); set the share ACL and NTFS permissions to deny Everyone/Guest write access and require authentication.",
-    "remediation_cli": "Grant-SmbShareAccess -Name '<share>' -AccountName 'Everyone' -AccessRight NoAccess -Force",
+    "remediation_cli": "Revoke-SmbShareAccess -Name '<share>' -AccountName 'Everyone' -Force; Revoke-SmbShareAccess -Name '<share>' -AccountName 'Guest' -Force; Disable-ADAccount -Identity Guest",
     "remediation_gui": "1. Computer Management > Shared Folders > Shares. 2. Right-click the share > Properties > Share Permissions. 3. Remove Everyone/Guest, grant only authenticated groups.",
     "validation_cmd": "nxc smb <dc> -u Guest -p '' --shares",
     "references": [
@@ -2143,7 +2143,7 @@
     "remediation_summary": "Install the April 2026 or later cumulative update on every DC, remove RC4 and DES from DefaultDomainSupportedEncTypes (or delete the value to take the AES-SHA1 default 0x18), and fix the accounts the Kdcsvc 201/202/206/207 audit events name (set AES in msDS-SupportedEncryptionTypes and reset their passwords so AES keys exist) before you enforce.",
     "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Kdc' -Name DefaultDomainSupportedEncTypes -Value 0x18 -Type DWord   # or Remove-ItemProperty ... to use the default ; on a January to March 2026 build: Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Kerberos\\Parameters' -Name RC4DefaultDisablementPhase -Value 2 -Type DWord ; Set-ADUser <svc> -KerberosEncryptionType AES128,AES256",
     "remediation_gui": "1. Patch all DCs to the April 2026 or later cumulative update. 2. Review the Kdcsvc warnings in the System log on each DC and give the listed accounts AES (Active Directory Users and Computers > account > Account tab > 'This account supports Kerberos AES 256 bit encryption'), then reset their passwords. 3. In regedit on each DC, remove DefaultDomainSupportedEncTypes or set it to 0x18. 4. Keep 0x24 (RC4 with AES session keys) only as a dated, documented exception for a named legacy service.",
-    "validation_cmd": "reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v DefaultDomainSupportedEncTypes ; klist get <svc-spn> (the ticket's KerbTicket Encryption Type should be AES-256-CTS-HMAC-SHA1-96)",
+    "validation_cmd": "reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v DefaultDomainSupportedEncTypes ; klist get <svc-spn>   # the ticket's KerbTicket Encryption Type should be AES-256-CTS-HMAC-SHA1-96",
     "references": [
       "Microsoft KB5073381: How to manage Kerberos KDC usage of RC4 for service account ticket issuance changes related to CVE-2026-20833",
       "Microsoft KB5021131: How to manage the Kerberos protocol changes related to CVE-2022-37966 (DefaultDomainSupportedEncTypes)",
@@ -2158,9 +2158,9 @@
     "hacker_insight": "Without armoring, AS-REQ pre-authentication is not protected: anyone on the wire can capture the encrypted timestamp and crack the user's password offline (AS-REQ roasting), and AS-REP and TGS replies are open to downgrade and spoofing. Armoring also lets the KDC reject unarmored requests from roast and brute-force tools once all clients support it.",
     "verification_cmd": "reg query \\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters ; Get-GPResultantSetOfPolicy -Computer <dc> -ReportType Html -Path rsop.html",
     "remediation_summary": "In a GPO linked to the Domain Controllers OU enable 'KDC support for claims, compound authentication and Kerberos armoring' (Supported), enable 'Kerberos client support for claims, compound authentication and Kerberos armoring' for clients, raise the domain functional level to Windows Server 2012 or later, and move to 'Fail unarmored authentication requests' only after every client supports armoring.",
-    "remediation_cli": "Set-GPRegistryValue -Name '<DC policy GPO>' -Key 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters' -ValueName EnableCbacAndArmor -Type DWord -Value 1   (then pick the option in the Group Policy editor) ; Set-ADDomainMode -Identity <domain> -DomainMode Windows2012Domain",
+    "remediation_cli": "Set-GPRegistryValue -Name '<DC policy GPO>' -Key 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters' -ValueName EnableCbacAndArmor -Type DWord -Value 1 ; Set-ADDomainMode -Identity <domain> -DomainMode Windows2012Domain   # raise the level only if it is lower; pick the support option in the Group Policy editor",
     "remediation_gui": "1. Group Policy Management > edit the GPO linked to the Domain Controllers OU. 2. Computer Configuration > Policies > Administrative Templates > System > KDC > 'KDC support for claims, compound authentication and Kerberos armoring' > Enabled, option Supported. 3. In a GPO for clients: System > Kerberos > 'Kerberos client support for claims, compound authentication and Kerberos armoring' > Enabled. 4. After testing, consider 'Fail unarmored authentication requests' for Tier-0 accounts via authentication policies.",
-    "validation_cmd": "reg query \\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters /v EnableCbacAndArmor   (expect 0x1 on every DC) ; gpresult /scope computer /r (on a DC)",
+    "validation_cmd": "reg query \\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters /v EnableCbacAndArmor   # expect 0x1 on every DC",
     "references": [
       "Microsoft Learn: Policy CSP ADMX_kdc (CbacAndArmor)",
       "Microsoft Learn: What's New in Kerberos Authentication (Windows Server 2012), Kerberos armoring",
@@ -2237,7 +2237,7 @@
     "hacker_insight": "A one-sided link with msDS-DelegatedMSAState 2 on a dMSA nobody migrated is the footprint of a BadSuccessor attack. A legitimate migrated dMSA of a privileged account is itself Tier-0: anyone in its PrincipalsAllowedToRetrieveManagedPassword list can read its password and act with the original account's rights.",
     "verification_cmd": "Get-ADObject -LDAPFilter '(objectClass=msDS-DelegatedManagedServiceAccount)' -Properties msDS-ManagedAccountPrecededByLink,msDS-DelegatedMSAState,msDS-GroupMSAMembership | fl Name,msDS-*",
     "remediation_summary": "Investigate one-sided links (who created the dMSA, when, from where), delete rogue dMSAs, and limit password retrieval and write access on migrated dMSAs of privileged accounts to Tier-0.",
-    "remediation_cli": "Remove-ADServiceAccount -Identity <dmsa>   (rogue) ; Set-ADServiceAccount -Identity <dmsa> -PrincipalsAllowedToRetrieveManagedPassword <tier0-hosts>   (legitimate)",
+    "remediation_cli": "Remove-ADServiceAccount -Identity <dmsa>   # if rogue; if legitimate: Set-ADServiceAccount -Identity <dmsa> -PrincipalsAllowedToRetrieveManagedPassword <tier0-hosts>",
     "remediation_gui": "1. In ADSI Edit or Active Directory Users and Computers (Advanced Features), open the listed dMSA. 2. Check msDS-ManagedAccountPrecededByLink and msDS-DelegatedMSAState against your migration records. 3. Delete dMSAs that no administrator created, and reset the password of the account they pointed at. 4. For legitimate ones, narrow who may retrieve the password and who has write access.",
     "validation_cmd": "Rescan and confirm kad-pam-042 is Secure",
     "references": [
@@ -2284,7 +2284,7 @@
     "hacker_insight": "Other file servers rarely get SYSVOL's tight permissions: if any non-admin can write the script, its folder or the share (or if the server or share no longer exists and the name can be claimed), the attacker's code runs as every user that logs on, including administrators. ScriptSentry finds this pattern.",
     "verification_cmd": "Get-ADUser -LDAPFilter '(scriptPath=\\5c\\5c*)' -Properties scriptPath | Select SamAccountName,scriptPath ; icacls \\\\<server>\\<share>\\<script>",
     "remediation_summary": "Move logon scripts into NETLOGON (or deploy them by GPO), and make sure only Tier-0 or the script owners can write the script, its folder and the share.",
-    "remediation_cli": "Set-ADUser <user> -ScriptPath '<script>.bat'   (relative to NETLOGON) ; icacls \\\\<server>\\<share>\\<script> /remove \"Domain Users\"",
+    "remediation_cli": "Set-ADUser <user> -ScriptPath '<script>.bat' ; icacls \\\\<server>\\<share>\\<script> /remove \"Domain Users\"   # ScriptPath is relative to NETLOGON",
     "remediation_gui": "1. For each listed account, open Active Directory Users and Computers > Properties > Profile and review the Logon script field. 2. Move the script to \\\\<domain>\\NETLOGON or a GPO logon script. 3. Lock down NTFS and share permissions on any remaining script location.",
     "validation_cmd": "Rescan and confirm kad-pam-045 is Secure",
     "references": [
@@ -2299,7 +2299,7 @@
     "hacker_insight": "rpcclient -U \"\" -N <dc> -c 'enumdomusers;enumdomgroups' or nxc smb <dc> -u '' -p '' --users lets an unauthenticated attacker dump usernames, group memberships, and description fields (including cleartext credential hints) prior to spraying.",
     "verification_cmd": "reg.py <domain>/<user>:<pass>@<dc> query -keyName 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa'",
     "remediation_summary": "Set RestrictAnonymousSAM to 1 and RestrictAnonymous to 1 (or 2 where legacy compatibility is not required) via Domain Controllers Policy Security Options.",
-    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name 'RestrictAnonymous','RestrictAnonymousSAM' -Value 1 -Type DWord",
+    "remediation_cli": "'RestrictAnonymous','RestrictAnonymousSAM' | ForEach-Object { Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name $_ -Value 1 -Type DWord }",
     "remediation_gui": "1. Open Group Policy Management and edit Default Domain Controllers Policy. 2. Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options. 3. Enable 'Network access: Do not allow anonymous enumeration of SAM accounts' and 'Network access: Do not allow anonymous enumeration of SAM accounts and shares'.",
     "validation_cmd": "nxc smb <dc> -u '' -p '' --users",
     "references": [
@@ -2356,11 +2356,11 @@
     "name": "FTP Anonymous Access Allowed on Domain-Joined Host",
     "description": "A domain-joined computer or Domain Controller runs an FTP server on TCP/21 that accepts the standard anonymous login (USER anonymous / PASS <email>). Whatever that account can read or write - config files, backups, scripts - is exposed to anyone on the network with no credential at all.",
     "hacker_insight": "ftp <host>, login as anonymous with any password, then ls/get to see what the anonymous account can reach; it is a common place to find leftover backups, scripts with embedded credentials, or a writable drop directory.",
-    "verification_cmd": "ftp <host> (login: anonymous / anonymous@example.com)",
+    "verification_cmd": "ftp <host>   # login: anonymous / anonymous@example.com",
     "remediation_summary": "Disable anonymous FTP login, or disable the FTP service entirely if it is not required; restrict it to specific management-station source IPs if it must stay.",
     "remediation_cli": "Set-ItemProperty -Path 'IIS:\\Sites\\<ftp-site>' -Name ftpServer.security.authentication.anonymousAuthentication.enabled -Value $false",
     "remediation_gui": "1. Open IIS Manager. 2. Select the FTP site. 3. Open FTP Authentication and disable Anonymous Authentication, or stop/remove the FTP service if unused.",
-    "validation_cmd": "ftp <host> (confirm anonymous login is now rejected)",
+    "validation_cmd": "ftp <host>   # confirm anonymous login is now rejected",
     "references": [
       "CWE-287: Improper Authentication",
       "CWE-306: Missing Authentication for Critical Function"
@@ -2404,7 +2404,7 @@
     "remediation_summary": "Require a strong password (requirepass) or ACLs, bind Redis to localhost/an internal management interface only, and never expose 6379 to the general network.",
     "remediation_cli": "redis-cli -h <host> CONFIG SET requirepass '<strong-password>'",
     "remediation_gui": "1. Edit redis.conf on the host. 2. Set `requirepass <strong-password>` and `bind 127.0.0.1` (or the correct internal interface). 3. Restart the Redis service and firewall off 6379 from the general network.",
-    "validation_cmd": "redis-cli -h <host> ping (confirm NOAUTH Authentication required)",
+    "validation_cmd": "redis-cli -h <host> ping   # confirm NOAUTH Authentication required",
     "references": [
       "CWE-306: Missing Authentication for Critical Function",
       "CWE-284: Improper Access Control"
@@ -2419,7 +2419,7 @@
     "remediation_summary": "Enable MongoDB's authentication/authorization (security.authorization: enabled), create least-privilege users, and bind MongoDB to localhost/an internal management interface only rather than the general network.",
     "remediation_cli": "mongod --auth --bind_ip 127.0.0.1",
     "remediation_gui": "1. Edit mongod.conf on the host. 2. Set `security.authorization: enabled` and restrict `net.bindIp` to localhost/internal interfaces only. 3. Create an admin user with a strong password before restarting with auth enforced.",
-    "validation_cmd": "mongo --host <host> --eval 'db.adminCommand(\"listDatabases\")' (confirm it now requires authentication)",
+    "validation_cmd": "mongo --host <host> --eval 'db.adminCommand(\"listDatabases\")'   # confirm it now requires authentication",
     "references": [
       "CWE-306: Missing Authentication for Critical Function",
       "CWE-284: Improper Access Control"
@@ -2432,7 +2432,7 @@
     "hacker_insight": "Attackers read gPLink options before trusting a GPO: a disabled link (;1 in gPLink) or a GPO with flags=3 means the control it seems to provide (LDAP signing, NTLM restrictions, audit policy) is not active. Unused GPOs that low-privileged users can edit are also a quiet place to stage a malicious policy and link it later.",
     "verification_cmd": "Get-GPO -All | ForEach-Object { [xml]$r = Get-GPOReport -Guid $_.Id -ReportType Xml; [pscustomobject]@{Name=$_.DisplayName; Status=$_.GpoStatus; Links=($r.GPO.LinksTo | ForEach-Object { $_.SOMPath + ' enabled=' + $_.Enabled }) -join '; '} }",
     "remediation_summary": "For each listed GPO, either enable the intended link (and computer settings) so the policy applies, or delete or archive the GPO if it is no longer needed.",
-    "remediation_cli": "Set-GPLink -Guid <GPO-GUID> -Target '<OU or domain DN>' -LinkEnabled Yes ; (Get-GPO -Guid <GPO-GUID>).GpoStatus = 'AllSettingsEnabled' ; or Remove-GPO -Guid <GPO-GUID> after a Backup-GPO",
+    "remediation_cli": "Set-GPLink -Guid <GPO-GUID> -Target '<OU or domain DN>' -LinkEnabled Yes ; (Get-GPO -Guid <GPO-GUID>).GpoStatus = 'AllSettingsEnabled'   # or, after a Backup-GPO, delete it: Remove-GPO -Guid <GPO-GUID>",
     "remediation_gui": "1. Open Group Policy Management. 2. For an intended policy, right-click its link and tick Link Enabled, and on the GPO's Details tab set GPO Status to Enabled. 3. For a GPO that is no longer needed, back it up and delete it.",
     "validation_cmd": "Get-GPInheritance -Target '<OU DN>' | Select-Object -ExpandProperty GpoLinks",
     "references": [
@@ -2476,7 +2476,7 @@
     "hacker_insight": "An account that can set its own UPN can impersonate another account's name: ResetNightmare (CVE-2026-27912) needed exactly that, write access to one account's UPN, to reset a target's password. It also enables KerberLoss-style duplicate UPNs.",
     "verification_cmd": "dsacls \"OU=<ou>,DC=<domain>\" | findstr /i \"SELF\"",
     "remediation_summary": "Remove SELF write grants on userPrincipalName (and broader SELF write grants) from OUs and accounts; the default user DACL does not grant them.",
-    "remediation_cli": "dsacls \"OU=<ou>,DC=<domain>\" /R \"NT AUTHORITY\\SELF\"   (then re-add only the default SELF grants if needed)",
+    "remediation_cli": "dsacls \"OU=<ou>,DC=<domain>\" /R \"NT AUTHORITY\\SELF\"   # then re-add only the default SELF grants if needed",
     "remediation_gui": "1. Active Directory Users and Computers (Advanced Features) > listed OU or account > Properties > Security > Advanced. 2. Find entries for SELF that allow Write userPrincipalName, Write all properties or Full control. 3. Remove them.",
     "validation_cmd": "Rescan with --all-acls and confirm kad-dir-035 is Secure",
     "references": [
@@ -2520,7 +2520,7 @@
     "hacker_insight": "Attackers read SYSVOL folders that belong to deleted GPOs: they often keep old logon scripts and Groups.xml files with cpassword values nobody reviews any more. A GPO container whose folder is missing means the settings administrators believe are enforced (for example LDAP signing or local admin restrictions) never reach the machines.",
     "verification_cmd": "$ad = (Get-GPO -All).Id | ForEach-Object { '{' + $_.ToString().ToUpper() + '}' }; $fs = (Get-ChildItem \"\\\\$env:USERDNSDOMAIN\\SYSVOL\\$env:USERDNSDOMAIN\\Policies\" -Directory).Name | Where-Object { $_ -match '^\\{[0-9A-F-]{36}\\}$' }; Compare-Object $ad $fs",
     "remediation_summary": "For a GPO with no SYSVOL folder, restore the GPO from a Group Policy backup or delete it. For a SYSVOL folder with no GPO, check it for passwords and scripts, copy it somewhere safe if it is needed for an investigation, then delete it from SYSVOL.",
-    "remediation_cli": "Restore-GPO -Guid <GPO-GUID> -Path <backup folder>  ; or Remove-GPO -Guid <GPO-GUID> ; for an orphaned folder: Remove-Item \"\\\\<domain>\\SYSVOL\\<domain>\\Policies\\{<GUID>}\" -Recurse (after reviewing it)",
+    "remediation_cli": "Restore-GPO -Guid <GPO-GUID> -Path '<backup folder>'   # or delete the GPO: Remove-GPO -Guid <GPO-GUID> ; for an orphaned folder, after reviewing it: Remove-Item '\\\\<domain>\\SYSVOL\\<domain>\\Policies\\{<GUID>}' -Recurse",
     "remediation_gui": "1. Open Group Policy Management. 2. For a GPO reported without a folder, right-click Group Policy Objects > Manage Backups and restore it, or delete the GPO. 3. For an orphaned folder, open \\\\<domain>\\SYSVOL\\<domain>\\Policies, review the folder's files, then delete it.",
     "validation_cmd": "Re-run kad with SYSVOL collection and confirm kad-dir-039 is Secure",
     "references": [
@@ -2548,9 +2548,9 @@
     "name": "Authentication Coercion RPC Interfaces Reachable on Domain Controllers",
     "description": "These DCs answer on RPC methods that can be abused to make the DC authenticate to an arbitrary host: MS-EFSR (PetitPotam), MS-RPRN (PrinterBug), MS-DFSNM (DFSCoerce), MS-FSRVP (ShadowCoerce) or MS-EVEN (CheeseOunce). kad finds this with deliberately malformed requests that the RPC runtime rejects before the method runs, so no authentication is triggered during the scan.",
     "hacker_insight": "Any domain user can call these methods with a UNC path to their own host, capture the DC machine account's NTLM authentication and relay it to AD CS web enrollment (ESC8), LDAP without signing or another server without SMB signing. Coercion is the first step of most 2021 to 2026 domain takeovers.",
-    "verification_cmd": "coercer scan -t <dc> -u '<user>' -p '<pass>' -d <domain>   (or: rpcdump.py <dc> | findstr /i \"MS-EFSR MS-RPRN MS-DFSNM MS-FSRVP MS-EVEN\")",
+    "verification_cmd": "coercer scan -t <dc> -u '<user>' -p '<pass>' -d <domain>   # or: rpcdump.py <dc> | findstr /i \"MS-EFSR MS-RPRN MS-DFSNM MS-FSRVP MS-EVEN\"",
     "remediation_summary": "Block the coercion methods on DCs with RPC filters (netsh rpc filter) for MS-EFSR, MS-DFSNM, MS-FSRVP and MS-EVEN, disable the Print Spooler service on DCs, and make relaying useless by enforcing SMB signing, LDAP signing, LDAPS channel binding and EPA on AD CS.",
-    "remediation_cli": "netsh rpc filter add rule layer=um actiontype=block ; netsh rpc filter add condition field=if_uuid matchtype=equal data=c681d488-d850-11d0-8c52-00c04fd90f7e ; netsh rpc filter add filter   (repeat for df1941c5-fe89-4e79-bf10-463657acf44d, 4fc742e0-4a10-11cf-8273-00aa004ae673, a8e0653c-2744-4389-a61d-7373df8b2292, 82273fdc-e32a-18c3-3f78-827929dc23ea) ; Stop-Service Spooler; Set-Service Spooler -StartupType Disabled",
+    "remediation_cli": "netsh rpc filter add rule layer=um actiontype=block ; netsh rpc filter add condition field=if_uuid matchtype=equal data=c681d488-d850-11d0-8c52-00c04fd90f7e ; netsh rpc filter add filter ; Stop-Service Spooler; Set-Service Spooler -StartupType Disabled   # repeat the filter for df1941c5-fe89-4e79-bf10-463657acf44d, 4fc742e0-4a10-11cf-8273-00aa004ae673, a8e0653c-2744-4389-a61d-7373df8b2292, 82273fdc-e32a-18c3-3f78-827929dc23ea",
     "remediation_gui": "1. On each DC, stop and disable the Print Spooler service. 2. Deploy RPC filters for the listed interface UUIDs (by script or GPO startup script). 3. Make sure the matching hardening is in place: SMB signing required, LDAP signing and channel binding enforced, EPA on Certificate Services web enrollment.",
     "validation_cmd": "netsh rpc filter show filter ; Get-Service Spooler -ComputerName <dc>",
     "references": [
@@ -2582,7 +2582,7 @@
     "hacker_insight": "Each listed CVE has public research and most have public tooling: NTLM and Kerberos reflection give SYSTEM on the target from a domain user, BadSuccessor and ResetNightmare give domain takeover, and the AD DS and RPC runtime flaws are remote code execution. A DC that missed one Patch Tuesday is the shortest path to Domain Admin.",
     "verification_cmd": "reg query \"\\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\" /v UBR ; nxc smb <dc> -u <user> -p <pass> -M enum_cve",
     "remediation_summary": "Install the latest cumulative update on every DC, keep DCs in a patch ring that is updated within days of Patch Tuesday, and alert when a DC's UBR falls behind the others.",
-    "remediation_cli": "Install-WindowsUpdate -ComputerName <dc> -AcceptAll   (PSWindowsUpdate) ; or: wusa.exe <latest-LCU>.msu /quiet /norestart ; then Restart-Computer <dc>",
+    "remediation_cli": "Install-WindowsUpdate -ComputerName <dc> -AcceptAll ; Restart-Computer <dc>   # needs the PSWindowsUpdate module; or install the cumulative update by hand: wusa.exe <latest-LCU>.msu /quiet /norestart",
     "remediation_gui": "1. On each DC open Settings > Windows Update (or your WSUS / Configuration Manager console) and install the latest cumulative update. 2. Restart the DC in a maintenance window, one DC at a time. 3. Re-run kad with --profile full to confirm the UBR.",
     "validation_cmd": "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' | Select CurrentBuildNumber, UBR ; Get-HotFix | Sort InstalledOn -Desc | Select -First 3",
     "references": [
@@ -2619,7 +2619,7 @@
     "hacker_insight": "An unsupported DC stops receiving fixes, so every AD vulnerability published after its end date stays open for good. Attackers check the operatingSystem attribute first: one Windows Server 2012 R2 DC is enough, whatever the other DCs run.",
     "verification_cmd": "Get-ADDomainController -Filter * | Select HostName, OperatingSystem, OperatingSystemVersion",
     "remediation_summary": "Replace out-of-support DCs with new Windows Server 2022 or 2025 DCs (promote, move FSMO roles, demote the old ones), migrate CA servers with a backup and restore of the CA, and plan the Windows Server 2016 DCs' replacement before 2027-01-12.",
-    "remediation_cli": "Install-ADDSDomainController -DomainName <domain> -InstallDns (on the new server) ; Move-ADDirectoryServerOperationMasterRole -Identity <new-dc> -OperationMasterRole 0,1,2,3,4 ; Uninstall-ADDSDomainController (on the old DC)",
+    "remediation_cli": "Install-ADDSDomainController -DomainName <domain> -InstallDns   # on the new server, then: Move-ADDirectoryServerOperationMasterRole -Identity <new-dc> -OperationMasterRole 0,1,2,3,4 ; on the old DC: Uninstall-ADDSDomainController",
     "remediation_gui": "1. Build a new Windows Server 2022/2025 server, add the AD DS role and promote it. 2. Move the FSMO roles (ntdsutil or Active Directory Users and Computers / Domains and Trusts / Schema). 3. Demote and remove the old DC. 4. For a CA, back up the CA database and key, install AD CS on the new server with the same CA name and restore.",
     "validation_cmd": "Get-ADDomainController -Filter * | Select HostName, OperatingSystem",
     "references": [
@@ -2667,7 +2667,7 @@
     "remediation_summary": "Take a system-state (or full) backup of at least two DCs per domain at least daily, keep copies offline or immutable, and test an authoritative restore in an isolated lab.",
     "remediation_cli": "wbadmin start systemstatebackup -backupTarget:<volume> -quiet",
     "remediation_gui": "1. Install Windows Server Backup or your AD-aware backup agent on two DCs per domain. 2. Schedule a daily System State backup. 3. Store copies offline or immutable. 4. Rehearse a forest recovery from those backups.",
-    "validation_cmd": "repadmin /showbackup *   (Last backup time within 7 days) ; rescan",
+    "validation_cmd": "repadmin /showbackup *   # last backup within 7 days, then rescan",
     "references": [
       "Microsoft Learn: Active Directory Forest Recovery Guide",
       "Microsoft Learn: repadmin /showbackup",
@@ -2713,7 +2713,7 @@
     "hacker_insight": "With write access to a synced account's source anchor and UPN, an attacker can make Entra Connect bind that on-premises account to a different cloud identity and then sign in to it with the on-premises password (SyncJacking). Microsoft now blocks hard-match takeover of cloud accounts that hold admin roles, but ordinary cloud accounts, mailboxes and app access remain exposed, and the same rights let an attacker break or redirect synchronization.",
     "verification_cmd": "Get-ADUser -LDAPFilter '(mS-DS-ConsistencyGuid=*)' | ForEach-Object { (Get-Acl \"AD:$($_.DistinguishedName)\").Access | Where-Object { $_.ActiveDirectoryRights -match 'WriteProperty|GenericAll|GenericWrite|WriteDacl|WriteOwner' } }",
     "remediation_summary": "Remove write rights on mS-DS-ConsistencyGuid, userPrincipalName, the Public-Information property set and full or generic write on synced accounts from every principal except Entra Connect's connector account and Tier-0 admins, and turn on Entra Connect's BlockCloudObjectTakeoverThroughHardMatch and BlockSoftMatch features.",
-    "remediation_cli": "dsacls \"<OU or user DN>\" /R \"<DOMAIN>\\<principal>\" ; Update-MgDirectoryOnPremiseSynchronization -Features @{BlockCloudObjectTakeoverThroughHardMatchEnabled=$true; BlockSoftMatchEnabled=$true}",
+    "remediation_cli": "dsacls \"<OU or user DN>\" /R \"<DOMAIN>\\<principal>\" ; $s = Get-MgDirectoryOnPremiseSynchronization; Update-MgDirectoryOnPremiseSynchronization -OnPremisesDirectorySynchronizationId $s.Id -Features @{blockCloudObjectTakeoverThroughHardMatchEnabled=$true; blockSoftMatchEnabled=$true}",
     "remediation_gui": "1. In ADUC (Advanced Features), open Security > Advanced on the OUs that hold synced users. 2. Remove write permissions on mS-DS-ConsistencyGuid, userPrincipalName and Public-Information for helpdesk and delegated groups. 3. In Entra ID, enable the hard-match and soft-match blocking features.",
     "validation_cmd": "Rescan with --all-acls; no non-Tier-0 principal holds these writes",
     "references": [
@@ -2835,7 +2835,7 @@
     "name": "KDC Logged RC4 Kerberos Use or Accounts Without AES Keys (KDCSVC Events 201-209)",
     "description": "With the 2026 Kerberos RC4 deprecation updates, domain controllers log events 201 to 209 (source Kerberos-Key-Distribution-Center, System log) when RC4 is requested or issued, or when an account or service has no AES keys. KeylineAD reads these from System logs exported with --evtx and lists each account, service and event.",
     "hacker_insight": "RC4 service tickets are what make Kerberoasting cheap, and accounts that only have RC4 keys keep RC4 alive in the domain. Once RC4 is disabled by default these accounts and services fail, so the list is both a risk and a migration to-do.",
-    "verification_cmd": "Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kerberos-Key-Distribution-Center'; Id=201..209}",
+    "verification_cmd": "Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Kdcsvc'; Id=201..209}",
     "remediation_summary": "Reset the password of each listed account so it gets AES keys, set msDS-SupportedEncryptionTypes to AES on service accounts, fix clients that request only RC4, then disable RC4 on the DCs.",
     "remediation_cli": "Set-ADUser <account> -KerberosEncryptionType AES128,AES256 ; Set-ADAccountPassword -Identity <account> -Reset",
     "remediation_gui": "1. For each listed account, tick the AES 128/256 options on the Account tab and reset its password. 2. Update clients that only offer RC4. 3. Then set the KDC's default encryption types to AES only.",
@@ -2855,7 +2855,7 @@
     "remediation_summary": "Disable the built-in Guest account and keep it disabled (CIS 2.3.1.2); rename it if your baseline asks for that.",
     "remediation_cli": "Disable-ADAccount -Identity Guest",
     "remediation_gui": "1. In Active Directory Users and Computers, open Users. 2. Right-click Guest and choose Disable Account.",
-    "validation_cmd": "(Get-ADUser -Identity Guest).Enabled   (False)",
+    "validation_cmd": "(Get-ADUser -Identity Guest).Enabled   # False",
     "references": [
       "CIS Microsoft Windows Server benchmark 2.3.1.2: Accounts: Guest account status",
       "Microsoft: Guest account (well-known security principals)"
@@ -2868,7 +2868,7 @@
     "hacker_insight": "Out-of-support hosts keep every vulnerability published after their end date, including wormable SMB and RDP bugs and local privilege escalations. One such member server with a Tier-0 session or a cached admin credential is a short path to the domain; attackers list them with a single LDAP query on operatingSystem.",
     "verification_cmd": "Get-ADComputer -Filter 'Enabled -eq $true' -Properties OperatingSystem,OperatingSystemVersion,LastLogonDate | Sort OperatingSystem | Select Name,OperatingSystem,OperatingSystemVersion,LastLogonDate",
     "remediation_summary": "Upgrade or replace each listed host; retire accounts of hosts that no longer exist. Where a legacy host must stay, isolate it on its own network segment, keep Tier-0 accounts off it and buy Extended Security Updates where Microsoft still sells them.",
-    "remediation_cli": "Disable-ADAccount -Identity '<computer>$'  (retired hosts) ; Get-ADComputer '<computer>' -Properties OperatingSystem,LastLogonDate",
+    "remediation_cli": "Disable-ADAccount -Identity '<computer>$'   # for hosts that no longer exist",
     "remediation_gui": "1. In Active Directory Users and Computers, check each listed computer's last logon. 2. Disable and later delete accounts of hosts that are gone. 3. Plan the upgrade or replacement of live hosts, and isolate any that must stay.",
     "validation_cmd": "Get-ADComputer -Filter 'Enabled -eq $true' -Properties OperatingSystem | Group OperatingSystem | Select Count,Name",
     "references": [
@@ -2884,7 +2884,7 @@
     "hacker_insight": "Every authenticated user can read NETLOGON, so a password in a logon script is a password given to the whole domain. Attackers grep the share for net use, /user:, -p and ConvertTo-SecureString straight after getting any domain account; mapped-drive service accounts often have rights on file servers or more.",
     "verification_cmd": "Get-ChildItem \\\\<domain>\\NETLOGON -Recurse -Include *.bat,*.cmd,*.ps1,*.vbs,*.kix | Select-String -Pattern '/user:','/rp ','-p ','password','ConvertTo-SecureString'",
     "remediation_summary": "Reset the exposed account's password now, then remove the credential from the script: map drives with the user's own logon (no /user:), use Group Policy Preferences drive maps without stored passwords, gMSAs for scheduled tasks, or a secrets vault for anything that needs a service identity.",
-    "remediation_cli": "Set-ADAccountPassword -Identity <account> -Reset ; (edit the script in \\\\<domain>\\NETLOGON to drop the password)",
+    "remediation_cli": "Set-ADAccountPassword -Identity <account> -Reset   # then edit the script in \\\\<domain>\\NETLOGON to drop the password",
     "remediation_gui": "1. Reset the password of the account named in the script. 2. Edit the script in \\\\<domain>\\NETLOGON and remove the credential. 3. Replace stored-credential drive maps with Group Policy Preferences drive maps that use the user's own logon.",
     "validation_cmd": "Rescan with SYSVOL access (SMB or --sysvol); the script no longer appears.",
     "references": [

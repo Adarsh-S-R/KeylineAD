@@ -196,7 +196,8 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
             <tbody>
               <tr><td>BloodHound zip</td><td>BloodHound CE v5 archive of the active scan's graph.</td><td>Import it in BloodHound CE with <em>Upload Files</em>.</td></tr>
               <tr><td>Push to BHCE</td><td>Uploads that same archive straight into a running BloodHound CE.</td><td>Enter its base URL and either an API token ID + key (HMAC) or a bearer JWT. The credentials are used for that one request and are not stored. Data goes only to the URL you enter. The URL box is pre-filled with <code>http://127.0.0.1:8080</code>, which is also the default port of <code>kad ui</code>, so change it if BloodHound CE runs elsewhere.</td></tr>
-              <tr><td>HTML report</td><td>One self-contained offline file: score, findings with remediation, your overrides and notes.</td><td>Safe to send to a client; it loads nothing from the network. It contains the finding details, so treat it as sensitive.</td></tr>
+              <tr><td>HTML report</td><td>One self-contained offline file with every check: findings with fixes, checks that are OK, checks that could not be made, attack paths, the environment, your overrides and notes.</td><td>Safe to send to a client; it loads nothing from the network. It contains the finding details, so treat it as sensitive.</td></tr>
+              <tr><td>PDF report</td><td>An A4 report to hand over: cover, summary, scores by area, routes to domain control, and every finding explained.</td><td>Needs Chrome, Chromium or, on Windows, Edge on this machine. In both reports <em>Finding</em> means Vulnerable, <em>OK</em> means Secure and <em>Not checked</em> means Not evaluable.</td></tr>
               <tr><td>Raw JSON</td><td>The full stored scan: score, summary, every rule result and the collected directory data.</td><td>Contains sensitive directory data. Can be fed back into <em>Analyze JSON</em>.</td></tr>
             </tbody>
           </table>
@@ -247,7 +248,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
               <li>Open each Vulnerable finding and run its <em>Pentest verification</em> command.</li>
               <li>Mark false positives <em>Secure</em> and record your notes with <em>Save and recalculate</em>.</li>
               <li>Add anything found manually with <em>Craft finding</em>.</li>
-              <li>Export the <em>HTML report</em> for the client.</li>
+              <li>Export the <em>PDF report</em> for the client, and the <em>HTML report</em> for the people who will do the fixes.</li>
             </ol>
           </div>
           <div class="docs-callout">
@@ -324,8 +325,8 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
               </tr>
               <tr>
                 <td class="mono">kad scans export &lt;scanId&gt;</td>
-                <td class="mono">--db, -f (bloodhound|html|json), -o</td>
-                <td>Export any stored scan to BloodHound CE <code>.zip</code>, standalone HTML report, or JSON.</td>
+                <td class="mono">--db, -f (bloodhound|html|pdf|json), -o</td>
+                <td>Export any stored scan to BloodHound CE <code>.zip</code>, HTML report, PDF report or JSON.</td>
               </tr>
               <tr>
                 <td class="mono">kad report &lt;scan.json&gt;</td>
@@ -440,7 +441,7 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
           </div>
           <div class="docs-callout">
             <div class="meta-label">Standalone HTML Report</div>
-            <p class="insp-text">Exports a single self-contained HTML report with a dark/light theme toggle and expandable per-finding cards (description, verification hint, remediation, affected objects). It loads no external assets and can be delivered offline.</p>
+            <p class="insp-text">Exports a single self-contained HTML report that lists every check, with search, filters and expandable detail (description, verification, fix, affected objects). It loads no external assets and can be delivered offline.</p>
           </div>
           <div class="docs-callout">
             <div class="meta-label">Analyst Overrides &amp; Craft Finding</div>

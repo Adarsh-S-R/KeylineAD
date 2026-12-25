@@ -2,6 +2,7 @@ package graph
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,6 +62,11 @@ func Build(data *model.ScanData) *Graph {
 			if existing.DN == "" {
 				existing.DN = n.DN
 			}
+			// The same object can be listed twice under two DNs (moved between two collections):
+			// both lead to it, or memberships recorded under the other DN would be lost.
+			if dn := strings.ToLower(n.DN); dn != "" && dnToID[dn] == "" {
+				dnToID[dn] = n.ID
+			}
 			return
 		}
 		copyNode := n
@@ -79,6 +85,9 @@ func Build(data *model.ScanData) *Graph {
 			return
 		}
 		edgeSeen[key] = true
+		if poc != "" {
+			poc = safePoC(poc, nodeMap[src], nodeMap[tgt])
+		}
 		g.Edges = append(g.Edges, Edge{
 			ID:          fmt.Sprintf("e-%d", len(g.Edges)+1),
 			Source:      src,
@@ -317,7 +326,7 @@ func Build(data *model.ScanData) *Graph {
 
 	// Groups
 	for _, grp := range data.Groups {
-		id := goGroupID(grp)
+		id := md.groupID(grp)
 		if grp.IsPrivileged || grp.AdminCount > 0 || grp.ACLProtected {
 			protectedIDs[id] = true
 		}
@@ -523,7 +532,7 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 	for _, grp := range data.Groups {
-		tgt := goGroupID(grp)
+		tgt := md.groupID(grp)
 		for _, memDN := range grp.Members {
 			if src, ok := dnToID[strings.ToLower(memDN)]; ok {
 				addMemberEdge(src, tgt, "Group member attribute")
@@ -687,17 +696,19 @@ func Build(data *model.ScanData) *Graph {
 	limitedKinds := func(targetKind, targetName, srcName string, grants []model.ACE) []string {
 		seen := map[string]bool{}
 		var kinds []string
-		for _, a := range grants {
-			if k, _, _ := classifyACE(targetKind, targetName, srcName, a); k != "" && k != "WriteOwner" && !seen[k] {
-				seen[k] = true
-				kinds = append(kinds, k)
+		for _, grant := range grants {
+			for _, a := range acl.ExpandPropertySet(grant) {
+				if k, _, _ := classifyACE(targetKind, targetName, srcName, a); k != "" && k != "WriteOwner" && !seen[k] {
+					seen[k] = true
+					kinds = append(kinds, k)
+				}
 			}
 		}
 		return kinds
 	}
 	skipPrincipal := func(sid string) bool {
 		switch sid {
-		case acl.OwnerRightsSID, "S-1-3-0", "S-1-5-18": // OWNER RIGHTS, CREATOR OWNER, SYSTEM are not attackers
+		case acl.OwnerRightsSID, "S-1-3-0", "S-1-5-18", "S-1-5-10": // OWNER RIGHTS, CREATOR OWNER, SYSTEM and SELF are not attackers
 			return true
 		}
 		return sid == "" || dcSIDs[sid] || isPriv(sid)
@@ -707,7 +718,7 @@ func Build(data *model.ScanData) *Graph {
 	// when ownerSID is known.
 	emitACLAttackEdges := func(targetID, targetName, targetKind string, aces []model.ACE, ownerSID string) {
 		objKind := ownerKind(targetID, targetKind)
-		for _, ace := range aces {
+		for _, ace := range expandPropertySets(aces) {
 			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) {
 				continue
 			}
@@ -778,6 +789,9 @@ func Build(data *model.ScanData) *Graph {
 
 	// ObjectACLs (Domain root, AdminSDHolder, PKI containers, privileged users/groups)
 	for _, objACL := range data.ACLs {
+		if objACL.ObjectType == "pkiother" {
+			continue // judged by the ESC5 rule; control over it is not control of the domain
+		}
 		tgtID := dnToID[strings.ToLower(objACL.ObjectDN)]
 		tgtName := objACL.ObjectDN
 		if tgtID == "" {
@@ -913,20 +927,17 @@ func Build(data *model.ScanData) *Graph {
 	fgEmitWriteGPLinkEdges(fgc, gpoByGUID)
 	fgEmitGPOLocalGroupEdges(fgc)
 
-	// Inheritable OU delegations (often inherit-only, so absent from ou.ACEs). An unscoped
+	// Inheritable delegations on OUs and the domain root (often inherit-only, so absent from the
+	// container's own effective ACEs). An unscoped
 	// GenericAll/GenericWrite/WriteDacl/WriteOwner flows to every descendant: model it as
-	// BloodHound does, an edge to the OU marked as applying to descendants, with the OU's
+	// BloodHound does, an edge to the container marked as applying to descendants, with its
 	// Contains edges carrying it down. Scoped (InheritedObjectType) or attribute/extended-right
 	// grants become direct edges to the matching descendants. Protected objects never inherit.
-	for _, ou := range data.OUs {
-		if len(ou.InheritableACEs) == 0 {
-			continue
-		}
-		ouID := "OU:" + strings.ToUpper(ou.DN)
-		suffix := "," + strings.ToLower(ou.DN)
+	emitInheritable := func(boxID, boxDN, boxKind, boxLabel, boxName string, aces []model.ACE) {
+		suffix := "," + strings.ToLower(boxDN)
 		var descendants []*Node
 		descLoaded := false
-		for _, ace := range ou.InheritableACEs {
+		for _, ace := range expandPropertySets(aces) {
 			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) {
 				continue
 			}
@@ -935,9 +946,9 @@ func Build(data *model.ScanData) *Graph {
 			scope := strings.TrimSpace(ace.InheritedObjectType)
 			if scope == "" {
 				if kind := goGenericControlKind(ace); kind != "" {
-					_, poc, rem := classifyACE("ou", ou.Name, srcName, ace)
-					addEdge(srcID, ouID, kind, true, true,
-						fmt.Sprintf("Inheritable %s ACE on OU %s applies to every descendant object", kind, ou.Name),
+					_, poc, rem := classifyACE(boxKind, boxName, srcName, ace)
+					addEdge(srcID, boxID, kind, true, true,
+						fmt.Sprintf("Inheritable %s ACE on %s %s applies to every descendant object", kind, boxLabel, boxName),
 						poc, rem)
 					continue
 				}
@@ -946,7 +957,12 @@ func Build(data *model.ScanData) *Graph {
 				descLoaded = true
 				for _, nid := range goSortedNodeIDs(nodeMap) {
 					n := nodeMap[nid]
-					if n.DN == "" || protectedIDs[n.ID] || !strings.HasSuffix(strings.ToLower(n.DN), suffix) {
+					if n.DN == "" || protectedIDs[n.ID] {
+						continue
+					}
+					// ACEs stop at the domain boundary: a child domain's DN also ends in its parent's.
+					rel, below := strings.CutSuffix(strings.ToLower(n.DN), suffix)
+					if !below || strings.HasPrefix(rel, "dc=") || strings.Contains(rel, ",dc=") {
 						continue
 					}
 					switch n.Kind {
@@ -968,9 +984,20 @@ func Build(data *model.ScanData) *Graph {
 					continue
 				}
 				addEdge(srcID, child.ID, kind, true, true,
-					fmt.Sprintf("%s ACE inherited from OU %s (%s)", strings.Join(ace.Rights, "|"), ou.Name, goScopeLabel(scope)),
+					fmt.Sprintf("%s ACE inherited from %s %s (%s)", strings.Join(ace.Rights, "|"), boxLabel, boxName, goScopeLabel(scope)),
 					poc, rem)
 			}
+		}
+	}
+	for _, ou := range data.OUs {
+		emitInheritable("OU:"+strings.ToUpper(ou.DN), ou.DN, "ou", "OU", ou.Name, ou.InheritableACEs)
+	}
+	for _, o := range data.ACLs {
+		if o.ObjectType != "domain" || len(o.InheritableACEs) == 0 {
+			continue
+		}
+		if domID := dnToID[strings.ToLower(o.ObjectDN)]; domID != "" {
+			emitInheritable(domID, o.ObjectDN, "domain", "domain", nodeMap[domID].Name, o.InheritableACEs)
 		}
 	}
 
@@ -1163,6 +1190,9 @@ func Build(data *model.ScanData) *Graph {
 			if tmpl.RequiresManagerApproval || tmpl.AuthorizedSignatures > 0 || !hasAuthEKU(adcs.EffectiveEKUs(tmpl)) {
 				continue
 			}
+			if !adcs.SANAccepted(data, ca, tmpl) {
+				continue
+			}
 			published := false
 			for _, tc := range adcs.TemplateCAs(data, tmpl) {
 				if strings.EqualFold(tc.Name, ca.Name) {
@@ -1202,7 +1232,9 @@ func Build(data *model.ScanData) *Graph {
 				"esc16":   ca.SIDSecurityExtensionDisabled,
 			},
 		})
-		caIDs = append(caIDs, caID)
+		if !ca.RootOnly {
+			caIDs = append(caIDs, caID)
+		}
 		emitACLAttackEdges(caID, ca.Name, "ca", ca.ACEs, ownerByDN[strings.ToLower(ca.DN)])
 
 		// ESC7: ManageCA (CA_ACCESS_ADMIN 0x1) / ManageCertificates (CA_ACCESS_OFFICER 0x2) live
@@ -1241,7 +1273,9 @@ func Build(data *model.ScanData) *Graph {
 
 		// CA-level ESCs end in domain logon with the issued certificate, which
 		// DCs only accept from CAs in the NTAuth store.
+		// A CA that holds every request for a manager gives a relayed request nothing.
 		ntauth := adcs.NTAuthTrusted(data, ca)
+		relayable := ntauth && !adcs.CAPendsAll(ca)
 		if ca.ArbitrarySANAllowed && ntauth && domTargetID != "" {
 			for _, sid := range esc6Enrollers(ca) {
 				srcID := ensurePrincipalNode(sid, "", "")
@@ -1251,14 +1285,14 @@ func Build(data *model.ScanData) *Graph {
 					"Disable EDITF_ATTRIBUTESUBJECTALTNAME2 on CA policy EditFlags")
 			}
 		}
-		if ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding && ntauth && domTargetID != "" {
+		if ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding && relayable && domTargetID != "" {
 			lowPriv := firstLowPrivGroup(domainSID)
 			addEdge(lowPriv, caID, "ESC8", false, false,
 				"HTTP/HTTPS /certsrv/ allows NTLM without EPA",
 				fmt.Sprintf("impacket-ntlmrelayx -t http://%s/certsrv/certfnsh.asp -smb2support --adcs", ca.DNSName),
 				"Disable Web Enrollment or enforce HTTPS + EPA")
 		}
-		if ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted && ntauth && domTargetID != "" {
+		if ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted && relayable && domTargetID != "" {
 			lowPriv := firstLowPrivGroup(domainSID)
 			addEdge(lowPriv, caID, "ESC11", false, false,
 				"CA ICPR RPC interface allows unencrypted requests (IF_ENFORCEENCRYPTICERTREQUEST disabled)",
@@ -1267,8 +1301,15 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
+	forests := map[string]bool{}
+	for _, tmpl := range data.CertTemplates {
+		forests[adcs.ForestOf(tmpl.DN)] = true
+	}
 	for _, tmpl := range data.CertTemplates {
 		tmplID := "TMPL:" + strings.ToUpper(tmpl.Name)
+		if f := adcs.ForestOf(tmpl.DN); len(forests) > 1 && f != "" {
+			tmplID += "@" + strings.ToUpper(f) // every forest has its own "User" template
+		}
 		ekus := adcs.EffectiveEKUs(tmpl)
 		addNode(Node{
 			ID:      tmplID,
@@ -1451,7 +1492,32 @@ func Build(data *model.ScanData) *Graph {
 	return g
 }
 
+// aceKindTargets lists the object kinds on which a property or extended right does anything. Any
+// of them can be set on any object, and inheritable delegations at the domain root or an OU also
+// appear on that container, but "reset password" on a group or an OU, for example, has no effect.
+var aceKindTargets = map[string][]string{
+	"ForceChangePassword":        {"user", "computer", "gmsa"},
+	"AllExtendedRights":          {"user", "computer", "gmsa", "domain"},
+	"ReadLAPSPassword":           {"computer"},
+	"AddKeyCredentialLink":       {"user", "computer", "gmsa"},
+	"WriteAltSecurityIdentities": {"user", "computer", "gmsa"},
+	"WriteAccountRestrictions":   {"user", "computer", "gmsa"},
+	"WriteSPN":                   {"user"}, // pays off only if a password can be cracked
+	"AddMember":                  {"group"},
+	"GetChanges":                 {"domain"},
+	"GetChangesAll":              {"domain"},
+}
+
+// classifyACE names the attack edge an ACE gives on a target, or returns "" when it gives none.
 func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, poc, rem string) {
+	kind, poc, rem = classifyACERights(targetKind, targetName, srcName, ace)
+	if targets, limited := aceKindTargets[kind]; limited && !slices.Contains(targets, targetKind) {
+		return "", "", ""
+	}
+	return kind, poc, rem
+}
+
+func classifyACERights(targetKind, targetName, srcName string, ace model.ACE) (kind, poc, rem string) {
 	otLower := strings.ToLower(ace.ObjectType)
 	// 0xF01FF is the AD "full control" mask: how GenericAll appears once the generic bit is mapped.
 	if ace.AccessMask&0x10000000 != 0 || ace.AccessMask&0xF01FF == 0xF01FF {
@@ -1549,6 +1615,14 @@ func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, p
 			"Remove non-Tier0 CreateChild ACE from OU " + targetName
 	}
 	return "", "", ""
+}
+
+func expandPropertySets(aces []model.ACE) []model.ACE {
+	out := make([]model.ACE, 0, len(aces))
+	for _, a := range aces {
+		out = append(out, acl.ExpandPropertySet(a)...)
+	}
+	return out
 }
 
 // caIDsFor maps CA names to graph IDs; with no names it keeps the fallback list.

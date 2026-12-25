@@ -126,7 +126,7 @@ Tier-0 follows BloodHound CE's Tier Zero selectors and their expansion, not a st
 - GPOs linked to Tier-0 OUs and domain roots
 - enterprise CA hosts, RODCs, Cert Publishers and the other default selectors
 
-Certificate templates stay ordinary nodes, because kad models ADCS paths as `Enroll` -> template -> `ESCn` -> CA. Unconstrained-delegation hosts are tagged high value and get a `CoerceToTGT` edge to their domain. A merged multi-domain export keeps every domain, with its own names, Tier-0 groups, GPO links and trusts.
+Certificate templates stay ordinary nodes, because kad models ADCS paths as `Enroll` -> template -> `ESCn` -> CA. Unconstrained-delegation hosts are tagged high value and get a `CoerceToTGT` edge to their domain. A merged multi-domain export keeps every domain, with its own names, Tier-0 groups, GPO links and trusts, and rules that judge a domain as a whole (krbtgt age, DCSync rights, number of DCs and similar) run once for each domain.
 
 ## Path ranking
 
@@ -155,8 +155,9 @@ MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p L
 
 | Format | Notes |
 | :--- | :--- |
-| **HTML** | Standalone single-file report |
-| **PDF** | Print-ready A4 dossier with cover, table of contents and severity-coded findings. Needs local Chrome, Chromium or (on Windows) Edge on `PATH` |
+| **HTML** | Standalone single-file report with everything: scores by area, fix plan, attack paths hop by hop, every finding, plus the checks that were OK or could not be made, with its objects, commands and evidence, and the environment. Searchable; works offline |
+| **PDF** | A4 report to hand over: cover, summary, scores by area, routes to domain control, and every finding listed and explained. Needs local Chrome, Chromium or (on Windows) Edge on `PATH` |
+| **Branding** | `--company`, `--client` and `--logo <png or jpeg>` put your name, the client and your logo on HTML and PDF reports (also with `kad ui`) |
 | **JSON** | Full scan result. `kad analyze` accepts this file back, or a raw `ScanData` object |
 | **CSV** | Every stored Tier-0 route, from the web UI or API |
 | **BloodHound CE** | `.zip` archive for import into BloodHound CE |
@@ -189,5 +190,5 @@ Files are streamed, up to 1 GiB each (about 500,000 users), and a UTF-8 byte-ord
 
 - Replication metadata, hybrid identity, SCCM, WMI filter, SYSVOL permission, snapshot and event-log support are unit-tested against fixtures, the snapshot reader against a public DetectionLab snapshot and the event-log reader against public sample logs. They have not yet been run against a live lab domain.
 - Checks are unit-tested against fixtures. Validate results on a lab domain before relying on them.
-- `kad kerberoast` has no automated tests yet and has not been run against a live KDC.
+- `kad kerberoast` was checked against an MIT Kerberos KDC (RC4, AES128 and AES256 hashes crack in hashcat) but has not been run against a live Active Directory KDC. For an AES ticket requested with `--spn`, pass `--account <sAMAccountName>`; `--scan-id` fills it in.
 - Certificate logon is tested against a local TLS server, not yet against a live DC.

@@ -3,6 +3,7 @@ package checks
 import (
 	"fmt"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -20,7 +21,7 @@ const fdEditfEnableChaseClientDC = 0x00100000
 // certificate from that host's answers: Certighost (CVE-2026-54121), a certificate for a DC
 // from any computer identity. MachineAccountQuota > 0 gives every user that computer identity.
 func fdCheckCertighost(data *model.ScanData) model.CheckResult {
-	if len(data.CAs) == 0 {
+	if len(adcs.EnterpriseCAs(data)) == 0 {
 		return notEvaluable("no ADCS CA found in domain")
 	}
 	maq := -1
@@ -29,7 +30,7 @@ func fdCheckCertighost(data *model.ScanData) model.CheckResult {
 	}
 	unknown := 0
 	var out []model.AffectedObject
-	for _, ca := range data.CAs {
+	for _, ca := range adcs.EnterpriseCAs(data) {
 		// The whole EditFlags value is only stored by current collectors; a 0 next to
 		// EditFlagsCollected comes from older JSON or a BloodHound import (which only carries the
 		// SAN flag), so a 0 is treated as "not stored" rather than "no flags set".
@@ -60,12 +61,12 @@ func fdCheckCertighost(data *model.ScanData) model.CheckResult {
 // issuance, security and configuration changes, key archival) log nothing and ADCS abuse such
 // as ESC4/ESC7 changes or Certighost requests leaves no CA-side trace.
 func fdCheckCAAuditFilter(data *model.ScanData) model.CheckResult {
-	if len(data.CAs) == 0 {
+	if len(adcs.EnterpriseCAs(data)) == 0 {
 		return notEvaluable("no ADCS CA found in domain")
 	}
 	unknown := 0
 	var out []model.AffectedObject
-	for _, ca := range data.CAs {
+	for _, ca := range adcs.EnterpriseCAs(data) {
 		if ca.AuditFilter == nil {
 			unknown++
 			continue

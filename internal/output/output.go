@@ -9,9 +9,15 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
+// CreatePrivate creates or truncates path so that only its owner can read it: every export
+// describes how to attack the domain. A file that already exists keeps its permissions.
+func CreatePrivate(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+}
+
 // WriteJSON serialises the scan result to path as JSON.
 func WriteJSON(sr *model.ScanResult, path string) error {
-	f, err := os.Create(path)
+	f, err := CreatePrivate(path)
 	if err != nil {
 		return err
 	}
@@ -24,7 +30,7 @@ func WriteJSON(sr *model.ScanResult, path string) error {
 // WriteHTML renders a self-contained HTML report to path. g is the scan's graph (nil rebuilds
 // it from data).
 func WriteHTML(sr *model.ScanResult, data *model.ScanData, g *graph.Graph, path string) error {
-	f, err := os.Create(path)
+	f, err := CreatePrivate(path)
 	if err != nil {
 		return err
 	}
@@ -38,7 +44,7 @@ func WriteHTML(sr *model.ScanResult, data *model.ScanData, g *graph.Graph, path 
 
 // WritePDF renders the HTML report to PDF via headless Chrome and saves it to path.
 func WritePDF(sr *model.ScanResult, data *model.ScanData, g *graph.Graph, path string) error {
-	f, err := os.Create(path)
+	f, err := CreatePrivate(path)
 	if err != nil {
 		return err
 	}

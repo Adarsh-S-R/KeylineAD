@@ -139,6 +139,29 @@ func (w *whereExpr) eval(nodes map[string]*Node, edges map[string]*Edge) bool {
 	return false
 }
 
+// couldMatch reports whether WHERE can still accept a row in which alias is n, looking only at the
+// conditions on alias. It never rules out a row that eval would accept, so a search can use it to
+// drop start and end nodes up front.
+func (w *whereExpr) couldMatch(alias string, n *Node) bool {
+	if w == nil || alias == "" {
+		return true
+	}
+	env := map[string]*Node{alias: n}
+	for _, group := range w.orGroups {
+		ok := true
+		for _, c := range group {
+			if strings.HasPrefix(c.lhs, alias+".") && !c.eval(env, nil) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (c whereCond) eval(nodes map[string]*Node, edges map[string]*Edge) bool {
 	val, ok := resolveVarExpr(c.lhs, nodes, edges)
 	if !ok {

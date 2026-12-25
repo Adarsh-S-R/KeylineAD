@@ -182,7 +182,7 @@ func TestHardenReportUsesStoredGraphAndShowsNA(t *testing.T) {
 	if !strings.Contains(html, "SYSVOL over SMB failed: access denied") {
 		t.Fatal("coverage notes missing from the scope section")
 	}
-	if !strings.Contains(html, "kl-node owned") {
+	if !strings.Contains(html, "(owned)") {
 		t.Fatal("owned tag from the stored graph not rendered")
 	}
 }

@@ -64,6 +64,9 @@ func untrustedPrincipal(sid string, priv map[string]bool) bool {
 	case "S-1-5-10", "S-1-3-0", "S-1-5-32-544": // SELF, CREATOR OWNER, Administrators
 		return false
 	}
+	if strings.HasPrefix(sid, "S-1-5-21-") && strings.HasSuffix(sid, "-502") {
+		return false // krbtgt: whoever has its key already owns the domain
+	}
 	return !(strings.HasSuffix(sid, "-526") || strings.HasSuffix(sid, "-527")) // Key Admins
 }
 
@@ -190,7 +193,7 @@ func registerExtraChecks() {
 				continue
 			}
 			known = true
-			if dc.IsStale || time.Since(*dc.LastLogon) > 90*24*time.Hour {
+			if dc.IsStale || rmRefTime(data).Sub(*dc.LastLogon) > 90*24*time.Hour {
 				affected = append(affected, model.AffectedObject{Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
 			}
 		}
@@ -225,6 +228,9 @@ func registerExtraChecks() {
 			}
 		}
 		for _, a := range data.Accounts {
+			if r1DomainRID(data, a.SID, 502) { // every domain's krbtgt has kadmin/changepw
+				continue
+			}
 			add(a.SPNs, accountObj(a))
 		}
 		for _, c := range data.Computers {

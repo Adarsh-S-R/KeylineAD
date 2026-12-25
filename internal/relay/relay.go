@@ -367,7 +367,7 @@ func Analyze(data *model.ScanData) Result {
 			break
 		}
 	}
-	for _, ca := range data.CAs {
+	for _, ca := range adcs.EnterpriseCAs(data) {
 		web := ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding
 		rpc := ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted
 		if ca.WebEnrollmentNTLMNoBinding != nil || ca.RPCInterfaceUnencrypted != nil {
@@ -457,6 +457,9 @@ func hostCovered(h host, sids map[string]bool, groupsOf func(string) map[string]
 // victim can enroll in and that yields a logon certificate, or "".
 func relayTemplate(data *model.ScanData, ca model.CertificateAuthority, v host, groupsOf func(string) map[string]bool) string {
 	for _, t := range data.CertTemplates {
+		if !adcs.SameForest(t.DN, ca.DN) {
+			continue
+		}
 		published := false
 		for _, n := range t.PublishedOnCAs {
 			if strings.EqualFold(n, ca.Name) {

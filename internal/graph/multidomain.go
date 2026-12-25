@@ -9,7 +9,7 @@ import (
 // Multi-domain identity.
 //
 // A merged BloodHound forest export holds several domains. ScanData keeps the first one in
-// Domain (the rules evaluate that one) and the rest in ExtraDomains; objects say which domain
+// Domain and the rest in ExtraDomains; objects say which domain
 // they belong to in their Domain field, or their SID says it. The graph names, tiers and links
 // every object by its own domain, so ARYA.STARK@NORTH stays in NORTH and each domain's Domain
 // Admins, Administrator and Domain Controllers count as Tier-0.
@@ -122,4 +122,14 @@ func (md *multiDomain) isPriv(sid string) bool {
 		}
 	}
 	return isPrivPrincipalSID(sid, primarySID)
+}
+
+// groupID is goGroupID, except that a BUILTIN group of a domain other than the primary one gets
+// the domain in front of its SID ("CORP.LOCAL-S-1-5-32-544", as BloodHound does). Those SIDs are
+// the same in every domain, so the plain SID would merge the groups of all collected domains.
+func (md *multiDomain) groupID(g model.Group) string {
+	if strings.HasPrefix(g.SID, "S-1-5-32-") && g.Domain != "" && !strings.EqualFold(g.Domain, md.primaryFQDN) {
+		return strings.ToUpper(g.Domain) + "-" + g.SID
+	}
+	return goGroupID(g)
 }

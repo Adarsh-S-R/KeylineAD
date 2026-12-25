@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"strings"
-	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -531,7 +530,7 @@ func registerExtendedChecks() {
 	Registry["kad-cfg-038"] = func(data *model.ScanData) model.CheckResult {
 		evaluated := false
 		var affected []model.AffectedObject
-		now := time.Now()
+		now := rmRefTime(data)
 		for _, dc := range data.DCs {
 			if dc.LDAPSCertNotAfter == nil {
 				continue

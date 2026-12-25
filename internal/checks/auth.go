@@ -107,7 +107,7 @@ func registerAuthChecks() {
 				continue
 			}
 			found = true
-			if a.IsEnabled && a.LastLogon != nil && time.Since(*a.LastLogon) < 30*r1Day {
+			if a.IsEnabled && a.LastLogon != nil && rmRefTime(data).Sub(*a.LastLogon) < 30*r1Day {
 				return vulnerable(1, r1Annotated(a, "RID 500, last logon "+r1Date(a.LastLogon)))
 			}
 		}
@@ -196,12 +196,16 @@ func registerAuthChecks() {
 			if r1DomainRID(data, a.SID, 502) {
 				// unicodePwd's replication metadata shows when the key really changed, even when
 				// pwdLastSet was refreshed without a password change.
+				if ps == nil {
+					ps = a.PasswordLastSet
+				}
 				ps, real = rmPasswordSetTime(data, a.DN, a.SID, ps)
 				break
 			}
 		}
 		if ps != nil && !ps.IsZero() {
-			age = int(time.Since(*ps).Hours() / 24)
+			// A key changed while the scan was running is brand new, not "not collected".
+			age = max(0, int(rmRefTime(data).Sub(*ps).Hours()/24))
 		} else if data.Domain.KRBTGTPasswordAge > 0 {
 			age = data.Domain.KRBTGTPasswordAge
 		}
@@ -256,7 +260,7 @@ func registerAuthChecks() {
 			if !a.IsEnabled || r1IsSystemAccount(data, a) || r1IsGMSA(data, a) {
 				continue
 			}
-			if r1Older(a.LastLogon, 90, r1ReplSlack) {
+			if r1Older(data, a.LastLogon, 90, r1ReplSlack) {
 				affected = append(affected, r1Annotated(a, "last logon "+r1Date(a.LastLogon)))
 			}
 		}
@@ -277,7 +281,7 @@ func registerAuthChecks() {
 			if !a.IsEnabled || r1IsSystemAccount(data, a) || r1IsGMSA(data, a) {
 				continue
 			}
-			if r1Older(a.PasswordLastSet, 365, 0) {
+			if r1Older(data, a.PasswordLastSet, 365, 0) {
 				note := "password set " + r1Date(a.PasswordLastSet)
 				if a.PasswordNeverExpires || a.UAC&0x10000 != 0 {
 					note += ", never expires"
@@ -403,7 +407,7 @@ func registerAuthChecks() {
 			if !a.IsEnabled || r1IsSystemAccount(data, a) || r1IsGMSA(data, a) {
 				continue
 			}
-			if r1NeverLoggedOn(a) {
+			if r1NeverLoggedOn(data, a) {
 				note := ""
 				if a.WhenCreated != nil {
 					note = "created " + r1Date(a.WhenCreated)

@@ -1,3 +1,7 @@
+// Go refuses to read a certificate with a negative serial number. Samba's default certificate and
+// some old CAs have one, and a scan could then not connect at all. Verification is unaffected.
+//
+//go:debug x509negativeserial=1
 package main
 
 import (
@@ -9,10 +13,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/adexplorer"
 	"github.com/Adarsh-S-R/KeylineAD/internal/api"
 	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
@@ -49,18 +55,24 @@ func main() {
 
 func rootCmd() *cobra.Command {
 	var aiBrief bool
+	var company, client, logo string
 	root := &cobra.Command{
 		Use:     "kad",
 		Version: version,
 		Short:   "KeylineAD (kad) - Active Directory posture & attack-graph workbench",
 		Long:    "KeylineAD (kad): open-source Active Directory security audit, BloodHound CE export, SQLite store, and local web UI.",
-		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			if aiBrief {
 				_ = os.Setenv("KEYLINEAD_AI_REPORT", "1")
 			}
+			cmd.SilenceUsage = true
+			return output.SetBranding(company, client, logo)
 		},
 	}
 	root.PersistentFlags().BoolVar(&aiBrief, "ai-brief", false, "Add an AI-written executive brief to HTML/PDF reports (sends the domain name, score and built-in rule names to Google Gemini; needs GEMINI_API_KEY; never sends custom findings or directory data)")
+	root.PersistentFlags().StringVar(&company, "company", "", "Your company name, shown on HTML and PDF reports")
+	root.PersistentFlags().StringVar(&client, "client", "", "Client name, shown on HTML and PDF reports")
+	root.PersistentFlags().StringVar(&logo, "logo", "", "PNG or JPEG logo (up to 2 MB) for HTML and PDF reports, instead of the KeylineAD logo")
 	root.AddCommand(scanCmd())
 	root.AddCommand(analyzeCmd())
 	root.AddCommand(importCmd())
@@ -94,9 +106,13 @@ func scanCmd() *cobra.Command {
 				cfg.Profile = model.ProfilePassive
 			case "full":
 				cfg.Profile = model.ProfileFull
-			default:
-				profile = "standard"
+			case "standard":
 				cfg.Profile = model.ProfileStandard
+			default:
+				return fmt.Errorf("unknown --profile %q: use passive, standard or full", profile)
+			}
+			if err := checkFormat(format, "html", "pdf", "json", "bloodhound", "bh", "sqlite", "none"); err != nil {
+				return err
 			}
 			cfg.TLSVerify = tlsVerify
 
@@ -207,6 +223,17 @@ func scanCmd() *cobra.Command {
 	return cmd
 }
 
+// reportFormats are the export formats analyze, snapshot and scans export accept.
+var reportFormats = []string{"html", "pdf", "json", "bloodhound", "bh"}
+
+// checkFormat rejects a mistyped --format before any work is done, instead of silently writing HTML.
+func checkFormat(format string, allowed ...string) error {
+	if slices.Contains(allowed, strings.ToLower(format)) {
+		return nil
+	}
+	return fmt.Errorf("unknown --format %q: use %s", format, strings.Join(allowed, ", "))
+}
+
 func analyzeCmd() *cobra.Command {
 	var evtxPaths []string
 	var (
@@ -220,6 +247,9 @@ func analyzeCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
+			if err := checkFormat(format, reportFormats...); err != nil {
+				return err
+			}
 			b, err := os.ReadFile(args[0])
 			if err != nil {
 				return err
@@ -338,6 +368,9 @@ func snapshotCmd() *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
+			if err := checkFormat(format, reportFormats...); err != nil {
+				return err
+			}
 			snap, err := adexplorer.ReadFile(args[0])
 			if err != nil {
 				return err
@@ -616,6 +649,9 @@ func scansCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
+			if err := checkFormat(expFmt, reportFormats...); err != nil {
+				return err
+			}
 			st, err := store.Open(dbPath)
 			if err != nil {
 				return err
@@ -957,12 +993,12 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 				cov.Notes = append(cov.Notes, "No domain controller answered the DNS zone transfer probe; zone transfer exposure was not evaluated.")
 			}
 		}
-		if len(data.CAs) > 0 {
+		if total := len(adcs.EnterpriseCAs(data)); total > 0 {
 			var reached int
 			data.CAs, reached = collector.RunCAProbesCount(data.CAs, *cfg)
 			cov.CAProbes = reached > 0
-			if reached < len(data.CAs) {
-				cov.Notes = append(cov.Notes, fmt.Sprintf("%d of %d certificate authorities could not be probed.", len(data.CAs)-reached, len(data.CAs)))
+			if reached < total {
+				cov.Notes = append(cov.Notes, fmt.Sprintf("%d of %d certificate authorities could not be probed.", total-reached, total))
 			}
 		}
 		if data.Domain != nil && len(data.GPOs) > 0 {

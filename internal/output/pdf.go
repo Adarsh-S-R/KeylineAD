@@ -14,15 +14,16 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-// WritePDFToWriter renders the same report as WriteHTMLToWriter, then drives a headless Chrome
+// WritePDFToWriter renders the short report (cover, summary, scores, routes and every finding
+// in detail; the HTML report also holds the other checks, the hops and the environment), then drives a headless Chrome
 // (or Chromium) instance to print it to PDF using the template's own @page / @media print rules
-// (the dedicated A4 cover page, unclipped tables, etc.), and streams the PDF bytes to w.
+// (A4 pages with a running footer), and streams the PDF bytes to w.
 // Requires a Chrome, Chromium, or (on Windows) Microsoft Edge binary discoverable on PATH or at a
 // well-known install location; returns an error naming the requirement if none can be found or
 // launched.
 func WritePDFToWriter(sr *model.ScanResult, data *model.ScanData, g *graph.Graph, w io.Writer) error {
 	var htmlBuf bytes.Buffer
-	if err := WriteHTMLToWriter(sr, data, g, &htmlBuf); err != nil {
+	if err := renderReport(pdfReportTemplate, buildReportView(sr, data, g), &htmlBuf); err != nil {
 		return fmt.Errorf("render html: %w", err)
 	}
 
@@ -58,8 +59,7 @@ func WritePDFToWriter(sr *model.ScanResult, data *model.ScanData, g *graph.Graph
 		PrintBackground:   &yes,
 		PreferCSSPageSize: &yes,
 		// Keep CDP's overlay header/footer disabled so CSS @page margin boxes (@top-left,
-		// @bottom-right) render headers/footers cleanly on pages 2..N while @page :first
-		// stays full-bleed on the cover page. Zero CDP margins so @page rules govern all pages.
+		// @bottom-right) render the running header and page numbers. Zero CDP margins so @page rules govern all pages.
 		MarginTop:    &zero,
 		MarginBottom: &zero,
 		MarginLeft:   &zero,
