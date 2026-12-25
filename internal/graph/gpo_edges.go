@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
@@ -57,40 +58,41 @@ type fgCtx struct {
 	skip       func(sid string) bool
 }
 
-// fgPrincipalIndex returns a resolver of "DOMAIN\name", "name@domain" or a bare sAMAccountName to a node ID.
+// fgPrincipalIndex returns a resolver of "DOMAIN\name", "name@domain" or a bare sAMAccountName to a
+// node ID. SYSVOL is read from the primary domain, so only that domain's objects are looked up.
 func (c *fgCtx) fgPrincipalIndex() func(string) string {
+	foreign := func(sid string) bool {
+		return c.domainSID != "" && strings.HasPrefix(sid, "S-1-5-21-") && !strings.HasPrefix(sid, c.domainSID+"-")
+	}
 	bySam := map[string]string{}
 	for _, a := range c.data.Accounts {
-		if a.SAMAccountName != "" {
+		if a.SAMAccountName != "" && !foreign(a.SID) {
 			bySam[strings.ToLower(a.SAMAccountName)] = goAccountID(a)
 		}
 	}
 	for _, gr := range c.data.Groups {
-		if gr.SAMAccountName != "" {
+		// A BUILTIN group nested in a BUILTIN group gives no domain principal an edge.
+		if gr.SAMAccountName != "" && !foreign(gr.SID) && !strings.Contains(gr.SID, "S-1-5-32-") {
 			bySam[strings.ToLower(gr.SAMAccountName)] = goGroupID(gr)
 		}
 	}
 	for _, cp := range c.data.Computers {
-		if cp.Name != "" {
+		if cp.Name != "" && !foreign(cp.SID) {
 			n := strings.ToLower(strings.TrimSuffix(cp.Name, "$"))
 			if _, taken := bySam[n+"$"]; !taken {
 				bySam[n+"$"] = goComputerID(cp)
 			}
 		}
 	}
-	wellKnown := map[string]string{"authenticated users": "S-1-5-11", "everyone": "S-1-1-0", "interactive": "S-1-5-4"}
 	return func(name string) string {
-		n := strings.ToLower(strings.TrimSpace(name))
-		if i := strings.LastIndex(n, `\`); i >= 0 {
-			n = n[i+1:]
-		}
-		if i := strings.Index(n, "@"); i >= 0 {
-			n = n[:i]
+		n, own := acl.OwnName(c.data, name)
+		if !own {
+			return ""
 		}
 		if id := bySam[n]; id != "" {
 			return id
 		}
-		if sid := wellKnown[n]; sid != "" {
+		if sid := acl.WellKnownNameSID(name); sid != "" {
 			return c.ensure(sid, "", "Group")
 		}
 		return ""

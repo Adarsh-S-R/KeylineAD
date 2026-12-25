@@ -633,21 +633,6 @@ func effortForRating(r int) string {
 	}
 }
 
-func caTypeName(t int) string {
-	switch t {
-	case 0:
-		return "Enterprise Root CA"
-	case 1:
-		return "Enterprise Subordinate CA"
-	case 3:
-		return "Standalone Root CA"
-	case 4:
-		return "Standalone Subordinate CA"
-	default:
-		return fmt.Sprintf("Type %d", t)
-	}
-}
-
 func trustDirectionName(d int) string {
 	switch d {
 	case 1:

@@ -44,27 +44,29 @@ func ResolveScanPrincipals(data *model.ScanData) {
 			sidType[g.SID] = "Group"
 		}
 	}
-	if data.Domain != nil && data.Domain.SID != "" {
-		sidName[data.Domain.SID+"-500"] = "Administrator"
-		sidType[data.Domain.SID+"-500"] = "User"
-		sidName[data.Domain.SID+"-501"] = "Guest"
-		sidType[data.Domain.SID+"-501"] = "User"
-		sidName[data.Domain.SID+"-512"] = "Domain Admins"
-		sidType[data.Domain.SID+"-512"] = "Group"
-		sidName[data.Domain.SID+"-513"] = "Domain Users"
-		sidType[data.Domain.SID+"-513"] = "Group"
-		sidName[data.Domain.SID+"-514"] = "Domain Guests"
-		sidType[data.Domain.SID+"-514"] = "Group"
-		sidName[data.Domain.SID+"-515"] = "Domain Computers"
-		sidType[data.Domain.SID+"-515"] = "Group"
-		sidName[data.Domain.SID+"-516"] = "Domain Controllers"
-		sidType[data.Domain.SID+"-516"] = "Group"
-		sidName[data.Domain.SID+"-518"] = "Schema Admins"
-		sidType[data.Domain.SID+"-518"] = "Group"
-		sidName[data.Domain.SID+"-519"] = "Enterprise Admins"
-		sidType[data.Domain.SID+"-519"] = "Group"
-		sidName[data.Domain.SID+"-520"] = "Group Policy Creator Owners"
-		sidType[data.Domain.SID+"-520"] = "Group"
+	// Default accounts and groups that were not collected still get a name, in every collected
+	// domain. A collected object keeps its own: it may be renamed or in another language.
+	defaults := func(domainSID string) {
+		if domainSID == "" {
+			return
+		}
+		for _, d := range []struct{ rid, name, kind string }{
+			{"-500", "Administrator", "User"}, {"-501", "Guest", "User"},
+			{"-512", "Domain Admins", "Group"}, {"-513", "Domain Users", "Group"},
+			{"-514", "Domain Guests", "Group"}, {"-515", "Domain Computers", "Group"},
+			{"-516", "Domain Controllers", "Group"}, {"-518", "Schema Admins", "Group"},
+			{"-519", "Enterprise Admins", "Group"}, {"-520", "Group Policy Creator Owners", "Group"},
+		} {
+			if sid := domainSID + d.rid; sidName[sid] == "" {
+				sidName[sid], sidType[sid] = d.name, d.kind
+			}
+		}
+	}
+	if data.Domain != nil {
+		defaults(data.Domain.SID)
+	}
+	for _, d := range data.ExtraDomains {
+		defaults(d.SID)
 	}
 
 	// A SID that matches no collected object and no well-known SID is an orphan reference: the

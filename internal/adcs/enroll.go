@@ -320,17 +320,36 @@ func NTAuthTrusted(data *model.ScanData, ca model.CertificateAuthority) bool {
 	return false
 }
 
-// TemplateCAs returns the CAs that publish the template (all CAs when the
+// ForestOf returns the lower-case DN of the forest root that a template or CA object belongs to
+// (what follows CN=Configuration in its DN), or "" when the DN does not show it.
+func ForestOf(dn string) string {
+	const nc = "cn=configuration,"
+	l := strings.ToLower(dn)
+	if i := strings.LastIndex(l, nc); i >= 0 {
+		return l[i+len(nc):]
+	}
+	return ""
+}
+
+// SameForest reports whether two Configuration-partition objects can belong to one forest. A
+// merged input can hold several forests, each with its own template called "User"; a CA only
+// issues from the templates of its own forest. An unknown forest matches any.
+func SameForest(dnA, dnB string) bool {
+	a, b := ForestOf(dnA), ForestOf(dnB)
+	return a == "" || b == "" || a == b
+}
+
+// TemplateCAs returns the CAs that publish the template (all CAs of its forest when the
 // published list is unknown).
 func TemplateCAs(data *model.ScanData, t model.CertTemplate) []model.CertificateAuthority {
 	if len(t.PublishedOnCAs) == 0 {
 		if data.PublishedTemplatesCollected {
 			return nil
 		}
-		return data.CAs
+		return forestCAs(data, t)
 	}
 	var out []model.CertificateAuthority
-	for _, ca := range data.CAs {
+	for _, ca := range forestCAs(data, t) {
 		for _, name := range t.PublishedOnCAs {
 			if strings.EqualFold(ca.Name, name) {
 				out = append(out, ca)
@@ -340,7 +359,17 @@ func TemplateCAs(data *model.ScanData, t model.CertTemplate) []model.Certificate
 	}
 	if len(out) == 0 {
 		// Published on a CA we have no object for: keep the old behaviour.
-		return data.CAs
+		return forestCAs(data, t)
+	}
+	return out
+}
+
+func forestCAs(data *model.ScanData, t model.CertTemplate) []model.CertificateAuthority {
+	var out []model.CertificateAuthority
+	for _, ca := range data.CAs {
+		if SameForest(ca.DN, t.DN) {
+			out = append(out, ca)
+		}
 	}
 	return out
 }

@@ -92,7 +92,6 @@ func registerADCSChecks() {
 		if r, stop := r2TemplateRulePre(data); stop {
 			return r
 		}
-		targets := r2AgentTargets(data)
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
 			if !templatePublished(data, t) {
@@ -103,6 +102,7 @@ func registerADCSChecks() {
 				t.AuthorizedSignatures == 0 &&
 				templateEnrollableByLowPriv(data, t, true) {
 				o := escTemplateObj(data, t, true)
+				targets := r2AgentTargets(data, t)
 				if len(targets) == 0 {
 					o.DisplayName += " (no published template accepts agent requests yet; publishing one, such as the default User template, completes the attack)"
 				} else {
@@ -830,10 +830,10 @@ func r2DCsFullyEnforced(data *model.ScanData) bool {
 // templates (no signature requirement is enforced), or v2+ templates requiring
 // exactly one authorized signature whose RA application policy is the
 // Certificate Request Agent EKU.
-func r2AgentTargets(data *model.ScanData) []string {
+func r2AgentTargets(data *model.ScanData, agent model.CertTemplate) []string {
 	var out []string
 	for _, t := range data.CertTemplates {
-		if !templatePublished(data, t) || t.RequiresManagerApproval || !templateHasAuthEKU(t) {
+		if !adcs.SameForest(t.DN, agent.DN) || !templatePublished(data, t) || t.RequiresManagerApproval || !templateHasAuthEKU(t) {
 			continue
 		}
 		ok := t.SchemaVersion == 1

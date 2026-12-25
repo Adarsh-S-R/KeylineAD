@@ -68,7 +68,9 @@ func kerberoastCmd() *cobra.Command {
 				out = f
 			}
 			for _, h := range hashes {
-				fmt.Fprintln(out, h.Hashcat)
+				if _, err := fmt.Fprintln(out, h.Hashcat); err != nil {
+					return fmt.Errorf("write %s: %w", outFile, err)
+				}
 			}
 			fmt.Fprintf(os.Stderr, "[+] Extracted %d hash(es), %d failure(s)\n", len(hashes), len(fails))
 			return nil

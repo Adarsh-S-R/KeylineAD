@@ -2,6 +2,7 @@ package gposcope
 
 import (
 	"strings"
+	"sync"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
@@ -40,15 +41,43 @@ type Scope struct {
 
 // NewScope builds a Scope for data.
 func NewScope(data *model.ScanData) *Scope {
-	return &Scope{data: data, groupsOf: groupClosure(data)}
+	// Built on first use: most GPOs are filtered to broad groups and never need it.
+	closure := sync.OnceValue(func() func(string) map[string]bool { return groupClosure(data) })
+	return &Scope{data: data, groupsOf: func(sid string) map[string]bool {
+		if f := closure(); f != nil {
+			return f(sid)
+		}
+		return nil
+	}}
 }
 
 // AppliesTo reports whether the GPO's security filtering lets it apply to the
 // computer with this SID (empty SID: only the broad groups are considered).
 func (s *Scope) AppliesTo(g model.GPO, sid string, isDC bool) bool {
-	if WMIExcludes(s.data, g, isDC) {
-		return false
+	return !WMIExcludes(s.data, g, isDC) && s.filterAllows(g, sid, isDC)
+}
+
+// appliesToAny reports whether security filtering lets the GPO apply to at least one collected
+// computer. Without computers to test it answers yes.
+func (s *Scope) appliesToAny(g model.GPO) bool {
+	if len(s.data.Computers)+len(s.data.DCs) == 0 {
+		return true
 	}
+	for _, dc := range s.data.DCs {
+		if s.filterAllows(g, dc.SID, true) {
+			return true
+		}
+	}
+	for _, c := range s.data.Computers {
+		if s.filterAllows(g, c.SID, false) {
+			return true
+		}
+	}
+	return false
+}
+
+// filterAllows is AppliesTo without the WMI filter.
+func (s *Scope) filterAllows(g model.GPO, sid string, isDC bool) bool {
 	anyApply := false
 	for _, a := range g.ACEs {
 		if a.IsAllow && applyRight(a) {
@@ -59,24 +88,21 @@ func (s *Scope) AppliesTo(g model.GPO, sid string, isDC bool) bool {
 	if !anyApply {
 		return true // filtering not collected
 	}
-	var groups map[string]bool
-	if sid != "" && s.groupsOf != nil {
-		groups = s.groupsOf(sid)
-	}
+	inGroup := func(p string) bool { return sid != "" && s.groupsOf(sid)[p] }
 	covers := func(p string) bool {
 		switch {
 		case p == "":
 			return false
 		case suffixSID(p, "S-1-1-0"), suffixSID(p, "S-1-5-11"):
 			return true
-		case sid != "" && p == sid, groups[p]:
+		case sid != "" && p == sid:
 			return true
 		case isDC && (suffixSID(p, "S-1-5-9") || strings.HasSuffix(p, "-516")):
 			return true
 		case !isDC && strings.HasSuffix(p, "-515") && strings.HasPrefix(p, "S-1-5-21-"):
 			return true
 		}
-		return false
+		return inGroup(p)
 	}
 	allowed := false
 	for _, a := range g.ACEs {

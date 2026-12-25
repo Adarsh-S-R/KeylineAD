@@ -62,6 +62,11 @@ func Build(data *model.ScanData) *Graph {
 			if existing.DN == "" {
 				existing.DN = n.DN
 			}
+			// The same object can be listed twice under two DNs (moved between two collections):
+			// both lead to it, or memberships recorded under the other DN would be lost.
+			if dn := strings.ToLower(n.DN); dn != "" && dnToID[dn] == "" {
+				dnToID[dn] = n.ID
+			}
 			return
 		}
 		copyNode := n
@@ -1271,8 +1276,15 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 
+	forests := map[string]bool{}
+	for _, tmpl := range data.CertTemplates {
+		forests[adcs.ForestOf(tmpl.DN)] = true
+	}
 	for _, tmpl := range data.CertTemplates {
 		tmplID := "TMPL:" + strings.ToUpper(tmpl.Name)
+		if f := adcs.ForestOf(tmpl.DN); len(forests) > 1 && f != "" {
+			tmplID += "@" + strings.ToUpper(f) // every forest has its own "User" template
+		}
 		ekus := adcs.EffectiveEKUs(tmpl)
 		addNode(Node{
 			ID:      tmplID,

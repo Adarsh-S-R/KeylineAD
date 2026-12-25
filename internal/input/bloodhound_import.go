@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
+	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -1248,7 +1249,8 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			}
 		}
 	}
-	publishedOn := map[string][]string{} // template name -> CA names
+	type publisher struct{ ca, dn string }
+	publishedOn := map[string][]publisher{} // template name -> CAs
 	for _, ca := range buckets["enterprisecas"] {
 		name := strings.Split(propStr(ca.Properties, "caname", "name"), "@")[0]
 		_, hasSANProp := ca.Properties["isuserspecifiessanenabled"]
@@ -1283,14 +1285,19 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 					continue
 				}
 				entry.EnabledTemplates = append(entry.EnabledTemplates, tn)
-				publishedOn[tn] = append(publishedOn[tn], name)
+				publishedOn[tn] = append(publishedOn[tn], publisher{name, entry.DN})
 			}
 		}
 		data.CAs = append(data.CAs, entry)
 		appendACL(entry.DN, "ca", bhACL{OwnerSID: objACL.OwnerSID})
 	}
 	for i := range data.CertTemplates {
-		data.CertTemplates[i].PublishedOnCAs = publishedOn[data.CertTemplates[i].Name]
+		t := &data.CertTemplates[i]
+		for _, p := range publishedOn[t.Name] {
+			if adcs.SameForest(t.DN, p.dn) {
+				t.PublishedOnCAs = append(t.PublishedOnCAs, p.ca)
+			}
+		}
 	}
 
 	if data.Domain == nil {

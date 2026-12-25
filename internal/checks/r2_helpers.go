@@ -315,6 +315,9 @@ func r2LocalizedNames(data *model.ScanData) func(string) string {
 		if sid, ok := sids[n]; ok {
 			return sid
 		}
+		if sid := acl.WellKnownNameSID(name); sid != "" {
+			return "*" + sid
+		}
 		return name
 	}
 }
