@@ -105,26 +105,18 @@ func TestWriteHTMLToWriterLightReport(t *testing.T) {
 		`color-scheme: light`,
 		`font-family:"Plus Jakarta Sans"`,
 		`data:font/woff2;base64,`,
-		`class="pdf-cover"`,
-		`class="pdf-toc"`,
-		`Table of Contents`,
-		`cover-hero-band`,
-		`cover-meta-grid`,
-		`kad-ascii-svg`,
-		`@page :first`,
-		`What-If Recovery Forecast`,
-		`Namespace Scorecard`,
-		`Priority Remediation Plan`,
-		`Top Hot Objects Cross-Reference`,
-		`keyline-chain`,
+		`grade-C`,
+		`Scores by area`,
+		`Fix plan`,
+		`All 3 checks`,
 		`AS-REP Roastable Accounts`,
 		`CRIT-1`,
-		`kl-find-code`,
-		`Exposure &amp; verification`,
+		`id="finding-kad-auth-001"`,
+		`Why it matters`,
 		`GUI steps`,
-		`At a Glance`,
-		`Checks Not Assessed`,
-		`Passed Controls`,
+		`SYSVOL not mounted`,
+		`This problem was not found`,
+		`Affected objects`,
 		`Windows Server 2016 (7)`,
 		`John Doe`,
 	} {
@@ -133,18 +125,17 @@ func TestWriteHTMLToWriterLightReport(t *testing.T) {
 		}
 	}
 
-	// Empty scan renders embedded shield art in empty-state boxes.
 	var emptyBuf bytes.Buffer
 	if err := WriteHTMLToWriter(&model.ScanResult{Domain: "empty.local"}, &model.ScanData{}, nil, &emptyBuf); err != nil {
 		t.Fatalf("empty WriteHTMLToWriter failed: %v", err)
 	}
-	if !strings.Contains(emptyBuf.String(), `empty-spot`) || !strings.Contains(emptyBuf.String(), `data:image/webp;base64,`) {
-		t.Fatalf("expected embedded shield empty-state art on empty scan")
+	if !strings.Contains(emptyBuf.String(), "No checks were run.") || strings.Contains(emptyBuf.String(), "ZgotmplZ") {
+		t.Fatal("empty scan: expected a clean empty state")
 	}
 
-	for _, unwanted := range []string{`data-theme="dark"`, `themeToggle`, `Switch to Dark`, `ir-finding-hero`, `ZgotmplZ`, `#i-kad-attack-art`, `kad-attack-img`} {
+	for _, unwanted := range []string{`data-theme="dark"`, `ZgotmplZ`, `src="http`, `href="http`} {
 		if strings.Contains(html, unwanted) {
-			t.Fatalf("light-only KeylineAD report must not contain %q", unwanted)
+			t.Fatalf("self-contained light report must not contain %q", unwanted)
 		}
 	}
 }

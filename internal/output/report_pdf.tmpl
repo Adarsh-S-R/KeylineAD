@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{.Domain}} Active Directory security assessment</title>
+<style>
+{{.FontFaceCSS}}
+:root{color-scheme: light}
+@page{size:A4;margin:17mm 15mm 17mm;
+  @top-left{content:"Active Directory security assessment";font:500 8.5pt "Plus Jakarta Sans",sans-serif;color:#51607a}
+  @top-right{content:"Confidential";font:500 8.5pt "Plus Jakarta Sans",sans-serif;color:#51607a}
+  @bottom-left{content:"KeylineAD";font:600 8.5pt "Plus Jakarta Sans",sans-serif;color:#51607a}
+  @bottom-right{content:counter(page) " / " counter(pages);font:500 8.5pt "Plus Jakarta Sans",sans-serif;color:#51607a}}
+@page:first{@top-left{content:""}@top-right{content:""}}
+*{box-sizing:border-box}
+body{margin:0;color:#11192c;font:400 10pt/1.5 "Plus Jakarta Sans",sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+h1,h2,h3,p{margin:0}
+h1{font-size:25pt;line-height:1.15;letter-spacing:-.02em}
+h2{font-size:18pt;line-height:1.2;letter-spacing:-.02em;break-after:avoid;margin-bottom:9pt}
+h3{font-size:13.5pt;line-height:1.3;break-after:avoid;margin-bottom:7pt}
+.muted{color:#51607a}
+section{margin-bottom:18pt}
+.page{break-before:page}
+.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:22pt;font-size:9pt}
+.brand{display:flex;align-items:center;gap:6pt}
+.brand img{max-height:34pt;max-width:170pt}
+.logo{height:21pt;width:auto}.logo-word{font-size:12pt;font-weight:700}.logo-word b{color:#0684c4}
+.score{display:flex;gap:20pt;align-items:center;background:#f4f7fc;border-radius:7pt;padding:16pt 19pt;margin:18pt 0 20pt;font-size:11pt}
+.score .n{flex:none;font-size:46pt;line-height:1;font-weight:700;letter-spacing:-.04em}
+.score .n small{font-size:11pt;font-weight:400;letter-spacing:0;color:#51607a}
+.grade-A .n,.grade-B .n{color:#14703f}.grade-C .n{color:#806000}.grade-D .n{color:#b4540a}.grade-F .n{color:#c62a2f}
+.worst{display:grid;grid-template-columns:20pt 1fr;row-gap:9pt}
+.worst .i{font-size:13.5pt;line-height:1.2;font-weight:700;color:#c62a2f}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+thead{display:table-header-group}
+th{text-align:left;font-size:9pt;font-weight:600;color:#51607a;padding:4pt 7pt 4pt 0;border-bottom:1.5pt solid #11192c;vertical-align:bottom}
+td{padding:6pt 7pt 6pt 0;border-bottom:.75pt solid #e3e9f3;vertical-align:top;overflow-wrap:break-word}
+tr{break-inside:avoid}
+th.r,td.r{text-align:right;padding:4pt 0 4pt 9pt;white-space:nowrap}td.r{padding-block:6pt}
+.list td{padding-block:3.4pt;font-size:9.5pt;line-height:1.35}
+.nw{white-space:nowrap}
+.sevs{display:grid;grid-template-columns:repeat(4,1fr);gap:12pt;margin-bottom:7pt}
+.sevs div{font-size:9pt;color:#51607a}.sevs b{display:block;font-size:19pt;line-height:1.25}
+.critical{color:#c62a2f}.high{color:#b4540a}.moderate{color:#806000}.low{color:#51607a}
+.sev{font-weight:600;text-transform:capitalize}
+.bar{display:flex;align-items:center;gap:7pt}.bar i{flex:1;height:6pt;border-radius:3pt;background:#dfe6f1;overflow:hidden}.bar i::before{content:"";display:block;height:100%;width:var(--w);background:#1c4bd9}.bar b{width:26pt;text-align:right}
+code,.mono{font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,"DejaVu Sans Mono",monospace}
+.mono{font-size:8.5pt;color:#51607a}
+article{border-top:1.5pt solid #11192c;padding:8pt 0 11pt;break-inside:avoid}
+article header{display:flex;justify-content:space-between;align-items:baseline;gap:12pt}
+article h3{font-size:12.5pt;margin:0}
+.tag{flex:none;font-size:8.5pt;font-weight:700;color:#fff;border-radius:3pt;padding:1.5pt 7pt;text-transform:capitalize}
+.tag.critical{background:#c62a2f}.tag.high{background:#b4540a}.tag.moderate{background:#806000}.tag.low{background:#51607a}
+dl{display:grid;grid-template-columns:58pt 1fr;gap:4pt 11pt;margin:6pt 0 0;font-size:9.5pt}
+dt{font-size:9.5pt;font-weight:600;color:#51607a}dd{margin:0;overflow-wrap:anywhere}
+dd code{display:block;background:#f4f7fc;border-radius:4pt;padding:5pt 8pt;font-size:8.5pt;line-height:1.45;white-space:pre-wrap}
+.note{background:#f4f7fc;border-radius:6pt;padding:9pt 12pt}
+</style>
+</head>
+<body>
+<section>
+  <div class="top"><div class="brand">{{if .Brand.Logo}}<img src="{{.Brand.Logo}}" alt="{{.Brand.Company}}">{{else}}{{template "logo"}}{{end}}</div><div class="muted" style="text-align:right">Confidential<br>{{.ScanDateShort}}</div></div>
+  <h1>Active Directory security assessment</h1>
+  <p class="muted" style="font-size:11pt;margin-top:4pt">{{.Domain}}{{if .Brand.Client}}, prepared for {{.Brand.Client}}{{end}}{{if .Brand.Company}}{{if .Brand.Client}} by{{else}}, prepared by{{end}} {{.Brand.Company}}{{end}}</p>
+  <div class="score {{.GradeClass}}"><div class="n">{{.ScoreValue}}{{if .ScoreAvailable}}<small> / 100</small>{{end}}</div><p>{{if .ScoreAvailable}}<strong>{{.GradeLabel}}, grade {{.Grade}}.</strong> {{else}}<strong>No score, grade N/A.</strong> No check could be assessed from the data collected. {{end}}{{.ReachNote}}</p></div>
+  {{if .ExecutiveBrief}}<p class="note" style="margin-bottom:18pt"><strong>Executive Brief (AI-generated, review before sharing).</strong> {{.ExecutiveBrief}}</p>{{end}}
+  {{if .Worst}}
+  <h3>{{if eq (len .Worst) 1}}The worst problem{{else}}The {{if eq (len .Worst) 3}}three{{else}}two{{end}} worst problems{{end}}</h3>
+  <div class="worst" style="margin-bottom:19pt">{{range $i, $f := .Worst}}<div class="i">{{add1 $i}}</div><div><strong>{{$f.Name}}.</strong> {{if $f.HackerProse}}{{sentence $f.HackerProse}}{{else}}{{sentence $f.Description}}{{end}} <span class="muted">Affects {{names $f.AffectedObjects $f.AffectedCount 3}}.</span></div>{{end}}</div>
+  <h3>Fix these first</h3>
+  <table><thead><tr><th>Fix</th><th style="width:82pt">Owner</th><th style="width:54pt">Effort</th></tr></thead><tbody>
+  {{range .Worst}}<tr><td>{{if .RemediationSummary}}{{sentence .RemediationSummary}}{{else}}Resolve: {{.Name}}{{end}}</td><td>{{.Owner}}</td><td>{{.EffortLabel}}</td></tr>{{end}}
+  </tbody></table>
+  {{with .Recovery}}{{if and .Available (or (gt .ScoreDelta 0) (lt .PathsAfter .PathsBefore))}}<p style="margin-top:8pt">Together with {{if eq .ChokePoints 1}}the change{{else}}the top {{.ChokePoints}} changes{{end}} in section 2, this takes the score from <strong>{{$.SR.Score}} to {{.SimScore}}</strong> and the number of accounts and groups with a route to domain control from <strong>{{.PathsBefore}} to {{.PathsAfter}}</strong>.</p>{{end}}{{end}}
+  {{else if .ScoreAvailable}}<p>Every check that could be assessed passed.</p>{{end}}
+</section>
+<section style="break-inside:avoid">
+  <h3>What we found</h3>
+  <div class="sevs"><div><b class="critical">{{.SR.Summary.Critical}}</b>critical</div><div><b class="high">{{.SR.Summary.High}}</b>high</div><div><b class="moderate">{{.SR.Summary.Moderate}}</b>moderate</div><div><b class="low">{{.SR.Summary.Low}}</b>low</div></div>
+  <p class="muted">{{len .Vulnerable}} of {{.EvaluatedCount}} assessed checks failed.{{if .NotEvaluable}} Another {{len .NotEvaluable}} could not be assessed with the data collected, so real exposure may be higher.{{end}}</p>
+</section>
+
+<section class="page">
+  <h2>1. Scores by area</h2>
+  <table><thead><tr><th>Area</th><th style="width:150pt">Passed, of checks assessed</th><th class="r">Passed</th><th class="r">Failed</th><th class="r">Not assessed</th></tr></thead><tbody>
+  {{range .Categories}}<tr><td><strong>{{.ShortName}}</strong></td><td><div class="bar"><i style="--w:{{.Percent}}%"></i><b>{{.Percent}}%</b></div></td><td class="r">{{.Secure}}</td><td class="r">{{.Vulnerable}}</td><td class="r">{{.NotEvaluable}}</td></tr>{{end}}
+  <tr><td><strong>All areas</strong></td><td style="text-align:right"><strong>{{.PassRate}}%</strong></td><td class="r"><strong>{{len .Secure}}</strong></td><td class="r"><strong>{{len .Vulnerable}}</strong></td><td class="r"><strong>{{len .NotEvaluable}}</strong></td></tr>
+  </tbody></table>
+</section>
+<section>
+  <h2>2. Routes to domain control</h2>
+  {{if .KeyRoutes}}
+  <table><thead><tr><th>Starts from</th><th>How</th><th>Reaches</th><th class="r">Likely</th></tr></thead><tbody>
+  {{range .KeyRoutes}}<tr><td><strong>{{.Start}}</strong></td><td>{{.How}}</td><td>{{.End}}</td><td class="r">{{if .Likelihood}}{{.Likelihood}}%{{end}}</td></tr>{{end}}
+  </tbody></table>
+  <p class="muted" style="margin-top:6pt;font-size:9pt">Likely is KeylineAD's estimate that an attacker who holds the starting account completes the route.</p>
+  {{else}}<p>{{.ReachNote}}</p>{{end}}
+</section>
+{{if .Graph.ChokePoints}}<section>
+  <h3>Changes that cut the most routes</h3>
+  <table><tbody>{{range $i, $c := .Graph.ChokePoints}}{{if lt $i 5}}<tr><td style="padding-block:4pt">{{$c.Remediation}}<div class="mono">{{$c.SourceName}} {{$c.EdgeKind}} {{$c.TargetName}}</div></td><td class="r" style="padding-block:4pt"><strong>{{if $c.PathsCount}}cuts {{$c.PathsCount}}{{else}}weakens {{$c.PathsWeakened}}{{end}}</strong></td></tr>{{end}}{{end}}</tbody></table>
+</section>{{end}}
+
+{{if .Detailed}}<section class="page">
+  <h2>3. {{.DetailedTitle}}</h2>
+  {{range .Detailed}}<article>
+    <header><h3>{{.Name}}</h3><span class="tag {{.Severity}}">{{.Severity}}</span></header>
+    <div class="muted" style="font-size:9pt;margin:2pt 0 6pt">{{.TestID}}, {{.Owner}}, {{.EffortLabel}} effort{{if .IsEasyWin}}, quick win{{end}}</div>
+    <p>{{if .HackerProse}}{{.HackerProse}}{{else}}{{.Description}}{{end}}</p>
+    <dl>
+      <dt>Affected</dt><dd><strong>{{names .AffectedObjects .AffectedCount 5}}</strong></dd>
+      {{if .RemediationSummary}}<dt>Fix</dt><dd>{{.RemediationSummary}}</dd>{{end}}
+      {{if .RemediationCLI}}<dt>Command</dt><dd><code>{{.RemediationCLI}}</code></dd>{{end}}
+      {{if .AnalystNotes}}<dt>Notes</dt><dd>{{.AnalystNotes}}</dd>{{end}}
+    </dl>
+  </article>{{end}}
+</section>
+<section class="page">
+  <h2>4. All {{len .Vulnerable}} findings</h2>
+  <table class="list"><thead><tr><th>Finding</th><th style="width:80pt">Rule</th><th class="r">Affected</th><th style="width:64pt;padding-left:12pt">Severity</th></tr></thead><tbody>
+  {{range .Vulnerable}}<tr><td>{{.Name}}</td><td class="mono nw">{{.TestID}}</td><td class="r">{{.AffectedCount}}</td><td class="sev {{.Severity}}" style="padding-left:12pt">{{.Severity}}</td></tr>{{end}}
+  </tbody></table>
+  <p class="muted" style="margin-top:9pt">The HTML report has the full detail: every check with its result, all affected objects, commands and evidence.</p>
+</section>{{end}}
+</body>
+</html>

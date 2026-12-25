@@ -174,7 +174,7 @@ type bhEnterpriseCA struct {
 func WriteBloodHound(data *model.ScanData, path string) error {
 	if strings.HasSuffix(strings.ToLower(path), ".json") {
 		files := buildBloodHoundFiles(data)
-		f, err := os.Create(path)
+		f, err := CreatePrivate(path)
 		if err != nil {
 			return err
 		}
@@ -188,7 +188,7 @@ func WriteBloodHound(data *model.ScanData, path string) error {
 
 // WriteBloodHoundZip creates a multi-file BloodHound CE v5 zip archive at path.
 func WriteBloodHoundZip(data *model.ScanData, path string) error {
-	f, err := os.Create(path)
+	f, err := CreatePrivate(path)
 	if err != nil {
 		return err
 	}

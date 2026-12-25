@@ -28,33 +28,22 @@ var fontSemiBoldWOFF2 []byte
 //go:embed fonts/PlusJakartaSans-Bold.woff2
 var fontBoldWOFF2 []byte
 
-//go:embed fonts/PlusJakartaSans-ExtraBold.woff2
-var fontExtraBoldWOFF2 []byte
+// The two reports share their data (buildReportView) and differ in scope: the HTML report holds
+// every check in full, the PDF is the short version for readers who need the outcome.
+//
+//go:embed report_html.tmpl
+var htmlReportTemplate string
 
-//go:embed report_template.html
-var richHTMLTemplate string
+//go:embed report_pdf.tmpl
+var pdfReportTemplate string
 
-//go:embed shield_empty.webp
-var shieldEmptyWebP []byte
-
-//go:embed ascii_wash.webp
-var asciiWashWebP []byte
+//go:embed report_shared.tmpl
+var sharedReportTemplate string
 
 var (
-	fontOnce       sync.Once
-	fontFaceCSS    template.CSS
-	asciiWashURI   template.URL
-	graphMotifOnce sync.Once
-	graphMotifSVG  template.HTML
-	shieldEmptyURI template.URL
+	fontOnce    sync.Once
+	fontFaceCSS template.CSS
 )
-
-func embedWebPDataURI(cache *template.URL, raw []byte) template.URL {
-	if *cache == "" && len(raw) > 0 {
-		*cache = template.URL("data:image/webp;base64," + base64.StdEncoding.EncodeToString(raw))
-	}
-	return *cache
-}
 
 func loadEmbeddedFontFaceCSS() template.CSS {
 	fontOnce.Do(func() {
@@ -66,7 +55,6 @@ func loadEmbeddedFontFaceCSS() template.CSS {
 			{500, fontMediumWOFF2},
 			{600, fontSemiBoldWOFF2},
 			{700, fontBoldWOFF2},
-			{800, fontExtraBoldWOFF2},
 		}
 		var b strings.Builder
 		for _, s := range specs {
@@ -84,8 +72,9 @@ func loadEmbeddedFontFaceCSS() template.CSS {
 	return fontFaceCSS
 }
 
-const scoreRingCircumference = 289.0265
-const gaugeArcLength = 175.929
+// maxObjectsPerFinding caps the objects listed under one finding, so a rule that flags every
+// account of a large domain does not make the HTML report too big to open.
+const maxObjectsPerFinding = 500
 
 type reportFindingItem struct {
 	model.CheckResult
@@ -99,8 +88,7 @@ type reportFindingItem struct {
 	ValidationCmd      string
 	References         []string
 	EffortLabel        string
-	EffortClass        string
-	DefaultOpen        bool
+	Owner              string
 	SearchText         string
 	DisplayObjects     []model.AffectedObject
 	ExtraObjects       int
@@ -114,16 +102,6 @@ type reportCategoryStat struct {
 	NotEvaluable int
 	Total        int
 	Percent      int
-	FailBarPct   int
-}
-
-type reportCategoryGroup struct {
-	Name      string
-	Findings  []reportFindingItem
-	CritCount int
-	HighCount int
-	ModCount  int
-	LowCount  int
 }
 
 type reportEnvStats struct {
@@ -162,63 +140,52 @@ type reportEnvStats struct {
 }
 
 type reportViewData struct {
-	SR              *model.ScanResult
-	Data            *model.ScanData
-	Graph           *graph.Graph
-	Domain          string
-	ScanID          string
-	ScanDateShort   string
-	ScanDateFull    string
-	Grade           string
-	GradeLabel      string
-	GradeClass      string
-	ScoreRingOffset float64
-	EvaluatedCount  int
-	TotalChecks     int
-	ScoreAvailable  bool
-	ScoreText       string // "73/100" or "N/A"
-	ScoreValue      string // "73" or "N/A"
-	PathTotal       string // "5", or "250 of 1,204" when the path list was capped
-	CoverageNotes   []string
-	CoveragePct     int
-	PassRate        int
-	PassArcLen      float64
-	NegPassArcLen   float64
-	FailArcLen      float64
-	Vulnerable      []reportFindingItem
-	EasyWins        []reportFindingItem
-	TopFindings     []reportFindingItem
-	SeverityGroups  []reportCategoryGroup
-	FindingGroups   []reportCategoryGroup
-	Secure          []model.CheckResult
-	NotEvaluable    []model.CheckResult
-	Categories      []reportCategoryStat
-	CritPct         int
-	HighPct         int
-	ModPct          int
-	LowPct          int
-	CritBarW        int
-	HighBarW        int
-	ModBarW         int
-	LowBarW         int
-	Env             reportEnvStats
-	ExecutiveBrief  string
-	PostureSummary  string
-	Recovery        reportRecoveryForecast
-	Strengths       []string
-	Telemetry       []reportTelemetryItem
-	AttackPaths     []reportAttackPath
-	Roadmap         []reportRoadmapPhase
-	HotObjects      []reportHotObject
-	ASCIIWashURI    template.URL
-	GraphMotifSVG   template.HTML
-	FontFaceCSS     template.CSS
-	ShieldEmptyURI  template.URL
+	SR             *model.ScanResult
+	Data           *model.ScanData
+	Graph          *graph.Graph
+	Domain         string
+	ScanID         string
+	ScanDateShort  string
+	ScanDateFull   string
+	Grade          string
+	GradeLabel     string
+	GradeClass     string
+	EvaluatedCount int
+	TotalChecks    int
+	ScoreAvailable bool
+	ScoreText      string // "73/100" or "N/A"
+	ScoreValue     string // "73" or "N/A"
+	PathTotal      string // "5", or "250 of 1,204" when the path list was capped
+	CoverageNotes  []string
+	CoveragePct    int
+	PassRate       int
+	Vulnerable     []reportFindingItem
+	EasyWins       []reportFindingItem
+	TopFindings    []reportFindingItem
+	Worst          []reportFindingItem // the three findings the summary leads with
+	Detailed       []reportFindingItem // findings the PDF explains in full
+	DetailedTitle  string
+	AllChecks      []reportFindingItem // failed, then passed, then not assessed
+	KeyRoutes      []reportRoute
+	ReachNote      string
+	Brand          Branding
+	Secure         []model.CheckResult
+	NotEvaluable   []model.CheckResult
+	Categories     []reportCategoryStat
+	Env            reportEnvStats
+	ExecutiveBrief string
+	PostureSummary string
+	Recovery       reportRecoveryForecast
+	Strengths      []string
+	Telemetry      []reportTelemetryItem
+	AttackPaths    []reportAttackPath
+	Roadmap        []reportRoadmapPhase
+	HotObjects     []reportHotObject
+	FontFaceCSS    template.CSS
 }
 
 func enrichFinding(c model.CheckResult) reportFindingItem {
 	rg, hasRG := checks.RichGuidanceFor(c.TestID, c.Name)
-	effLabel, effCls := effortForRating(c.StarRating)
 
 	desc := strings.TrimSpace(c.Description)
 	if (desc == "" || strings.HasPrefix(desc, "Evaluates Active Directory posture rule")) && hasRG && rg.Description != "" {
@@ -273,9 +240,9 @@ func enrichFinding(c model.CheckResult) reportFindingItem {
 
 	dispObjs := c.AffectedObjects
 	extraObjs := 0
-	if len(dispObjs) > 15 {
-		extraObjs = len(dispObjs) - 15
-		dispObjs = dispObjs[:15]
+	if len(dispObjs) > maxObjectsPerFinding {
+		extraObjs = len(dispObjs) - maxObjectsPerFinding
+		dispObjs = dispObjs[:maxObjectsPerFinding]
 	}
 
 	return reportFindingItem{
@@ -288,9 +255,8 @@ func enrichFinding(c model.CheckResult) reportFindingItem {
 		RemediationGUI:     remedGUI,
 		ValidationCmd:      valCmd,
 		References:         refs,
-		EffortLabel:        effLabel,
-		EffortClass:        effCls,
-		DefaultOpen:        true,
+		EffortLabel:        effortForRating(c.StarRating),
+		Owner:              ownerForFinding(c.TestID, c.Category),
 		SearchText:         buildFindingSearchText(c, desc),
 		DisplayObjects:     dispObjs,
 		ExtraObjects:       extraObjs,
@@ -461,7 +427,6 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph)
 	var vuln, easy []reportFindingItem
 	var sec, ne []model.CheckResult
 	catMap := map[string]*reportCategoryStat{}
-	groupMap := map[string]*reportCategoryGroup{}
 
 	for _, c := range sr.Checks {
 		cs, ok := catMap[c.Category]
@@ -478,22 +443,6 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph)
 				easy = append(easy, item)
 			}
 			cs.Vulnerable++
-			grp, ok := groupMap[c.Category]
-			if !ok {
-				grp = &reportCategoryGroup{Name: c.Category}
-				groupMap[c.Category] = grp
-			}
-			grp.Findings = append(grp.Findings, item)
-			switch c.Severity {
-			case model.SeverityCritical:
-				grp.CritCount++
-			case model.SeverityHigh:
-				grp.HighCount++
-			case model.SeverityModerate:
-				grp.ModCount++
-			case model.SeverityLow:
-				grp.LowCount++
-			}
 		case model.OutcomeSecure:
 			sec = append(sec, c)
 			cs.Secure++
@@ -529,7 +478,6 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph)
 		model.SeverityLow:      "LOW",
 	}
 	sevCounts := map[model.Severity]int{}
-	codeByID := make(map[string]string, len(vuln))
 	for i := range vuln {
 		sevCounts[vuln[i].Severity]++
 		prefix := sevPrefix[vuln[i].Severity]
@@ -539,32 +487,6 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph)
 		code := fmt.Sprintf("%s-%d", prefix, sevCounts[vuln[i].Severity])
 		vuln[i].FindingCode = code
 		vuln[i].SearchText = code + " " + vuln[i].SearchText
-		codeByID[vuln[i].TestID] = code
-	}
-
-	sevOrder := []struct {
-		sev   model.Severity
-		label string
-	}{
-		{model.SeverityCritical, "Critical Severity"},
-		{model.SeverityHigh, "High Severity"},
-		{model.SeverityModerate, "Moderate Severity"},
-		{model.SeverityLow, "Low Severity"},
-	}
-	var sevGroups []reportCategoryGroup
-	for _, tier := range sevOrder {
-		var items []reportFindingItem
-		for _, v := range vuln {
-			if v.Severity == tier.sev {
-				items = append(items, v)
-			}
-		}
-		if len(items) > 0 {
-			sevGroups = append(sevGroups, reportCategoryGroup{
-				Name:     tier.label,
-				Findings: items,
-			})
-		}
 	}
 
 	sort.SliceStable(easy, func(i, j int) bool {
@@ -579,19 +501,12 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph)
 		topN = vuln[:10]
 	}
 
-	maxCatFail := 1
-	for _, cs := range catMap {
-		if cs.Vulnerable > maxCatFail {
-			maxCatFail = cs.Vulnerable
-		}
-	}
 	var cats []reportCategoryStat
 	for _, cs := range catMap {
 		den := cs.Vulnerable + cs.Secure
 		if den > 0 {
-			cs.Percent = (cs.Secure * 100) / den
+			cs.Percent = roundPct(cs.Secure, den)
 		}
-		cs.FailBarPct = (cs.Vulnerable * 100) / maxCatFail
 		cats = append(cats, *cs)
 	}
 	sort.Slice(cats, func(i, j int) bool {
@@ -601,65 +516,23 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph)
 		return cats[i].Name < cats[j].Name
 	})
 
-	var groups []reportCategoryGroup
-	for _, grp := range groupMap {
-		sortFindings(grp.Findings)
-		for i := range grp.Findings {
-			if code, ok := codeByID[grp.Findings[i].TestID]; ok {
-				grp.Findings[i].FindingCode = code
-				grp.Findings[i].SearchText = code + " " + grp.Findings[i].SearchText
-			}
-		}
-		groups = append(groups, *grp)
-	}
-	sort.Slice(groups, func(i, j int) bool {
-		if len(groups[i].Findings) != len(groups[j].Findings) {
-			return len(groups[i].Findings) > len(groups[j].Findings)
-		}
-		return groups[i].Name < groups[j].Name
-	})
-
-	vTot := len(vuln)
-	pct := func(n int) int {
-		if vTot == 0 {
-			return 0
-		}
-		return (n * 100) / vTot
-	}
-	maxSev := max(sr.Summary.Critical, sr.Summary.High, sr.Summary.Moderate, sr.Summary.Low, 1)
-	barW := func(n int) int { return (n * 100) / maxSev }
-
 	evaluated := len(sec) + len(vuln)
 	total := len(sr.Checks)
 	passRate := 0
 	if evaluated > 0 {
-		passRate = (len(sec) * 100) / evaluated
+		passRate = roundPct(len(sec), evaluated)
 	}
 	covPct := 0
 	if total > 0 {
-		covPct = (evaluated * 100) / total
-	}
-	passFrac := float64(passRate) / 100.0
-	passArc := gaugeArcLength * passFrac
-	failArc := gaugeArcLength * (1.0 - passFrac)
-	if evaluated == 0 {
-		passArc = 0
-		failArc = 0
+		covPct = roundPct(evaluated, total)
 	}
 
 	scoreOK := scoring.Available(sr)
 	grade, gradeLabel, gradeClass := gradeForScore(sr.Score)
-	scoreFrac := float64(sr.Score) / 100.0
 	scoreValue := fmt.Sprint(sr.Score)
 	if !scoreOK {
 		grade, gradeLabel, gradeClass = "N/A", "Not assessed", "grade-NA"
-		scoreFrac = 0
 		scoreValue = "N/A"
-	}
-	if scoreFrac < 0 {
-		scoreFrac = 0
-	} else if scoreFrac > 1 {
-		scoreFrac = 1
 	}
 
 	domain := sr.Domain
@@ -672,65 +545,53 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph)
 		scanFull = sr.ScannedAt.UTC().Format("2006-01-02 15:04:05 UTC")
 	}
 
-	graphMotifOnce.Do(func() {
-		graphMotifSVG = buildAttackGraphMotifSVG()
-	})
-
 	env := computeEnvStats(data)
-	recovery := computeRecoveryForecast(sr, g, vuln)
+	worst := pickWorst(vuln, g)
+	recovery := computeRecoveryForecast(sr, g, worst)
+	detailed, detailedTitle := pickDetailed(vuln)
 
 	view := reportViewData{
-		SR:              sr,
-		Data:            data,
-		Graph:           g,
-		Domain:          domain,
-		ScanID:          sr.ScanID,
-		ScanDateShort:   scanShort,
-		ScanDateFull:    scanFull,
-		Grade:           grade,
-		GradeLabel:      gradeLabel,
-		GradeClass:      gradeClass,
-		ScoreRingOffset: scoreRingCircumference * (1.0 - scoreFrac),
-		EvaluatedCount:  evaluated,
-		TotalChecks:     total,
-		ScoreAvailable:  scoreOK,
-		ScoreText:       scoring.Label(sr.Score, scoreOK),
-		ScoreValue:      scoreValue,
-		PathTotal:       goPathTotalText(g),
-		CoverageNotes:   goCoverageNotes(data),
-		CoveragePct:     covPct,
-		PassRate:        passRate,
-		PassArcLen:      passArc,
-		NegPassArcLen:   -passArc,
-		FailArcLen:      failArc,
-		Vulnerable:      vuln,
-		EasyWins:        easy,
-		TopFindings:     topN,
-		SeverityGroups:  sevGroups,
-		FindingGroups:   groups,
-		Secure:          sec,
-		NotEvaluable:    ne,
-		Categories:      cats,
-		CritPct:         pct(sr.Summary.Critical),
-		HighPct:         pct(sr.Summary.High),
-		ModPct:          pct(sr.Summary.Moderate),
-		LowPct:          pct(sr.Summary.Low),
-		CritBarW:        barW(sr.Summary.Critical),
-		HighBarW:        barW(sr.Summary.High),
-		ModBarW:         barW(sr.Summary.Moderate),
-		LowBarW:         barW(sr.Summary.Low),
-		Env:             env,
-		PostureSummary:  buildDeterministicTakeaway(sr, g, vuln, easy, recovery),
-		Recovery:        recovery,
-		Strengths:       buildVerifiedStrengths(data, env, g, sec),
-		Telemetry:       buildTelemetryScope(sr, data, env, g),
-		AttackPaths:     resolveAttackPaths(g),
-		Roadmap:         buildRoadmap(vuln, g),
-		HotObjects:      buildHotObjects(vuln),
-		ASCIIWashURI:    embedWebPDataURI(&asciiWashURI, asciiWashWebP),
-		GraphMotifSVG:   graphMotifSVG,
-		FontFaceCSS:     loadEmbeddedFontFaceCSS(),
-		ShieldEmptyURI:  embedWebPDataURI(&shieldEmptyURI, shieldEmptyWebP),
+		SR:             sr,
+		Data:           data,
+		Graph:          g,
+		Domain:         domain,
+		ScanID:         sr.ScanID,
+		ScanDateShort:  scanShort,
+		ScanDateFull:   scanFull,
+		Grade:          grade,
+		GradeLabel:     gradeLabel,
+		GradeClass:     gradeClass,
+		EvaluatedCount: evaluated,
+		TotalChecks:    total,
+		ScoreAvailable: scoreOK,
+		ScoreText:      scoring.Label(sr.Score, scoreOK),
+		ScoreValue:     scoreValue,
+		PathTotal:      goPathTotalText(g),
+		CoverageNotes:  goCoverageNotes(data),
+		CoveragePct:    covPct,
+		PassRate:       passRate,
+		Vulnerable:     vuln,
+		EasyWins:       easy,
+		TopFindings:    topN,
+		Worst:          worst,
+		Detailed:       detailed,
+		DetailedTitle:  detailedTitle,
+		AllChecks:      allChecks(vuln, sec, ne),
+		KeyRoutes:      keyRoutes(g),
+		ReachNote:      reachNote(g),
+		Brand:          brand,
+		Secure:         sec,
+		NotEvaluable:   ne,
+		Categories:     cats,
+		Env:            env,
+		PostureSummary: buildDeterministicTakeaway(sr, g, vuln, recovery),
+		Recovery:       recovery,
+		Strengths:      buildVerifiedStrengths(data, env, g, sec),
+		Telemetry:      buildTelemetryScope(sr, data, env, g),
+		AttackPaths:    resolveAttackPaths(g),
+		Roadmap:        buildRoadmap(vuln, g),
+		HotObjects:     buildHotObjects(vuln),
+		FontFaceCSS:    loadEmbeddedFontFaceCSS(),
 	}
 	view.ExecutiveBrief = applyOptionalAIEnrichment(&view)
 	return view
@@ -752,14 +613,14 @@ func slugify(s string) string {
 	return b.String()
 }
 
-func effortForRating(r int) (label, cls string) {
+func effortForRating(r int) string {
 	switch {
 	case r <= 2:
-		return "Easy", "easy"
+		return "Easy"
 	case r == 3:
-		return "Moderate", "moderate"
+		return "Moderate"
 	default:
-		return "High", "high"
+		return "High"
 	}
 }
 
@@ -811,28 +672,27 @@ func isLikelyCLI(s string) bool {
 	return strings.Contains(trim, " && ") || strings.Contains(trim, " | ")
 }
 
-// WriteHTMLToWriter renders a full, single-file light-mode executive & technical HTML report to w.
-// g is the scan's stored graph (with analyst tags); nil rebuilds it from data.
+// WriteHTMLToWriter renders the complete single-file HTML report to w: every check, passed or
+// not, with its objects, commands and evidence. g is the scan's stored graph (with analyst tags);
+// nil rebuilds it from data.
 func WriteHTMLToWriter(sr *model.ScanResult, data *model.ScanData, g *graph.Graph, w io.Writer) error {
-	funcs := template.FuncMap{
-		"string":      func(v any) string { return fmt.Sprint(v) },
-		"add1":        func(i int) int { return i + 1 },
-		"slug":        slugify,
-		"effortLabel": func(r int) string { l, _ := effortForRating(r); return l },
-		"effortClass": func(r int) string { _, c := effortForRating(r); return c },
-		"stars":       func() []int { return []int{1, 2, 3, 4, 5} },
-		"caType":      caTypeName,
-		"trustDir":    trustDirectionName,
-		"isCLI":       isLikelyCLI,
-		"join":        strings.Join,
-		"isLast":      func(i, length int) bool { return i == length-1 },
-		"shortDN":     goShortDN,
-	}
-	tmpl, err := template.New("report").Funcs(funcs).Parse(richHTMLTemplate)
+	return renderReport(htmlReportTemplate, buildReportView(sr, data, g), w)
+}
+
+func renderReport(body string, view reportViewData, w io.Writer) error {
+	tmpl, err := template.New("report").Funcs(template.FuncMap{
+		"add1":     func(i int) int { return i + 1 },
+		"slug":     slugify,
+		"trustDir": trustDirectionName,
+		"shortDN":  goShortDN,
+		"names":    objectNames,
+		"outcome":  outcomeLabel,
+		"sentence": firstSentence,
+	}).Parse(sharedReportTemplate + body)
 	if err != nil {
 		return err
 	}
-	return tmpl.Execute(w, buildReportView(sr, data, g))
+	return tmpl.Execute(w, view)
 }
 
 // goShortDN shortens a DN for display without splitting a multi-byte character.

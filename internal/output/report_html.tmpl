@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Domain}} Active Directory security report</title>
+<style>
+{{.FontFaceCSS}}
+:root{color-scheme: light}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;display:flex;background:#f4f7fc;color:#11192c;font:400 14px/1.55 "Plus Jakarta Sans",system-ui,sans-serif}
+h1,h2,h3,p,ul{margin:0}h1{font-size:28px;line-height:1.2;letter-spacing:-.02em}h2{font-size:23px;line-height:1.25;letter-spacing:-.02em}h3{font-size:16px}
+a{color:#1c4bd9}.muted{color:#51607a}
+nav{flex:none;width:236px;height:100vh;position:sticky;top:0;overflow:auto;padding:26px 18px;background:#e8edf6;display:flex;flex-direction:column;gap:3px}
+nav a{padding:10px 12px;border-radius:7px;color:#11192c;text-decoration:none}nav a:hover{background:#dbe3f1}nav a.on{background:#fff;font-weight:700}
+.brand{display:flex;align-items:center;gap:7px;margin:0 0 20px 10px}.brand img{max-width:180px;max-height:48px}
+.logo{height:26px;width:auto}.logo-word{font-size:16px;font-weight:700}.logo-word b{color:#0684c4}
+main{flex:1;min-width:0;max-width:1320px;padding:34px 44px 60px}
+section{margin-bottom:46px}section>h2{margin-bottom:6px}section>.sub{margin-bottom:16px;color:#51607a;max-width:80ch}
+.card{background:#fff;border:1px solid #d5deec;border-radius:10px;overflow:hidden;margin-bottom:16px}.pad{padding:18px 20px}
+.score{display:flex;gap:28px;align-items:center;flex-wrap:wrap}.score .n{font-size:64px;line-height:1;font-weight:700;letter-spacing:-.04em}.score .n small{font-size:15px;font-weight:400;letter-spacing:0;color:#51607a}.score p{flex:1 1 380px;max-width:80ch}
+.grade-A .n,.grade-B .n{color:#14703f}.grade-C .n{color:#806000}.grade-D .n{color:#b4540a}.grade-F .n{color:#c62a2f}
+.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:18px}.nums div{color:#51607a;font-size:13px}.nums b{display:block;font-size:26px;line-height:1.25;color:#11192c}
+.nums b.critical,.critical{color:#c62a2f}.nums b.high,.high{color:#b4540a}.nums b.moderate,.moderate{color:#806000}.nums b.low,.low{color:#51607a}
+.sev{font-weight:600;text-transform:capitalize}
+.Failed{color:#c62a2f}.Passed{color:#14703f}.Not{color:#51607a}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th{text-align:left;font-size:12.5px;font-weight:600;color:#51607a;padding:10px 12px;border-bottom:1px solid #d5deec;white-space:nowrap}
+td{padding:10px 12px;border-bottom:1px solid #e3e9f3;vertical-align:top;overflow-wrap:break-word}td.mono,td .mono{overflow-wrap:anywhere}tr:last-child>td{border-bottom:0}
+th:first-child,td:first-child{padding-left:20px}th:last-child,td:last-child{padding-right:20px}
+.r{text-align:right;white-space:nowrap}
+.bar{display:flex;align-items:center;gap:10px;min-width:150px}.bar i{flex:1;height:8px;border-radius:4px;background:#dfe6f1;overflow:hidden}.bar i::before{content:"";display:block;height:100%;width:var(--w);background:#1c4bd9}.bar b{width:40px;text-align:right}
+code,.mono{font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+.cmd{position:relative;background:#f4f7fc;border-radius:6px;padding:10px 74px 10px 13px}.cmd code{white-space:pre-wrap;overflow-wrap:anywhere}
+.cmd button{position:absolute;top:6px;right:6px;font:600 12px "Plus Jakarta Sans",sans-serif;color:#1c4bd9;background:#fff;border:1px solid #b9c5da;border-radius:5px;padding:4px 10px;cursor:pointer}
+.tools{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.tools button,.tools input,.tools select{font:inherit;min-height:42px;border:1px solid #b9c5da;border-radius:8px;background:#fff;color:#11192c;padding:0 14px}.tools button{font-weight:600;cursor:pointer}.tools button[aria-pressed=true]{background:#1c4bd9;border-color:#1c4bd9;color:#fff}.tools input{flex:1 1 220px}
+.row,.head{display:grid;grid-template-columns:104px 84px minmax(0,1fr) 118px 92px 18px;gap:14px;align-items:center;padding:11px 20px}
+.head{font-size:12.5px;font-weight:600;color:#51607a;border-bottom:1px solid #d5deec}
+details.check{border-bottom:1px solid #e3e9f3}details.check:last-of-type{border-bottom:0}
+summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary:hover{background:#f8faff}
+:focus-visible{outline:2px solid #1c4bd9;outline-offset:2px}summary:focus-visible{outline-offset:-2px}
+.row b{font-weight:700}.row .t{font-weight:600}.row .x::before{content:"+";font-size:20px;line-height:1;color:#51607a}details[open]>summary .x::before{content:"\2212"}
+.kv{display:grid;grid-template-columns:118px minmax(0,1fr);gap:12px 16px;padding:6px 20px 24px;max-width:1040px}.kv>dt{font-size:13px;font-weight:600;color:#51607a}.kv>dd{margin:0;overflow-wrap:anywhere}
+.objs{max-height:340px;overflow:auto;border:1px solid #e3e9f3;border-radius:6px}.objs td,.objs th{padding:6px 12px!important}.objs th{position:sticky;top:0;background:#fff}
+.path{border-bottom:1px solid #e3e9f3}.path summary{display:flex;gap:16px;align-items:center;padding:12px 20px}.path summary .mono{flex:1;overflow-wrap:anywhere}
+.hop{padding:0 20px 16px}.hop .mono b{color:#1c4bd9}.hop p{margin:4px 0 8px}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:16px;margin-bottom:16px}.facts .card{margin:0}.facts dl{display:grid;grid-template-columns:1fr auto;gap:7px 14px;margin:10px 0 0}.facts dt{color:#51607a}.facts dd{margin:0;text-align:right;font-weight:600}
+.empty{padding:22px 20px;color:#51607a}
+[hidden]{display:none!important}
+@media (max-width:900px){body{display:block}nav{position:static;width:auto;height:auto;flex-direction:row;overflow-x:auto;padding:12px 16px}nav a{white-space:nowrap}.brand{margin:0 10px 0 0}main{padding:22px 16px 40px}.head{display:none}.row{grid-template-columns:auto auto minmax(0,1fr) 18px;row-gap:4px}.row .t{grid-column:1/4;grid-row:2}.row .x{grid-column:4;grid-row:1}.row .id{grid-column:3;grid-row:1}.row .c{display:none}.kv{grid-template-columns:minmax(0,1fr);gap:4px}.kv>dd{margin-bottom:10px}}
+@media print{body{display:block;background:#fff}nav,.tools,.cmd button{display:none}main{padding:0;max-width:none}.objs{max-height:none}}
+</style>
+</head>
+<body>
+<nav aria-label="Report sections">
+  <div class="brand">{{if .Brand.Logo}}<img src="{{.Brand.Logo}}" alt="{{.Brand.Company}}">{{else}}{{template "logo"}}{{end}}</div>
+  <a href="#summary">Summary</a><a href="#scores">Scores by area</a><a href="#plan">Fix plan</a><a href="#paths">Attack paths</a><a href="#checks">All checks</a><a href="#objects">Affected objects</a><a href="#environment">Environment</a><a href="#collected">What was collected</a>
+</nav>
+<main>
+<section id="summary">
+  <h1>{{.Domain}}</h1>
+  <p class="muted" style="margin:4px 0 18px">Active Directory security report, {{.ScanDateFull}}{{if .Brand.Client}}, prepared for {{.Brand.Client}}{{end}}{{if .Brand.Company}}, {{.Brand.Company}}{{end}}</p>
+  <div class="card pad score {{.GradeClass}}"><div class="n">{{.ScoreValue}}{{if .ScoreAvailable}}<small> / 100</small>{{end}}</div><p><strong>{{.GradeLabel}}, Grade {{.Grade}}.</strong> {{.PostureSummary}}</p></div>
+  {{if .ExecutiveBrief}}<div class="card pad"><strong>Executive Brief (AI-generated, review before sharing)</strong><p>{{.ExecutiveBrief}}</p></div>{{end}}
+  <div class="card pad nums"><div><b class="critical">{{.SR.Summary.Critical}}</b>critical</div><div><b class="high">{{.SR.Summary.High}}</b>high</div><div><b class="moderate">{{.SR.Summary.Moderate}}</b>moderate</div><div><b class="low">{{.SR.Summary.Low}}</b>low</div><div><b>{{len .Secure}}</b>passed</div><div><b>{{len .NotEvaluable}}</b>not assessed</div><div><b>{{.PathTotal}}</b>with a Tier-0 path</div></div>
+  {{if .Worst}}<div class="card"><table><thead><tr><th>Worst problems</th><th>Fix</th><th>Owner</th><th>Effort</th></tr></thead><tbody>{{range .Worst}}<tr><td><a href="#finding-{{slug .TestID}}"><strong>{{.Name}}</strong></a></td><td>{{if .RemediationSummary}}{{.RemediationSummary}}{{else}}See the finding{{end}}</td><td>{{.Owner}}</td><td>{{.EffortLabel}}</td></tr>{{end}}</tbody></table></div>{{end}}
+  {{if .Strengths}}<div class="card pad"><h3>Already in good shape</h3><ul style="margin-top:6px;padding-left:20px">{{range .Strengths}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
+</section>
+
+<section id="scores">
+  <h2>Scores by area</h2><p class="sub">{{.EvaluatedCount}} of {{.TotalChecks}} checks could be assessed ({{.CoveragePct}}%). The percentage counts assessed checks only.</p>
+  <div class="card scroll"><table><thead><tr><th>Area</th><th style="width:34%">Passed</th><th class="r">Passed</th><th class="r">Failed</th><th class="r">Not assessed</th></tr></thead><tbody>
+  {{range .Categories}}<tr><td><strong>{{.Name}}</strong></td><td><div class="bar"><i style="--w:{{.Percent}}%"></i><b>{{.Percent}}%</b></div></td><td class="r">{{.Secure}}</td><td class="r">{{.Vulnerable}}</td><td class="r">{{.NotEvaluable}}</td></tr>{{end}}
+  <tr><td><strong>All areas</strong></td><td><div class="bar"><i style="--w:{{.PassRate}}%"></i><b>{{.PassRate}}%</b></div></td><td class="r"><strong>{{len .Secure}}</strong></td><td class="r"><strong>{{len .Vulnerable}}</strong></td><td class="r"><strong>{{len .NotEvaluable}}</strong></td></tr>
+  </tbody></table></div>
+</section>
+
+<section id="plan">
+  <h2>Fix plan</h2><p class="sub">Critical and high findings in the order to handle them. Moderate and low ones are under All checks.</p>
+  {{range .Roadmap}}<h3 style="margin:14px 0 8px">{{.Title}}, {{.Horizon}} <span class="muted" style="font-weight:400">({{len .Items}})</span></h3>
+  <div class="card scroll"><table><thead><tr><th>Finding</th><th>Severity</th><th>Owner</th><th>Effort</th><th>Impact</th></tr></thead><tbody>{{range .Items}}<tr><td><a href="#finding-{{slug .TestID}}">{{.Name}}</a> <span class="mono muted">{{.FindingCode}}</span></td><td class="sev {{.Severity}}">{{.Severity}}</td><td>{{.Owner}}</td><td>{{.EffortLabel}}</td><td>{{.ImpactNote}}</td></tr>{{end}}</tbody></table></div>
+  {{else}}<div class="card empty">No critical or high findings.</div>{{end}}
+</section>
+
+<section id="paths">
+  <h2>Attack paths</h2><p class="sub">{{.ReachNote}} The graph holds {{.Graph.Stats.TotalNodes}} objects and {{.Graph.Stats.TotalEdges}} relationships.</p>
+  {{if .Graph.ChokePoints}}<h3 style="margin-bottom:8px">Choke points</h3>
+  <div class="card scroll"><table><thead><tr><th>Change</th><th>Relationship</th><th class="r">Cut off</th><th class="r">Weakened</th></tr></thead><tbody>{{range .Graph.ChokePoints}}<tr><td>{{.Remediation}}</td><td class="mono">{{.SourceName}} <b>{{.EdgeKind}}</b> {{.TargetName}}</td><td class="r"><strong>{{.PathsCount}}</strong></td><td class="r">{{.PathsWeakened}}</td></tr>{{end}}</tbody></table></div>
+  <p class="muted" style="margin:-6px 0 18px">Cut off: accounts and groups that lose every route. Weakened: those left with only less likely routes.</p>{{end}}
+  <h3 style="margin-bottom:8px">Routes{{if .Graph.Stats.PathsTruncated}} <span class="muted" style="font-weight:400">(the first {{len .AttackPaths}} of {{.Graph.Stats.TotalPaths}}; the rest are in kad ui)</span>{{end}}</h3>
+  <div class="card">{{range .AttackPaths}}<details class="path"><summary><span class="mono">{{.Summary}}</span><span class="muted">{{.Length}} hop{{if ne .Length 1}}s{{end}}{{if .Alternatives}}, {{.Alternatives}} other route{{if ne .Alternatives 1}}s{{end}}{{end}}</span>{{if .LikelihoodPct}}<strong>{{.LikelihoodPct}}%</strong>{{end}}</summary>
+    {{range $i, $h := .Hops}}<div class="hop"><div class="mono">{{add1 $i}}. {{$h.FromName}}{{if $h.FromOwned}} (owned){{end}} <b>{{$h.EdgeKind}}</b> {{$h.ToName}}{{if $h.ToTier0}} (Tier-0){{end}}</div>{{if $h.Proof}}<p>{{$h.Proof}}</p>{{end}}{{if $h.PoC}}<div class="cmd"><code>{{$h.PoC}}</code></div>{{end}}{{if $h.Remediation}}<p><strong>Fix:</strong> {{$h.Remediation}}</p>{{end}}</div>{{end}}
+  </details>{{else}}<div class="empty">No route to Tier-0 was found in the data collected.</div>{{end}}</div>
+</section>
+
+<section id="checks">
+  <h2>All {{.TotalChecks}} checks</h2><p class="sub">Every rule with its result. Open one for the reason, affected objects, commands and fix.</p>
+  <div class="tools" id="results"><button type="button" aria-pressed="true" data-v="">All {{.TotalChecks}}</button><button type="button" aria-pressed="false" data-v="Failed">Failed {{len .Vulnerable}}</button><button type="button" aria-pressed="false" data-v="Passed">Passed {{len .Secure}}</button><button type="button" aria-pressed="false" data-v="Not assessed">Not assessed {{len .NotEvaluable}}</button></div>
+  <div class="tools"><input type="search" id="q" placeholder="Search checks, rule IDs or objects" aria-label="Search checks"><select id="sev" aria-label="Severity"><option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="moderate">Moderate</option><option value="low">Low</option></select><select id="cat" aria-label="Area"><option value="">All areas</option>{{range .Categories}}<option>{{.Name}}</option>{{end}}</select><button type="button" id="easy" aria-pressed="false">Quick wins</button><button type="button" id="all">Open all shown</button></div>
+  <p class="muted" id="shown" aria-live="polite" style="margin-bottom:8px"></p>
+  <div class="card"><div class="head"><span>Result</span><span>Severity</span><span>Check</span><span>Rule</span><span>Affected</span><span></span></div>
+  {{range .AllChecks}}{{$o := outcome .Outcome}}<details class="check" id="finding-{{slug .TestID}}" data-o="{{$o}}" data-s="{{.Severity}}" data-c="{{.Category}}" data-e="{{.IsEasyWin}}" data-t="{{.SearchText}}"><summary class="row"><b class="{{$o}}">{{$o}}</b><span class="sev {{.Severity}}">{{.Severity}}</span><span class="t">{{.Name}}</span><span class="mono muted id">{{.TestID}}</span><span class="muted c">{{if eq $o "Failed"}}{{.AffectedCount}}{{else if eq $o "Passed"}}none{{else}}unknown{{end}}</span><span class="x" aria-hidden="true"></span></summary>
+    <dl class="kv"><dt>Area</dt><dd>{{.Category}}{{if .IsCustom}}, custom finding{{end}}</dd>
+    {{if eq $o "Not assessed"}}<dt>Not assessed</dt><dd>{{if .NotEvaluableReason}}{{.NotEvaluableReason}}{{else}}The data this check needs was not collected.{{end}}</dd>{{else if eq $o "Passed"}}<dt>Result</dt><dd>Checked. This problem was not found in the data collected.</dd>{{end}}
+    {{if .Description}}<dt>What it checks</dt><dd>{{.Description}}</dd>{{end}}
+    {{if and (eq $o "Failed") .HackerProse}}<dt>Why it matters</dt><dd>{{.HackerProse}}</dd>{{end}}
+    {{if .AnalystNotes}}<dt>Analyst notes</dt><dd>{{.AnalystNotes}}</dd>{{end}}
+    {{if .DisplayObjects}}<dt>Objects ({{len .AffectedObjects}})</dt><dd><div class="objs"><table><thead><tr><th>Object</th><th>Type</th><th>Distinguished name</th></tr></thead><tbody>{{range .DisplayObjects}}<tr><td><strong>{{.DisplayName}}</strong></td><td>{{.Type}}</td><td class="mono">{{if .DN}}{{.DN}}{{else}}{{.ID}}{{end}}</td></tr>{{end}}</tbody></table></div>{{if .ExtraObjects}}<p class="muted">{{.ExtraObjects}} more are in kad ui and the JSON export.</p>{{end}}</dd>{{end}}
+    {{if .VerificationCLI}}<dt>Verify</dt><dd><div class="cmd"><code>{{.VerificationCLI}}</code></div></dd>{{end}}
+    {{if ne $o "Passed"}}{{if .RemediationSummary}}<dt>Fix</dt><dd>{{.RemediationSummary}}</dd>{{end}}{{if .RemediationCLI}}<dt>Fix command</dt><dd><div class="cmd"><code>{{.RemediationCLI}}</code></div></dd>{{end}}{{if .RemediationGUI}}<dt>GUI steps</dt><dd>{{.RemediationGUI}}</dd>{{end}}{{if .ValidationCmd}}<dt>Check after</dt><dd><div class="cmd"><code>{{.ValidationCmd}}</code></div></dd>{{end}}{{end}}
+    {{if eq $o "Failed"}}<dt>Effort</dt><dd>{{.EffortLabel}}{{if .IsEasyWin}}, quick win{{end}}. Owner: {{.Owner}}. Score weight {{.Weight}}.</dd>{{end}}
+    {{if .References}}<dt>References</dt><dd>{{range $i, $r := .References}}{{if $i}}<br>{{end}}{{$r}}{{end}}</dd>{{end}}</dl></details>
+  {{else}}<div class="empty">No checks were run.</div>{{end}}</div>
+</section>
+
+<section id="objects">
+  <h2>Affected objects</h2><p class="sub">The objects named by the most findings.</p>
+  <div class="card scroll">{{if .HotObjects}}<table><thead><tr><th>Object</th><th>Type</th><th>Highest</th><th class="r">Findings</th><th>Linked findings</th></tr></thead><tbody>{{range .HotObjects}}<tr><td><strong>{{.DisplayName}}</strong>{{if .DN}}<div class="mono muted">{{shortDN .DN}}</div>{{end}}</td><td>{{.Type}}</td><td class="sev {{.MaxSeverity}}">{{.MaxSeverity}}</td><td class="r">{{.Count}}</td><td class="mono">{{range $i, $r := .Refs}}{{if $i}}, {{end}}<a href="#finding-{{slug $r.TestID}}" title="{{$r.Name}}">{{$r.TestID}}</a>{{end}}</td></tr>{{end}}</tbody></table>{{else}}<div class="empty">No finding names a specific object.</div>{{end}}</div>
+</section>
+
+<section id="environment">
+  <h2>Environment</h2><p class="sub">The domain as it was when the data was collected.</p>
+  <div class="facts">
+    <div class="card pad"><h3>Domain</h3><dl>{{if .Data.Domain}}<dt>Domain level</dt><dd>{{.Env.DFLName}}</dd><dt>Forest level</dt><dd>{{.Env.FFLName}}</dd><dt>Machine account quota</dt><dd>{{.Data.Domain.MachineAccountQuota}}</dd><dt>Entra ID sync</dt><dd>{{if .Data.Domain.EntraIDSyncDetected}}Detected{{else}}Not detected{{end}}</dd><dt>Recycle Bin</dt><dd>{{if .Data.Domain.RecycleBinCollected}}{{if .Data.Domain.IsRecycleBinEnabled}}On{{else}}Off{{end}}{{else}}Unknown{{end}}</dd><dt>krbtgt password age</dt><dd>{{if .Data.Domain.KRBTGTPasswordLastSet}}{{.Data.Domain.KRBTGTPasswordAge}} days{{else}}Unknown{{end}}</dd>{{else}}<dt>Domain</dt><dd>{{.Domain}}</dd>{{end}}</dl></div>
+    <div class="card pad"><h3>Accounts and computers</h3><dl><dt>Users, enabled of all</dt><dd>{{.Env.EnabledUsers}} of {{.Env.TotalUsers}}</dd><dt>Privileged users</dt><dd>{{.Env.PrivilegedUsers}}</dd><dt>Password never expires</dt><dd>{{.Env.PwdNeverExpiresUsers}}</dd><dt>Never logged on</dt><dd>{{.Env.NeverLoggedOnUsers}}</dd><dt>Computers, enabled of all</dt><dd>{{.Env.EnabledComputers}} of {{.Env.TotalComputers}}</dd><dt>With LAPS</dt><dd>{{.Env.LAPSComputers}}</dd><dt>Stale / old Windows</dt><dd>{{.Env.StaleComputers}} / {{.Env.LegacyComputers}}</dd><dt>Groups, privileged of all</dt><dd>{{.Env.PrivilegedGroupsCount}} of {{.Env.TotalGroups}}</dd></dl></div>
+    <div class="card pad"><h3>Servers and policy</h3><dl><dt>Domain controllers</dt><dd>{{.Env.TotalDCs}}{{if .Env.RODCs}} ({{.Env.RODCs}} read-only){{end}}</dd><dt>DCs enforcing LDAP signing</dt><dd>{{.Env.LDAPSigningDCs}} of {{.Env.TotalDCs}}</dd><dt>DCs requiring SMB signing</dt><dd>{{.Env.SMBSigningDCs}} of {{.Env.TotalDCs}}</dd><dt>CAs / templates</dt><dd>{{.Env.TotalCAs}} / {{.Env.TotalTemplates}}</dd><dt>GPOs / OUs</dt><dd>{{.Env.TotalGPOs}} / {{.Env.TotalOUs}}</dd><dt>Trusts / DNS zones</dt><dd>{{.Env.TotalTrusts}} / {{.Env.TotalDNSZones}}</dd><dt>gMSAs</dt><dd>{{.Env.TotalGMSAs}}</dd></dl></div>
+    <div class="card pad"><h3>Password policy</h3><dl>{{if .Data.Domain}}{{with .Data.Domain.PasswordPolicy}}<dt>Minimum length</dt><dd>{{.MinLength}}</dd><dt>Maximum age</dt><dd>{{if .NeverExpires}}Never expires{{else}}{{.MaxAge}} days{{end}}</dd><dt>History</dt><dd>{{.HistoryCount}}</dd><dt>Complexity</dt><dd>{{if .ComplexityEnabled}}On{{else}}Off{{end}}</dd>{{else}}<dt>Password policy</dt><dd>Not collected</dd>{{end}}{{with .Data.Domain.LockoutPolicy}}<dt>Lockout after</dt><dd>{{if .Threshold}}{{.Threshold}} tries{{else}}Never{{end}}</dd><dt>Lockout lasts</dt><dd>{{if .UntilAdminUnlock}}Until unlocked{{else}}{{.Duration}} min{{end}}</dd>{{else}}<dt>Lockout policy</dt><dd>Not collected</dd>{{end}}{{else}}<dt>Policies</dt><dd>Not collected</dd>{{end}}</dl></div>
+  </div>
+  {{if .Data.DCs}}<div class="card scroll"><table><thead><tr><th>Domain controller</th><th>Operating system</th><th>Role</th></tr></thead><tbody>{{range .Data.DCs}}<tr><td><strong>{{.Hostname}}</strong></td><td>{{.OperatingSystem}}</td><td>{{if .IsRODC}}Read-only{{else}}Writable{{end}}</td></tr>{{end}}</tbody></table></div>{{end}}
+  {{if .Env.PrivGroups}}<div class="card scroll"><table><thead><tr><th>Privileged group</th><th class="r">Direct members</th><th>Distinguished name</th></tr></thead><tbody>{{range .Env.PrivGroups}}<tr><td><strong>{{.SAMAccountName}}</strong></td><td class="r">{{len .Members}}</td><td class="mono">{{.DN}}</td></tr>{{end}}</tbody></table></div>{{end}}
+  {{if .Data.CAs}}<div class="card scroll"><table><thead><tr><th>Certificate authority</th><th>Host</th><th>Requester-supplied SAN (ESC6)</th></tr></thead><tbody>{{range .Data.CAs}}<tr><td><strong>{{.Name}}</strong></td><td>{{.DNSName}}</td><td>{{if .ArbitrarySANAllowed}}<strong class="critical">Allowed</strong>{{else if or .EditFlagsCollected .RegistryCollected}}Blocked{{else}}Not checked{{end}}</td></tr>{{end}}</tbody></table></div>{{end}}
+  {{if .Data.Trusts}}<div class="card scroll"><table><thead><tr><th>Trust partner</th><th>Direction</th><th>State</th></tr></thead><tbody>{{range .Data.Trusts}}<tr><td><strong>{{if .TrustPartner}}{{.TrustPartner}}{{else}}{{.PartnerDN}}{{end}}</strong></td><td>{{trustDir .TrustDirection}}</td><td>{{if .IsActive}}Active{{else}}Inactive{{end}}</td></tr>{{end}}</tbody></table></div>{{end}}
+</section>
+
+<section id="collected">
+  <h2>What was collected</h2><p class="sub">Checks that need data missing here are marked Not assessed.</p>
+  <div class="card scroll"><table><thead><tr><th>Source</th><th>Status</th><th>Detail</th></tr></thead><tbody>{{range .Telemetry}}<tr><td><strong>{{.Label}}</strong></td><td>{{.Value}}</td><td>{{.Detail}}</td></tr>{{end}}</tbody></table></div>
+  {{if .CoverageNotes}}<div class="card pad"><h3>Notes from the collection</h3><ul style="margin-top:6px;padding-left:20px">{{range .CoverageNotes}}<li>{{.}}</li>{{end}}</ul></div>{{end}}
+  <p class="muted">Made with KeylineAD (Apache-2.0). Scan {{.ScanID}}.</p>
+</section>
+</main>
+<script>
+(function(){
+  var $=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))},id=function(i){return document.getElementById(i)};
+  var checks=$("details.check"),f={o:"",s:"",c:"",e:false,q:""};
+  function apply(){var n=0;checks.forEach(function(d){var x=d.dataset,ok=(!f.o||x.o===f.o)&&(!f.s||x.s===f.s)&&(!f.c||x.c===f.c)&&(!f.e||(x.e==="true"&&x.o==="Failed"))&&(!f.q||x.t.toLowerCase().indexOf(f.q)>=0);d.hidden=!ok;if(ok)n++});id("shown").textContent=n+" shown"}
+  $("#results button").forEach(function(b){b.onclick=function(){f.o=b.dataset.v;$("#results button").forEach(function(o){o.setAttribute("aria-pressed",o===b)});apply()}});
+  id("q").oninput=function(){f.q=this.value.trim().toLowerCase();apply()};id("sev").onchange=function(){f.s=this.value;apply()};id("cat").onchange=function(){f.c=this.value;apply()};
+  id("easy").onclick=function(){f.e=!f.e;this.setAttribute("aria-pressed",f.e);apply()};
+  id("all").onclick=function(){var v=checks.filter(function(d){return !d.hidden}),open=v.some(function(d){return !d.open});v.forEach(function(d){d.open=open});this.textContent=open?"Close all shown":"Open all shown"};
+  function reveal(){var d=location.hash.length>1&&id(decodeURIComponent(location.hash.slice(1)));if(d&&d.tagName==="DETAILS"){if(d.hidden){f={o:"",s:"",c:"",e:false,q:""};id("q").value=id("sev").value=id("cat").value="";id("easy").setAttribute("aria-pressed",false);$("#results button").forEach(function(o){o.setAttribute("aria-pressed",!o.dataset.v)});apply()}d.open=true;d.scrollIntoView()}}
+  window.addEventListener("hashchange",reveal);
+  $(".cmd").forEach(function(c){var b=document.createElement("button");b.type="button";b.textContent="Copy";b.onclick=function(){var t=c.querySelector("code").textContent,done=function(){b.textContent="Copied";setTimeout(function(){b.textContent="Copy"},1400)};if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(done)}else{var a=document.createElement("textarea");a.value=t;document.body.appendChild(a);a.select();document.execCommand("copy");a.remove();done()}};c.appendChild(b)});
+  var links=$("nav a");if("IntersectionObserver" in window){var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting)links.forEach(function(a){a.classList.toggle("on",a.getAttribute("href")==="#"+e.target.id)})})},{rootMargin:"-10% 0px -80% 0px"});$("main section").forEach(function(s){io.observe(s)})}
+  window.addEventListener("beforeprint",function(){checks.forEach(function(d){if(!d.hidden)d.open=true})});
+  apply();reveal();
+})();
+</script>
+</body>
+</html>
