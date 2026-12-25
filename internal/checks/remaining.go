@@ -200,7 +200,7 @@ func registerRemainingChecks() {
 			// Prefer unicodePwd's replication metadata: it shows when the Kerberos key really
 			// rolled over, which a refreshed pwdLastSet would hide.
 			set, real := rmPasswordSetTime(data, c.DN, c.SID, c.PasswordLastSet)
-			if set == nil || time.Since(*set) > 30*24*time.Hour {
+			if set == nil || rmRefTime(data).Sub(*set) > 30*24*time.Hour {
 				o := computerObj(c)
 				if real && set != nil {
 					o.DisplayName = fmt.Sprintf("%s (key last rolled over %s, from replication metadata)", c.Name, set.Format("2006-01-02"))

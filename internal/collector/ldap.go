@@ -38,6 +38,17 @@ type Client struct {
 	server     string
 	// forestRootDN is rootDSE rootDomainNamingContext (ForestDnsZones lives under it).
 	forestRootDN string
+	// refTime is when the directory was read: zero for a live connection (ages are measured from
+	// now), the capture time for an AD Explorer snapshot.
+	refTime time.Time
+}
+
+// now is the moment ages are measured from.
+func (c *Client) now() time.Time {
+	if !c.refTime.IsZero() {
+		return c.refTime
+	}
+	return time.Now()
 }
 
 // Connect establishes an LDAP connection and authenticates with the credential type in cfg.
@@ -299,7 +310,7 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 	if len(krbtgtEntries) > 0 {
 		if ps := fileTimeToTime(krbtgtEntries[0].GetAttributeValue("pwdLastSet")); ps != nil {
 			info.KRBTGTPasswordLastSet = ps
-			info.KRBTGTPasswordAge = int(time.Since(*ps).Hours() / 24)
+			info.KRBTGTPasswordAge = int(c.now().Sub(*ps).Hours() / 24)
 		}
 	}
 
@@ -426,7 +437,7 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 		return nil, err
 	}
 
-	now := time.Now()
+	now := c.now()
 	var accounts []model.Account
 	for _, e := range entries {
 		uac := attrInt64(e, "userAccountControl")
@@ -524,7 +535,7 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 		return nil, err
 	}
 
-	now := time.Now()
+	now := c.now()
 	var computers []model.Computer
 	for _, e := range entries {
 		// Managed service account classes derive from computer; CollectAccounts reads them. They

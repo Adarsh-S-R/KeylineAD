@@ -189,5 +189,5 @@ Files are streamed, up to 1 GiB each (about 500,000 users), and a UTF-8 byte-ord
 
 - Replication metadata, hybrid identity, SCCM, WMI filter, SYSVOL permission, snapshot and event-log support are unit-tested against fixtures, the snapshot reader against a public DetectionLab snapshot and the event-log reader against public sample logs. They have not yet been run against a live lab domain.
 - Checks are unit-tested against fixtures. Validate results on a lab domain before relying on them.
-- `kad kerberoast` has no automated tests yet and has not been run against a live KDC.
+- `kad kerberoast` was checked against an MIT Kerberos KDC (RC4, AES128 and AES256 hashes crack in hashcat) but has not been run against a live Active Directory KDC. For an AES ticket requested with `--spn`, pass `--account <sAMAccountName>`; `--scan-id` fills it in.
 - Certificate logon is tested against a local TLS server, not yet against a live DC.

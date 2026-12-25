@@ -157,24 +157,24 @@ const (
 	r1NewAccount = 30 * r1Day
 )
 
-// r1Older reports whether t is set and older than days (+ slack).
-func r1Older(t *time.Time, days int, slack time.Duration) bool {
-	return t != nil && !t.IsZero() && time.Since(*t) > time.Duration(days)*r1Day+slack
+// r1Older reports whether t is set and was older than days (+ slack) when the data was collected.
+func r1Older(data *model.ScanData, t *time.Time, days int, slack time.Duration) bool {
+	return t != nil && !t.IsZero() && rmRefTime(data).Sub(*t) > time.Duration(days)*r1Day+slack
 }
 
-// r1IsNewAccount: created in the last 30 days (whenCreated, or pwdLastSet when whenCreated was
+// r1IsNewAccount: created in the 30 days before the data was collected (whenCreated, or pwdLastSet when whenCreated was
 // not collected - pwdLastSet is stamped at creation). lastLogonTimestamp is unset until the
 // first logon replicates, so a brand-new account is not "never logged on" yet.
-func r1IsNewAccount(a model.Account) bool {
+func r1IsNewAccount(data *model.ScanData, a model.Account) bool {
 	if a.WhenCreated != nil && !a.WhenCreated.IsZero() {
-		return time.Since(*a.WhenCreated) < r1NewAccount
+		return rmRefTime(data).Sub(*a.WhenCreated) < r1NewAccount
 	}
-	return a.PasswordLastSet != nil && !a.PasswordLastSet.IsZero() && time.Since(*a.PasswordLastSet) < r1NewAccount
+	return a.PasswordLastSet != nil && !a.PasswordLastSet.IsZero() && rmRefTime(data).Sub(*a.PasswordLastSet) < r1NewAccount
 }
 
 // r1NeverLoggedOn: no lastLogonTimestamp and not created recently.
-func r1NeverLoggedOn(a model.Account) bool {
-	return (a.LastLogon == nil || a.LastLogon.IsZero()) && !r1IsNewAccount(a)
+func r1NeverLoggedOn(data *model.ScanData, a model.Account) bool {
+	return (a.LastLogon == nil || a.LastLogon.IsZero()) && !r1IsNewAccount(data, a)
 }
 
 // r1HasLastLogon reports whether lastLogonTimestamp was collected. With a Coverage record it

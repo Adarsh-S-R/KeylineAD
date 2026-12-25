@@ -190,7 +190,7 @@ func registerExtraChecks() {
 				continue
 			}
 			known = true
-			if dc.IsStale || time.Since(*dc.LastLogon) > 90*24*time.Hour {
+			if dc.IsStale || rmRefTime(data).Sub(*dc.LastLogon) > 90*24*time.Hour {
 				affected = append(affected, model.AffectedObject{Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
 			}
 		}

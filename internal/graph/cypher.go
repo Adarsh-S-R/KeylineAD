@@ -257,7 +257,7 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 			if _, ok := reach[n.ID]; !ok {
 				continue
 			}
-			if matchNodeSpec(n, pm.left) {
+			if matchNodeSpec(n, pm.left) && (pm.left.alias == pm.right.alias || pm.where.couldMatch(pm.left.alias, &n)) {
 				starts = append(starts, n)
 			}
 		}
@@ -267,7 +267,7 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 			if len(paths) >= rowCap {
 				break
 			}
-			foundForStart := bfsCypherPaths(start, pm, nodeMap, adj, reach, func(nodeSeq []string, edgeSeq []Edge) bool {
+			bfsCypherPaths(start, pm, nodeMap, adj, reach, func(nodeSeq []string, edgeSeq []Edge) (accepted, stop bool) {
 				endNode := nodeMap[nodeSeq[len(nodeSeq)-1]]
 				if pm.where != nil {
 					var relEdge *Edge
@@ -283,7 +283,7 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 						envEdges = map[string]*Edge{pm.rel.alias: relEdge}
 					}
 					if !pm.where.eval(envNodes, envEdges) {
-						return false
+						return false, false
 					}
 				}
 
@@ -315,9 +315,8 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 					"target": endNode.Name,
 					"hops":   len(edgeSeq),
 				})
-				return len(paths) >= rowCap
+				return true, len(paths) >= rowCap
 			})
-			_ = foundForStart
 		}
 	}
 
@@ -365,7 +364,7 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 }
 
 // cypherReach returns, for every node that can reach a node matching the pattern's right-hand
-// side within the hop bound, its distance in hops (0 for a matching node itself).
+// side (and what WHERE asks of it) within the hop bound, its distance in hops (0 for a matching node itself).
 func cypherReach(g *Graph, adj map[string][]Edge, pm parsedMatch) map[string]int {
 	radj := map[string][]string{}
 	for src, es := range adj {
@@ -378,7 +377,7 @@ func cypherReach(g *Graph, adj map[string][]Edge, pm parsedMatch) map[string]int
 	dist := map[string]int{}
 	var queue []string
 	for _, n := range g.Nodes {
-		if matchNodeSpec(n, *pm.right) {
+		if matchNodeSpec(n, *pm.right) && pm.where.couldMatch(pm.right.alias, &n) {
 			dist[n.ID] = 0
 			queue = append(queue, n.ID)
 		}
@@ -398,14 +397,17 @@ func cypherReach(g *Graph, adj map[string][]Edge, pm parsedMatch) map[string]int
 	return dist
 }
 
+// bfsCypherPaths walks outward from start and calls onMatch for every path that fits the pattern.
+// onMatch reports whether WHERE accepted the path, and whether to stop. Only an accepted path
+// settles the shortest length: a nearer node that WHERE rejects must not end the search.
 func bfsCypherPaths(
 	start Node,
 	pm parsedMatch,
 	nodeMap map[string]Node,
 	adj map[string][]Edge,
 	reach map[string]int,
-	onMatch func(nodeSeq []string, edgeSeq []Edge) bool,
-) bool {
+	onMatch func(nodeSeq []string, edgeSeq []Edge) (accepted, stop bool),
+) {
 	type state struct {
 		nid   string
 		nodes []string
@@ -444,18 +446,18 @@ func bfsCypherPaths(
 
 			if nextDepth >= pm.rel.minHops && matchNodeSpec(nextNode, *pm.right) {
 				if pm.shortest || pm.allShortest {
-					if shortestLen == -1 {
-						shortestLen = nextDepth
-					}
-					if nextDepth == shortestLen {
-						stop := onMatch(nextNodes, nextEdges)
-						if pm.shortest || stop {
-							return true
+					if shortestLen == -1 || nextDepth == shortestLen {
+						accepted, stop := onMatch(nextNodes, nextEdges)
+						if stop || (accepted && pm.shortest) {
+							return
+						}
+						if accepted {
+							shortestLen = nextDepth
 						}
 					}
 				} else {
-					if onMatch(nextNodes, nextEdges) {
-						return true
+					if _, stop := onMatch(nextNodes, nextEdges); stop {
+						return
 					}
 				}
 			}
@@ -469,7 +471,6 @@ func bfsCypherPaths(
 			}
 		}
 	}
-	return false
 }
 
 func parseCypher(raw string) (parsedMatch, error) {

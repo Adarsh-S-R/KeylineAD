@@ -96,12 +96,12 @@ func registerDirectoryChecks() {
 		}
 		var affected []model.AffectedObject
 		for _, c := range data.Computers {
-			if !c.IsEnabled || !r1Older(c.PasswordLastSet, 90, 0) {
+			if !c.IsEnabled || !r1Older(data, c.PasswordLastSet, 90, 0) {
 				continue
 			}
 			o := computerObj(c)
 			note := "password set " + r1Date(c.PasswordLastSet)
-			if c.LastLogon != nil && !r1Older(c.LastLogon, 30, r1ReplSlack) {
+			if c.LastLogon != nil && !r1Older(data, c.LastLogon, 30, r1ReplSlack) {
 				note += ", still logging on: password change disabled?"
 			}
 			o.DisplayName = c.Name + " (" + note + ")"
@@ -349,7 +349,7 @@ func registerDirectoryChecks() {
 				unmeasured++
 				continue
 			}
-			if r1Older(acc.PasswordLastSet, 45, 0) {
+			if r1Older(data, acc.PasswordLastSet, 45, 0) {
 				affected = append(affected, r1TrustObj(t, "trust password last rotated "+r1Date(acc.PasswordLastSet)))
 			}
 		}

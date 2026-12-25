@@ -284,6 +284,9 @@ func Analyze(g *Graph) {
 	// routes through them are.
 	cands := make([]string, 0, len(hits))
 	for id := range hits {
+		if e := r.edges[r.edgeIdx[id]]; !removableEdge(e) {
+			continue // nobody can apply this "fix"; rank the edges around it instead
+		}
 		cands = append(cands, id)
 	}
 	sort.Slice(cands, func(i, j int) bool {

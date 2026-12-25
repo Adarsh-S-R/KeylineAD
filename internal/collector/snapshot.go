@@ -87,7 +87,7 @@ func NewSnapshotClient(s *adexplorer.Snapshot) (*Client, error) {
 		"rootDomainNamingContext":    {forestRoot},
 		"dnsHostName":                {server},
 	})
-	return &Client{conn: d, baseDN: base, configDN: configDN, schemaDN: schemaDN, domainFQDN: fqdn, server: server, forestRootDN: forestRoot}, nil
+	return &Client{conn: d, baseDN: base, configDN: configDN, schemaDN: schemaDN, domainFQDN: fqdn, server: server, forestRootDN: forestRoot, refTime: s.Header.Taken}, nil
 }
 
 func lowerSet(vals []string) map[string]bool {
