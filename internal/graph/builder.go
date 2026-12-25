@@ -2,6 +2,7 @@ package graph
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -320,7 +321,7 @@ func Build(data *model.ScanData) *Graph {
 
 	// Groups
 	for _, grp := range data.Groups {
-		id := goGroupID(grp)
+		id := md.groupID(grp)
 		if grp.IsPrivileged || grp.AdminCount > 0 || grp.ACLProtected {
 			protectedIDs[id] = true
 		}
@@ -526,7 +527,7 @@ func Build(data *model.ScanData) *Graph {
 		}
 	}
 	for _, grp := range data.Groups {
-		tgt := goGroupID(grp)
+		tgt := md.groupID(grp)
 		for _, memDN := range grp.Members {
 			if src, ok := dnToID[strings.ToLower(memDN)]; ok {
 				addMemberEdge(src, tgt, "Group member attribute")
@@ -1454,7 +1455,32 @@ func Build(data *model.ScanData) *Graph {
 	return g
 }
 
+// aceKindTargets lists the object kinds on which a property or extended right does anything. Any
+// of them can be set on any object, and inheritable delegations at the domain root or an OU also
+// appear on that container, but "reset password" on a group or an OU, for example, has no effect.
+var aceKindTargets = map[string][]string{
+	"ForceChangePassword":        {"user", "computer", "gmsa"},
+	"AllExtendedRights":          {"user", "computer", "gmsa", "domain"},
+	"ReadLAPSPassword":           {"computer"},
+	"AddKeyCredentialLink":       {"user", "computer", "gmsa"},
+	"WriteAltSecurityIdentities": {"user", "computer", "gmsa"},
+	"WriteAccountRestrictions":   {"user", "computer", "gmsa"},
+	"WriteSPN":                   {"user"}, // pays off only if a password can be cracked
+	"AddMember":                  {"group"},
+	"GetChanges":                 {"domain"},
+	"GetChangesAll":              {"domain"},
+}
+
+// classifyACE names the attack edge an ACE gives on a target, or returns "" when it gives none.
 func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, poc, rem string) {
+	kind, poc, rem = classifyACERights(targetKind, targetName, srcName, ace)
+	if targets, limited := aceKindTargets[kind]; limited && !slices.Contains(targets, targetKind) {
+		return "", "", ""
+	}
+	return kind, poc, rem
+}
+
+func classifyACERights(targetKind, targetName, srcName string, ace model.ACE) (kind, poc, rem string) {
 	otLower := strings.ToLower(ace.ObjectType)
 	// 0xF01FF is the AD "full control" mask: how GenericAll appears once the generic bit is mapped.
 	if ace.AccessMask&0x10000000 != 0 || ace.AccessMask&0xF01FF == 0xF01FF {

@@ -431,10 +431,14 @@ func (a *bhAccumulator) addEnvelope(file string, e *bhEnvelope) {
 	if e.skipped > 0 {
 		a.parseIssues = append(a.parseIssues, fmt.Sprintf("%s: %d of %d record(s) did not match the expected schema and were skipped", src, e.skipped, e.skipped+len(e.items)))
 	}
-	// SharpHound and bloodhound.py write the record count in meta; a mismatch means records
+	// SharpHound and bloodhound.py write the record count in meta; fewer than that means records
 	// went missing between the collector and here.
-	if e.hasMeta && e.meta.Count > 0 && e.meta.Count != len(e.items)+e.skipped && e.brokenAt == "" {
-		a.warnings = append(a.warnings, fmt.Sprintf("%s: meta.count says %d record(s) but the file holds %d; the collection may be incomplete", src, e.meta.Count, len(e.items)+e.skipped))
+	if held := len(e.items) + e.skipped; e.hasMeta && e.meta.Count > 0 && e.meta.Count != held && e.brokenAt == "" {
+		note := "the collection may be incomplete"
+		if held > e.meta.Count {
+			note = "records were added after collection; all of them were imported"
+		}
+		a.warnings = append(a.warnings, fmt.Sprintf("%s: meta.count says %d record(s) but the file holds %d; %s", src, e.meta.Count, held, note))
 	}
 	if e.brokenAt != "" {
 		a.warnings = append(a.warnings, fmt.Sprintf("%s is cut off or corrupted (%s); imported the %d record(s) before the break, the rest of this file is missing", src, e.brokenAt, len(e.items)))

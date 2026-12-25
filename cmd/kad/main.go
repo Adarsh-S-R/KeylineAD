@@ -1,3 +1,7 @@
+// Go refuses to read a certificate with a negative serial number. Samba's default certificate and
+// some old CAs have one, and a scan could then not connect at all. Verification is unaffected.
+//
+//go:debug x509negativeserial=1
 package main
 
 import (

@@ -736,7 +736,7 @@ bloodyAD -d ${dom} -u '${srcSam}' -p '<pass>' --host <dc> set object '${stripDom
   CreateChild: {
     category: "Access Control",
     mitre: "T1136.002 (Create Account: Domain Account)",
-    summary: "Permits creating new child objects (such as computer accounts) under the target OU, enabling RBCD, SPN, or UPN-based attacks.",
+    summary: "Permits creating new child objects (such as computer accounts) under the target OU. It gives no control over objects already there, so attack paths do not follow it.",
     linuxAbuse: ({ srcSam, tgtName, dom, dc }) =>
       `bloodyAD --host ${dc} -d ${dom} -u '${srcSam}' -p '<pass>' add computer 'PWNPC' 'Password123!' --ou '${tgtName}'`,
     windowsAbuse: ({ tgtName }) =>

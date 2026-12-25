@@ -31,6 +31,9 @@ var nonTraversableKinds = map[string]bool{
 	"GetChanges":              true,
 	"GetChangesAll":           true,
 	"GetChangesInFilteredSet": true,
+	// Creating new objects in an OU gives no control over the ones already there. (Creating a
+	// dMSA does lead somewhere: that is the separate BadSuccessor edge.)
+	"CreateChild": true,
 }
 
 // Traversable reports whether an attack path may follow an edge of this kind.

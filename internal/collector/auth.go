@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -174,7 +175,13 @@ func classifyLDAPSDialErr(err error) error {
 	if errors.As(err, &opErr) {
 		return fmt.Errorf("%w: %v", errDial, err)
 	}
-	return fmt.Errorf("LDAPS TLS handshake/certificate verification failed (use --tls-verify=false only for a lab DC with a self-signed/untrusted cert you accept the risk of): %w", err)
+	// Suggest --tls-verify=false only when verification is what failed: it does not help with a
+	// certificate that cannot be read or a protocol mismatch.
+	var certErr *tls.CertificateVerificationError
+	if errors.As(err, &certErr) {
+		return fmt.Errorf("LDAPS TLS handshake/certificate verification failed (use --tls-verify=false only for a lab DC with a self-signed/untrusted cert you accept the risk of): %w", err)
+	}
+	return fmt.Errorf("LDAPS TLS handshake/certificate verification failed: %w", err)
 }
 
 func dialAndBind(cfg *model.ScanConfig, server string, useTLS bool) (*ldap.Conn, error) {
