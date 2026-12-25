@@ -168,7 +168,7 @@ type reportViewData struct {
 	Worst          []reportFindingItem // the three findings the summary leads with
 	BySeverity     []reportSeverityGroup
 	AllChecks      []reportFindingItem // findings, then checks that are fine, then those not checked
-	CoverArt       template.HTML
+	Cover          reportCover
 	KeyRoutes      []reportRoute
 	ReachNote      string
 	Brand          Branding
@@ -584,7 +584,7 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph)
 		TopFindings:    topN,
 		Worst:          worst,
 		BySeverity:     groupBySeverity(vuln),
-		CoverArt:       buildAttackGraphMotifSVG(),
+		Cover:          newReportCover(domain),
 		AllChecks:      allChecks(vuln, sec, ne),
 		KeyRoutes:      keyRoutes(g),
 		ReachNote:      reachNote(g),

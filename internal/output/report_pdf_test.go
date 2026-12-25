@@ -115,3 +115,14 @@ func TestExportsArePrivate(t *testing.T) {
 		}
 	}
 }
+
+func TestCoverTitleFitsLongDomains(t *testing.T) {
+	for _, d := range []string{"", "a.b", "corp.local", "subsidiary.emea.corp.example.com", strings.Repeat("x", 255)} {
+		if s := coverTitleSize(d); s < 26 || s > 61 {
+			t.Errorf("%q: %vpt", d, s)
+		}
+	}
+	if coverTitleSize("subsidiary.emea.corp.example.com") >= coverTitleSize("corp.local") {
+		t.Error("a long domain must get a smaller title")
+	}
+}
