@@ -46,3 +46,35 @@ func TestDomainRootDelegationReachesUsers(t *testing.T) {
 		t.Errorf("reset password edges: %v, want only helpdesk -> bob", got)
 	}
 }
+
+// An inherit-only GenericAll at the domain root does not control the domain object itself: it gives
+// control of the top-level OUs and of the objects that are not in an OU, and the OUs pass it on.
+func TestDomainRootInheritOnlyGenericAllIsNotControlOfTheDomain(t *testing.T) {
+	const dom = "S-1-5-21-1-1-1"
+	g := Build(&model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "corp.lab", SID: dom},
+		Accounts: []model.Account{
+			{SAMAccountName: "eve", SID: dom + "-1100", DN: "CN=eve,CN=Users,DC=corp,DC=lab", IsEnabled: true},
+			{SAMAccountName: "bob", SID: dom + "-1101", DN: "CN=bob,CN=Users,DC=corp,DC=lab", IsEnabled: true},
+			{SAMAccountName: "ann", SID: dom + "-1102", DN: "CN=ann,OU=Staff,DC=corp,DC=lab", IsEnabled: true},
+		},
+		OUs: []model.OU{{DN: "OU=Staff,DC=corp,DC=lab", Name: "Staff"}},
+		ACLs: []model.ObjectACL{{ObjectDN: "DC=corp,DC=lab", ObjectType: "domain", InheritableACEs: []model.ACE{
+			{PrincipalSID: dom + "-1100", IsAllow: true, AccessMask: 0x10000000, Rights: []string{"GenericAll"}, InheritOnly: true, Inheritable: true},
+		}}},
+	})
+	targets := map[string]bool{}
+	for _, e := range g.Edges {
+		if e.Source == dom+"-1100" && e.Kind == "GenericAll" {
+			targets[e.Target] = true
+		}
+	}
+	for _, n := range g.Nodes {
+		if targets[n.ID] && n.Kind == "Domain" {
+			t.Errorf("inherit-only root ACE made an edge to the domain node %s", n.ID)
+		}
+	}
+	if !targets[dom+"-1101"] || !targets["OU:OU=STAFF,DC=CORP,DC=LAB"] || targets[dom+"-1102"] {
+		t.Errorf("want bob and OU Staff (ann through the OU), got %v", targets)
+	}
+}

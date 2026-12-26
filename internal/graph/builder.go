@@ -944,7 +944,13 @@ func Build(data *model.ScanData) *Graph {
 			srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
 			srcName := nodeMap[srcID].Name
 			scope := strings.TrimSpace(ace.InheritedObjectType)
-			if scope == "" {
+			// An inherit-only ACE on the domain root grants nothing on the domain object itself, so it
+			// becomes control of the top-level objects instead (OUs carry it further down through
+			// Contains), never an edge to the Tier-0 domain node.
+			topOnly := false
+			if scope == "" && boxKind == "domain" && ace.InheritOnly && goGenericControlKind(ace) != "" {
+				topOnly = true
+			} else if scope == "" {
 				if kind := goGenericControlKind(ace); kind != "" {
 					_, poc, rem := classifyACE(boxKind, boxName, srcName, ace)
 					addEdge(srcID, boxID, kind, true, true,
@@ -973,6 +979,9 @@ func Build(data *model.ScanData) *Graph {
 			}
 			for _, child := range descendants {
 				if !goClassMatches(scope, child.Kind) {
+					continue
+				}
+				if topOnly && underOU(child.DN, boxDN) {
 					continue
 				}
 				childKind := strings.ToLower(child.Kind)
@@ -1510,11 +1519,28 @@ var aceKindTargets = map[string][]string{
 
 // classifyACE names the attack edge an ACE gives on a target, or returns "" when it gives none.
 func classifyACE(targetKind, targetName, srcName string, ace model.ACE) (kind, poc, rem string) {
-	kind, poc, rem = classifyACERights(targetKind, targetName, srcName, ace)
-	if targets, limited := aceKindTargets[kind]; limited && !slices.Contains(targets, targetKind) {
-		return "", "", ""
+	// One ACE can hold several rights. When the first right found does nothing on this kind of
+	// object (all extended rights on a group), the rest of the mask may still matter (Self on a
+	// group is AddSelf), so drop that right's bit and look again.
+	for range 3 {
+		kind, poc, rem = classifyACERights(targetKind, targetName, srcName, ace)
+		targets, limited := aceKindTargets[kind]
+		if !limited || slices.Contains(targets, targetKind) {
+			return kind, poc, rem
+		}
+		var bit uint32
+		switch kind {
+		case "ForceChangePassword", "AllExtendedRights", "ReadLAPSPassword", "GetChanges", "GetChangesAll":
+			bit = 0x100
+		default: // property writes
+			bit = 0x20
+		}
+		if ace.AccessMask&bit == 0 {
+			break
+		}
+		ace.AccessMask &^= bit
 	}
-	return kind, poc, rem
+	return "", "", ""
 }
 
 func classifyACERights(targetKind, targetName, srcName string, ace model.ACE) (kind, poc, rem string) {
@@ -1915,4 +1941,20 @@ func relayEdgeText(p relay.Path) (poc, rem string) {
 			"Enable IF_ENFORCEENCRYPTICERTREQUEST on the CA (certutil -setreg CA\\InterfaceFlags +IF_ENFORCEENCRYPTICERTREQUEST)"
 	}
 	return "", ""
+}
+
+// underOU reports whether dn sits inside an OU below root (its parent chain up to root holds an
+// OU), so control of that OU already reaches it through Contains edges.
+func underOU(dn, root string) bool {
+	rel, ok := strings.CutSuffix(strings.ToLower(dn), ","+strings.ToLower(root))
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rel, ",")
+	for _, p := range parts[1:] {
+		if strings.HasPrefix(strings.TrimSpace(p), "ou=") {
+			return true
+		}
+	}
+	return false
 }
