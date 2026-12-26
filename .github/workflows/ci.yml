@@ -45,6 +45,10 @@ jobs:
             exit 1
           fi
 
+      - name: Check UI JavaScript syntax
+        run: |
+          find internal/ui/assets -name '*.js' -print0 | xargs -0 -n1 node --check
+
       - name: Run go vet
         run: go vet ./...
 
