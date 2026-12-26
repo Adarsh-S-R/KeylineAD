@@ -771,7 +771,7 @@ func Build(data *model.ScanData) *Graph {
 		if kinds := limitedKinds(targetKind, targetName, srcName, access.Limited); len(kinds) > 0 {
 			addEdge(srcID, targetID, "OwnsLimitedRights", true, false,
 				"Owner of "+targetName+" but "+access.Reason+"; the owner still gets: "+strings.Join(kinds, ", "),
-				cmdf("Abuse the OWNER RIGHTS grant on '%s' (%s)", targetName, strings.Join(kinds, ", ")),
+				cmdf("Abuse the OWNER RIGHTS grant on '%s' (%s)", targetName, shellCmd(strings.Join(kinds, ", "))),
 				"Remove or narrow the OWNER RIGHTS ACE on "+targetName+" and set a Tier-0 owner")
 		}
 	}
@@ -1349,9 +1349,9 @@ func Build(data *model.ScanData) *Graph {
 			}
 			caNameArg = cmdf("'%s'", tmpl.PublishedOnCAs[0])
 		}
-		keySizeFlag := ""
+		keySizeFlag := shellCmd("")
 		if tmpl.MinKeySize > 2048 {
-			keySizeFlag = fmt.Sprintf(" -key-size %d", tmpl.MinKeySize)
+			keySizeFlag = cmdf(" -key-size %d", tmpl.MinKeySize)
 		}
 
 		// ESC4: a non-privileged principal can rewrite this published template into ESC1. It

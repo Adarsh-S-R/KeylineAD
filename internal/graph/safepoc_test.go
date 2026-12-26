@@ -18,11 +18,16 @@ func TestCmdfCleansNames(t *testing.T) {
 		got  shellCmd
 		want string
 	}{
-		{cmdf("nxc smb %s -u '%s'", "fs$(touch x).corp.local", "a';id;'"), renamedNote + "nxc smb fs__touch x_.corp.local -u 'a__id__'"},
+		{cmdf("nxc smb %s -u '%s'", "fs$(touch x).corp.local", "a';id;'"), renamedNote + "nxc smb 'fs__touch x_.corp.local' -u 'a__id__'"},
 		{cmdf("x '%s'", "a@b';id;'"), renamedNote + "x 'a@b__id__'"},
 		{cmdf("x '%s'", "a\u2019|calc|\u2018"), renamedNote + "x 'a__calc__'"},
 		{cmdf("x %s", "$$HOME"), renamedNote + "x __HOME"},
 		{cmdf("x %s", "a\nid"), renamedNote + "x a_id"},
+		// A name stays one word, and never becomes an option or a variable.
+		{cmdf("nxc smb %s -u x", "ws1 evil --log=f"), "nxc smb 'ws1 evil --log=f' -u x"},
+		{cmdf("x -t smb://%s '%s'", "a\u00a0b", "c d"), "x -t smb://'a\u00a0b' 'c d'"},
+		{cmdf("x '%s' %s", "--log=f", "\u2013x"), renamedNote + "x '_-log=f' _x"},
+		{cmdf("x '%s'", "a${31B2F340-016D-11D2-945F-00C04FB984F9}"), renamedNote + "x 'a_{31B2F340-016D-11D2-945F-00C04FB984F9}'"},
 		// Ordinary names, GUIDs and escaped DNs do not change.
 		{cmdf("x '%s' %s %d", "SVC_SQL$", "WS01$@CORP.LOCAL", 4096), "x 'SVC_SQL$' WS01$@CORP.LOCAL 4096"},
 		{cmdf("x '%s'", "CN={31B2F340-016D-11D2-945F-00C04FB984F9},CN=Policies"), "x 'CN={31B2F340-016D-11D2-945F-00C04FB984F9},CN=Policies'"},
@@ -225,5 +230,52 @@ func TestRefreshPoCs(t *testing.T) {
 		if e.PoC != "" {
 			t.Errorf("without scan data the old command must go: %q", e.PoC)
 		}
+	}
+}
+
+// A name with spaces must not add options or targets to the tool either. Each command is split into
+// words by a real shell; none may be the option.
+func TestPoCCannotAddOptions(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("needs sh")
+	}
+	const payload = " --kadopt=1 kadopt"
+	d, c := pocLab(), certLab()
+	hostileNames(reflect.ValueOf(d), "", payload)
+	caHost, computer := c.CAs[0].DNSName, c.Computers[0]
+	hostileNames(reflect.ValueOf(c), "", payload)
+	c.CAs[0].DNSName, c.Computers[0] = caHost, computer
+	cmds := map[string]string{}
+	for _, e := range append(Build(d).Edges, Build(c).Edges...) {
+		cmds[e.Kind+" "+e.PoC] = e.PoC
+	}
+	for _, k := range []string{relay.KindSMB, relay.KindLDAP, relay.KindADCS, relay.KindADCSRPC} {
+		p := relay.Path{Kind: k, TargetName: "ws1", Coerced: []string{"ws2"}, RelayTo: []string{"ca1"}}
+		hostileNames(reflect.ValueOf(&p), "", payload)
+		poc, _ := relayEdgeText(p)
+		cmds[k] = string(poc)
+	}
+	plain := strings.NewReplacer("<", "_", ">", "_", "(", "_", ")", "_", "&&", " ", ";", " ", "\n", " ", "#", "_", "'s PAC", "s PAC")
+	checked := 0
+	for name, poc := range cmds {
+		if !strings.Contains(strings.ToLower(poc), "kadopt") {
+			continue
+		}
+		out, err := exec.Command(sh, "-c", "set -f; printf '%s\\n' "+plain.Replace(poc)).Output()
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		checked++
+		for _, w := range strings.Split(strings.ToLower(string(out)), "\n") {
+			if strings.HasPrefix(w, "--kadopt") || strings.HasPrefix(w, "kadopt") {
+				t.Errorf("a name added the word %q:\n%s", w, poc)
+				break
+			}
+		}
+	}
+	if checked < 20 {
+		t.Errorf("only %d commands carried the payload", checked)
 	}
 }
