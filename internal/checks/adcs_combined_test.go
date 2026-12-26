@@ -40,6 +40,20 @@ func TestFullEnforcementCombinations(t *testing.T) {
 	}
 }
 
+// Under Full Enforcement a CA without the SID extension is only safe when ESC6 is ruled out, so an
+// unread EditFlags leaves ESC16 not evaluable instead of Secure.
+func TestESC16WithUnreadEditFlagsUnderFullEnforcement(t *testing.T) {
+	data := esc1Lab()
+	two := 2
+	data.DCs = []model.DomainController{{Hostname: "dc1", StrongCertBinding: &two}}
+	ca := &data.CAs[0]
+	ca.DisableExtCollected, ca.RegistryCollected, ca.EditFlagsCollected = true, true, false
+	ca.SIDSecurityExtensionDisabled = true
+	if r := Registry["kad-adcs-esc16"](data); r.Outcome != model.OutcomeNotEvaluable {
+		t.Errorf("kad-adcs-esc16 = %s, want NotEvaluable", r.Outcome)
+	}
+}
+
 // An offline root CA has no server to read, so it must not leave the CA rules unevaluated.
 func TestOfflineRootDoesNotBlockCARules(t *testing.T) {
 	data := esc1Lab()

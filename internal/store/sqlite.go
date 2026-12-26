@@ -449,7 +449,8 @@ func (s *Store) getScanUncached(scanID string) (*model.ScanResult, *graph.Graph,
 		// too; recompute from the stored graph so the API's graphStats doesn't show a false "no
 		// exposure" for a scan that actually has Tier-0 paths.
 		g.Stats.Exposure, g.Stats.LikelyPaths, g.Stats.MaxLikelihood = goExposureStats(g)
-		if g.Stats.TotalPaths != origTotalPaths || (origExposure == 0 && g.Stats.Exposure > 0) {
+		refreshed := graph.RefreshPoCs(g, sd)
+		if refreshed || g.Stats.TotalPaths != origTotalPaths || (origExposure == 0 && g.Stats.Exposure > 0) {
 			if updated, merr := encodeBlob(g); merr == nil {
 				_, _ = s.db.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, updated, g.Stats.TotalPaths, scanID)
 			}

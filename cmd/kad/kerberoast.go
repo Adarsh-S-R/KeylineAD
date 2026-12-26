@@ -118,8 +118,8 @@ func targetsFromScan(dbPath, scanID string) ([]kerberoast.Target, error) {
 			continue
 		}
 		dn := strings.ToLower(a.DN)
-		if strings.Contains(dn, "cn=managed service accounts,") || gmsaDNs[dn] {
-			continue // gMSA: 240-byte auto-rotated password, never crackable
+		if a.ManagedType != "" || strings.Contains(dn, "cn=managed service accounts,") || gmsaDNs[dn] {
+			continue // gMSA, sMSA or dMSA: auto-rotated 240-byte password, never crackable
 		}
 		for _, spn := range a.SPNs {
 			spn = strings.TrimSpace(spn)

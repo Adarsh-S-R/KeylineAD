@@ -544,7 +544,7 @@
     "verification_cmd": "Get-ADTrust -Filter * | Select-Object Name,Direction,SelectiveAuthentication,IntraForest",
     "remediation_summary": "Make the trust one-way if both directions are not needed. Otherwise turn on selective authentication, so partner users reach only the servers you allow.",
     "remediation_cli": "netdom trust <TrustingDomain> /domain:<TrustedDomain> /SelectiveAUTH:yes",
-    "remediation_gui": "1. Open AD Domains and Trusts. 2. Right-click the trust. 3. Select Properties > Enable SID filtering.",
+    "remediation_gui": "1. Open AD Domains and Trusts. 2. Right-click the domain > Properties > Trusts tab, select the trust > Properties. 3. If only one direction is needed, remove the trust and create it again one-way. 4. Otherwise, on the Authentication tab choose Selective authentication, then grant 'Allowed to authenticate' on the servers partner users may reach.",
     "validation_cmd": "Get-ADTrust -Identity '<TrustName>' | Select-Object Direction,SelectiveAuthentication",
     "references": [
       "Microsoft Learn: Managing Trusts"
@@ -558,7 +558,7 @@
     "verification_cmd": "Get-ADTrust -Filter * | Where-Object { -not $_.ForestTransitive -and -not $_.IntraForest -and $_.Direction -ne 'Inbound' } | Select-Object Name,SIDFilteringQuarantined",
     "remediation_summary": "Enable SID filtering on all external trusts.",
     "remediation_cli": "netdom trust <TrustingDomain> /domain:<TrustedDomain> /quarantine:yes",
-    "remediation_gui": "1. Open AD Domains and Trusts. 2. Right-click the trust. 3. Select Properties > Enable SID filtering.",
+    "remediation_gui": "There is no GUI setting for SID filtering (quarantine) on an external trust. Run the CLI fix on a domain controller of the trusting domain, then check it with 'netdom trust <TrustingDomain> /domain:<TrustedDomain> /quarantine'.",
     "validation_cmd": "Get-ADTrust -Identity '<TrustName>' | Select-Object SIDFilteringQuarantined",
     "references": [
       "Microsoft Learn: SID Filtering"
@@ -996,7 +996,7 @@
     "hacker_insight": "Attackers request a certificate for a sensitive server (e.g., a DC) and use it to intercept traffic or impersonate the server in the network.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "remediation_summary": "Configure templates to use 'Build from this Active Directory information' for the subject name.",
-    "remediation_cli": "Set-ADObject -Identity \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Replace @{'msPKI-Certificate-Name-Flag'=0x08000000}   # clears ENROLLEE_SUPPLIES_SUBJECT, builds the DNS name from AD",
+    "remediation_cli": "$t = Get-ADObject \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties msPKI-Certificate-Name-Flag; Set-ADObject $t -Replace @{'msPKI-Certificate-Name-Flag' = ($t.'msPKI-Certificate-Name-Flag' -band (-bnot 0x1))}   # clears only ENROLLEE_SUPPLIES_SUBJECT; then choose what to build the subject from on the template's Subject Name tab",
     "remediation_gui": "1. Open Certificate Templates console. 2. Select template properties. 3. Subject Name tab -> Select 'Build from this Active Directory information'.",
     "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "references": [
@@ -2158,7 +2158,7 @@
     "hacker_insight": "Without armoring, AS-REQ pre-authentication is not protected: anyone on the wire can capture the encrypted timestamp and crack the user's password offline (AS-REQ roasting), and AS-REP and TGS replies are open to downgrade and spoofing. Armoring also lets the KDC reject unarmored requests from roast and brute-force tools once all clients support it.",
     "verification_cmd": "reg query \\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters ; Get-GPResultantSetOfPolicy -Computer <dc> -ReportType Html -Path rsop.html",
     "remediation_summary": "In a GPO linked to the Domain Controllers OU enable 'KDC support for claims, compound authentication and Kerberos armoring' (Supported), enable 'Kerberos client support for claims, compound authentication and Kerberos armoring' for clients, raise the domain functional level to Windows Server 2012 or later, and move to 'Fail unarmored authentication requests' only after every client supports armoring.",
-    "remediation_cli": "Set-GPRegistryValue -Name '<DC policy GPO>' -Key 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters' -ValueName EnableCbacAndArmor -Type DWord -Value 1 ; Set-ADDomainMode -Identity <domain> -DomainMode Windows2012Domain   # raise the level only if it is lower; pick the support option in the Group Policy editor",
+    "remediation_cli": "Set-GPRegistryValue -Name '<DC policy GPO>' -Key 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters' -ValueName EnableCbacAndArmor -Type DWord -Value 1 ; if ((Get-ADDomain).DomainMode -lt [Microsoft.ActiveDirectory.Management.ADDomainMode]::Windows2012Domain) { Set-ADDomainMode -Identity <domain> -DomainMode Windows2012Domain }   # armoring needs domain functional level 2012 or later, and the level is only ever raised; pick the support option in the Group Policy editor",
     "remediation_gui": "1. Group Policy Management > edit the GPO linked to the Domain Controllers OU. 2. Computer Configuration > Policies > Administrative Templates > System > KDC > 'KDC support for claims, compound authentication and Kerberos armoring' > Enabled, option Supported. 3. In a GPO for clients: System > Kerberos > 'Kerberos client support for claims, compound authentication and Kerberos armoring' > Enabled. 4. After testing, consider 'Fail unarmored authentication requests' for Tier-0 accounts via authentication policies.",
     "validation_cmd": "reg query \\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters /v EnableCbacAndArmor   # expect 0x1 on every DC",
     "references": [
@@ -2550,7 +2550,7 @@
     "hacker_insight": "Any domain user can call these methods with a UNC path to their own host, capture the DC machine account's NTLM authentication and relay it to AD CS web enrollment (ESC8), LDAP without signing or another server without SMB signing. Coercion is the first step of most 2021 to 2026 domain takeovers.",
     "verification_cmd": "coercer scan -t <dc> -u '<user>' -p '<pass>' -d <domain>   # or: rpcdump.py <dc> | findstr /i \"MS-EFSR MS-RPRN MS-DFSNM MS-FSRVP MS-EVEN\"",
     "remediation_summary": "Block the coercion methods on DCs with RPC filters (netsh rpc filter) for MS-EFSR, MS-DFSNM, MS-FSRVP and MS-EVEN, disable the Print Spooler service on DCs, and make relaying useless by enforcing SMB signing, LDAP signing, LDAPS channel binding and EPA on AD CS.",
-    "remediation_cli": "netsh rpc filter add rule layer=um actiontype=block ; netsh rpc filter add condition field=if_uuid matchtype=equal data=c681d488-d850-11d0-8c52-00c04fd90f7e ; netsh rpc filter add filter ; Stop-Service Spooler; Set-Service Spooler -StartupType Disabled   # repeat the filter for df1941c5-fe89-4e79-bf10-463657acf44d, 4fc742e0-4a10-11cf-8273-00aa004ae673, a8e0653c-2744-4389-a61d-7373df8b2292, 82273fdc-e32a-18c3-3f78-827929dc23ea",
+    "remediation_cli": "'rpc','filter','add rule layer=um actiontype=block','add condition field=if_uuid matchtype=equal data=c681d488-d850-11d0-8c52-00c04fd90f7e','add filter','quit' | Set-Content \"$env:TEMP\\kad-rpcfilter.txt\"; netsh -f \"$env:TEMP\\kad-rpcfilter.txt\"; Stop-Service Spooler; Set-Service Spooler -StartupType Disabled   # the rule, its condition and the filter must be added in one netsh session, hence the script file; add one 'add rule / add condition / add filter' group per UUID: df1941c5-fe89-4e79-bf10-463657acf44d, 4fc742e0-4a10-11cf-8273-00aa004ae673, a8e0653c-2744-4389-a61d-7373df8b2292, 82273fdc-e32a-18c3-3f78-827929dc23ea",
     "remediation_gui": "1. On each DC, stop and disable the Print Spooler service. 2. Deploy RPC filters for the listed interface UUIDs (by script or GPO startup script). 3. Make sure the matching hardening is in place: SMB signing required, LDAP signing and channel binding enforced, EPA on Certificate Services web enrollment.",
     "validation_cmd": "netsh rpc filter show filter ; Get-Service Spooler -ComputerName <dc>",
     "references": [

@@ -564,7 +564,12 @@ func registerADCSChecks() {
 				continue
 			}
 			if adcs.DCsFullyEnforced(data) && !ca.ArbitrarySANAllowed {
-				continue // Full Enforcement refuses a certificate with neither the extension nor a SID in its SAN
+				// Full Enforcement refuses a certificate with neither the extension nor a SID in its
+				// SAN. With EditFlags unread, ESC6 (a SAN carrying a SID) cannot be ruled out.
+				if !r2EditFlagsKnown(ca) {
+					unknown++
+				}
+				continue
 			}
 			if tmpls := r2CAAuthTemplates(data, ca, nil); len(tmpls) > 0 {
 				affected = append(affected, model.AffectedObject{Type: "ca", DisplayName: ca.Name + " (enroll: " + strings.Join(r2Cap(tmpls, 3), ", ") + ")", DN: ca.DN})
@@ -574,7 +579,7 @@ func registerADCSChecks() {
 			return r2Result(affected)
 		}
 		if unknown > 0 {
-			return notEvaluable("CA registry DisableExtensionList not read on every CA (needs MS-RRP, --profile full)")
+			return notEvaluable("CA registry DisableExtensionList or EditFlags not read on every CA (needs MS-RRP, --profile full)")
 		}
 		return secure()
 	}

@@ -35,6 +35,9 @@ func TestClassifyACEOnlyWhereTheRightWorks(t *testing.T) {
 		{"user", "", 0x100, "AllExtendedRights"},
 		{"domain", "", 0x100, "AllExtendedRights"},
 		{"group", "", 0x40000, "WriteDacl"},
+		// All extended rights do nothing on a group, but the Self bit in the same ACE is AddSelf.
+		{"group", "", 0x108, "AddSelf"},
+		{"group", member, 0x128, "AddMember"},
 	} {
 		if got, _, _ := classifyACE(c.target, "T", "S", model.ACE{IsAllow: true, AccessMask: c.mask, ObjectType: c.guid}); got != c.want {
 			t.Errorf("%s with %q (%#x): got %q, want %q", c.target, c.guid, c.mask, got, c.want)

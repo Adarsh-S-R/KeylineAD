@@ -18,12 +18,32 @@ function computerSam(name, fallback = "TARGET$") {
 }
 
 // Names come from the directory, and the commands below are pasted into a shell. Characters that a
-// shell would act on are replaced, so an object named "WS$(...)" cannot run anything. A trailing $
-// (computer accounts) is harmless and stays.
-const SHELL_UNSAFE = /[\u0000-\u001f\u007f`'"\\;&|<>(){}]|\$(?=.)/g;
+// shell would act on are replaced (PowerShell also takes typographic quotes as quotes), so an object
+// named "WS$(...)" cannot run anything. The $ that ends an account name (WS01$, WS01$@CORP) is
+// harmless and stays.
+const SHELL_UNSAFE = /[\u0000-\u001f\u007f-\u009f`'"\\;&|<>(){}\u2018-\u201b\u201c-\u201e\u2028\u2029]|\$(?=[^@])/g;
 
 export function commandSafe(name) {
-  return String(name || "").replace(SHELL_UNSAFE, "_");
+  return String(name || "").replace(SHELL_UNSAFE, "_").replace(/^[-\u2013-\u2015]/, "_");
+}
+
+// A name such as "ws1 --log=x" must stay one word, or it adds options to the tool. markName tags the
+// characters that split or expand a word outside quotes; quoteNames quotes the tagged words that a
+// template left unquoted and removes the tags.
+const SPACE_TAG = "\ue000";
+const CHAR_TAG = "\ue001";
+
+function markName(name) {
+  return name.replace(/[\ue000\ue001]/g, "_").replace(/\s/g, SPACE_TAG).replace(/[*?[\]#~!=^,]/g, `${CHAR_TAG}$&`);
+}
+
+function quoteNames(text) {
+  const plain = (s) => s.replaceAll(SPACE_TAG, " ").replaceAll(CHAR_TAG, "");
+  return text.split("\n").map((line) => {
+    if (line.startsWith("#")) return plain(line);
+    return line.replace(/'[^']*'|"[^"]*"|[^\s'"]+/g, (word) =>
+      /^['"]/.test(word) || !/[\ue000\ue001]/.test(word) ? plain(word) : `'${plain(word)}'`);
+  }).join("\n");
 }
 
 export const EDGE_INTEL = {
@@ -376,7 +396,7 @@ export const EDGE_INTEL = {
     summary: "Permits resetting the target account password without knowing its existing password, granting immediate account takeover.",
     linuxAbuse: ({ srcSam, tgtName, dom, dc }) =>
       `bloodyAD -d ${dom} -u '${srcSam}' -p '<pass>' --host ${dc} set password '${stripDomain(tgtName)}' 'TempP@ss2026!'\n` +
-      `# Or via rpcclient:\nrpcclient -U '${dom}/${srcSam}%<pass>' ${dc} -c "setuserinfo2 ${stripDomain(tgtName)} 23 'TempP@ss2026!'"`,
+      `# Or via rpcclient:\nrpcclient -U '${dom}/${srcSam}%<pass>' ${dc} -c 'setuserinfo2 "${stripDomain(tgtName)}" 23 "TempP@ss2026!"'`,
     windowsAbuse: ({ tgtName }) =>
       `Set-DomainUserPassword -Identity '${stripDomain(tgtName)}' -AccountPassword (ConvertTo-SecureString 'TempP@ss2026!' -AsPlainText -Force)`,
     opsec: "Loud on active user accounts (invalidates current password & sessions). Triggers Event ID 4724 (Attempt to reset an account's password).",
@@ -1041,12 +1061,12 @@ export function getEdgeIntel({
   poc = "",
   remediation = ""
 }) {
-  const dom = commandSafe(domain || "corp.local").toLowerCase();
-  const dc = dcHost && dcHost !== "<dc_ip>" ? commandSafe(dcHost).toLowerCase() : "<dc_ip>";
+  const dom = markName(commandSafe(domain || "corp.local")).toLowerCase();
+  const dc = dcHost && dcHost !== "<dc_ip>" ? markName(commandSafe(dcHost)).toLowerCase() : "<dc_ip>";
   const safeSrc = commandSafe(srcName);
   const safeTgt = commandSafe(tgtName);
-  const srcSam = samFromPrincipal(safeSrc, "user");
-  const ctx = { kind, srcName: safeSrc, srcSam, srcKind, tgtName: safeTgt, tgtKind, dom, dc };
+  const srcSam = samFromPrincipal(markName(safeSrc), "user");
+  const ctx = { kind, srcName: markName(safeSrc), srcSam, srcKind, tgtName: markName(safeTgt), tgtKind, dom, dc };
   const renamed = safeSrc !== String(srcName || "") || safeTgt !== String(tgtName || "");
   const warn = renamed ? "# Characters a shell would run were replaced with _ in the names below: check the real names first.\n" : "";
 
@@ -1054,14 +1074,15 @@ export function getEdgeIntel({
     category: "Attack Relationship",
     mitre: "Privilege Escalation",
     summary: `${kind} privilege relationship from ${stripDomain(srcName)} toward ${stripDomain(tgtName)}.`,
-    linuxAbuse: () => poc || `# Exploit ${kind} from ${srcSam}@${dom} targeting ${stripDomain(tgtName)}`,
-    windowsAbuse: () => `Inspect ${kind} permissions on '${stripDomain(tgtName)}' via PowerView.`,
+    linuxAbuse: () => poc || `# Exploit ${kind} from ${srcSam}@${dom} targeting ${stripDomain(ctx.tgtName)}`,
+    windowsAbuse: () => `Inspect ${kind} permissions on '${stripDomain(ctx.tgtName)}' via PowerView.`,
     opsec: "Monitor Directory Service ACL/attribute events (4662, 5136) and anomalous Kerberos service requests (4768, 4769).",
     remediation: remediation || `Restrict ${kind} relationship from ${stripDomain(srcName)} to ${stripDomain(tgtName)}.`,
     references: [`BloodHound CE Edge: ${kind}`]
   };
 
   let linuxCmd = typeof base.linuxAbuse === "function" ? base.linuxAbuse(ctx) : base.linuxAbuse;
+  if (linuxCmd !== poc) linuxCmd = quoteNames(linuxCmd);
   if (poc && EDGE_INTEL[kind]) {
     linuxCmd += `\n\n# Scan PoC note:\n# ${poc.replace(/\n/g, "\n# ")}`;
   }
@@ -1072,7 +1093,7 @@ export function getEdgeIntel({
     summary: proof ? `${base.summary}\n\nEvidence: ${proof}` : base.summary,
     baseSummary: base.summary,
     linuxAbuse: warn + linuxCmd,
-    windowsAbuse: warn + (typeof base.windowsAbuse === "function" ? base.windowsAbuse(ctx) : base.windowsAbuse),
+    windowsAbuse: warn + quoteNames(typeof base.windowsAbuse === "function" ? base.windowsAbuse(ctx) : base.windowsAbuse),
     opsec: base.opsec,
     remediation: remediation || base.remediation,
     references: base.references || []
