@@ -50,6 +50,8 @@ func TestAppliedKeepsPoliciesItCannotRuleOut(t *testing.T) {
 		{"domain computers", []model.ACE{ace(dom+"-515", true)}, true},
 		{"denied to every computer", []model.ACE{ace("S-1-5-11", true), ace(dom+"-1700", false)}, false},
 		{"filtering not collected", nil, true},
+		// SRV1's primary group is Domain Computers (515), which group 1800 nests.
+		{"group nesting domain computers", []model.ACE{ace(dom+"-1800", true)}, true},
 	} {
 		data := &model.ScanData{
 			GPLinkScopeCollected: true,
@@ -57,7 +59,8 @@ func TestAppliedKeepsPoliciesItCannotRuleOut(t *testing.T) {
 			GPOs:                 []model.GPO{{GUID: "g", ACEs: c.aces}},
 			Computers:            []model.Computer{{SID: dom + "-1200", Name: "SRV1", DN: "CN=SRV1"}},
 			Groups: []model.Group{{SID: dom + "-1600", DN: "CN=empty"}, {SID: dom + "-1700", DN: "CN=outer", Members: []string{"CN=inner"}},
-				{SID: dom + "-1701", DN: "CN=inner", Members: []string{"CN=SRV1"}}},
+				{SID: dom + "-1701", DN: "CN=inner", Members: []string{"CN=SRV1"}},
+				{SID: dom + "-515", DN: "CN=Domain Computers"}, {SID: dom + "-1800", DN: "CN=all servers", Members: []string{"CN=Domain Computers"}}},
 		}
 		if got := len(Applied(data)) == 1; got != c.want {
 			t.Errorf("%s: applied = %v, want %v", c.name, got, c.want)
@@ -84,6 +87,27 @@ func TestScopeEffectiveIsPerContainer(t *testing.T) {
 			}
 			if !ok || got != want {
 				t.Errorf("%s: %q, want %q", dn, got, want)
+			}
+		}
+	}
+}
+
+// A read-only DC is in Read-only Domain Controllers (521), not in Domain Controllers (516).
+func TestPrimaryGroupOfDomainControllers(t *testing.T) {
+	const dom = "S-1-5-21-1-1-1"
+	data := &model.ScanData{
+		Groups: []model.Group{{SID: dom + "-515", DN: "CN=Domain Computers"}, {SID: dom + "-516", DN: "CN=Domain Controllers"}, {SID: dom + "-521", DN: "CN=Read-only Domain Controllers"}},
+		DCs: []model.DomainController{{SID: dom + "-1000", DN: "CN=DC1"}, {SID: dom + "-1001", DN: "CN=RODC1", IsRODC: true},
+			{SID: dom + "-1002", DN: "CN=DC2"}, {SID: dom + "-1003", DN: "CN=RODC2"}},
+		// Imports also list DCs as computers, with or without a primary group.
+		Computers: []model.Computer{{SID: dom + "-1002", DN: "CN=DC2"}, {SID: dom + "-1003", DN: "CN=RODC2", PrimaryGroupID: 521}, {SID: dom + "-1200", DN: "CN=SRV1"}},
+	}
+	groups := groupClosure(data)
+	for rid, want := range map[string]string{"-1000": "-516", "-1001": "-521", "-1002": "-516", "-1003": "-521", "-1200": "-515"} {
+		got := groups(dom + rid)
+		for _, g := range []string{"-515", "-516", "-521"} {
+			if got[dom+g] != (g == want) {
+				t.Errorf("%s in %s = %v, want only %s", rid, g, got[dom+g], want)
 			}
 		}
 	}

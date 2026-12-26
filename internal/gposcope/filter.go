@@ -1,6 +1,8 @@
 package gposcope
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -241,16 +243,44 @@ func groupClosure(data *model.ScanData) func(string) map[string]bool {
 		}
 	}
 	direct := map[string][]string{}
+	// A computer's primary group (Domain Computers, Domain Controllers) is not in member/memberOf,
+	// but groups that nest it reach the computer all the same.
+	primary := func(sid string, rid int) {
+		i := strings.LastIndex(sid, "-")
+		if rid == 0 || i < 0 || !strings.HasPrefix(sid, "S-1-5-21-") {
+			return
+		}
+		if dn := sidToDN[sid[:i]+"-"+strconv.Itoa(rid)]; dn != "" && !slices.Contains(direct[sid], dn) {
+			direct[sid] = append(direct[sid], dn)
+		}
+	}
+	dcGroup := map[string]int{} // DC SID -> Domain Controllers, or Read-only Domain Controllers
+	for _, dc := range data.DCs {
+		dcGroup[dc.SID] = 516
+		if dc.IsRODC {
+			dcGroup[dc.SID] = 521
+		}
+	}
 	for _, c := range data.Computers {
 		sidToDN[c.SID] = strings.ToLower(c.DN)
 		for _, m := range c.MemberOf {
 			direct[c.SID] = append(direct[c.SID], strings.ToLower(m))
 		}
+		rid := c.PrimaryGroupID
+		if rid == 0 {
+			rid = dcGroup[c.SID]
+		}
+		if rid == 0 {
+			rid = 515
+		}
+		delete(dcGroup, c.SID) // settled here, by the recorded primary group when there is one
+		primary(c.SID, rid)
 	}
 	for _, dc := range data.DCs {
 		if dc.SID != "" && sidToDN[dc.SID] == "" {
 			sidToDN[dc.SID] = strings.ToLower(dc.DN)
 		}
+		primary(dc.SID, dcGroup[dc.SID])
 	}
 	cache := map[string]map[string]bool{}
 	return func(sid string) map[string]bool {
