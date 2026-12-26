@@ -145,3 +145,26 @@ func TestESC5IgnoresARetiredCAsOwnCRLContainer(t *testing.T) {
 		}
 	}
 }
+
+// A domain without LAPS (or Entra sync, or Seamless SSO) has nothing to check, so it must not turn
+// another domain's verdict into NotEvaluable. Missing data still does.
+func TestNotApplicableDomainKeepsTheOthersVerdict(t *testing.T) {
+	d := forest(false)
+	byDomain := func(res map[string]model.CheckResult) CheckFn {
+		return func(v *model.ScanData) model.CheckResult { return res[v.Domain.FQDN] }
+	}
+	na := notEvaluable("LAPS not deployed")
+	for _, c := range []struct {
+		res  map[string]model.CheckResult
+		want model.Outcome
+	}{
+		{map[string]model.CheckResult{"a.lab": secure(), "b.lab": na}, model.OutcomeSecure},
+		{map[string]model.CheckResult{"a.lab": na, "b.lab": na}, model.OutcomeNotEvaluable},
+		{map[string]model.CheckResult{"a.lab": secure(), "b.lab": notEvaluable("LAPS ACLs not collected")}, model.OutcomeNotEvaluable},
+		{map[string]model.CheckResult{"a.lab": vulnerable(1, model.AffectedObject{DN: "CN=x,DC=a,DC=lab"}), "b.lab": na}, model.OutcomeVulnerable},
+	} {
+		if got := evaluate("kad-pam-026", byDomain(c.res), d); got.Outcome != c.want {
+			t.Errorf("%v: got %s, want %s", c.res, got.Outcome, c.want)
+		}
+	}
+}

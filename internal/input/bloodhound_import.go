@@ -898,13 +898,21 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			data.GMSAsCollected = true
 		}
 		ensureDomainFallback(data, propStr(u.Properties, "domain"), propStr(u.Properties, "domainsid"))
-		if data.Domain != nil {
+		// Recorded on the account's own domain: in a merged forest export the SSO account can sit
+		// in any domain, and the rules judge each domain against its own computers.
+		// The connector account is also kept on the primary domain, where forest-wide rules read it.
+		if info := domainInfoFor(data, propStr(u.Properties, "domain"), dn); info != nil {
 			if strings.EqualFold(short, "AZUREADSSOACC$") {
+				info.EntraIDSyncDetected = true
+				info.EntraIDSSOAccount = short
 				data.Domain.EntraIDSyncDetected = true
-				data.Domain.EntraIDSSOAccount = short
 			} else if strings.HasPrefix(strings.ToUpper(short), "MSOL_") || strings.HasPrefix(strings.ToUpper(short), "AAD_") {
+				info.EntraIDSyncDetected = true
+				info.MSOnlineAccount = short
 				data.Domain.EntraIDSyncDetected = true
-				data.Domain.MSOnlineAccount = short
+				if data.Domain.MSOnlineAccount == "" {
+					data.Domain.MSOnlineAccount = short
+				}
 			}
 		}
 	}
@@ -1638,6 +1646,32 @@ func inferBHTypeFromName(name string) string {
 		}
 	}
 	return ""
+}
+
+// domainInfoFor returns the collected domain an object belongs to, by its domain property or, failing
+// that, its DN; the primary domain when neither names a collected domain.
+func domainInfoFor(data *model.ScanData, domainName, dn string) *model.DomainInfo {
+	name := strings.ToLower(strings.TrimSpace(domainName))
+	if name == "" && dn != "" {
+		var labels []string
+		for _, part := range strings.Split(dn, ",") {
+			if p := strings.TrimSpace(part); len(p) > 3 && strings.EqualFold(p[:3], "DC=") {
+				labels = append(labels, p[3:])
+			}
+		}
+		name = strings.ToLower(strings.Join(labels, "."))
+	}
+	if name != "" {
+		if data.Domain != nil && strings.EqualFold(data.Domain.FQDN, name) {
+			return data.Domain
+		}
+		for i := range data.ExtraDomains {
+			if strings.EqualFold(data.ExtraDomains[i].FQDN, name) {
+				return &data.ExtraDomains[i]
+			}
+		}
+	}
+	return data.Domain
 }
 
 func ensureDomainFallback(data *model.ScanData, domainName, domainSID string) {

@@ -17,6 +17,16 @@ var perDomainRules = map[string]bool{
 	"kad-pam-005": true, "kad-pam-012": true, "kad-pam-017": true, "kad-pam-026": true, "kad-pam-028": true, "kad-pam-030": true,
 }
 
+// notApplicable holds, for per-domain rules, the NotEvaluable reason that means the domain has
+// nothing to check (no LAPS, no Entra ID sync, no Seamless SSO) rather than data that is missing.
+// A domain with that reason is left out of the combined result, so one domain without LAPS does
+// not hide another domain's verdict.
+var notApplicable = map[string]string{
+	"kad-pam-026":  "LAPS not deployed",
+	"kad-dir-010":  "no Entra ID sync detected",
+	"kad-auth-022": "Entra seamless SSO account not found",
+}
+
 // evaluate runs one rule, per domain where that matters.
 func evaluate(id string, fn CheckFn, data *model.ScanData) model.CheckResult {
 	if len(data.ExtraDomains) == 0 || !perDomainRules[id] {
@@ -26,10 +36,19 @@ func evaluate(id string, fn CheckFn, data *model.ScanData) model.CheckResult {
 	}
 	var out model.CheckResult
 	var skipped []string
+	var naResult *model.CheckResult
+	applies := false
 	seen := map[string]bool{}
 	for _, view := range domainViews(data) {
 		r := fn(view)
 		r1NormalizeVulnerable(view, &r)
+		if r.Outcome == model.OutcomeNotEvaluable && notApplicable[id] != "" && r.NotEvaluableReason == notApplicable[id] {
+			if naResult == nil {
+				naResult = &r
+			}
+			continue
+		}
+		applies = true
 		switch r.Outcome {
 		case model.OutcomeVulnerable:
 			extra := r.AffectedCount - len(r.AffectedObjects) // a rule may list fewer objects than it counts
@@ -51,6 +70,9 @@ func evaluate(id string, fn CheckFn, data *model.ScanData) model.CheckResult {
 	}
 	if len(skipped) > 0 { // a domain that could not be checked is never reported as fine
 		return notEvaluable(strings.Join(skipped, "; "))
+	}
+	if !applies && naResult != nil { // no domain has anything to check
+		return *naResult
 	}
 	return secure()
 }
