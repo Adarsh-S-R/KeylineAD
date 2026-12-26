@@ -1,7 +1,6 @@
 package graph
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
@@ -47,7 +46,7 @@ type postCtx struct {
 	hostToID  map[string]string
 	protected map[string]bool
 	md        *multiDomain
-	addEdge   func(src, tgt, kind string, isACL, inherited bool, proof, poc, rem string)
+	addEdge   func(src, tgt, kind string, isACL, inherited bool, proof string, poc shellCmd, rem string)
 	ensure    func(sid, name, kind string) string
 	addNode   func(n Node)
 }
@@ -186,7 +185,7 @@ func (c *postCtx) sidHistoryEdges() {
 			tgt := c.ensure(h, "", "")
 			c.addEdge(src, tgt, "HasSIDHistory", false, false,
 				c.nodeMap[src].Name+" carries "+c.nodeMap[tgt].Name+" ("+h+") in sIDHistory, so its tokens hold that SID's rights",
-				"Authenticate as "+c.nodeMap[src].Name+": the issued ticket's PAC includes the historical SID",
+				cmdf("Authenticate as %s: the issued ticket's PAC includes the historical SID", c.nodeMap[src].Name),
 				"Clear sIDHistory on "+c.nodeMap[src].Name+" (Set-ADUser -Remove @{sIDHistory=...}) and enable SID filtering on trusts")
 		}
 	}
@@ -212,7 +211,7 @@ func (c *postCtx) shadowPrincipalEdges() {
 			tgt := c.ensure(sp.ShadowSID, "", "")
 			c.addEdge(src, tgt, "HasShadowPrincipal", false, false,
 				c.nodeMap[src].Name+" is a member of shadow principal "+sp.Name+", so its tickets carry "+c.nodeMap[tgt].Name+" ("+sp.ShadowSID+")",
-				"Authenticate as "+c.nodeMap[src].Name+": the ticket's PAC includes the shadow SID",
+				cmdf("Authenticate as %s: the ticket's PAC includes the shadow SID", c.nodeMap[src].Name),
 				"Remove "+c.nodeMap[src].Name+" from shadow principal "+sp.Name+" or make the membership time-limited")
 		}
 	}
@@ -229,7 +228,7 @@ func (c *postCtx) standaloneMSAEdges() {
 			}
 			c.addEdge(src, tgt, "DumpSMSAPassword", false, false,
 				"Standalone MSA "+a.SAMAccountName+" is installed on "+c.nodeMap[src].Name+", which stores its password in LSA secrets",
-				"As a local administrator on the host: secretsdump.py <domain>/<user>@"+strings.ToLower(c.nodeMap[src].Name)+" (LSA secret _SC_{262E99C9-6160-4871-ACEC-4E61736B6F21}_"+a.SAMAccountName+")",
+				cmdf("As a local administrator on the host: secretsdump.py <domain>/<user>@%s (LSA secret _SC_{262E99C9-6160-4871-ACEC-4E61736B6F21}_%s)", strings.ToLower(c.nodeMap[src].Name), a.SAMAccountName),
 				"Replace the standalone MSA with a gMSA, or remove its rights beyond this host")
 		}
 	}
@@ -247,7 +246,7 @@ func (c *postCtx) coerceToTGTEdges() {
 		name := c.nodeMap[src].Name
 		c.addEdge(src, dsid, "CoerceToTGT", false, false,
 			name+" is trusted for unconstrained delegation: a coerced DC authentication leaves the DC's TGT in its memory",
-			fmt.Sprintf("Rubeus monitor /interval:5 on %s, then coerce a DC: coercer coerce -t <dc> -l %s, then Rubeus ptt + secretsdump", name, name),
+			cmdf("Rubeus monitor /interval:5 on %s, then coerce a DC: coercer coerce -t <dc> -l %s, then Rubeus ptt + secretsdump", name, name),
 			"Remove unconstrained delegation from "+name+" (use constrained or resource-based delegation); add Tier-0 accounts to Protected Users")
 	}
 	for _, cp := range c.data.Computers {

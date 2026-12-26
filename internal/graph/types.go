@@ -120,6 +120,9 @@ type Graph struct {
 	// goMaxRoutes), in compact form. Paths keeps full detail, with alternatives, for the
 	// highest-risk 250 only; Routes lets the API list, search and export all of them.
 	Routes []PathRoute `json:"routes,omitempty"`
+	// SafePoC is set when every command in the graph was built by cmdf; graphs stored by older
+	// versions lack it (see RefreshPoCs).
+	SafePoC bool `json:"safePoC,omitempty"`
 }
 
 // PathRoute is one start's most likely route to Tier-0, stored compactly (short JSON keys:

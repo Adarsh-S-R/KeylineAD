@@ -53,7 +53,7 @@ type fgCtx struct {
 	domainFQDN string
 	domID      string
 	addNode    func(Node)
-	addEdge    func(src, tgt, kind string, isACL, inherited bool, proof, poc, rem string)
+	addEdge    func(src, tgt, kind string, isACL, inherited bool, proof string, poc shellCmd, rem string)
 	ensure     func(sid, name, kind string) string
 	skip       func(sid string) bool
 }
@@ -301,19 +301,19 @@ func fgEmitGPOLocalGroupEdges(c *fgCtx) {
 
 // fgHostEdgeText returns the abuse and remediation text for a host-access edge kind, matching
 // the text the builder uses for SAMR sweep edges.
-func fgHostEdgeText(kind, host string) (poc, rem string) {
+func fgHostEdgeText(kind, host string) (poc shellCmd, rem string) {
 	switch kind {
 	case "AdminTo":
-		return fmt.Sprintf("nxc smb %s -u '<user>' -p '<pass>' --sam --lsa", host),
+		return cmdf("nxc smb %s -u '<user>' -p '<pass>' --sam --lsa", host),
 			"Remove non-Tier0 groups/users from local Administrators on " + host
 	case "CanRDP":
-		return fmt.Sprintf("xfreerdp3 /v:%s /u:'<user>' /p:'<pass>' /cert:ignore", host),
+		return cmdf("xfreerdp3 /v:%s /u:'<user>' /p:'<pass>' /cert:ignore", host),
 			"Restrict Remote Desktop Users membership on " + host
 	case "CanPSRemote":
-		return fmt.Sprintf("evil-winrm -i %s -u '<user>' -p '<pass>'", host),
+		return cmdf("evil-winrm -i %s -u '<user>' -p '<pass>'", host),
 			"Restrict Remote Management Users membership on " + host
 	default:
-		return fmt.Sprintf("impacket-dcomexec '<domain>/<user>:<pass>@%s'", host),
+		return cmdf("impacket-dcomexec '<domain>/<user>:<pass>@%s'", host),
 			"Restrict Distributed COM Users membership on " + host
 	}
 }
@@ -353,7 +353,7 @@ func fgEmitWriteGPLinkEdges(c *fgCtx, gpoByGUID map[string]string) {
 			srcName := c.nodeMap[src].Name
 			c.addEdge(src, targetID, "WriteGPLink", true, a.IsInherited,
 				aceLabel(a.Rights, a.ObjectType, fmt.Sprintf("%s %s lets it change gPLink", where, targetName)),
-				fmt.Sprintf("Link a GPO you control: bloodyAD -u '%s' -p <pass> set object '%s' gPLink -v '[LDAP://cn={<GPO-GUID>},cn=policies,cn=system,<domain DN>;0]' (or OUned.py with a fake GPO)", srcName, targetName),
+				cmdf("Link a GPO you control: bloodyAD -u '%s' -p <pass> set object '%s' gPLink -v '[LDAP://cn={<GPO-GUID>},cn=policies,cn=system,<domain DN>;0]' (or OUned.py with a fake GPO)", srcName, targetName),
 				"Remove the gPLink write (Manage Group Policy links) from "+targetName+" for non-Tier-0 principals")
 		}
 	}

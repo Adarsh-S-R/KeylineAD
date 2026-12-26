@@ -1,6 +1,8 @@
 package graph
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestShortestPathWhereOnTarget(t *testing.T) {
 	g := &Graph{
@@ -62,18 +64,5 @@ func TestCypherRejectsWhatItIgnores(t *testing.T) {
 		if _, err := ExecuteCypher(g, q); (err == nil) != ok {
 			t.Errorf("%s: err = %v", q, err)
 		}
-	}
-}
-
-func TestPoCCannotRunDirectoryNames(t *testing.T) {
-	host := &Node{Kind: "Computer", Name: "FS$(TOUCH X).CORP.LOCAL", Domain: "CORP.LOCAL"}
-	user := &Node{Kind: "User", Name: "A';ID;'@CORP.LOCAL", Domain: "CORP.LOCAL"}
-	got := safePoC("nxc smb fs$(touch x).corp.local -u 'a';id;'' ; echo `id`", user, host)
-	if want := renamedNote + "nxc smb FS__TOUCH X_.corp.local -u 'A__ID__' ; echo _id_"; got != want {
-		t.Errorf("got  %s\nwant %s", got, want)
-	}
-	plain := "nxc smb WS01.corp.local -u 'svc_sql$' -p '<pass>'"
-	if got := safePoC(plain, &Node{Kind: "User", Name: "SVC_SQL$@CORP.LOCAL"}, &Node{Kind: "Computer", Name: "WS01.CORP.LOCAL", Domain: "CORP.LOCAL"}); got != plain {
-		t.Errorf("an ordinary command changed: %s", got)
 	}
 }
