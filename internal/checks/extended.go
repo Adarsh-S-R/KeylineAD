@@ -201,7 +201,7 @@ func registerExtendedChecks() {
 			}
 		}
 		if !probed {
-			return notEvaluable("SDProp interval requires DC registry probe (--profile full)")
+			return notProbed(data, "SDProp interval", registryDenied, "requires DC registry probe (--profile full)")
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -267,7 +267,7 @@ func registerExtendedChecks() {
 			}
 		}
 		if !probed {
-			return notEvaluable("Net Session descriptor requires DC registry probe (--profile full)")
+			return notProbed(data, "Net Session descriptor", registryDenied, "requires DC registry probe (--profile full)")
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -436,7 +436,7 @@ func registerExtendedChecks() {
 			}
 		}
 		if !probed {
-			return notEvaluable("FullSecureChannelProtection requires DC registry probe (--profile full)")
+			return notProbed(data, "FullSecureChannelProtection", registryDenied, "requires DC registry probe (--profile full)")
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -517,7 +517,7 @@ func registerExtendedChecks() {
 			}
 		}
 		if !evaluated {
-			return notEvaluable("RestrictAnonymous requires DC registry probe (--profile full) or SYSVOL GPO data")
+			return notProbed(data, "RestrictAnonymous", registryDenied, "requires DC registry probe (--profile full) or SYSVOL GPO data")
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -551,7 +551,7 @@ func registerExtendedChecks() {
 			}
 		}
 		if !evaluated {
-			return notEvaluable("LDAPS certificate requires DC network probe (--profile full)")
+			return notProbed(data, "LDAPS certificate", ldapsSilent, "requires DC network probe (--profile full)")
 		}
 		if len(affected) == 0 {
 			return secure()

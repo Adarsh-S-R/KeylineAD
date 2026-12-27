@@ -168,10 +168,17 @@ func buildDeterministicTakeaway(sr *model.ScanResult, g *graph.Graph, vuln []rep
 		parts = append(parts, "No multi-hop attack paths reaching Tier-0 targets were constructed from collected edges.")
 	}
 	if rec.Available && (rec.ScoreDelta > 0 || rec.PathsAfter < rec.PathsBefore) {
-		parts = append(parts, fmt.Sprintf(
-			"Fixing the %d worst finding(s) and the top %d choke point(s) would raise the score to %d/100 (+%d) and leave %d principal(s) with a path to Tier-0.",
-			rec.FixedChecks, rec.ChokePoints, rec.SimScore, rec.ScoreDelta, rec.PathsAfter,
-		))
+		if rec.ChokePoints == 0 {
+			// Only choke points remove graph edges in the forecast, so without one it says
+			// nothing about how many paths are left.
+			parts = append(parts, fmt.Sprintf("Fixing the %d worst finding(s) would raise the score to %d/100 (+%d).",
+				rec.FixedChecks, rec.SimScore, rec.ScoreDelta))
+		} else {
+			parts = append(parts, fmt.Sprintf(
+				"Fixing the %d worst finding(s) and the top %d choke point(s) would raise the score to %d/100 (+%d) and leave %d principal(s) with a path to Tier-0.",
+				rec.FixedChecks, rec.ChokePoints, rec.SimScore, rec.ScoreDelta, rec.PathsAfter,
+			))
+		}
 	}
 	return strings.Join(parts, " ")
 }

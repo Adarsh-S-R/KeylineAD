@@ -128,6 +128,10 @@ func ResolveScanPrincipals(data *model.ScanData) {
 	for i := range data.GPOs {
 		resolveList(data.GPOs[i].ACEs)
 	}
+	for i := range data.SysvolACLs {
+		resolveList(data.SysvolACLs[i].ACEs)
+		noteUnresolved(data.SysvolACLs[i].OwnerSID)
+	}
 	for i := range data.CAs {
 		resolveList(data.CAs[i].ACEs)
 		resolveList(data.CAs[i].CASecurityACEs)

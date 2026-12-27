@@ -272,12 +272,12 @@ func registerAdditionalChecks() {
 			for _, share := range *dc.GuestReadableShares {
 				affected = append(affected, model.AffectedObject{
 					Type:        "share",
-					DisplayName: `\` + dc.Hostname + `\` + share,
+					DisplayName: `\\` + dc.Hostname + `\` + share,
 				})
 			}
 		}
 		if !probed {
-			return notEvaluable("Guest/anonymous SMB share probe not run (use --profile full)")
+			return notProbed(data, "Guest/anonymous SMB shares", guestRefused, "not probed (use --profile full)")
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -300,12 +300,12 @@ func registerAdditionalChecks() {
 			for _, share := range *dc.GuestWritableShares {
 				affected = append(affected, model.AffectedObject{
 					Type:        "share",
-					DisplayName: `\` + dc.Hostname + `\` + share,
+					DisplayName: `\\` + dc.Hostname + `\` + share,
 				})
 			}
 		}
 		if !probed {
-			return notEvaluable("Guest/anonymous SMB share write probe not run (use --profile full)")
+			return notProbed(data, "Guest/anonymous SMB share write access", guestRefused, "not probed (use --profile full)")
 		}
 		if len(affected) == 0 {
 			return secure()

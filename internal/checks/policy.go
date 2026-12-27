@@ -92,7 +92,7 @@ func registerPolicyChecks() {
 			}
 		}
 		if !probed {
-			return notEvaluable("LDAPS channel binding requires probe (--profile full)")
+			return notProbed(data, "LDAPS channel binding", "LDAPS on port 636 gave no clear answer", "requires probe (--profile full)")
 		}
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
