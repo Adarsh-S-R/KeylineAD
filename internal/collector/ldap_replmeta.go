@@ -3,13 +3,13 @@ package collector
 import (
 	"encoding/xml"
 	"fmt"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 	"github.com/go-ldap/ldap/v3"
 )
 
@@ -134,7 +134,7 @@ func (c *Client) CollectReplMetadata(targets []ReplTarget) ([]model.ReplObjectMe
 		return nil, firstErr
 	}
 	if failures > 0 {
-		fmt.Fprintf(os.Stderr, "[!] replication metadata: %d of %d object(s) could not be read\n", failures, len(targets))
+		term.Printf("[!] replication metadata: %d of %d object(s) could not be read\n", failures, len(targets))
 	}
 	return out, nil
 }

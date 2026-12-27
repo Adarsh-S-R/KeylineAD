@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/patchlevel"
+	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 	"github.com/go-ldap/ldap/v3"
 )
 
@@ -78,7 +78,7 @@ func Connect(cfg *model.ScanConfig) (*Client, error) {
 					"bind password over the network unencrypted; pass --insecure-ldap if you accept "+
 					"that risk: %w", server, err)
 		}
-		fmt.Fprintf(os.Stderr, "[!] LDAPS (636) unreachable on %s; falling back to plaintext LDAP (389) - the bind credential will cross the network unencrypted\n", server)
+		term.Printf("[!] LDAPS (636) unreachable on %s; falling back to plaintext LDAP (389) - the bind credential will cross the network unencrypted\n", server)
 		var plainErr error
 		if conn, plainErr = dialAndBind(cfg, server, false); plainErr != nil {
 			return nil, fmt.Errorf("LDAPS connect failed: %v; plaintext LDAP fallback: %w", err, plainErr)
@@ -178,7 +178,7 @@ func parseSDRawFull(raw []byte) (string, []model.ACE, []model.ACE) {
 		// A truncated/malformed ACL's partial ACE list could be missing exactly the grant that
 		// would make an object look dangerous; don't let checks draw a false-safe conclusion from
 		// an incomplete DACL, so the whole thing is discarded rather than kept partially.
-		fmt.Fprintf(os.Stderr, "[!] malformed security descriptor, ACL discarded: %v\n", err)
+		term.Printf("[!] malformed security descriptor, ACL discarded: %v\n", err)
 		return "", nil, nil
 	}
 	for i := range aces {
@@ -297,7 +297,7 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 	}
 
 	if partitionsErr != nil {
-		fmt.Fprintf(os.Stderr, "[!] Recycle Bin status query failed, leaving NotEvaluable: %v\n", partitionsErr)
+		term.Printf("[!] Recycle Bin status query failed, leaving NotEvaluable: %v\n", partitionsErr)
 	} else {
 		info.RecycleBinCollected = true
 		if partitionsEntry != nil {
@@ -333,7 +333,7 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 	}
 
 	if pre2kErr != nil {
-		fmt.Fprintf(os.Stderr, "[!] Pre-Windows 2000 Compatible Access lookup failed, leaving NotEvaluable: %v\n", pre2kErr)
+		term.Printf("[!] Pre-Windows 2000 Compatible Access lookup failed, leaving NotEvaluable: %v\n", pre2kErr)
 	} else if len(pre2kEntries) > 0 {
 		e := pre2kEntries[0]
 		info.PreAuth2kGroup = e.GetAttributeValue("sAMAccountName")
@@ -342,7 +342,7 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 		}
 		members, mErr := c.rangedValues(e, "member")
 		if mErr != nil {
-			fmt.Fprintf(os.Stderr, "[!] Pre-Windows 2000 Compatible Access members incomplete, leaving NotEvaluable: %v\n", mErr)
+			term.Printf("[!] Pre-Windows 2000 Compatible Access members incomplete, leaving NotEvaluable: %v\n", mErr)
 		} else {
 			info.Pre2kCollected = true
 			info.Pre2kMembers = c.colMemberSIDs(members)

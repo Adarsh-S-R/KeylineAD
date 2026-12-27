@@ -32,6 +32,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/simulate"
 	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 	"github.com/Adarsh-S-R/KeylineAD/internal/telemetry"
+	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 	"github.com/spf13/cobra"
 )
 
@@ -54,9 +55,14 @@ func main() {
 	}
 }
 
+// bannerCommands show the logo: the ones a person starts and then watches.
+var bannerCommands = map[string]bool{"kad": true, "kad scan": true, "kad snapshot": true, "kad ui": true}
+
 func rootCmd() *cobra.Command {
 	var aiBrief bool
 	var company, client, logo string
+	var noBanner bool
+	var logPath string
 	root := &cobra.Command{
 		Use:     "kad",
 		Version: version,
@@ -67,9 +73,27 @@ func rootCmd() *cobra.Command {
 				_ = os.Setenv("KEYLINEAD_AI_REPORT", "1")
 			}
 			cmd.SilenceUsage = true
-			return output.SetBranding(company, client, logo)
+			if err := output.SetBranding(company, client, logo); err != nil {
+				return err
+			}
+			if logPath != "" {
+				f, err := output.CreatePrivate(logPath)
+				if err != nil {
+					return fmt.Errorf("--log: %w", err)
+				}
+				term.LogTo(f) // open until kad exits
+			}
+			if !noBanner && bannerCommands[cmd.CommandPath()] {
+				term.Banner(version)
+			}
+			return nil
 		},
+		Run: func(cmd *cobra.Command, args []string) { _ = cmd.Help() },
 	}
+	root.SetErrPrefix(term.Paint(term.Alert, "Error:"))
+	root.SetErr(term.Writer{})
+	root.PersistentFlags().StringVar(&logPath, "log", "", "Also write the messages to this file, without color (use this instead of | tee)")
+	root.PersistentFlags().BoolVar(&noBanner, "no-banner", false, "Do not print the logo (NO_COLOR=1 turns color off)")
 	root.PersistentFlags().BoolVar(&aiBrief, "ai-brief", false, "Add an AI-written executive brief to HTML/PDF reports (sends the domain name, score and built-in rule names to Google Gemini; needs GEMINI_API_KEY; never sends custom findings or directory data)")
 	root.PersistentFlags().StringVar(&company, "company", "", "Your company name, shown on HTML and PDF reports")
 	root.PersistentFlags().StringVar(&client, "client", "", "Client name, shown on HTML and PDF reports")
@@ -117,17 +141,17 @@ func scanCmd() *cobra.Command {
 			}
 			cfg.TLSVerify = tlsVerify
 
-			fmt.Fprintf(os.Stderr, "[*] Connecting to %s...\n", cfg.Domain)
+			term.Printf("[*] Connecting to %s...\n", cfg.Domain)
 			client, err := collector.Connect(cfg)
 			if err != nil {
 				return fmt.Errorf("connect: %w", err)
 			}
 			defer client.Close()
 			if cfg.BoundAs != "" {
-				fmt.Fprintf(os.Stderr, "[+] Certificate accepted: logged on as %s\n", cfg.BoundAs)
+				term.Printf("[+] Certificate accepted: logged on as %s\n", cfg.BoundAs)
 			}
 
-			fmt.Fprintf(os.Stderr, "[*] Collecting domain data (profile=%s)...\n", profile)
+			term.Printf("[*] Collecting domain data (profile=%s)...\n", profile)
 			data, err := collect(client, cfg)
 			if err != nil {
 				return fmt.Errorf("collect: %w", err)
@@ -138,7 +162,7 @@ func scanCmd() *cobra.Command {
 			}
 			acl.ResolveScanPrincipals(data)
 
-			fmt.Fprintf(os.Stderr, "[*] Running %d checks...\n", len(checks.Registry))
+			term.Printf("[*] Running %d checks...\n", len(checks.Registry))
 			results := checks.RunAll(data)
 			summary := scoring.Summarize(results)
 
@@ -157,7 +181,7 @@ func scanCmd() *cobra.Command {
 
 			g := graph.Build(data)
 			scoring.Apply(sr, g)
-			fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
+			printSummary(sr, g)
 
 			if dbPath != "" {
 				st, err := store.Open(dbPath)
@@ -169,7 +193,8 @@ func scanCmd() *cobra.Command {
 					return fmt.Errorf("save sqlite: %w", err)
 				}
 				_ = st.Close()
-				fmt.Fprintf(os.Stderr, "[+] Scan %s persisted to %s\n", sr.ScanID, absPath(dbPath))
+				term.Printf("[+] Scan %s saved to %s\n", sr.ScanID, absPath(dbPath))
+				defer printNext(dbPath)
 			}
 
 			switch strings.ToLower(format) {
@@ -300,7 +325,7 @@ func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, orig
 	}
 	g := graph.Build(data)
 	scoring.Apply(sr, g)
-	fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
+	printSummary(sr, g)
 
 	if dbPath != "" {
 		st, err := store.Open(dbPath)
@@ -312,7 +337,8 @@ func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, orig
 			return err
 		}
 		_ = st.Close()
-		fmt.Fprintf(os.Stderr, "[+] Scan %s saved to %s\n", sr.ScanID, absPath(dbPath))
+		term.Printf("[+] Scan %s saved to %s\n", sr.ScanID, absPath(dbPath))
+		defer printNext(dbPath)
 	}
 
 	if outFile == "" {
@@ -348,7 +374,7 @@ func attachEvtx(data *model.ScanData, paths []string) error {
 		return fmt.Errorf("--evtx: %w", err)
 	}
 	data.Events = t
-	fmt.Fprintf(os.Stderr, "[+] Read %d event(s) from %d log file(s)\n", t.Events, t.Files)
+	term.Printf("[+] Read %d event(s) from %d log file(s)\n", t.Events, t.Files)
 	return nil
 }
 
@@ -372,7 +398,7 @@ func snapshotCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(os.Stderr, "[*] Snapshot of %s taken %s: %d objects, %d attribute definitions\n",
+			term.Printf("[*] Snapshot of %s taken %s: %d objects, %d attribute definitions\n",
 				snap.Header.Server, snap.Header.Taken.Format(time.RFC3339), len(snap.Entries), len(snap.Properties))
 			c, err := collector.NewSnapshotClient(snap)
 			if err != nil {
@@ -398,7 +424,7 @@ func snapshotCmd() *cobra.Command {
 				if err := os.WriteFile(saveData, b, 0o600); err != nil {
 					return err
 				}
-				fmt.Fprintf(os.Stderr, "[+] ScanData written to %s\n", saveData)
+				term.Printf("[+] ScanData written to %s\n", saveData)
 			}
 			if err := attachEvtx(data, evtxPaths); err != nil {
 				return err
@@ -451,7 +477,7 @@ func importCmd() *cobra.Command {
 			}
 			if data.Coverage != nil {
 				for _, w := range data.Coverage.ImportWarnings {
-					fmt.Fprintln(os.Stderr, "[!] "+w)
+					term.Println("[!] " + w)
 				}
 			}
 
@@ -479,8 +505,10 @@ func importCmd() *cobra.Command {
 			if err := st.SaveScan(sr, g, "bloodhound", "cli-import"); err != nil {
 				return err
 			}
-			fmt.Fprintf(os.Stderr, "[+] Imported %s -> scan %s\n", args[0], sr.ScanID)
-			fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
+			term.Printf("[+] Imported %s\n", args[0])
+			printSummary(sr, g)
+			term.Printf("[+] Scan %s saved to %s\n", sr.ScanID, absPath(dbPath))
+			printNext(dbPath)
 			return nil
 		},
 	}
@@ -536,10 +564,10 @@ func uiCmd() *cobra.Command {
 				WriteTimeout:      5 * time.Minute,
 			}
 
-			fmt.Fprintf(os.Stderr, "[+] KeylineAD UI + API listening on http://%s (db=%s)\n", listen, dbPath)
-			fmt.Fprintf(os.Stderr, "[*] Over SSH jumpbox, forward locally: ssh -L 8080:%s <user>@<jumpbox>\n", listen)
+			term.Printf("[+] KeylineAD UI + API listening on http://%s (db=%s)\n", listen, dbPath)
+			term.Printf("[*] Over SSH jumpbox, forward locally: ssh -L 8080:%s <user>@<jumpbox>\n", listen)
 			if hosts := srv.AllowedHosts(); len(hosts) > 0 {
-				fmt.Fprintf(os.Stderr, "[*] Accepting Host headers: loopback, %s\n", strings.Join(hosts, ", "))
+				term.Printf("[*] Accepting Host headers: loopback, %s\n", strings.Join(hosts, ", "))
 			}
 			return httpSrv.ListenAndServe()
 		},
@@ -702,22 +730,6 @@ func reportCmd() *cobra.Command {
 	return cmd
 }
 
-// goSummaryLine is the one-line result printed after analysis: score (or N/A), vulnerable
-// rules and Tier-0 paths, saying when the kept path list is capped.
-func goSummaryLine(sr *model.ScanResult, g *graph.Graph) string {
-	paths := fmt.Sprint(g.Stats.TotalPaths)
-	if g.Stats.PathsTruncated {
-		paths = fmt.Sprintf("%d (riskiest %d drawn in full, all listed in the UI and CSV)", g.Stats.TotalPaths, len(g.Paths))
-	}
-	line := fmt.Sprintf("[+] Score: %s | Vulnerable: %d of %d evaluated | Graph: %d nodes, %d edges, %s principal(s) with a Tier-0 path",
-		scoring.Label(sr.Score, scoring.Available(sr)), sr.Summary.Vulnerable, sr.Summary.Vulnerable+sr.Summary.Secure,
-		g.Stats.TotalNodes, g.Stats.TotalEdges, paths)
-	if g.Stats.TotalPaths > 0 {
-		line += fmt.Sprintf(" (%d likely, exposure %.2f)", g.Stats.LikelyPaths, g.Stats.Exposure)
-	}
-	return line
-}
-
 // collect runs all LDAP collectors (plus probes on full profile) and returns ScanData.
 // ScanData.Coverage records which steps ran and succeeded, so checks can tell "not collected"
 // from "collected, nothing found"; failed optional steps are listed in plain words in Notes.
@@ -726,7 +738,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	data := &model.ScanData{RunDate: time.Now().UTC(), Version: version, Coverage: cov}
 	logWarn := func(label string, err error) {
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "[!] %s: %v\n", label, err)
+			term.Printf("[!] %s: %v\n", label, err)
 		}
 	}
 	// failed logs a failed optional step and records it for the report's scope section.
@@ -834,7 +846,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 			if host == "" {
 				host = cfg.Domain
 			}
-			fmt.Fprintf(os.Stderr, "[*] Fetching SYSVOL policy files over SMB from %s...\n", host)
+			term.Printf("[*] Fetching SYSVOL policy files over SMB from %s...\n", host)
 			root, sysACLs, sysACLsOK, cleanup, fetchErr := collector.FetchSYSVOLWithACLs(cfg, host, gpos)
 			failed("SYSVOL over SMB (use --sysvol with a mounted copy as a fallback)",
 				"SYSVOL could not be fetched over SMB; GPO file settings (GPP passwords, security templates, Registry.pol) were not read.", fetchErr)
@@ -941,7 +953,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	failed("ACLs", "Permissions on critical directory objects could not be read.", aclErr)
 	data.ACLs = acls
 	if cfg != nil && cfg.AllACLs {
-		fmt.Fprintf(os.Stderr, "[*] Collecting DACLs for all users, groups and computers...\n")
+		term.Printf("[*] Collecting DACLs for all users, groups and computers...\n")
 		more, moreErr := c.CollectAllObjectACLs(data.ACLs)
 		failed("all-object ACLs", "Permissions on all users, groups and computers (--all-acls) could not be read.", moreErr)
 		data.ACLs = append(data.ACLs, more...)
@@ -972,7 +984,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	cov.ReplMetadata = replErr == nil
 
 	if cfg != nil && cfg.Profile == model.ProfileFull {
-		fmt.Fprintf(os.Stderr, "[*] Running DC network probes...\n")
+		term.Printf("[*] Running DC network probes...\n")
 		var probed int
 		data.DCs, probed = c.RunDCProbes(data.DCs, *cfg)
 		cov.DCProbes = probed > 0
@@ -1002,10 +1014,10 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	}
 
 	if cfg != nil && cfg.SweepHosts {
-		fmt.Fprintf(os.Stderr, "[*] Sweeping reachable hosts over SMB for sessions & local admin groups...\n")
+		term.Printf("[*] Sweeping reachable hosts over SMB for sessions & local admin groups...\n")
 		var sw collector.SweepStats
 		data.Computers, data.DCs, sw = collector.SweepHosts(data.Computers, data.DCs, *cfg)
-		fmt.Fprintf(os.Stderr, "[+] Host sweep: %d/%d reachable (%d sessions, %d local-group memberships)\n",
+		term.Printf("[+] Host sweep: %d/%d reachable (%d sessions, %d local-group memberships)\n",
 			sw.Reachable, sw.Attempted, sw.Sessions, sw.LocalGroups)
 		cov.HostSweep = sw.Reachable > 0
 		if sw.Attempted > 0 && sw.Reachable < sw.Attempted {
@@ -1016,12 +1028,12 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	if cfg != nil && cfg.SearchShares {
 		if cfg.CCachePath != "" || cfg.Username == "" || (!cfg.PasswordSet && cfg.Password == "" && cfg.NTHash == "") {
 			cov.Notes = append(cov.Notes, "Network shares were not searched: --search-shares needs a user name with a password or --nthash.")
-			fmt.Fprintln(os.Stderr, "[!] --search-shares needs --username with --password or --nthash; skipped")
+			term.Println("[!] --search-shares needs --username with --password or --nthash; skipped")
 		} else {
-			fmt.Fprintln(os.Stderr, "[*] Searching text files on network shares for passwords...")
+			term.Println("[*] Searching text files on network shares for passwords...")
 			s := collector.SearchShares(data, *cfg)
 			data.ShareSearch = s
-			fmt.Fprintf(os.Stderr, "[+] Share search: %d/%d hosts, %d readable shares, %d files read, %d lines with credentials\n",
+			term.Printf("[+] Share search: %d/%d hosts, %d readable shares, %d files read, %d lines with credentials\n",
 				s.Reached, s.Hosts, s.Shares, s.Files, len(s.Findings))
 			if len(s.Truncated) > 0 {
 				cov.Notes = append(cov.Notes, "The share search was incomplete (a size, depth or time limit, or a read error) on: "+strings.Join(s.Truncated, ", ")+".")
@@ -1032,7 +1044,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		}
 	}
 
-	fmt.Fprintf(os.Stderr, "[+] Collected: %d users, %d computers, %d groups, %d GPOs, %d CAs\n",
+	term.Printf("[+] Collected: %d users, %d computers, %d groups, %d GPOs, %d CAs\n",
 		len(data.Accounts), len(data.Computers), len(data.Groups), len(data.GPOs), len(data.CAs))
 
 	return data, nil

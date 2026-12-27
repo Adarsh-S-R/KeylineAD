@@ -2,11 +2,11 @@ package output
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 )
 
 // CreatePrivate creates or truncates path so that only its owner can read it: every export
@@ -24,7 +24,11 @@ func WriteJSON(sr *model.ScanResult, path string) error {
 	defer f.Close()
 	enc := json.NewEncoder(f)
 	enc.SetIndent("", "  ")
-	return enc.Encode(sr)
+	if err := enc.Encode(sr); err != nil {
+		return err
+	}
+	term.Printf("[+] JSON written to %s\n", path)
+	return nil
 }
 
 // WriteHTML renders a self-contained HTML report to path. g is the scan's graph (nil rebuilds
@@ -38,7 +42,7 @@ func WriteHTML(sr *model.ScanResult, data *model.ScanData, g *graph.Graph, path 
 	if err := WriteHTMLToWriter(sr, data, g, f); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "[+] Report written to %s\n", path)
+	term.Printf("[+] Report written to %s\n", path)
 	return nil
 }
 
@@ -56,7 +60,7 @@ func WritePDF(sr *model.ScanResult, data *model.ScanData, g *graph.Graph, path s
 	if err := f.Close(); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "[+] PDF report written to %s\n", path)
+	term.Printf("[+] PDF report written to %s\n", path)
 	return nil
 }
 

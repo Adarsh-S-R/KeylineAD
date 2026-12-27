@@ -9,6 +9,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/output"
 	"github.com/Adarsh-S-R/KeylineAD/internal/store"
+	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 	"github.com/spf13/cobra"
 )
 
@@ -48,10 +49,10 @@ func kerberoastCmd() *cobra.Command {
 			if len(targets) == 0 {
 				return fmt.Errorf("no SPNs given: pass --spn or --db/--scan-id")
 			}
-			fmt.Fprintf(os.Stderr, "[*] Requesting %d service ticket(s) from %s as %s...\n", len(targets), cfg.Domain, cfg.Username)
+			term.Printf("[*] Requesting %d service ticket(s) from %s as %s...\n", len(targets), cfg.Domain, cfg.Username)
 			hashes, fails := kerberoast.Roast(cfg, targets)
 			for _, f := range fails {
-				fmt.Fprintf(os.Stderr, "[-] %s: %v\n", f.SPN, f.Err)
+				term.Printf("[-] %s: %v\n", f.SPN, f.Err)
 			}
 			if len(hashes) == 0 {
 				return fmt.Errorf("no hashes extracted (%d failure(s))", len(fails))
@@ -72,7 +73,7 @@ func kerberoastCmd() *cobra.Command {
 					return fmt.Errorf("write %s: %w", outFile, err)
 				}
 			}
-			fmt.Fprintf(os.Stderr, "[+] Extracted %d hash(es), %d failure(s)\n", len(hashes), len(fails))
+			term.Printf("[+] Extracted %d hash(es), %d failure(s)\n", len(hashes), len(fails))
 			return nil
 		},
 	}

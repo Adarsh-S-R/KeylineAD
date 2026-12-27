@@ -100,6 +100,8 @@ kad scan -d corp.local -s dc01.corp.local --ccache /tmp/krb5cc_1000 --profile pa
 kad scan -d corp.local -s dc01.corp.local --pfx svc_audit.pfx --pfx-pass '<pass>'
 ```
 
+Messages and the result summary go to standard error, in color only on a terminal. `--log scan.log` keeps a plain copy (piping to `tee` turns color off), `NO_COLOR=1` turns color off and `--no-banner` hides the logo.
+
 > `--sysvol <path>` uses a local or mounted copy of `SYSVOL\<domain>` instead of the SMB fetch (required for `--ccache` and certificate scans). Only one of `-p`, `--nthash`, `--ccache` and `--pfx`/`--cert` may be used.
 
 ### 3. Analyze offline data

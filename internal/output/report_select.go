@@ -141,6 +141,7 @@ func outcomeLabel(o model.Outcome) string {
 // reportRoute is one line of the "routes to domain control" table.
 type reportRoute struct {
 	Start, How, End string
+	Steps           []string
 	Likelihood      int
 }
 
@@ -193,7 +194,7 @@ func keyRoutes(g *graph.Graph) []reportRoute {
 				how = []string{"group membership"}
 			}
 			text := strings.Join(how, ", then ")
-			out = append(out, reportRoute{Start: plainName(p.StartName), How: strings.ToUpper(text[:1]) + text[1:], End: plainName(p.EndName), Likelihood: p.LikelihoodPct})
+			out = append(out, reportRoute{Start: plainName(p.StartName), How: strings.ToUpper(text[:1]) + text[1:], End: plainName(p.EndName), Steps: how, Likelihood: p.LikelihoodPct})
 			if len(out) == 6 {
 				break
 			}
