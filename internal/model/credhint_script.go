@@ -18,7 +18,7 @@ var (
 	// cmdkey /pass:X is covered by scrSlashPwRe.
 	scrSecStrRe  = regexp.MustCompile(`(?i)ConvertTo-SecureString\s+(?:-String\s+)?("[^"]*"|'[^']*')[^#]*-AsPlainText`)
 	scrPwParam   = regexp.MustCompile(`(?i)(?:^|\s)-(?:password|pass|passwd|pwd|plainpassword|credentialpassword)\s+("[^"]*"|'[^']*'|\S+)`)
-	scrAssignRe  = regexp.MustCompile(`(?i)(?:^|[\s(;@])(?:set\s+"?)?\$?([a-z_][a-z0-9_.]*?(?:password|passwd|passwort|kennwort|pwd|pass|secret)[a-z0-9_]*)"?\s*=\s*("[^"]*"|'[^']*'|[^\s"';&|]+)`)
+	scrAssignRe  = regexp.MustCompile(`(?i)(?:^|[\s(;@\]])(?:set\s+"?)?\$?(?:(?:global|script|local|private|env):)?((?:[a-z_][a-z0-9_.]*?)?(?:password|passwd|passwort|kennwort|pwd|pass|secret)[a-z0-9_]*)"?\s*=\s*("[^"]*"|'[^']*'|[^\s"';&|]+)`)
 	scrSetPwRe   = regexp.MustCompile(`(?i)\.(?:SetPassword|ChangePassword)\s*\(?\s*("[^"]*")`)
 	scrCommentRe = regexp.MustCompile(`(?i)^\s*(?:rem\b|::|#|'|;)`)
 )

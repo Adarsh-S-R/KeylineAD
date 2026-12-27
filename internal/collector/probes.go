@@ -283,6 +283,29 @@ func openWinRegPipe(share *smb2.Share) (*rrpClient, error) {
 	return cli, nil
 }
 
+// readCertMapping reads the two values that decide how the DC maps a certificate to an account.
+// CertMappingRead is set only when the DC answered for both: a value that is absent is the
+// Windows default, one that could not be read (an account without remote registry rights) is not.
+func readCertMapping(cli fpRegReader, hklm [20]byte, dc *model.DomainController) {
+	read := func(path, name string) (*int, bool) {
+		k, err := cli.openKey(hklm, path)
+		if err != nil {
+			return nil, fpIsNotFound(err)
+		}
+		defer cli.closeKey(k)
+		v, ok := fpQueryOptDword(cli, k, name)
+		if v == nil {
+			return nil, ok
+		}
+		n := int(*v)
+		return &n, ok
+	}
+	var kdc, schannel bool
+	dc.StrongCertBinding, kdc = read(`SYSTEM\CurrentControlSet\Services\Kdc`, "StrongCertificateBindingEnforcement")
+	dc.CertMappingMethods, schannel = read(`SYSTEM\CurrentControlSet\Control\SecurityProviders\Schannel`, "CertificateMappingMethods")
+	dc.CertMappingRead = kdc && schannel
+}
+
 func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 	cli, err := openWinRegPipe(share)
 	if err != nil {
@@ -296,21 +319,7 @@ func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 	}
 	defer cli.closeKey(hklm)
 
-	if kdcKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Services\Kdc`); err == nil {
-		if val, rc, err := cli.queryDword(kdcKey, "StrongCertificateBindingEnforcement"); err == nil && rc == 0 {
-			v := int(val)
-			dc.StrongCertBinding = &v
-		}
-		cli.closeKey(kdcKey)
-	}
-
-	if schKey, err := cli.openKey(hklm, `SYSTEM\CurrentControlSet\Control\SecurityProviders\Schannel`); err == nil {
-		if val, rc, err := cli.queryDword(schKey, "CertificateMappingMethods"); err == nil && rc == 0 {
-			v := int(val)
-			dc.CertMappingMethods = &v
-		}
-		cli.closeKey(schKey)
-	}
+	readCertMapping(cli, hklm, dc)
 
 	// OS build and update revision (UBR) tell whether the February 2021 Netlogon enforcement
 	// update is installed (from then on secure RPC is enforced whatever the registry says), and
