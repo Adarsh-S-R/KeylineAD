@@ -205,7 +205,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-026", "Risky LAPS Read Permissions", "Privileged Access Management", model.SeverityModerate, 2, 3, false},
 	{"kad-pam-027", "gMSA with Stale Password", "Privileged Access Management", model.SeverityModerate, 2, 2, true},
 	{"kad-pam-028", "Custom \"Pre-Windows 2000 Compatible Access\" Group Membership", "Privileged Access Management", model.SeverityLow, 1, 3, false},
-	{"kad-pam-029", "Operator Groups in Use", "Privileged Access Management", model.SeverityLow, 1, 3, false},
+	{"kad-pam-029", "Operator Groups in Use", "Privileged Access Management", model.SeverityHigh, 5, 3, false},
 	{"kad-pam-030", "Over-Permissioned \"Pre-Windows 2000 Compatible Access\" Group", "Privileged Access Management", model.SeverityLow, 1, 3, false},
 	{"kad-pam-031", "Possible Duplicated Accounts", "Privileged Access Management", model.SeverityLow, 1, 1, true},
 	{"kad-pam-032", "Schema Admins Group Not Empty", "Privileged Access Management", model.SeverityLow, 1, 1, true},

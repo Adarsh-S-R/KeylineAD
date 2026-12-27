@@ -71,3 +71,46 @@ func TestAdministratorInUseIgnoresTheScan(t *testing.T) {
 		t.Errorf("scanned as another account: %v", r.Outcome)
 	}
 }
+
+// A DC with an enterprise CA, on a build from before the May 2022 certificate mapping update.
+func TestESC10DefaultDependsOnBuild(t *testing.T) {
+	run := func(build string, read bool, methods *int) model.CheckResult {
+		return Registry["kad-adcs-esc10"](&model.ScanData{
+			CAs: []model.CertificateAuthority{{Name: "CA1"}},
+			DCs: []model.DomainController{{Hostname: "dc1", OSBuild: build, CertMappingRead: read, CertMappingMethods: methods}},
+		})
+	}
+	strong := 0x18
+	for _, c := range []struct {
+		name, build string
+		read        bool
+		methods     *int
+		want        model.Outcome
+	}{
+		{"absent, build before May 2022", "17763.1098", true, nil, model.OutcomeVulnerable},
+		{"absent, first build with the change", "17763.2928", true, nil, model.OutcomeSecure},
+		{"set to the strong value on an old build", "17763.1098", true, &strong, model.OutcomeSecure},
+		{"absent, build unknown", "", true, nil, model.OutcomeSecure},
+		{"not read", "17763.1098", false, nil, model.OutcomeNotEvaluable},
+	} {
+		if r := run(c.build, c.read, c.methods); r.Outcome != c.want {
+			t.Errorf("%s: %v want %v (%s)", c.name, r.Outcome, c.want, r.NotEvaluableReason)
+		}
+	}
+}
+
+func TestPre2kGroupIgnoresDCsAndCAHosts(t *testing.T) {
+	data := &model.ScanData{
+		Domain:    &model.DomainInfo{Pre2kCollected: true, Pre2kMembers: []string{"S-1-5-21-1-2-3-1001", "CN=DC1,OU=DC", "CN=CA1,OU=S"}},
+		DCs:       []model.DomainController{{Hostname: "dc1.corp.local", DN: "CN=DC1,OU=DC", SID: "S-1-5-21-1-2-3-1001"}},
+		CAs:       []model.CertificateAuthority{{Name: "ca", DNSName: "ca1.corp.local"}},
+		Computers: []model.Computer{{Name: "CA1", DNSHostName: "ca1.corp.local", DN: "CN=CA1,OU=S"}, {Name: "WS1", DN: "CN=WS1,OU=W"}},
+	}
+	if r := Registry["kad-pam-028"](data); r.Outcome != model.OutcomeSecure {
+		t.Errorf("DC and CA host: %+v", r)
+	}
+	data.Domain.Pre2kMembers = append(data.Domain.Pre2kMembers, "CN=WS1,OU=W")
+	if r := Registry["kad-pam-028"](data); r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 1 {
+		t.Errorf("workstation: %+v", r)
+	}
+}

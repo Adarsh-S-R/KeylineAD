@@ -7,7 +7,10 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
-const dom = "S-1-5-21-1-2-3"
+const (
+	dom       = "S-1-5-21-1-2-3"
+	sidAdmins = "S-1-5-32-544"
+)
 
 type fixture struct {
 	rdu       []string            // members of Remote Desktop Users (DN or FSP)
@@ -75,7 +78,8 @@ func TestRemoteDesktop(t *testing.T) {
 		known bool
 	}{
 		{"group and right by name, from the domain policy", fixture{rdu: []string{dn("Domain Users")}, domain: map[string][]string{right: {"Domain Users"}}, dcs: other}, []string{users}, true},
-		{"group only, Windows default right", fixture{rdu: []string{dn("Domain Users")}, dcs: other}, nil, true},
+		{"in the group, no policy sets the right: the DC's local policy decides", fixture{rdu: []string{dn("Domain Users")}, dcs: other}, nil, false},
+		{"only administrators in the group, no policy sets the right", fixture{rdu: []string{dn("boss")}, dcs: other}, nil, true},
 		{"right only, not in the group", fixture{domain: map[string][]string{right: {"Domain Users"}}, dcs: other}, nil, true},
 		{"DC policy wins over the domain policy", fixture{rdu: []string{dn("Domain Users")}, domain: map[string][]string{right: {"Domain Users"}}, dcs: map[string][]string{right: {"*" + sidAdmins}}}, nil, true},
 		{"right given to the group itself", fixture{rdu: []string{dn("ann")}, dcs: map[string][]string{right: {"*" + sidRemoteDesktop}}}, []string{ann}, true},

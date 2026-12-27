@@ -387,6 +387,11 @@ func r1MemberSID(data *model.ScanData, m string) string {
 			return c.SID
 		}
 	}
+	for _, dc := range data.DCs {
+		if strings.EqualFold(dc.DN, m) {
+			return dc.SID
+		}
+	}
 	return ""
 }
 
@@ -405,6 +410,11 @@ func r1MemberName(data *model.ScanData, m string) string {
 	for _, g := range data.Groups {
 		if strings.EqualFold(g.DN, m) || (g.SID != "" && g.SID == m) {
 			return g.SAMAccountName
+		}
+	}
+	for _, dc := range data.DCs {
+		if strings.EqualFold(dc.DN, m) || (dc.SID != "" && dc.SID == m) {
+			return dc.Hostname
 		}
 	}
 	if sid := r1MemberSID(data, m); sid != "" {

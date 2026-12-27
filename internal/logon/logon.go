@@ -17,7 +17,6 @@ import (
 const (
 	sidEveryone      = "S-1-1-0"
 	sidAuthenticated = "S-1-5-11"
-	sidAdmins        = "S-1-5-32-544"
 	sidRemoteDesktop = "S-1-5-32-555"
 )
 
@@ -207,7 +206,9 @@ func (e *Evaluator) RemoteDesktop(i int, keep func(string) bool) (grants []Grant
 	}
 	allow, gpo, set := e.holders(i, "SeRemoteInteractiveLogonRight")
 	if !set {
-		allow = []string{sidAdmins} // the default on a DC
+		// Windows gives the right to administrators only on a DC, but the DC's local security
+		// policy can add to that and is not visible in the directory.
+		return nil, len(e.LocalPolicyDecides(i, keep)) == 0
 	}
 	deny, _, _ := e.holders(i, "SeDenyRemoteInteractiveLogonRight")
 	can := func(sid string) bool {
@@ -224,6 +225,25 @@ func (e *Evaluator) RemoteDesktop(i int, keep func(string) bool) (grants []Grant
 		}
 	}
 	return e.walk(start, gpo, can, keep), true
+}
+
+// LocalPolicyDecides returns the principals passing keep in Remote Desktop Users when no applied
+// policy says who may log on to DC i over Remote Desktop: only the DC's local policy can tell.
+func (e *Evaluator) LocalPolicyDecides(i int, keep func(string) bool) []string {
+	if e.skip(i) || !e.dir.isGroup[sidRemoteDesktop] {
+		return nil
+	}
+	if _, _, set := e.holders(i, "SeRemoteInteractiveLogonRight"); set {
+		return nil
+	}
+	var out []string
+	for _, m := range e.dir.children[sidRemoteDesktop] {
+		if keep(m) {
+			out = append(out, m)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Console returns the principals passing keep that may log on locally (at the console, or

@@ -24,8 +24,16 @@ func checkDCLogon(data *model.ScanData) model.CheckResult {
 	keep := func(sid string) bool { return untrustedPrincipal(sid, priv) }
 	e := logon.New(data)
 	var out []model.AffectedObject
+	var undecided []string
 	evaluated := false
 	for i, dc := range data.DCs {
+		if local := e.LocalPolicyDecides(i, keep); len(local) > 0 {
+			names := make([]string, 0, len(local))
+			for _, sid := range local {
+				names = append(names, r1MemberName(data, sid))
+			}
+			undecided = append(undecided, fmt.Sprintf("%s on %s", r1Join(names, 5), dc.Hostname))
+		}
 		add := func(grants []logon.Grant, how string) {
 			for _, g := range grants {
 				why := "from the Windows default"
@@ -51,6 +59,9 @@ func checkDCLogon(data *model.ScanData) model.CheckResult {
 	}
 	if len(out) > 0 {
 		return vulnerable(len(out), out...)
+	}
+	if len(undecided) > 0 {
+		return notEvaluable("in Remote Desktop Users, but no GPO says who may log on over Remote Desktop, so the DC's local policy decides: " + strings.Join(undecided, "; ") + " (check User Rights Assignment in secpol.msc on the DC)")
 	}
 	if !evaluated {
 		return notEvaluable("needs the DCs' user rights from SYSVOL and the GPO links")

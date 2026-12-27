@@ -755,9 +755,24 @@ func registerPAMChecks() {
 		if !ok {
 			return notEvaluable("Pre-Windows 2000 Compatible Access (S-1-5-32-554) membership not collected")
 		}
+		// Installing an enterprise CA adds its computer to the group; a DC already reads everything.
+		infra := map[string]bool{}
+		for _, dc := range data.DCs {
+			infra[strings.ToLower(dc.DN)], infra[strings.ToLower(dc.SID)] = true, true
+		}
+		for _, ca := range data.CAs {
+			for _, c := range data.Computers {
+				if ca.DNSName != "" && strings.EqualFold(ca.DNSName, c.DNSHostName) {
+					infra[strings.ToLower(c.DN)], infra[strings.ToLower(c.SID)] = true, true
+				}
+			}
+		}
 		var affected []model.AffectedObject
 		for _, m := range members {
 			sid := r1MemberSID(data, m)
+			if infra[strings.ToLower(m)] || (sid != "" && infra[strings.ToLower(sid)]) {
+				continue
+			}
 			if r1BuiltinSID(sid, "S-1-5-11") || r1BuiltinSID(sid, "S-1-1-0") || r1BuiltinSID(sid, "S-1-5-7") || r1BuiltinSID(sid, "S-1-5-9") {
 				continue
 			}

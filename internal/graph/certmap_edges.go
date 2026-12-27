@@ -44,11 +44,11 @@ func (c *postCtx) weakMappingEdges() {
 				weakDCs = append(weakDCs, fmt.Sprintf("%s (StrongCertificateBindingEnforcement=0)", dc.Hostname))
 			}
 		}
-		if dc.CertMappingMethods != nil && *dc.CertMappingMethods&0x4 != 0 {
+		if w := adcs.WeakMappingMethods(dc); w != "" {
 			weakMap = true
 			compat = true
-			weakDCs = append(weakDCs, fmt.Sprintf("%s (CertificateMappingMethods=0x%x)", dc.Hostname, *dc.CertMappingMethods))
-			compatDCs = append(compatDCs, fmt.Sprintf("%s (CertificateMappingMethods=0x%x)", dc.Hostname, *dc.CertMappingMethods))
+			weakDCs = append(weakDCs, fmt.Sprintf("%s (%s)", dc.Hostname, w))
+			compatDCs = append(compatDCs, fmt.Sprintf("%s (%s)", dc.Hostname, w))
 		}
 	}
 	if !compat {

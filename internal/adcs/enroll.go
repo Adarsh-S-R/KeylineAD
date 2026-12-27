@@ -19,6 +19,7 @@ import (
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/patchlevel"
 )
 
 const (
@@ -377,6 +378,21 @@ func EnterpriseCAs(data *model.ScanData) []model.CertificateAuthority {
 	return out
 }
 
+// WeakMappingMethods returns why a DC accepts certificates mapped by UPN over Schannel, or "": the
+// registry sets the 0x4 bit of CertificateMappingMethods, or the value was read and is absent on
+// a build whose default still had it (0x1F before the May 2022 update, 0x18 since).
+func WeakMappingMethods(dc model.DomainController) string {
+	switch {
+	case dc.CertMappingMethods != nil:
+		if *dc.CertMappingMethods&0x4 != 0 {
+			return "CertificateMappingMethods=0x" + strconv.FormatInt(int64(*dc.CertMappingMethods), 16)
+		}
+	case dc.CertMappingRead && patchlevel.PredatesCertMapping(dc.OSBuild):
+		return "CertificateMappingMethods default 0x1f: build " + dc.OSBuild + " predates the May 2022 certificate mapping update"
+	}
+	return ""
+}
+
 // DCsFullyEnforced reports whether every DC was probed and is in Full Enforcement
 // (StrongCertificateBindingEnforcement = 2) with no Schannel UPN mapping
 // (CertificateMappingMethods bit 0x4). Such DCs refuse certificates that map only implicitly
@@ -389,7 +405,7 @@ func DCsFullyEnforced(data *model.ScanData) bool {
 		if dc.StrongCertBinding == nil || *dc.StrongCertBinding != 2 {
 			return false
 		}
-		if dc.CertMappingMethods != nil && *dc.CertMappingMethods&0x4 != 0 {
+		if WeakMappingMethods(dc) != "" {
 			return false
 		}
 	}
