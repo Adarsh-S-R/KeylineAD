@@ -218,8 +218,14 @@ func reachNote(g *graph.Graph) string {
 	for _, p := range g.Paths {
 		id := strings.ToUpper(p.StartID)
 		if strings.HasSuffix(id, "S-1-1-0") || strings.HasSuffix(id, "S-1-5-11") || (strings.Contains(id, "S-1-5-21-") && strings.HasSuffix(id, "-513")) {
+			if total == 1 {
+				return "Any ordinary user account has a possible route to full domain control."
+			}
 			return fmt.Sprintf("Any ordinary user account has a possible route to full domain control. In all, %d users, computers and groups do.", total)
 		}
+	}
+	if total == 1 {
+		return "One user, computer or group has a possible route to full domain control."
 	}
 	return fmt.Sprintf("%d users, computers and groups have a possible route to full domain control.", total)
 }

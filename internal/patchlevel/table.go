@@ -60,8 +60,33 @@ const (
 
 // Fixes lists the tracked updates, oldest first. Source for every "Fixed" value: the CVE
 // record published by Microsoft (cveawg.mitre.org/api/cve/<ID>, affected[].versions[].lessThan),
-// read 2026-12-19.
+// read 2026-12-19 (the 2021 rows 2026-12-27). Zerologon (CVE-2020-1472) and Certifried
+// (CVE-2022-26923) are left out: the first record names no fixed builds, and the second lists
+// builds from 2023, well after the May 2022 fix. A DC without either also lacks later rows.
 var Fixes = []Fix{
+	{
+		ID: "CVE-2021-34527", Title: "Windows Print Spooler Remote Code Execution Vulnerability",
+		Alias: "PrintNightmare", Released: "2021-07-06", Scope: ScopeAny,
+		Fixed: map[int]int{Build2012: 23383, Build2012R2: 20046, Build2016: 4470, Build2019: 2029,
+			Build2022: 230},
+	},
+	{
+		ID: "CVE-2021-36942", Title: "Windows LSA Spoofing Vulnerability",
+		Alias: "PetitPotam without credentials", Released: "2021-08-10", Scope: ScopeAny,
+		Fixed: map[int]int{Build2012: 23435, Build2012R2: 20094, Build2016: 4583, Build2019: 2114},
+	},
+	{
+		ID: "CVE-2021-42278", Title: "Active Directory Domain Services Elevation of Privilege Vulnerability",
+		Alias: "noPac, sAMAccountName spoofing", Released: "2021-11-09", Scope: ScopeDC,
+		Fixed: map[int]int{Build2012: 23517, Build2012R2: 20174, Build2016: 4770, Build2019: 2300,
+			Build2022: 350},
+	},
+	{
+		ID: "CVE-2021-42287", Title: "Active Directory Domain Services Elevation of Privilege Vulnerability",
+		Alias: "noPac, KDC name confusion", Released: "2021-11-09", Scope: ScopeDC,
+		Fixed: map[int]int{Build2012: 23517, Build2012R2: 20174, Build2016: 4770, Build2019: 2300,
+			Build2022: 350},
+	},
 	{
 		ID: "CVE-2024-49019", Title: "Active Directory Certificate Services Elevation of Privilege Vulnerability",
 		Alias: "EKUwu / ESC15", Released: "2024-11-12", Scope: ScopeCA,

@@ -914,7 +914,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		data.DeletedObjectsACL = delACL
 	} else {
 		// Expected for non-admin scans: the container is not readable to ordinary users.
-		logWarn("Deleted Objects container (needs an administrative account)", delErr)
+		logWarn("Deleted Objects container (Windows hides its permissions from administrators too by default)", delErr)
 	}
 
 	roamDNs, roamErr := c.CollectCredentialRoamingDNs()

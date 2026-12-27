@@ -98,7 +98,7 @@ dd code{display:block;background:#f4f7fc;border-radius:4pt;padding:5pt 8pt;font-
   <table><thead><tr><th>Fix</th><th style="width:82pt">Area</th><th style="width:54pt">Effort</th></tr></thead><tbody>
   {{range .Worst}}<tr><td>{{if .RemediationSummary}}{{sentence .RemediationSummary}}{{else}}Resolve: {{.Name}}{{end}}</td><td>{{.Area}}</td><td>{{.EffortLabel}}</td></tr>{{end}}
   </tbody></table>
-  {{with .Recovery}}{{if and .Available (or (gt .ScoreDelta 0) (lt .PathsAfter .PathsBefore))}}<p style="margin-top:8pt">Together with {{if eq .ChokePoints 1}}the change{{else}}the top {{.ChokePoints}} changes{{end}} in section 2, this takes the score from <strong>{{$.SR.Score}} to {{.SimScore}}</strong> and the number of accounts and groups with a route to domain control from <strong>{{.PathsBefore}} to {{.PathsAfter}}</strong>.</p>{{end}}{{end}}
+  {{with .Recovery}}{{if and .Available (or (gt .ScoreDelta 0) (lt .PathsAfter .PathsBefore))}}<p style="margin-top:8pt">{{if eq .ChokePoints 0}}These fixes take the score from <strong>{{$.SR.Score}} to {{.SimScore}}</strong>.{{else}}Together with {{if eq .ChokePoints 1}}the change{{else}}the top {{.ChokePoints}} changes{{end}} in section 2, this takes the score from <strong>{{$.SR.Score}} to {{.SimScore}}</strong> and the number of accounts and groups with a route to domain control from <strong>{{.PathsBefore}} to {{.PathsAfter}}</strong>.{{end}}</p>{{end}}{{end}}
   {{else if .ScoreAvailable}}<p>No problem was found by the checks that could be made.</p>{{end}}
 </section>
 <section style="break-inside:avoid">
@@ -136,7 +136,7 @@ dd code{display:block;background:#f4f7fc;border-radius:4pt;padding:5pt 8pt;font-
 </section>
 <section class="page">
   <h2>4. Findings in detail</h2>
-  <p class="muted" style="margin-bottom:10pt">Affected objects come from the scan. Commands are examples: replace the names in them and read them before running. <code>dsacls /R</code> removes every explicit entry the named principal has on the object, so note the ones you want to keep first.</p>
+  <p class="muted" style="margin-bottom:10pt">Affected objects come from the scan; lists longer than 10 are shortened, and the HTML report has every name. Commands are examples: replace the names in them and read them before running. <code>dsacls /R</code> removes every explicit entry the named principal has on the object, so note the ones you want to keep first.</p>
   {{range .BySeverity}}<h3 class="sevh sev {{.Severity}}">{{.Severity}} ({{len .Findings}})</h3>
   {{range .Findings}}<article id="f-{{slug .TestID}}">
     <header><h3>{{.Name}}</h3><span class="tag {{.Severity}}">{{.Severity}}</span></header>

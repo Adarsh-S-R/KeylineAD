@@ -395,7 +395,7 @@ func computerObjText(c model.Computer, text string) model.AffectedObject {
 // container, exposing deleted (and, with the Recycle Bin, almost complete) objects.
 func fdCheckDeletedObjectsReadable(data *model.ScanData) model.CheckResult {
 	if data.DeletedObjectsACL == nil {
-		return notEvaluable("the Deleted Objects container permissions were not readable (needs an administrative scan account)")
+		return notEvaluable("the Deleted Objects container permissions were not readable; by default Windows hides them from administrators too, so check on a DC as SYSTEM: psexec -s dsacls \"CN=Deleted Objects,<domain DN>\"")
 	}
 	priv := privilegedSIDs(data)
 	d := data.DeletedObjectsACL

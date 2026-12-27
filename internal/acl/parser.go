@@ -189,6 +189,9 @@ func WellKnownSIDName(sid string) string {
 		"S-1-5-11":     "NT AUTHORITY\\Authenticated Users",
 		"S-1-1-0":      "Everyone",
 		"S-1-5-7":      "NT AUTHORITY\\Anonymous Logon",
+		"S-1-5-10":     "NT AUTHORITY\\SELF",
+		"S-1-3-0":      "CREATOR OWNER",
+		"S-1-3-1":      "CREATOR GROUP",
 	}
 	if n, ok := m[sid]; ok {
 		return n

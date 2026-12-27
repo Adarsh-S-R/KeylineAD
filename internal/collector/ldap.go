@@ -216,6 +216,19 @@ func (c *Client) searchBase(dn string, attrs []string) (*ldap.Entry, error) {
 	return sr.Entries[0], nil
 }
 
+// domainNetBIOS returns the NetBIOS name on the crossRef whose nCName is baseDN, or fallback when
+// none can be read.
+func domainNetBIOS(crossRefs []*ldap.Entry, baseDN, fallback string) string {
+	for _, e := range crossRefs {
+		if strings.EqualFold(e.GetEqualFoldAttributeValue("nCName"), baseDN) {
+			if n := e.GetEqualFoldAttributeValue("nETBIOSName"); n != "" {
+				return n
+			}
+		}
+	}
+	return fallback
+}
+
 // Domain info
 func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 	attrs := []string{
@@ -263,9 +276,14 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 		[]string{"member", "sAMAccountName", "distinguishedName"},
 	)
 
+	// The NetBIOS name is chosen when the domain is created and need not match its DNS name
+	// (spookysec.local can be THM-AD); it is stored only on the domain's crossRef object.
+	crossRefs, _ := c.search("CN=Partitions,"+c.configDN, "(&(objectClass=crossRef)(nETBIOSName=*))",
+		[]string{"nCName", "nETBIOSName"})
+
 	info := &model.DomainInfo{
 		FQDN:                  dnToFQDN(c.baseDN),
-		NetBIOS:               entry.GetAttributeValue("dc"),
+		NetBIOS:               domainNetBIOS(crossRefs, c.baseDN, entry.GetAttributeValue("dc")),
 		DomainFunctionalLevel: attrInt(entry, "msDS-Behavior-Version"),
 		MachineAccountQuota:   attrInt(entry, "ms-DS-MachineAccountQuota"),
 	}

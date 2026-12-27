@@ -195,7 +195,11 @@ func TestR2ESC10CaseValues(t *testing.T) {
 	r2Run(t, "kad-adcs-esc10", data, model.OutcomeVulnerable, "binding disabled")
 	data.DCs[0].StrongCertBinding = nil
 	data.Coverage = &model.Coverage{DCProbes: true}
-	r2Run(t, "kad-adcs-esc10", data, model.OutcomeSecure, "probed, keys absent (OS default)")
+	r2Run(t, "kad-adcs-esc10", data, model.OutcomeNotEvaluable, "probes ran, registry not readable")
+	data.DCs[0].CertMappingRead = true
+	r2Run(t, "kad-adcs-esc10", data, model.OutcomeSecure, "registry read, values absent (OS default)")
+	data.DCs = append(data.DCs, model.DomainController{Hostname: "DC2"})
+	r2Run(t, "kad-adcs-esc10", data, model.OutcomeNotEvaluable, "one of two DCs not readable")
 }
 
 func TestR2ESC4(t *testing.T) {

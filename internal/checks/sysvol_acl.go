@@ -80,12 +80,12 @@ func svWriters(data *model.ScanData, it model.SysvolACL, keep func(sid string) b
 	var out []string
 	seen := map[string]bool{}
 	for _, a := range it.ACEs {
-		if !a.IsAllow || a.AccessMask&svFileWriteMask == 0 || seen[a.PrincipalSID] || !keep(a.PrincipalSID) {
+		if !a.IsAllow || a.AccessMask&svFileWriteMask == 0 || seen[a.PrincipalSID] || !keep(a.PrincipalSID) || svDefaultGPCO(data, it, a) {
 			continue
 		}
 		seen[a.PrincipalSID] = true
 		name := a.PrincipalName
-		if name == "" {
+		if name == "" || name == a.PrincipalSID {
 			name = r1MemberName(data, a.PrincipalSID)
 		}
 		out = append(out, fmt.Sprintf("%s (%s)", name, svRightNames(a.AccessMask, it.IsDir)))
@@ -95,6 +95,14 @@ func svWriters(data *model.ScanData, it model.SysvolACL, keep func(sid string) b
 	}
 	sort.Strings(out)
 	return out
+}
+
+// svDefaultGPCO reports whether a is the right Windows gives Group Policy Creator Owners on every
+// domain's Policies folder: add a new GPO folder, on that folder only. It reaches no existing GPO,
+// so it is not a finding. The same group with more rights, or on any other item, still is.
+func svDefaultGPCO(data *model.ScanData, it model.SysvolACL, a model.ACE) bool {
+	return it.Kind == "policies" && data.Domain != nil && data.Domain.SID != "" &&
+		a.PrincipalSID == data.Domain.SID+"-520" && a.AccessMask&svFileWriteMask&^uint32(0x2|0x4) == 0
 }
 
 func svUntrusted(data *model.ScanData) func(string) bool {

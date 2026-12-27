@@ -226,6 +226,9 @@ type DomainController struct {
 	KDCArmoringLevel   *int  `json:"kdcArmoringLevel,omitempty"`
 	StrongCertBinding  *int
 	CertMappingMethods *int
+	// CertMappingRead is true when the DC answered for both values above, so a nil one is the
+	// Windows default rather than a value that could not be read.
+	CertMappingRead bool `json:"certMappingRead,omitempty"`
 	// FullSecureChannelProtection (Netlogon\Parameters): 0 vulnerable to Zerologon (CVE-2020-1472)
 	// unless the DC enforces it via the August 2020 patch's enforcement mode regardless of this
 	// value; nil means not probed. KB4598838 (Feb 2021) always enforces secure RPC, making this

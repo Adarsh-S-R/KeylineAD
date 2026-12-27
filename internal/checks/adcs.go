@@ -390,18 +390,19 @@ func registerADCSChecks() {
 			// No CA is in NTAuth, so no certificate can be used for DC logon at all.
 			return secure()
 		}
-		probed := covKnown(data) && data.Coverage.DCProbes // probes ran; an absent key is the OS default
+		probed := len(data.DCs) > 0
 		var affected []model.AffectedObject
 		for _, dc := range data.DCs {
 			var reasons []string
+			if !dc.CertMappingRead && dc.StrongCertBinding == nil && dc.CertMappingMethods == nil {
+				probed = false // this DC did not answer; an absent value is the default only when it did
+			}
 			if dc.StrongCertBinding != nil {
-				probed = true
 				if *dc.StrongCertBinding == 0 {
 					reasons = append(reasons, "StrongCertificateBindingEnforcement=0")
 				}
 			}
 			if dc.CertMappingMethods != nil {
-				probed = true
 				if *dc.CertMappingMethods&0x04 != 0 {
 					reasons = append(reasons, fmt.Sprintf("CertificateMappingMethods=0x%x", *dc.CertMappingMethods))
 				}
@@ -419,7 +420,7 @@ func registerADCSChecks() {
 			return r2Result(affected)
 		}
 		if !probed {
-			return notEvaluable("StrongCertificateBindingEnforcement and CertificateMappingMethods require DC registry probe (--profile full)")
+			return notEvaluable("StrongCertificateBindingEnforcement and CertificateMappingMethods were not read on every DC (--profile full and an account with remote registry access)")
 		}
 		return secure()
 	}

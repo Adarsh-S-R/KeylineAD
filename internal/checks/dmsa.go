@@ -122,6 +122,9 @@ func fdCheckKDSReaders(data *model.ScanData) model.CheckResult {
 		return notEvaluable("KDS root keys not collected")
 	}
 	if len(data.KDSRootKeys) == 0 {
+		if fdScannerPrivileged(data) {
+			return notEvaluable("no KDS root key visible to this administrator, so most likely none exists (administrators of a child domain cannot see the forest's keys)")
+		}
 		return notEvaluable("no KDS root key visible to the scanning account; by default only forest-root Domain Admins, Enterprise Admins and SYSTEM can see them (rescan with such an account)")
 	}
 	r := dmsa.Analyze(data)
