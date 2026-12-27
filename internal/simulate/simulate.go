@@ -124,13 +124,24 @@ func EdgesForFinding(c model.CheckResult, g *graph.Graph) []string {
 	for _, n := range g.Nodes {
 		nodeDN[n.ID] = strings.ToLower(n.DN)
 	}
+	// Where each principal holds a grant of its own, for telling inherited copies apart.
+	granted := map[string][]string{}
+	if rule.scoped {
+		seen := map[string]bool{}
+		for _, e := range g.Edges {
+			if key := e.Source + "\x00" + e.Target; e.IsACL && !e.Inherited && !seen[key] {
+				seen[key] = true
+				granted[e.Source] = append(granted[e.Source], nodeDN[e.Target])
+			}
+		}
+	}
 	var all, scoped []string
 	for _, e := range g.Edges {
 		if !kinds[e.Kind] {
 			continue
 		}
 		all = append(all, e.ID)
-		if rule.scoped && (edgeTouches(e, c.AffectedObjects, nodeDN) || inheritedFrom(e, c.AffectedObjects, g, nodeDN)) {
+		if rule.scoped && (edgeTouches(e, c.AffectedObjects, nodeDN) || inheritedFrom(e, c.AffectedObjects, granted[e.Source], nodeDN)) {
 			scoped = append(scoped, e.ID)
 		}
 	}
@@ -146,7 +157,7 @@ func EdgesForFinding(c model.CheckResult, g *graph.Graph) []string {
 // inheritedFrom reports whether e is the inherited copy of a grant an affected object describes:
 // the same principal, on an object below the one in the finding. Removing the grant removes its
 // copies. A copy that may come from a grant on a container in between is left alone.
-func inheritedFrom(e graph.Edge, objs []model.AffectedObject, g *graph.Graph, nodeDN map[string]string) bool {
+func inheritedFrom(e graph.Edge, objs []model.AffectedObject, granted []string, nodeDN map[string]string) bool {
 	if !e.Inherited {
 		return false
 	}
@@ -157,9 +168,8 @@ func inheritedFrom(e graph.Edge, objs []model.AffectedObject, g *graph.Graph, no
 			continue
 		}
 		between := false
-		for _, o := range g.Edges {
-			d := nodeDN[o.Target]
-			if o.Source == e.Source && !o.Inherited && o.IsACL && strings.HasSuffix(target, ","+d) && strings.HasSuffix(d, ","+dn) {
+		for _, d := range granted {
+			if strings.HasSuffix(target, ","+d) && strings.HasSuffix(d, ","+dn) {
 				between = true
 				break
 			}
