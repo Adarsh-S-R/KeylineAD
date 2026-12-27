@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -40,6 +41,17 @@ import (
 
 var version = "dev"
 
+// buildVersion is the version set by the release build. "go install ...@v1.2.3" does not set it,
+// but records the module version in the program.
+func buildVersion() string {
+	if version == "dev" {
+		if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+			return bi.Main.Version
+		}
+	}
+	return version
+}
+
 // newScanID builds a scan ID that two scans cannot collide on even when launched in the same
 // second (easy to do in automation): the store upserts on scan_id, so a collision silently
 // replaces an earlier scan and its findings/graph rows. A random suffix, not just a finer clock,
@@ -52,6 +64,7 @@ func newScanID(prefix string) string {
 }
 
 func main() {
+	version = buildVersion()
 	if err := rootCmd().Execute(); err != nil {
 		os.Exit(1)
 	}
@@ -125,6 +138,9 @@ func openLog(cmd *cobra.Command, args []string, path string) (*os.File, error) {
 		}
 		used = append(used, f.Value.String())
 	})
+	if f := cmd.Flags().Lookup("format"); f != nil { // the names used when -o is not given
+		used = append(used, defaultOutput(f.Value.String()), analysisOutput(f.Value.String()))
+	}
 	info, statErr := os.Stat(path)
 	for _, u := range used {
 		if u == "" {
@@ -242,21 +258,15 @@ func scanCmd() *cobra.Command {
 				defer printNext(dbPath)
 			}
 
+			if outFile == "report.html" {
+				outFile = defaultOutput(format)
+			}
 			switch strings.ToLower(format) {
 			case "json":
-				if outFile == "report.html" {
-					outFile = "scan.json"
-				}
 				return output.WriteJSON(sr, outFile)
 			case "pdf":
-				if outFile == "report.html" {
-					outFile = "report.pdf"
-				}
 				return output.WritePDF(sr, data, g, outFile)
 			case "bloodhound", "bh":
-				if outFile == "report.html" {
-					outFile = "bloodhound.zip"
-				}
 				return output.WriteBloodHound(data, outFile)
 			case "sqlite", "none":
 				return nil
@@ -338,19 +348,44 @@ func analyzeCmd() *cobra.Command {
 			if err := attachEvtx(&data, evtxPaths); err != nil {
 				return err
 			}
+			if outFile == "" && cmd.Flags().Changed("format") {
+				outFile = analysisOutput(format)
+			}
 			return analyzeScanData(&data, dbPath, outFile, format, "analyzed", "cli-analyze")
 		},
 	}
-	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to skip storing; then -o defaults to report.html)")
-	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
+	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to skip storing; the export is then always written)")
+	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Export path (default report.html, report.pdf, analysis.json or bloodhound.zip when -f is given)")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
 	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
 	return cmd
 }
 
+// defaultOutput is the file an export goes to when no name is given.
+func defaultOutput(format string) string {
+	switch strings.ToLower(format) {
+	case "json":
+		return "scan.json"
+	case "pdf":
+		return "report.pdf"
+	case "bloodhound", "bh":
+		return "bloodhound.zip"
+	}
+	return "report.html"
+}
+
+// analysisOutput is defaultOutput for a command that reads a saved scan, which is often called
+// scan.json itself.
+func analysisOutput(format string) string {
+	if strings.EqualFold(format, "json") {
+		return "analysis.json"
+	}
+	return defaultOutput(format)
+}
+
 // analyzeScanData runs rules, scoring and the graph on data, prints the summary, stores the
-// scan when dbPath is set and writes the requested export (an HTML report when nothing is
-// stored and no output was named).
+// scan when dbPath is set and writes the requested export. With nothing stored and no output
+// named, it writes to analysisOutput.
 func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, origin string) error {
 	acl.ResolveScanPrincipals(data)
 	results := checks.RunAll(data)
@@ -390,10 +425,9 @@ func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, orig
 		if dbPath != "" {
 			return nil
 		}
-		// Nothing stored and no output named: write the HTML report rather than
-		// silently discarding the analysis.
-		outFile = "report.html"
-		format = "html"
+		// Nothing stored and no output named: write the export rather than silently discarding
+		// the analysis.
+		outFile = analysisOutput(format)
 	}
 	switch strings.ToLower(format) {
 	case "bloodhound", "bh":
@@ -474,11 +508,14 @@ func snapshotCmd() *cobra.Command {
 			if err := attachEvtx(data, evtxPaths); err != nil {
 				return err
 			}
+			if outFile == "" && cmd.Flags().Changed("format") {
+				outFile = analysisOutput(format)
+			}
 			return analyzeScanData(data, dbPath, outFile, format, "adexplorer", "cli-snapshot")
 		},
 	}
-	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to skip storing; then -o defaults to report.html)")
-	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
+	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to skip storing; the export is then always written)")
+	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Export path (default report.html, report.pdf, analysis.json or bloodhound.zip when -f is given)")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
 	cmd.Flags().StringVar(&sysvol, "sysvol", "", "Local copy of SYSVOL\\<domain> for GPO file checks")
 	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
