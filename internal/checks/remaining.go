@@ -668,33 +668,23 @@ func registerRemainingChecks() {
 		}
 		var affected []model.AffectedObject
 		for _, ou := range data.OUs {
-			found := false
+			seen := map[string]bool{} // one line per principal and OU
 			for _, a := range ou.ACEs {
-				if risky(a) {
+				if !seen[a.PrincipalSID] && risky(a) {
+					seen[a.PrincipalSID] = true
 					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: r2PrincipalName(a) + " -> " + ou.Name, DN: ou.DN})
-					found = true
-					break
 				}
 			}
 			for _, a := range ou.InheritableACEs {
-				if found {
-					break
-				}
-				if risky(a) && toComputers(a) {
+				if !seen[a.PrincipalSID] && risky(a) && toComputers(a) {
+					seen[a.PrincipalSID] = true
 					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: r2PrincipalName(a) + " -> computers in " + ou.Name, DN: ou.DN})
-					found = true
 				}
 			}
 		}
 		for _, o := range data.ACLs {
-			if o.ObjectType != "domain" {
-				continue
-			}
-			for _, a := range o.ACEs {
-				if risky(a) {
-					affected = append(affected, aclObj(o, a))
-					break
-				}
+			if o.ObjectType == "domain" {
+				affected = append(affected, aclHolders(o, priv, risky)...)
 			}
 		}
 		if len(affected) == 0 {
