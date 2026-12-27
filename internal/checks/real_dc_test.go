@@ -3,6 +3,7 @@ package checks
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
@@ -49,5 +50,24 @@ func TestNotProbedReasonSaysWhy(t *testing.T) {
 		if r := Registry[id](data); r.Outcome != model.OutcomeNotEvaluable || strings.Contains(r.NotEvaluableReason, "--profile full") {
 			t.Errorf("%s after probes: %v %q", id, r.Outcome, r.NotEvaluableReason)
 		}
+	}
+}
+
+// Scanning as the built-in Administrator refreshes its last logon, so the scan must not report
+// itself as that account being in use.
+func TestAdministratorInUseIgnoresTheScan(t *testing.T) {
+	now := time.Now()
+	data := &model.ScanData{
+		RunDate:  now,
+		Domain:   &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3"},
+		Accounts: []model.Account{{SAMAccountName: "Administrator", SID: "S-1-5-21-1-2-3-500", IsEnabled: true, LastLogon: &now}},
+		Coverage: &model.Coverage{Source: "ldap", LogonTimestamps: true, ScanAccount: "administrator"},
+	}
+	if r := Registry["kad-auth-003"](data); r.Outcome != model.OutcomeNotEvaluable {
+		t.Errorf("scanned as Administrator: %v", r.Outcome)
+	}
+	data.Coverage.ScanAccount = "auditor"
+	if r := Registry["kad-auth-003"](data); r.Outcome != model.OutcomeVulnerable {
+		t.Errorf("scanned as another account: %v", r.Outcome)
 	}
 }

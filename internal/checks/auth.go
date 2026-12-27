@@ -108,6 +108,10 @@ func registerAuthChecks() {
 			}
 			found = true
 			if a.IsEnabled && a.LastLogon != nil && rmRefTime(data).Sub(*a.LastLogon) < 30*r1Day {
+				// Logging on to scan updates the date this rule reads.
+				if covKnown(data) && strings.EqualFold(a.SAMAccountName, data.Coverage.ScanAccount) {
+					return notEvaluable("this scan logged on as the built-in Administrator, so its last logon is the scan itself; scan with another account to check it")
+				}
 				return vulnerable(1, r1Annotated(a, "RID 500, last logon "+r1Date(a.LastLogon)))
 			}
 		}
