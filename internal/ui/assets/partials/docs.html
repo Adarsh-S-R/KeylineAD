@@ -28,7 +28,7 @@
           <span class="tag out-Secure">Single Go Binary</span>
         </div>
         <p class="docs-lead">
-          <strong>KeylineAD (<code>kad</code>)</strong> audits Active Directory security posture and Tier-0 privilege escalation paths across LDAP/LDAPS, SYSVOL GPO files (from a local copy), ADCS PKI templates, and raw <code>nTSecurityDescriptor</code> ACLs. Results are stored in local SQLite and rendered in this embedded web UI with no Neo4j, no external services, and no CDN assets.
+          <strong>KeylineAD (<code>kad</code>)</strong> audits Active Directory security posture and Tier-0 privilege escalation paths across LDAP/LDAPS, SYSVOL GPO files, ADCS PKI templates, and raw <code>nTSecurityDescriptor</code> ACLs. Results are stored in local SQLite and shown in the embedded web UI with no Neo4j, no external services, and no CDN assets.
         </p>
 
         <div class="docs-grid-2">
@@ -44,6 +44,7 @@
               <li>Direct DC protocol probes with <code>--profile full</code> (LDAP signing, LDAPS channel binding, SMB signing, SMBv1, Print Spooler and WebClient pipes over an authenticated SMB session, CA registry flags and the CA's own security descriptor).</li>
               <li>Safe DNS zone transfer probe with <code>--profile full</code>: one unauthenticated AXFR request per AD-integrated forward zone (at most 25) to a DC over TCP 53; only the first reply is read.</li>
               <li>Safe coercion probe with <code>--profile full</code>: checks whether MS-EFSR, MS-RPRN, MS-DFSNM, MS-FSRVP and MS-EVEN coercion methods answer on DCs (and on swept hosts with <code>--sweep-hosts</code>). Each call carries an empty request body that the RPC runtime rejects before the method runs, so no authentication is ever triggered.</li>
+              <li>Passwords, hashes and private keys in small text files on the shares of reachable DCs and computers, only with <code>--search-shares</code>. This opens other people's files, so get approval first. Passwords are stored masked and never tried.</li>
             </ul>
           </div>
           <div class="docs-callout">
@@ -276,6 +277,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
           <h2>CLI Reference (<code>kad</code>)</h2>
           <span class="meta-sub">All subcommands support <code>--help</code></span>
         </div>
+        <p class="docs-lead">Set <code>KAD_DB</code> to a file path to use the same database from any folder. Without it, <code>kad</code> uses <code>keylinead.db</code> in the current folder. <code>--db</code> overrides both. <code>NO_COLOR=1</code> turns color off.</p>
 
         <div class="docs-table-wrap">
           <table class="docs-tbl">
@@ -285,27 +287,32 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
             <tbody>
               <tr>
                 <td class="mono">kad scan</td>
-                <td class="mono">-d, --domain; -s, --server; -u, --username; -p, --password; --nthash; --ccache; --pfx; --pfx-pass; --cert; --key; --profile (passive|standard|full); --sysvol; --all-acls; --sweep-hosts; --evtx; --reveal-secrets; --tls-verify (default true); --insecure-ldap; --db; -f, --format (html|pdf|json|bloodhound|sqlite); -o, --output</td>
+                <td class="mono">-d, --domain; -s, --server; -u, --username; -p, --password; --nthash; --ccache; --pfx; --pfx-pass; --cert; --key; --profile (passive|standard|full); --sysvol; --all-acls; --sweep-hosts; --search-shares; --evtx; --reveal-secrets; --tls-verify (default true); --insecure-ldap; --db; -f, --format (html|pdf|json|bloodhound|sqlite); -o, --output</td>
                 <td>Connect to a DC over LDAP/LDAPS, collect AD/ADCS/ACL data, replication metadata, SCCM and hybrid identity objects and GPO WMI filters (plus SYSVOL fetched over SMB automatically (password or <code>--nthash</code>; <code>--sysvol</code> overrides it with a local copy) and DC probes with <code>--profile full</code>), score checks, build the attack graph, persist to SQLite, and write a report. <code>-f sqlite</code> stores the scan without writing a report file.</td>
               </tr>
               <tr>
                 <td class="mono">kad analyze &lt;file.json&gt;</td>
-                <td class="mono">--db, -f (html|json|bloodhound), -o, --evtx</td>
+                <td class="mono">--db; -f, --format (html|pdf|json|bloodhound); -o, --output; --evtx</td>
                 <td>Re-evaluate rules, ACE SIDs, scoring, and Tier-0 graph paths offline from a raw <code>ScanData</code> JSON capture.</td>
               </tr>
               <tr>
                 <td class="mono">kad snapshot &lt;adexplorer.dat&gt;</td>
-                <td class="mono">--db, -f, -o, --sysvol, --evtx, --save-scandata</td>
+                <td class="mono">--db; -f, --format (html|pdf|json|bloodhound); -o, --output; --sysvol; --evtx; --save-scandata</td>
                 <td>Audit a Sysinternals AD Explorer snapshot offline: runs the LDAP collectors against the file, then rules and the attack graph like a scan. Replication metadata and wire probes are not in snapshots, so those rules report Not evaluable.</td>
               </tr>
               <tr>
                 <td class="mono">kad import &lt;bh.zip|.json&gt;</td>
-                <td class="mono">--db</td>
-                <td>Import SharpHound / BloodHound CE v5 archives into SQLite for Cypher queries, pathfinding, and graph exploration.</td>
+                <td class="mono">--db; --allow-partial</td>
+                <td>Import SharpHound / BloodHound CE v5 archives into SQLite for Cypher queries, pathfinding, and graph exploration. <code>--allow-partial</code> keeps what could be read when a file is cut off or damaged.</td>
+              </tr>
+              <tr>
+                <td class="mono">kad kerberoast</td>
+                <td class="mono">-d, --domain; -s, --server; -u, --username; -p, --password; --ccache; --spn; --account; --scan-id; --db; -o, --output</td>
+                <td>Request service tickets for SPNs and write the hashes in a format hashcat and john can read. This is active and needs domain credentials. <code>--scan-id</code> takes every SPN from a stored scan's <code>kad-auth-004</code> finding.</td>
               </tr>
               <tr>
                 <td class="mono">kad ui</td>
-                <td class="mono">--db (default keylinead.db), --listen (default 127.0.0.1:8080)</td>
+                <td class="mono">--db (default keylinead.db); --listen (default 127.0.0.1:8080)</td>
                 <td>Launch the embedded Web UI and REST API server.</td>
               </tr>
               <tr>
@@ -325,13 +332,18 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
               </tr>
               <tr>
                 <td class="mono">kad scans export &lt;scanId&gt;</td>
-                <td class="mono">--db, -f (bloodhound|html|pdf|json), -o</td>
+                <td class="mono">--db; -f, --format (bloodhound|html|pdf|json); -o, --output</td>
                 <td>Export any stored scan to BloodHound CE <code>.zip</code>, HTML report, PDF report or JSON.</td>
               </tr>
               <tr>
                 <td class="mono">kad report &lt;scan.json&gt;</td>
-                <td class="mono">-o</td>
+                <td class="mono">-o, --output</td>
                 <td>Re-render a standalone offline HTML report directly from a saved <code>ScanResult</code> JSON file.</td>
+              </tr>
+              <tr>
+                <td>Every command</td>
+                <td class="mono">--log; --no-banner; --company; --client; --logo; --ai-brief</td>
+                <td><code>--log</code> also writes the messages to a file, without color. <code>--company</code>, <code>--client</code> and <code>--logo</code> brand HTML and PDF reports. <code>--ai-brief</code> adds an AI-written summary: it sends the domain name, score and built-in rule names to Google Gemini and needs <code>GEMINI_API_KEY</code>.</td>
               </tr>
             </tbody>
           </table>
@@ -437,7 +449,7 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
         <div class="docs-grid-3">
           <div class="docs-callout">
             <div class="meta-label">BloodHound CE v5 Export</div>
-            <p class="insp-text">Writes a ready-to-ingest archive containing <code>users.json</code>, <code>computers.json</code>, <code>groups.json</code>, <code>domains.json</code>, <code>gpos.json</code>, <code>ous.json</code>, <code>containers.json</code>, <code>certtemplates.json</code>, and <code>enterprisecas.json</code> — or pushes directly via HMAC/Bearer to BloodHound CE.</p>
+            <p class="insp-text">Writes a ready-to-ingest archive containing <code>users.json</code>, <code>computers.json</code>, <code>groups.json</code>, <code>domains.json</code>, <code>gpos.json</code>, <code>ous.json</code>, <code>containers.json</code>, <code>certtemplates.json</code>, and <code>enterprisecas.json</code>, or pushes directly to BloodHound CE with an API token or a bearer JWT.</p>
           </div>
           <div class="docs-callout">
             <div class="meta-label">Standalone HTML Report</div>
