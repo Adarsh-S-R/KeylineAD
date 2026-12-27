@@ -34,7 +34,8 @@ var defaultLikelihood = map[string]float64{
 	"AddSelf":                    0.95,
 	"ReadGMSAPassword":           0.95,
 	"ReadLAPSPassword":           0.95,
-	"DumpSMSAPassword":           0.9, // needs admin on the host to read LSA secrets
+	"PasswordInFile":             0.85, // kad does not try the password, so it can be out of date
+	"DumpSMSAPassword":           0.9,  // needs admin on the host to read LSA secrets
 	"AllExtendedRights":          0.9,
 	"WriteDacl":                  0.9,
 	"Owns":                       0.9,
@@ -102,6 +103,13 @@ var defaultLikelihood = map[string]float64{
 
 const likelihoodUnknown = 0.7
 
+// dcSessionProof marks a CanRDP edge to a domain controller. A session there is an ordinary
+// user's: reaching the domain takes a local privilege escalation on the DC as well.
+const (
+	dcSessionProof      = "domain control still needs a local privilege escalation there"
+	likelihoodDCSession = 0.3
+)
+
 // likelihoodFloor keeps every cost finite: a 0 would make an edge free to remove from a path.
 const likelihoodFloor = 0.01
 
@@ -117,6 +125,12 @@ func EdgeLikelihood(e Edge) float64 {
 	// than the same right granted directly.
 	if strings.Contains(e.Proof, "from GPO ") && (e.Kind == "AdminTo" || e.Kind == "CanRDP" || e.Kind == "CanPSRemote" || e.Kind == "ExecuteDCOM") {
 		p *= 0.85
+	}
+	if e.Kind == "PasswordInFile" && strings.Contains(e.Proof, shareReaderProof) {
+		p = 0.4 // below LikelyThreshold: an unchecked permission must not lower the score
+	}
+	if e.Kind == "CanRDP" && strings.Contains(e.Proof, dcSessionProof) {
+		p = likelihoodDCSession
 	}
 	return clampLikelihood(p)
 }

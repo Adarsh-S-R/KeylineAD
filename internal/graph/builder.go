@@ -9,6 +9,7 @@ import (
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
+	"github.com/Adarsh-S-R/KeylineAD/internal/logon"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/relay"
 )
@@ -882,12 +883,30 @@ func Build(data *model.ScanData) *Graph {
 			}
 		}
 	}
-	for _, dc := range data.DCs {
+	dcLogon := logon.New(data)
+	for i, dc := range data.DCs {
 		id := dc.SID
 		if id == "" {
 			id = "DC:" + strings.ToUpper(dc.Hostname)
 		}
-		emitHostAccess(id, dc.Hostname, dc.LocalAdmins, dc.CanRDP, dc.CanPSRemote, dc.ExecuteDCOM, dc.ActiveSessions)
+		// On a DC the Remote Desktop Users group is not enough: the logon right is needed too.
+		// Use both when the policies were read, instead of the group a host sweep lists.
+		if grants, known := dcLogon.RemoteDesktop(i, func(s string) bool { return !isPriv(s) }); known {
+			dc.CanRDP = nil
+			for _, g := range grants {
+				dc.CanRDP = append(dc.CanRDP, g.SID)
+			}
+		}
+		for _, sid := range dc.CanRDP {
+			if sid == "" || sid == id || isPriv(sid) {
+				continue
+			}
+			addEdge(ensurePrincipalNode(sid, "", ""), id, "CanRDP", false, false,
+				"Can log on to "+dc.Hostname+" over Remote Desktop; "+dcSessionProof,
+				cmdf("xfreerdp3 /v:%s /u:'<user>' /p:'<pass>' /cert:ignore", dc.Hostname),
+				"Allow only administrators to log on to domain controllers")
+		}
+		emitHostAccess(id, dc.Hostname, dc.LocalAdmins, nil, dc.CanPSRemote, dc.ExecuteDCOM, dc.ActiveSessions)
 	}
 	for _, c := range data.Computers {
 		if dcDNs[strings.ToLower(c.DN)] {
@@ -903,6 +922,7 @@ func Build(data *model.ScanData) *Graph {
 		}
 		emitHostAccess(id, hostLabel, c.LocalAdmins, c.CanRDP, c.CanPSRemote, c.ExecuteDCOM, c.ActiveSessions)
 	}
+	emitShareCredentialEdges(data, samToAccountID, isPriv, func(sid string) string { return ensurePrincipalNode(sid, "", "") }, addEdge)
 	for _, ou := range data.OUs {
 		id := "OU:" + strings.ToUpper(ou.DN)
 		emitACLAttackEdges(id, ou.Name, "ou", ou.ACEs, ownerByDN[strings.ToLower(ou.DN)])

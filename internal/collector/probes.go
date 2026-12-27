@@ -63,6 +63,12 @@ func (c *Client) RunDCProbes(dcs []model.DomainController, cfg model.ScanConfig)
 			dcs[i].NetSessionEnumOpen = probeAnonymousNetSession(host, pcfg)
 		}
 		dcs[i].LDAPSCertNotAfter = probeLDAPSCertExpiry(host, pcfg)
+		rdp := false
+		if conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, "3389"), pcfg.Timeout); err == nil {
+			conn.Close()
+			rdp = true
+		}
+		dcs[i].RDPOpen = &rdp
 		if dcs[i].SMBSigningRequired != nil || dcs[i].LDAPSigningEnforced != nil ||
 			dcs[i].LDAPNullBaseAllowed != nil || dcs[i].LDAPSCertNotAfter != nil {
 			probed++
@@ -178,6 +184,11 @@ func colSameHost(name, fallback string, fallbackNames ...string) bool {
 }
 
 func dialAuthSMB(host string, cfg model.ScanConfig, timeout time.Duration) (*smb2.Session, error) {
+	return dialAuthSMBFor(host, cfg, timeout, colHostBudget)
+}
+
+// dialAuthSMBFor is dialAuthSMB with the most time the whole session may take.
+func dialAuthSMBFor(host string, cfg model.ScanConfig, timeout, budget time.Duration) (*smb2.Session, error) {
 	if cfg.CCachePath != "" || cfg.Username == "" || (!cfg.PasswordSet && cfg.Password == "" && cfg.NTHash == "") {
 		return nil, errors.New("authenticated SMB probe requires username with password or --nthash")
 	}
@@ -194,7 +205,7 @@ func dialAuthSMB(host string, cfg model.ScanConfig, timeout time.Duration) (*smb
 	if err != nil {
 		return nil, err
 	}
-	conn := colWrapDeadline(raw, colOpTimeout(timeout), colHostBudget)
+	conn := colWrapDeadline(raw, colOpTimeout(timeout), budget)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	sess, err := (&smb2.Dialer{Initiator: init}).DialConn(ctx, conn, net.JoinHostPort(host, "445"))

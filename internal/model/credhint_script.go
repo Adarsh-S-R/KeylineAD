@@ -67,7 +67,7 @@ func ScriptLineCredential(line string) (reason, secret string, ok bool) {
 		quoted := strings.HasPrefix(strings.TrimSpace(m[2]), `"`) || strings.HasPrefix(strings.TrimSpace(m[2]), "'")
 		if !scrNameNotSecret(name) && scrLiteral(v) && !scrPathOrCommand(v) &&
 			(looksLikeSecret(v) || (quoted && name != "pwd" && len([]rune(v)) >= 4)) {
-			return "password assigned to " + m[1], v, true
+			return "password assigned to " + credKeyName(m[1]), v, true
 		}
 	}
 	return "", "", false
@@ -214,18 +214,25 @@ func scrCommentSecret(body string) string {
 	return ""
 }
 
-// RedactSecret replaces every occurrence of secret in line with asterisks, keeping the first
-// character so a reader can tell two secrets apart. Lines are stored redacted; the report
-// never carries the credential itself.
-func RedactSecret(line, secret string) string {
-	line = strings.TrimSpace(line)
-	if secret == "" {
-		return line
+// MaskSecret is all that is kept of a secret found in a file: its first character, so a reader can
+// tell two apart. The line it stood on is never stored. It can hold a second secret, or the rest of
+// one that was only partly recognised (a password with spaces or a semicolon).
+func MaskSecret(secret string) string {
+	r := []rune(strings.TrimSpace(secret))
+	switch {
+	case len(r) == 0:
+		return ""
+	case len(r) < 4:
+		return "********"
 	}
-	r := []rune(secret)
-	mask := string(r[:1]) + strings.Repeat("*", 7)
-	if len(r) < 4 {
-		mask = "********"
+	return string(r[:1]) + strings.Repeat("*", 7)
+}
+
+// credKeyName is the name of a key in a reason. A name with digits or of unusual length could be
+// part of a value, so it is not repeated.
+func credKeyName(key string) string {
+	if len(key) > 40 || strings.ContainsAny(key, "0123456789") {
+		return "a password field"
 	}
-	return strings.ReplaceAll(line, secret, mask)
+	return key
 }

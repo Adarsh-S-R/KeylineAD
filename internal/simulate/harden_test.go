@@ -67,7 +67,8 @@ func TestHardenDCSyncAndESCKindsMapped(t *testing.T) {
 			t.Fatalf("%s not mapped to graph edges", id)
 		}
 	}
-	if !res.After.ScoreAvailable || res.After.Score != 100 {
+	// Every check passes now, but likely routes to domain control remain, and the score says so.
+	if !res.After.ScoreAvailable || res.After.LikelyPaths == 0 || res.After.Score != 60 {
 		t.Fatalf("after fixing the only finding: %+v", res.After)
 	}
 }

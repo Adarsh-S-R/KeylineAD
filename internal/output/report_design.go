@@ -121,7 +121,8 @@ func computeRecoveryForecast(sr *model.ScanResult, g *graph.Graph, worst []repor
 		return out
 	}
 
-	out.Available = (len(res.FixedChecks) > 0 || len(res.RemovedEdges) > 0) && res.Before.ScoreAvailable && res.After.ScoreAvailable
+	out.Available = (len(res.FixedChecks) > 0 || len(res.RemovedEdges) > 0) && res.Before.ScoreAvailable && res.After.ScoreAvailable &&
+		res.Before.Score == sr.Score // else the forecast would start from a number the report does not show
 	out.SimScore = res.After.Score
 	out.ScoreDelta = res.After.Score - res.Before.Score
 	out.FixedChecks = len(res.FixedChecks)
@@ -144,6 +145,9 @@ func buildDeterministicTakeaway(sr *model.ScanResult, g *graph.Graph, vuln []rep
 			"Evaluated checks flagged %d vulnerable rule(s) (%d Critical, %d High, %d Moderate, %d Low), yielding a posture score of %s.",
 			len(vuln), sr.Summary.Critical, sr.Summary.High, sr.Summary.Moderate, sr.Summary.Low, scoreText,
 		))
+	}
+	if note := scoring.Note(sr, g); note != "" {
+		parts = append(parts, note)
 	}
 	if total := g.Stats.TotalPaths; total > 0 || len(g.Paths) > 0 {
 		if total == 0 {
@@ -169,10 +173,11 @@ func buildDeterministicTakeaway(sr *model.ScanResult, g *graph.Graph, vuln []rep
 	}
 	if rec.Available && (rec.ScoreDelta > 0 || rec.PathsAfter < rec.PathsBefore) {
 		if rec.ChokePoints == 0 {
-			// Only choke points remove graph edges in the forecast, so without one it says
-			// nothing about how many paths are left.
-			parts = append(parts, fmt.Sprintf("Fixing the %d worst finding(s) would raise the score to %d/100 (+%d).",
-				rec.FixedChecks, rec.SimScore, rec.ScoreDelta))
+			s := fmt.Sprintf("Fixing the %d worst finding(s) would raise the score to %d/100 (+%d)", rec.FixedChecks, rec.SimScore, rec.ScoreDelta)
+			if rec.PathsAfter < rec.PathsBefore {
+				s += fmt.Sprintf(" and leave %d principal(s) with a path to Tier-0", rec.PathsAfter)
+			}
+			parts = append(parts, s+".")
 		} else {
 			parts = append(parts, fmt.Sprintf(
 				"Fixing the %d worst finding(s) and the top %d choke point(s) would raise the score to %d/100 (+%d) and leave %d principal(s) with a path to Tier-0.",

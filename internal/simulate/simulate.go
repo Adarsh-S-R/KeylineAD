@@ -102,6 +102,8 @@ var findingEdges = map[string]edgeRule{
 	"kad-pam-039":  {kinds: []string{"HasSession"}, scoped: true},
 	"kad-pam-041":  {kinds: []string{"BadSuccessor"}, scoped: true, fallbackAll: true},
 	"kad-pam-047":  {kinds: []string{"HasShadowPrincipal"}, scoped: true},
+	"kad-cfg-073":  {kinds: []string{"PasswordInFile"}},
+	"kad-pam-049":  {kinds: []string{"CanRDP"}, scoped: true},
 	"kad-pam-042":  {kinds: []string{"BadSuccessor", "ReadGMSAPassword"}, scoped: true},
 }
 
@@ -170,7 +172,8 @@ func Run(sr *model.ScanResult, g *graph.Graph, req Request) (*Result, error) {
 	if sr == nil {
 		return nil, fmt.Errorf("scan result is required")
 	}
-	before := snapshot(sr.Checks, g, nil)
+	score, _ := scoring.Method(sr, g)
+	before := snapshot(sr.Checks, g, nil, score)
 
 	byID := map[string]int{}
 	for i, c := range sr.Checks {
@@ -242,14 +245,13 @@ func Run(sr *model.ScanResult, g *graph.Graph, req Request) (*Result, error) {
 			res.RemovedEdges = append(res.RemovedEdges, RemovedEdge{EdgeID: id, Source: names[e.Source], Kind: e.Kind, Target: names[e.Target], Reason: removeReason[id]})
 		}
 	}
-	res.After = snapshot(checks, g, removeReason)
+	res.After = snapshot(checks, g, removeReason, score)
 	return res, nil
 }
 
-func snapshot(checks []model.CheckResult, g *graph.Graph, remove map[string]string) Snapshot {
+func snapshot(checks []model.CheckResult, g *graph.Graph, remove map[string]string, score func([]model.CheckResult, *graph.Graph) (int, bool)) Snapshot {
 	sum := scoring.Summarize(checks)
-	score, ok := scoring.Evaluate(checks)
-	s := Snapshot{Score: score, ScoreAvailable: ok, Vulnerable: sum.Vulnerable, Critical: sum.Critical, High: sum.High}
+	s := Snapshot{Vulnerable: sum.Vulnerable, Critical: sum.Critical, High: sum.High}
 	if g != nil {
 		c := &graph.Graph{Nodes: g.Nodes, Stats: g.Stats}
 		for _, e := range g.Edges {
@@ -262,6 +264,8 @@ func snapshot(checks []model.CheckResult, g *graph.Graph, remove map[string]stri
 		s.ADCSPaths = c.Stats.ADCSPaths
 		s.Exposure = c.Stats.Exposure
 		s.LikelyPaths = c.Stats.LikelyPaths
+		g = c
 	}
+	s.Score, s.ScoreAvailable = score(checks, g)
 	return s
 }

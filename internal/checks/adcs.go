@@ -337,6 +337,9 @@ func registerADCSChecks() {
 			return r2Result(affected)
 		}
 		if !probed {
+			if data.Coverage != nil && data.Coverage.CAProbes {
+				return notEvaluable("no CA answered on port 80 or 443, so web enrollment is either not installed or blocked from the machine that ran the scan")
+			}
 			return notEvaluable("web enrollment (HTTP/HTTPS /certsrv) not probed (use --profile full)")
 		}
 		if len(httpsOnly) > 0 {
@@ -394,18 +397,16 @@ func registerADCSChecks() {
 		var affected []model.AffectedObject
 		for _, dc := range data.DCs {
 			var reasons []string
-			if !dc.CertMappingRead && dc.StrongCertBinding == nil && dc.CertMappingMethods == nil {
-				probed = false // this DC did not answer; an absent value is the default only when it did
+			if !dc.CertMappingRead && (dc.StrongCertBinding == nil || dc.CertMappingMethods == nil) {
+				probed = false // a missing value is the default only when the DC answered for both
 			}
 			if dc.StrongCertBinding != nil {
 				if *dc.StrongCertBinding == 0 {
 					reasons = append(reasons, "StrongCertificateBindingEnforcement=0")
 				}
 			}
-			if dc.CertMappingMethods != nil {
-				if *dc.CertMappingMethods&0x04 != 0 {
-					reasons = append(reasons, fmt.Sprintf("CertificateMappingMethods=0x%x", *dc.CertMappingMethods))
-				}
+			if w := adcs.WeakMappingMethods(dc); w != "" {
+				reasons = append(reasons, w)
 			}
 			if len(reasons) > 0 {
 				affected = append(affected, model.AffectedObject{

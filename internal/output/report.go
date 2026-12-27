@@ -171,6 +171,7 @@ type reportViewData struct {
 	Cover          reportCover
 	KeyRoutes      []reportRoute
 	ReachNote      string
+	ScoreNote      string
 	Brand          Branding
 	Secure         []model.CheckResult
 	NotEvaluable   []model.CheckResult
@@ -588,6 +589,7 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph)
 		AllChecks:      allChecks(vuln, sec, ne),
 		KeyRoutes:      keyRoutes(g),
 		ReachNote:      reachNote(g),
+		ScoreNote:      scoring.Note(sr, g),
 		Brand:          brand,
 		Secure:         sec,
 		NotEvaluable:   ne,

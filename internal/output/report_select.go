@@ -152,7 +152,7 @@ var edgePlain = map[string]string{
 	"ForceChangePassword": "can reset the password", "AllExtendedRights": "all extended rights",
 	"ReadLAPSPassword": "can read the local admin password", "ReadGMSAPassword": "can read the service password",
 	"AddKeyCredentialLink": "shadow credentials", "DCSync": "can copy all password hashes",
-	"AdminTo": "local administrator", "HasSession": "logged-on session", "CanRDP": "remote desktop", "CanPSRemote": "PowerShell remoting",
+	"AdminTo": "local administrator", "HasSession": "logged-on session", "CanRDP": "remote desktop", "PasswordInFile": "password in a file", "CanPSRemote": "PowerShell remoting",
 	"AllowedToDelegate": "constrained delegation", "AllowedToAct": "resource-based delegation", "CoerceToTGT": "unconstrained delegation",
 	"WriteGPLink": "can link a policy", "GPLink": "linked policy", "HasSIDHistory": "SID history",
 	"SameForestTrust": "forest trust", "SpoofSIDHistory": "trust without SID filtering", "BadSuccessor": "dMSA takeover (BadSuccessor)",

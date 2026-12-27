@@ -342,11 +342,10 @@ func registerExtraChecks() {
 				if !dangerous[strings.ToLower(right)] {
 					continue
 				}
-				for _, m := range members {
-					m = strings.TrimPrefix(strings.TrimSpace(m), "*")
+				for _, m := range policyPrincipals(data, members) {
 					if m == "S-1-1-0" || m == "S-1-5-11" || m == "S-1-5-32-545" || m == "S-1-5-7" ||
 						strings.HasSuffix(m, "-513") || strings.HasSuffix(m, "-515") {
-						affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + right + " -> " + acl.WellKnownSIDName(m), DN: g.DN})
+						affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + right + " -> " + r1MemberName(data, m), DN: g.DN})
 					}
 				}
 			}

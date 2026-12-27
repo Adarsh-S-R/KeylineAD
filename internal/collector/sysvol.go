@@ -632,14 +632,14 @@ func scanCpassword(file string, data []byte) []CpasswordFinding {
 }
 
 // Script password scanner: one finding per line that holds a literal credential (see
-// model.ScriptLineCredential); the stored line is redacted.
+// model.ScriptLineCredential); the line itself is not stored.
 func scanScriptPasswords(file, content string) []ScriptPasswordFinding {
 	var findings []ScriptPasswordFinding
 	for i, line := range strings.Split(content, "\n") {
 		if reason, secret, ok := model.ScriptLineCredential(line); ok {
 			findings = append(findings, ScriptPasswordFinding{
 				File:    file,
-				Line:    model.RedactSecret(line, secret),
+				Line:    model.MaskSecret(secret),
 				LineNum: i + 1,
 				Reason:  reason,
 			})

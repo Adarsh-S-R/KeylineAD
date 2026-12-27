@@ -71,3 +71,81 @@ func TestAdministratorInUseIgnoresTheScan(t *testing.T) {
 		t.Errorf("scanned as another account: %v", r.Outcome)
 	}
 }
+
+// A DC with an enterprise CA, on a build from before the May 2022 certificate mapping update.
+func TestESC10DefaultDependsOnBuild(t *testing.T) {
+	run := func(build string, read bool, methods *int) model.CheckResult {
+		return Registry["kad-adcs-esc10"](&model.ScanData{
+			CAs: []model.CertificateAuthority{{Name: "CA1"}},
+			DCs: []model.DomainController{{Hostname: "dc1", OSBuild: build, CertMappingRead: read, CertMappingMethods: methods}},
+		})
+	}
+	strong := 0x18
+	for _, c := range []struct {
+		name, build string
+		read        bool
+		methods     *int
+		want        model.Outcome
+	}{
+		{"absent, build before May 2022", "17763.1098", true, nil, model.OutcomeVulnerable},
+		{"absent, first build with the change", "17763.2928", true, nil, model.OutcomeSecure},
+		{"set to the strong value on an old build", "17763.1098", true, &strong, model.OutcomeSecure},
+		{"absent, build unknown", "", true, nil, model.OutcomeSecure},
+		{"not read", "17763.1098", false, nil, model.OutcomeNotEvaluable},
+		{"only the mapping value read", "26100.8000", false, &strong, model.OutcomeNotEvaluable},
+	} {
+		if r := run(c.build, c.read, c.methods); r.Outcome != c.want {
+			t.Errorf("%s: %v want %v (%s)", c.name, r.Outcome, c.want, r.NotEvaluableReason)
+		}
+	}
+}
+
+func TestPre2kGroupIgnoresDCsAndCAHosts(t *testing.T) {
+	data := &model.ScanData{
+		Domain:    &model.DomainInfo{Pre2kCollected: true, Pre2kMembers: []string{"S-1-5-21-1-2-3-1001", "CN=DC1,OU=DC", "CN=CA1,OU=S"}},
+		DCs:       []model.DomainController{{Hostname: "dc1.corp.local", DN: "CN=DC1,OU=DC", SID: "S-1-5-21-1-2-3-1001"}},
+		CAs:       []model.CertificateAuthority{{Name: "ca", DNSName: "ca1.corp.local"}},
+		Computers: []model.Computer{{Name: "CA1", DNSHostName: "ca1.corp.local", DN: "CN=CA1,OU=S"}, {Name: "WS1", DN: "CN=WS1,OU=W"}},
+	}
+	if r := Registry["kad-pam-028"](data); r.Outcome != model.OutcomeSecure {
+		t.Errorf("DC and CA host: %+v", r)
+	}
+	data.Domain.Pre2kMembers = append(data.Domain.Pre2kMembers, "CN=WS1,OU=W")
+	if r := Registry["kad-pam-028"](data); r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 1 {
+		t.Errorf("workstation: %+v", r)
+	}
+}
+
+func TestShareSearchPassesOnlyWhenComplete(t *testing.T) {
+	found := []model.ShareFinding{{Host: "fs1", Share: "it", Path: "a.txt", LineNum: 1, Reason: "r", Secret: "x*******"}}
+	for _, c := range []struct {
+		name string
+		s    *model.ShareSearch
+		want model.Outcome
+	}{
+		{"not run", nil, model.OutcomeNotEvaluable},
+		{"no host reached", &model.ShareSearch{Hosts: 2}, model.OutcomeNotEvaluable},
+		{"one of eight reached", &model.ShareSearch{Hosts: 8, Reached: 1}, model.OutcomeNotEvaluable},
+		{"nothing but default shares", &model.ShareSearch{Hosts: 1, Reached: 1}, model.OutcomeNotEvaluable},
+		{"every share refused", &model.ShareSearch{Hosts: 1, Reached: 1, Denied: 3}, model.OutcomeNotEvaluable},
+		{"stopped early", &model.ShareSearch{Hosts: 1, Reached: 1, Truncated: []string{"fs1"}}, model.OutcomeNotEvaluable},
+		{"all searched", &model.ShareSearch{Hosts: 2, Reached: 2, Shares: 3, Files: 9, Denied: 1}, model.OutcomeSecure},
+		{"found on a partial search", &model.ShareSearch{Hosts: 8, Reached: 1, Findings: found}, model.OutcomeVulnerable},
+	} {
+		if r := Registry["kad-cfg-073"](&model.ScanData{ShareSearch: c.s}); r.Outcome != c.want {
+			t.Errorf("%s: %v want %v", c.name, r.Outcome, c.want)
+		}
+	}
+}
+
+// A DC can give one of the two values and refuse the other.
+func TestESC10OneValueRefused(t *testing.T) {
+	two := 2
+	r := Registry["kad-adcs-esc10"](&model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "CA1"}},
+		DCs: []model.DomainController{{Hostname: "dc1", StrongCertBinding: &two}},
+	})
+	if r.Outcome != model.OutcomeNotEvaluable {
+		t.Errorf("StrongCertificateBindingEnforcement=2, the other refused: %v", r.Outcome)
+	}
+}

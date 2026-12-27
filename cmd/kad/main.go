@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -139,7 +140,6 @@ func scanCmd() *cobra.Command {
 
 			fmt.Fprintf(os.Stderr, "[*] Running %d checks...\n", len(checks.Registry))
 			results := checks.RunAll(data)
-			score, scoreOK := scoring.Evaluate(results)
 			summary := scoring.Summarize(results)
 
 			fqdn := cfg.Domain
@@ -150,15 +150,13 @@ func scanCmd() *cobra.Command {
 				ScanID:    newScanID("KL"),
 				ScannedAt: time.Now().UTC(),
 				Domain:    fqdn,
-				Score:     score,
 				Summary:   summary,
 				Checks:    results,
 				ScanData:  data,
-				// ScoreAvailable: false means no rule could be evaluated (shown as N/A).
-				ScoreAvailable: scoreOK,
 			}
 
 			g := graph.Build(data)
+			scoring.Apply(sr, g)
 			fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
 
 			if dbPath != "" {
@@ -171,7 +169,7 @@ func scanCmd() *cobra.Command {
 					return fmt.Errorf("save sqlite: %w", err)
 				}
 				_ = st.Close()
-				fmt.Fprintf(os.Stderr, "[+] Scan %s persisted to %s\n", sr.ScanID, dbPath)
+				fmt.Fprintf(os.Stderr, "[+] Scan %s persisted to %s\n", sr.ScanID, absPath(dbPath))
 			}
 
 			switch strings.ToLower(format) {
@@ -211,10 +209,11 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&outFile, "output", "o", "report.html", "Output file")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Output format: html|pdf|json|bloodhound|sqlite")
 	cmd.Flags().StringVar(&profile, "profile", "standard", "Scan profile: passive|standard|full")
-	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to disable)")
+	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to disable)")
 	cmd.Flags().StringVar(&cfg.SysvolPath, "sysvol", "", "Local path to a copy/mount of SYSVOL\\<domain> (enables GPP cpassword, GptTmpl.inf, registry.pol checks)")
 	cmd.Flags().BoolVar(&cfg.AllACLs, "all-acls", false, "Collect DACLs for every user, group and computer (larger scan; enables multi-hop ACL attack paths)")
 	cmd.Flags().BoolVar(&cfg.SweepHosts, "sweep-hosts", false, "Sweep reachable computers over SMB (445/tcp) for active sessions, local Admin/RDP/WinRM/DCOM groups, and cleartext AutoLogon registry credentials; also probes VNC (5900/tcp), SNMP default community (161/udp), FTP anonymous login (21/tcp), Telnet (23/tcp), outdated/weak SSH banners (22/tcp), and unauthenticated Redis (6379/tcp) / MongoDB (27017/tcp) reachability - these unauthenticated protocol probes run even with no domain credential supplied")
+	cmd.Flags().BoolVar(&cfg.SearchShares, "search-shares", false, "Read small text files on the shares of reachable DCs and computers and report passwords in them (opens other people's files: get approval first; passwords are stored masked and never tried)")
 	cmd.Flags().BoolVar(&cfg.RevealSecrets, "reveal-secrets", false, "Store the real plaintext AutoLogon password found by --sweep-hosts in the scan data/exports instead of a redacted placeholder (handle the resulting .db/.json/.html/.pdf as highly sensitive)")
 	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", true, "Verify the DC's TLS certificate on LDAPS (disable only against a lab DC with a self-signed/untrusted cert)")
 	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
@@ -272,7 +271,7 @@ func analyzeCmd() *cobra.Command {
 			return analyzeScanData(&data, dbPath, outFile, format, "analyzed", "cli-analyze")
 		},
 	}
-	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to skip storing; then -o defaults to report.html)")
+	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to skip storing; then -o defaults to report.html)")
 	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
 	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
@@ -285,7 +284,6 @@ func analyzeCmd() *cobra.Command {
 func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, origin string) error {
 	acl.ResolveScanPrincipals(data)
 	results := checks.RunAll(data)
-	score, scoreOK := scoring.Evaluate(results)
 	summary := scoring.Summarize(results)
 
 	dom := "unknown.local"
@@ -293,16 +291,15 @@ func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, orig
 		dom = data.Domain.FQDN
 	}
 	sr := &model.ScanResult{
-		ScanID:         newScanID("KL"),
-		ScannedAt:      time.Now().UTC(),
-		Domain:         dom,
-		Score:          score,
-		ScoreAvailable: scoreOK,
-		Summary:        summary,
-		Checks:         results,
-		ScanData:       data,
+		ScanID:    newScanID("KL"),
+		ScannedAt: time.Now().UTC(),
+		Domain:    dom,
+		Summary:   summary,
+		Checks:    results,
+		ScanData:  data,
 	}
 	g := graph.Build(data)
+	scoring.Apply(sr, g)
 	fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
 
 	if dbPath != "" {
@@ -315,7 +312,7 @@ func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, orig
 			return err
 		}
 		_ = st.Close()
-		fmt.Fprintf(os.Stderr, "[+] Scan %s saved to %s\n", sr.ScanID, dbPath)
+		fmt.Fprintf(os.Stderr, "[+] Scan %s saved to %s\n", sr.ScanID, absPath(dbPath))
 	}
 
 	if outFile == "" {
@@ -409,7 +406,7 @@ func snapshotCmd() *cobra.Command {
 			return analyzeScanData(data, dbPath, outFile, format, "adexplorer", "cli-snapshot")
 		},
 	}
-	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path (empty to skip storing; then -o defaults to report.html)")
+	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to skip storing; then -o defaults to report.html)")
 	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Optional export path")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
 	cmd.Flags().StringVar(&sysvol, "sysvol", "", "Local copy of SYSVOL\\<domain> for GPO file checks")
@@ -459,23 +456,21 @@ func importCmd() *cobra.Command {
 			}
 
 			results := checks.RunAll(data)
-			score, scoreOK := scoring.Evaluate(results)
 			summary := scoring.Summarize(results)
 			dom := "bh-import.local"
 			if data.Domain != nil && data.Domain.FQDN != "" {
 				dom = data.Domain.FQDN
 			}
 			sr := &model.ScanResult{
-				ScanID:         newScanID("BH"),
-				ScannedAt:      time.Now().UTC(),
-				Domain:         dom,
-				Score:          score,
-				ScoreAvailable: scoreOK,
-				Summary:        summary,
-				Checks:         results,
-				ScanData:       data,
+				ScanID:    newScanID("BH"),
+				ScannedAt: time.Now().UTC(),
+				Domain:    dom,
+				Summary:   summary,
+				Checks:    results,
+				ScanData:  data,
 			}
 			g := graph.Build(data)
+			scoring.Apply(sr, g)
 			st, err := store.Open(dbPath)
 			if err != nil {
 				return err
@@ -489,7 +484,7 @@ func importCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path")
+	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path")
 	cmd.Flags().BoolVar(&allowPartial, "allow-partial", false, "Import what parsed when a JSON file is cut off or corrupted, instead of stopping (the broken file is named in the scan's notes)")
 	return cmd
 }
@@ -549,7 +544,7 @@ func uiCmd() *cobra.Command {
 			return httpSrv.ListenAndServe()
 		},
 	}
-	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path")
+	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path")
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:8080", "HTTP listen address")
 	return cmd
 }
@@ -560,7 +555,7 @@ func scansCmd() *cobra.Command {
 		Use:   "scans",
 		Short: "Manage, diff, and export stored SQLite scans",
 	}
-	cmd.PersistentFlags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path")
+	cmd.PersistentFlags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path")
 
 	listCmd := &cobra.Command{
 		Use:   "list",
@@ -1018,6 +1013,25 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		}
 	}
 
+	if cfg != nil && cfg.SearchShares {
+		if cfg.CCachePath != "" || cfg.Username == "" || (!cfg.PasswordSet && cfg.Password == "" && cfg.NTHash == "") {
+			cov.Notes = append(cov.Notes, "Network shares were not searched: --search-shares needs a user name with a password or --nthash.")
+			fmt.Fprintln(os.Stderr, "[!] --search-shares needs --username with --password or --nthash; skipped")
+		} else {
+			fmt.Fprintln(os.Stderr, "[*] Searching text files on network shares for passwords...")
+			s := collector.SearchShares(data, *cfg)
+			data.ShareSearch = s
+			fmt.Fprintf(os.Stderr, "[+] Share search: %d/%d hosts, %d readable shares, %d files read, %d lines with credentials\n",
+				s.Reached, s.Hosts, s.Shares, s.Files, len(s.Findings))
+			if len(s.Truncated) > 0 {
+				cov.Notes = append(cov.Notes, "The share search was incomplete (a size, depth or time limit, or a read error) on: "+strings.Join(s.Truncated, ", ")+".")
+			}
+			if s.Reached < s.Hosts {
+				cov.Notes = append(cov.Notes, fmt.Sprintf("The share search reached %d of %d hosts.", s.Reached, s.Hosts))
+			}
+		}
+	}
+
 	fmt.Fprintf(os.Stderr, "[+] Collected: %d users, %d computers, %d groups, %d GPOs, %d CAs\n",
 		len(data.Accounts), len(data.Computers), len(data.Groups), len(data.GPOs), len(data.CAs))
 
@@ -1043,4 +1057,20 @@ func colRealDCs(dcs []model.DomainController) int {
 		}
 	}
 	return n
+}
+
+// defaultDB is where scans are kept without --db: $KAD_DB when set, so scans started from
+// different folders end up in one place, else keylinead.db in the current folder.
+func defaultDB() string {
+	if p := os.Getenv("KAD_DB"); p != "" {
+		return p
+	}
+	return "keylinead.db"
+}
+
+func absPath(p string) string {
+	if a, err := filepath.Abs(p); err == nil {
+		return a
+	}
+	return p
 }

@@ -18,10 +18,10 @@ function computerSam(name, fallback = "TARGET$") {
 }
 
 // Names come from the directory, and the commands below are pasted into a shell. Characters that a
-// shell would act on are replaced (PowerShell also takes typographic quotes as quotes), so an object
+// shell would act on are replaced (PowerShell also takes typographic quotes as quotes, and cmd expands %NAME% inside them), so an object
 // named "WS$(...)" cannot run anything. The $ that ends an account name (WS01$, WS01$@CORP) is
 // harmless and stays.
-const SHELL_UNSAFE = /[\u0000-\u001f\u007f-\u009f`'"\\;&|<>(){}\u2018-\u201b\u201c-\u201e\u2028\u2029]|\$(?=[^@])/g;
+const SHELL_UNSAFE = /[\u0000-\u001f\u007f-\u009f`'"\\;&|<>(){}%\u2018-\u201b\u201c-\u201e\u2028\u2029]|\$(?=[^@])/g;
 
 export function commandSafe(name) {
   return String(name || "").replace(SHELL_UNSAFE, "_").replace(/^[-\u2013-\u2015]/, "_");
@@ -764,6 +764,19 @@ bloodyAD -d ${dom} -u '${srcSam}' -p '<pass>' --host <dc> set object '${stripDom
     opsec: "Generates Event ID 4741 (computer account created) and Event ID 5137 (directory service object created).",
     remediation: "Restrict CreateChild rights on organizational units strictly to Tier-0 administrators.",
     references: ["MITRE ATT&CK T1136.002"]
+  },
+
+  PasswordInFile: {
+    category: "Credential Access",
+    mitre: "T1552.001 (Credentials In Files)",
+    summary: "A file on a network share that the source can read holds a password or hash for the target account. KeylineAD does not try it, so it may be out of date.",
+    linuxAbuse: ({ srcSam, tgtName, dom, dc }) =>
+      `nxc smb ${dc} -d ${dom} -u '${srcSam}' -p '<pass>' --shares # open the file named in the proof, then check it: nxc smb ${dc} -d ${dom} -u '${stripDomain(tgtName)}' -p '<found>'`,
+    windowsAbuse: () =>
+      `Get-Content '<file named in the proof>'`,
+    opsec: "Reading a file raises Event ID 5145 on the file server only when detailed file share auditing is on.",
+    remediation: "Delete the file, change the account's password, and limit who can read the share.",
+    references: ["MITRE ATT&CK T1552.001"]
   },
 
   ReadBitLockerRecovery: {

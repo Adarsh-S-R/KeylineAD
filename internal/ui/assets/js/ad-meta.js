@@ -32,6 +32,7 @@ const FAMILY_BY_KIND = {
   HasSIDHistory: "member",
   HasShadowPrincipal: "member",
   DumpSMSAPassword: "credential",
+  PasswordInFile: "credential",
   SelfGrantDelegation: "delegation",
   BadSuccessor: "delegation",
   Enroll: "adcs",
@@ -89,7 +90,7 @@ const DANGER_KINDS = new Set([
   "DCSync", "GenericAll", "WriteDacl", "WriteOwner", "Owns", "BadSuccessor", "AllExtendedRights",
   "ForceChangePassword", "AddKeyCredentialLink", "WriteAltSecurityIdentities", "AdminTo",
   "ReadLAPSPassword", "ReadGMSAPassword", "AllowedToAct", "WriteGPLink", "SelfGrantDelegation",
-  "CoerceToTGT", "HasSIDHistory", "HasShadowPrincipal", "DumpSMSAPassword"
+  "CoerceToTGT", "HasSIDHistory", "HasShadowPrincipal", "DumpSMSAPassword", "PasswordInFile"
 ]);
 
 export function isDangerEdge(kind = "") {

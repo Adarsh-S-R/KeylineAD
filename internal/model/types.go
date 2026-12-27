@@ -21,6 +21,7 @@ type ScanConfig struct {
 	InsecureLDAP  bool   // opt-in: allow a bind credential to cross the network over plaintext LDAP:389 (connect fallback and the --profile full signing probe) when LDAPS is unreachable
 	AllACLs       bool   // collect DACLs for all users/groups/computers
 	SweepHosts    bool   // opt-in SMB session + local group sweep on reachable computers
+	SearchShares  bool   // opt-in search for passwords in files on network shares
 	RevealSecrets bool   // store the real plaintext AutoLogon password found by --sweep-hosts instead of a redacted placeholder
 	SysvolPath    string // local copy/mount of \\dc\SYSVOL\<domain>; enables GPO file checks
 }
@@ -256,6 +257,8 @@ type DomainController struct {
 	// LDAPSCertNotAfter is the expiry of the certificate presented on port 636 during --profile
 	// full probing. nil = not probed or TLS dial failed.
 	LDAPSCertNotAfter *time.Time
+	// RDPOpen is whether TCP 3389 answered during --profile full.
+	RDPOpen *bool `json:"rdpOpen,omitempty"`
 	// VNCOpen and SNMPPublicCommunity come from --sweep-hosts TCP/UDP probes against this DC.
 	VNCOpen             *bool
 	SNMPPublicCommunity *bool
@@ -621,6 +624,10 @@ type ObjectACL struct {
 	// InheritableACEs are the ACEs on this object that flow to descendants (including
 	// inherit-only ones that grant nothing on the object itself).
 	InheritableACEs []ACE `json:"inheritableACEs,omitempty"`
+	// ACESet and InheritableSet stand for the two lists in JSON: a 1-based index into
+	// ScanData.ACESets (see scandata_json.go). They are 0 in memory.
+	ACESet         int `json:"aceSet,omitempty"`
+	InheritableSet int `json:"inheritableSet,omitempty"`
 }
 
 // gMSA / MSA
@@ -792,11 +799,14 @@ type ScanData struct {
 	SysvolListed        bool     `json:"sysvolListed,omitempty"`
 	// NetlogonScanned is true when SYSVOL's scripts folder (the NETLOGON share) was listed and
 	// its logon scripts read; NetlogonScripts counts the script files read.
-	// LogonScriptCredentials are the lines in those scripts that hold a literal credential,
-	// stored redacted.
+	// LogonScriptCredentials are the lines in those scripts that hold a literal credential.
 	NetlogonScanned        bool                    `json:"netlogonScanned,omitempty"`
 	NetlogonScripts        int                     `json:"netlogonScripts,omitempty"`
 	LogonScriptCredentials []LogonScriptCredential `json:"logonScriptCredentials,omitempty"`
+	// ACESets holds the permission lists that several objects share. Only used in JSON.
+	ACESets [][]ACE `json:"aceSets,omitempty"`
+	// ShareSearch is the result of --search-shares; nil when it did not run.
+	ShareSearch *ShareSearch `json:"shareSearch,omitempty"`
 	// Coverage records what this scan actually collected, so rules can answer NotEvaluable
 	// instead of Secure when their input was never gathered. nil on data that predates it.
 	Coverage *Coverage `json:"coverage,omitempty"`
@@ -1111,8 +1121,37 @@ type ScanResult struct {
 	ScoreAvailable bool `json:"ScoreAvailable,omitempty"`
 }
 
+// ShareSearch is what --search-shares covered and found.
+type ShareSearch struct {
+	Hosts   int `json:"hosts"`   // tried
+	Reached int `json:"reached"` // let the scan account list their shares
+	Shares  int `json:"shares"`  // non-default shares it could read
+	Files   int `json:"files"`   // text files read
+	// Denied counts shares, folders and files the scan account was not allowed to open.
+	Denied int `json:"denied,omitempty"`
+	// Truncated lists hosts that were searched only in part: a size, depth or time limit was reached,
+	// or a folder or file failed to open for a reason other than permissions.
+	Truncated []string       `json:"truncated,omitempty"`
+	Findings  []ShareFinding `json:"findings,omitempty"`
+}
+
+// ShareFinding is one credential in a file on a share. Account is the domain
+// account it belongs to when the file names one, and Readers the SIDs the file's NTFS
+// permissions let read it (the share's own permissions can be narrower).
+type ShareFinding struct {
+	Host    string   `json:"host"`
+	Share   string   `json:"share"`
+	Path    string   `json:"path"`
+	LineNum int      `json:"lineNum"`
+	Reason  string   `json:"reason"`
+	Secret  string   `json:"secret,omitempty"` // masked: first character only
+	Account string   `json:"account,omitempty"`
+	Readers []string `json:"readers,omitempty"`
+}
+
 // LogonScriptCredential is one script line in NETLOGON that holds a literal credential. File is
-// the path relative to the NETLOGON share with forward slashes; Line is redacted.
+// the path relative to the NETLOGON share with forward slashes. Line holds the masked secret only;
+// scans up to v0.4.0 stored the whole line there, with one secret masked.
 type LogonScriptCredential struct {
 	File    string `json:"file"`
 	LineNum int    `json:"lineNum"`

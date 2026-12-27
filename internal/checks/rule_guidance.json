@@ -908,7 +908,7 @@
   {
     "id": "kad-adcs-esc10",
     "name": "Weak Certificate Mapping on Domain Controllers in ADCS (ESC10)",
-    "description": "A domain controller maps certificates weakly: StrongCertificateBindingEnforcement=0 (case 1, strong binding disabled) or Schannel CertificateMappingMethods includes the UPN bit 0x4 (case 2). Value 1 (compatibility mode) is not ESC10 by itself. When the DC probe ran and a key is absent, the OS default applies (Full Enforcement on builds patched since February 2025).",
+    "description": "A domain controller maps certificates weakly: StrongCertificateBindingEnforcement=0 (case 1, strong binding disabled) or Schannel CertificateMappingMethods includes the UPN bit 0x4 (case 2). Value 1 (compatibility mode) is not ESC10 by itself. When a key is absent the default of the DC's build applies: weak (0x1F) before the May 10, 2022 update, 0x18 since, and Full Enforcement on builds patched since February 2025.",
     "hacker_insight": "Attackers use certificates with spoofed identities to authenticate to the DC. If the DC accepts weak mappings, the attacker gains the privileges of the mapped user.",
     "verification_cmd": "reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v StrongCertificateBindingEnforcement ; reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\Schannel /v CertificateMappingMethods",
     "remediation_summary": "Configure Domain Controllers to require strong certificate mapping (e.g., via SID or X.509 Subject Key Identifier).",
@@ -1917,9 +1917,9 @@
   {
     "id": "kad-pam-029",
     "name": "Operator Groups in Use",
-    "description": "Operator groups (Account, Server, Print) have excessive permissions and should be avoided.",
-    "hacker_insight": "Attackers can exploit the broad permissions of operator groups to escalate privileges.",
-    "verification_cmd": "Get-ADGroupMember -Identity 'Account Operators'",
+    "description": "Accounts are members of Account, Server, Print or Backup Operators, directly or through nested groups. These built-in groups hold rights on domain controllers that lead to control of the domain, so every member is in practice a domain administrator. Microsoft recommends keeping them empty.",
+    "hacker_insight": "Backup Operators can read the DC's SAM, SYSTEM and SECURITY registry hives remotely and use its machine account to pull every password hash. Server Operators can change a service on a DC to run as SYSTEM, Print Operators can load a driver there, and Account Operators can take over most users and groups. Reviews of Domain Admins miss all four.",
+    "verification_cmd": "'Account Operators','Server Operators','Print Operators','Backup Operators' | ForEach-Object { Get-ADGroupMember -Identity $_ -Recursive }",
     "remediation_summary": "Migrate users to least-privilege roles and remove from operator groups.",
     "remediation_cli": "Remove-ADGroupMember -Identity 'Account Operators' -Members 'User'",
     "remediation_gui": "Open ADUC, locate group, remove members.",
@@ -2578,7 +2578,7 @@
   {
     "id": "kad-cfg-049",
     "name": "Domain Controllers Missing AD Security Updates",
-    "description": "These DCs run an update revision (UBR) below the first fixed build of one or more security updates that matter for Active Directory: CVE-2021-34527 (PrintNightmare), CVE-2021-36942 (PetitPotam without credentials), CVE-2021-42278 and CVE-2021-42287 (noPac), CVE-2025-33073 (SMB client, NTLM reflection), CVE-2025-53779 (Kerberos, BadSuccessor, Windows Server 2025), CVE-2025-54918 (NTLM), CVE-2025-58726 (SMB server, Ghost SPN Kerberos reflection), CVE-2026-20833 (Kerberos RC4), CVE-2026-27912 (Kerberos, ResetNightmare), CVE-2026-70229 (AD DS) and CVE-2026-118737 (RPC runtime). kad reads CurrentBuildNumber and UBR from each DC's registry in --profile full and compares them with the first fixed build in Microsoft's CVE records. Patch table last reviewed 2026-12-19. Hotpatch-enrolled Windows Server 2025 hosts report their own UBR series; check them with Get-HotFix.",
+    "description": "These DCs run an update revision (UBR) below the first fixed build of one or more security updates that matter for Active Directory: CVE-2021-34527 (PrintNightmare), CVE-2021-36942 (PetitPotam without credentials), CVE-2021-42278 and CVE-2021-42287 (noPac), CVE-2022-26931 (certificate mapping), CVE-2025-33073 (SMB client, NTLM reflection), CVE-2025-53779 (Kerberos, BadSuccessor, Windows Server 2025), CVE-2025-54918 (NTLM), CVE-2025-58726 (SMB server, Ghost SPN Kerberos reflection), CVE-2026-20833 (Kerberos RC4), CVE-2026-27912 (Kerberos, ResetNightmare), CVE-2026-70229 (AD DS) and CVE-2026-118737 (RPC runtime). kad reads CurrentBuildNumber and UBR from each DC's registry in --profile full and compares them with the first fixed build in Microsoft's CVE records. Patch table last reviewed 2026-12-19. Hotpatch-enrolled Windows Server 2025 hosts report their own UBR series; check them with Get-HotFix.",
     "hacker_insight": "Each listed CVE has public research and most have public tooling: noPac takes any domain user to Domain Admin when they can create or rename a computer account, NTLM and Kerberos reflection give SYSTEM on the target from a domain user, BadSuccessor and ResetNightmare give domain takeover, and the AD DS and RPC runtime flaws are remote code execution. A DC that missed one Patch Tuesday is the shortest path to Domain Admin.",
     "verification_cmd": "reg query \"\\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\" /v UBR ; nxc smb <dc> -u <user> -p <pass> -M enum_cve",
     "remediation_summary": "Install the latest cumulative update on every DC, keep DCs in a patch ring that is updated within days of Patch Tuesday, and alert when a DC's UBR falls behind the others.",
@@ -2922,6 +2922,37 @@
       "Microsoft: Authentication policies and authentication policy silos",
       "Microsoft [MS-KILE] 3.3.5.4: Determining Authentication Policy Silo Membership",
       "Microsoft [MS-KILE] 3.3.5.5: Determining Authentication Policy Settings"
+    ]
+  },
+  {
+    "id": "kad-pam-049",
+    "name": "Non-Administrators Can Log On to Domain Controllers",
+    "description": "Users or groups outside Tier 0 can open a Remote Desktop session on a writable domain controller, or log on at its console. Remote Desktop needs both the logon right (SeRemoteInteractiveLogonRight in the policy that wins on the DC) and membership of the domain's Remote Desktop Users group, so kad reports it only when both are true. Deny rights, nested groups and disabled accounts are taken into account. By default Windows allows only administrators (and the operator groups at the console).",
+    "hacker_insight": "A session on a DC is the last step before the domain: any local privilege escalation, a readable backup of ntds.dit, or an administrator's leftover session or files gives full control. It also lets a stolen low-privilege password work from anywhere that can reach port 3389.",
+    "verification_cmd": "Get-ADGroupMember 'Remote Desktop Users' ; secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf   # on the DC: look for SeRemoteInteractiveLogonRight and SeInteractiveLogonRight",
+    "remediation_summary": "Allow only administrators to log on to domain controllers: remove everyone else from Remote Desktop Users, and set both logon rights in a GPO linked to the Domain Controllers OU.",
+    "remediation_cli": "Remove-ADGroupMember -Identity 'Remote Desktop Users' -Members <principal>",
+    "remediation_gui": "1. In Active Directory Users and Computers open Builtin > Remote Desktop Users and remove non-administrators. 2. In Group Policy Management edit the policy linked to the Domain Controllers OU. 3. Under Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > User Rights Assignment set 'Allow log on through Remote Desktop Services' and 'Allow log on locally' to administrators only. 4. Run gpupdate on each DC.",
+    "validation_cmd": "Rescan and confirm kad-pam-049 is Secure",
+    "references": [
+      "Microsoft: Allow log on through Remote Desktop Services (security policy setting)",
+      "Microsoft: Securing Domain Controllers Against Attack",
+      "MITRE ATT&CK T1021.001"
+    ]
+  },
+  {
+    "id": "kad-cfg-073",
+    "name": "Passwords in Files on Network Shares",
+    "description": "Text files on network shares hold passwords, password hashes or private keys that the scan account could read: a password next to a key or in a connection string, a domain account followed by a password, a hash dump, a private key without a passphrase, or one of these encoded in base64. Found by --search-shares, which reads files up to 1 MB with a text extension on the shares of reachable domain controllers and computers, except SYSVOL, NETLOGON and administrative shares. The password is masked here and was not tried, so it may be out of date. Office documents, archives and larger files are not read. A scan as an administrator can open files that ordinary users cannot.",
+    "hacker_insight": "Searching shares is one of the first things an attacker does with any domain account, and one file with a service or administrator password skips every other step. Base64 is an encoding, not protection.",
+    "verification_cmd": "Get-Content '\\\\<server>\\<share>\\<file>' ; Get-SmbShareAccess -Name <share> -CimSession <server>",
+    "remediation_summary": "Change the exposed passwords first, then delete the files, and limit the shares to the people who need them. Keep service passwords in a password vault or use group managed service accounts.",
+    "remediation_cli": "Set-ADAccountPassword -Identity <account> -Reset ; Remove-Item '\\\\<server>\\<share>\\<file>'",
+    "remediation_gui": "1. Change the password of every account listed. 2. Delete the file, and check backups and shadow copies of the share. 3. On the server open the share's Properties > Sharing and Security and remove Everyone, Authenticated Users and Domain Users where they are not needed.",
+    "validation_cmd": "Rescan with --search-shares and confirm kad-cfg-073 is Secure",
+    "references": [
+      "MITRE ATT&CK T1552.001: Credentials In Files",
+      "MITRE ATT&CK T1135: Network Share Discovery"
     ]
   }
 ]

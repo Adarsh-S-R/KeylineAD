@@ -58,11 +58,23 @@ const (
 	Build2025   = 26100 // Windows Server 2025
 )
 
+// certMappingUBR is the first update revision with the May 10, 2022 certificate mapping changes
+// (KB5014754), from the CVE record of CVE-2022-26931.
+var certMappingUBR = map[int]int{Build2012: 23714, Build2012R2: 20371, Build2016: 5125, Build2019: 2928, Build2022: 707}
+
+// PredatesCertMapping reports whether build (such as "17763.1098") is older than the May 2022
+// certificate mapping changes. It is false when the build or its revision is not known.
+func PredatesCertMapping(build string) bool {
+	v, ok := ParseBuild(build)
+	need, listed := certMappingUBR[v.Build]
+	return ok && v.HasUBR && listed && v.UBR < need
+}
+
 // Fixes lists the tracked updates, oldest first. Source for every "Fixed" value: the CVE
 // record published by Microsoft (cveawg.mitre.org/api/cve/<ID>, affected[].versions[].lessThan),
-// read 2026-12-19 (the 2021 rows 2026-12-27). Zerologon (CVE-2020-1472) and Certifried
+// read 2026-12-19 (the 2021 and 2022 rows 2026-12-27). Zerologon (CVE-2020-1472) and Certifried
 // (CVE-2022-26923) are left out: the first record names no fixed builds, and the second lists
-// builds from 2023, well after the May 2022 fix. A DC without either also lacks later rows.
+// builds from 2023, well after the May 2022 fix (CVE-2022-26931 shipped with it).
 var Fixes = []Fix{
 	{
 		ID: "CVE-2021-34527", Title: "Windows Print Spooler Remote Code Execution Vulnerability",
@@ -86,6 +98,11 @@ var Fixes = []Fix{
 		Alias: "noPac, KDC name confusion", Released: "2021-11-09", Scope: ScopeDC,
 		Fixed: map[int]int{Build2012: 23517, Build2012R2: 20174, Build2016: 4770, Build2019: 2300,
 			Build2022: 350},
+	},
+	{
+		ID: "CVE-2022-26931", Title: "Windows Kerberos Elevation of Privilege Vulnerability",
+		Alias: "certificate mapping, KB5014754", Released: "2022-05-10", Scope: ScopeDC,
+		Fixed: certMappingUBR,
 	},
 	{
 		ID: "CVE-2024-49019", Title: "Active Directory Certificate Services Elevation of Privilege Vulnerability",

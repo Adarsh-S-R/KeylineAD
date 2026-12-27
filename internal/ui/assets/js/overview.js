@@ -352,7 +352,7 @@ export function renderOverview(d) {
   const totalChecks = (sum.Vulnerable || 0) + (sum.Secure || 0) + (sum.NotEvaluable || 0);
   const evalCount = (sum.Vulnerable || 0) + (sum.Secure || 0);
   const covPct = totalChecks > 0 ? Math.round((evalCount / totalChecks) * 100) : 0;
-  qs("heroEvaluated").textContent = `${evalCount} of ${totalChecks} rules evaluated; the score reflects these only`;
+  qs("heroEvaluated").textContent = `${evalCount} of ${totalChecks} rules evaluated; ${d.scoreNote ? d.scoreNote.charAt(0).toLowerCase() + d.scoreNote.slice(1) : "the score reflects these only"}`;
   if (qs("heroCovFill")) qs("heroCovFill").style.width = `${covPct}%`;
   qs("heroCoverage").textContent = `${covPct}%`;
   const nChoke = (d.chokePoints || []).length;
