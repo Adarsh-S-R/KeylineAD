@@ -24,6 +24,7 @@ Details behind the [README](../README.md): what is collected, how rules and path
 | Full DACLs | `--all-acls` | Object DACLs for multi-hop ACL paths |
 | DC and CA probes | `--profile full` | Signing, channel binding, SMB, registry, patch level, WSUS, DNS transfer and coercion checks |
 | Host sweep | `--sweep-hosts` | Sessions, local groups, AutoLogon credentials and exposed services on reachable computers |
+| Share search | `--search-shares` | Passwords, hashes and private keys in small text files on the shares of reachable DCs and computers |
 | Offline | `kad import`, `kad snapshot`, `--evtx` | SharpHound / BloodHound CE, AD Explorer snapshots, DC event logs |
 
 ### LDAP and SYSVOL details
@@ -54,6 +55,17 @@ Details behind the [README](../README.md): what is collected, how rules and path
 - **Unauthenticated probes:** SMB signing, WebClient (WebDAV), VNC, SNMP default communities, anonymous FTP, Telnet, outdated or weak SSH banners, and Redis/MongoDB without authentication.
 
 `kad scan` itself still needs a domain credential to reach the sweep step.
+
+### Share search (`--search-shares`)
+
+Off by default, because it opens other people's files: get approval first.
+
+- **What it reads:** text files up to 1 MB on every share the scan account can open, on reachable DCs and enabled computers. SYSVOL, NETLOGON, administrative and drive shares are skipped, and so are Office documents, archives and other binary files.
+- **What counts:** a password next to a key or in a connection string, a domain account followed by a password, a hash dump, a private key without a passphrase, or one of these encoded in base64. Placeholders, variables and text about passwords do not.
+- **What it stores:** the file, line number and the line with the secret masked. Passwords are never tried, so they can be out of date.
+- **Limits per host:** 5,000 files, 256 MB, 8 folder levels and 10 minutes. A host that reaches one is named in the report, and finding nothing there is `NotEvaluable`, not a pass.
+- **Attack paths:** when the file names a domain account, a `PasswordInFile` edge links the scan account to it. Other readers come from the file's NTFS permissions only and are rated less likely, because the share's own permissions are not checked.
+- **Needs:** a password or `--nthash` (not `--ccache`).
 
 ### Snapshots and event logs
 
@@ -109,7 +121,7 @@ The solver is a triage tool, not exhaustive path enumeration. Disabled accounts 
 | **Standalone MSA** | `DumpSMSAPassword` from each computer the account is installed on |
 | **PAM trust** | `HasShadowPrincipal` from shadow principal members to the group whose SID they receive |
 | **Coerce-and-relay** | `CoerceAndRelayNTLMToSMB`, `ToLDAP`, `ToLDAPS`, `ToADCS`, `ToADCSRPC` (BloodHound CE names) |
-| **Host access** | `AdminTo`, `CanRDP`, `CanPSRemote`, `ExecuteDCOM`, `HasSession` |
+| **Host access** | `AdminTo`, `CanRDP`, `CanPSRemote`, `ExecuteDCOM`, `HasSession`, `PasswordInFile` |
 | **Group Policy** | `WriteGPLink` on OUs, the domain root and AD sites |
 | **Replication** | `DCSync`, only for principals holding both `GetChanges` and `GetChangesAll`, including through groups. The single rights are drawn but never traversed |
 | **ADCS** | `GoldenCert` (CA host to its domain); `ESC9`, `ESC10` and `ESC16` (write over an account that can enroll, when DC registry values show a weak certificate mapping) |
