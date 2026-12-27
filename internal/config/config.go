@@ -95,7 +95,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-037", "Deleted Objects Container Readable by Non-Tier-0 Principals", "Directory Services Issues", model.SeverityLow, 1, 1, true},
 	{"kad-dir-039", "GPO and SYSVOL Folder Mismatch (Orphaned GPO Containers or Policy Folders)", "Directory Services Issues", model.SeverityLow, 1, 1, true},
 	{"kad-dir-040", "No Recent Active Directory Backup (dSASignature Older Than 7 Days or Never Set)", "Directory Services Issues", model.SeverityHigh, 5, 3, false},
-	// Policy and Configuration Management (77)
+	// Policy and Configuration Management (78)
 	{"kad-adcs-esc1", "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc2", "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
 	{"kad-adcs-esc3", "Misconfigured Enrollment Agent Templates in ADCS (ESC3)", "Policy and Configuration Management", model.SeverityCritical, 10, 3, true},
@@ -175,7 +175,8 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-070", "GPOs Linked for Domain Controllers but Excluded by a WMI Filter", "Policy and Configuration Management", model.SeverityModerate, 2, 2, true},
 	{"kad-cfg-071", "Member Computers on End-of-Support Windows", "Policy and Configuration Management", model.SeverityModerate, 2, 3, false},
 	{"kad-cfg-072", "Cleartext Credentials in NETLOGON Logon Scripts", "Policy and Configuration Management", model.SeverityHigh, 5, 1, true},
-	// Privileged Access Management (48)
+	{"kad-cfg-073", "Passwords in Files on Network Shares", "Policy and Configuration Management", model.SeverityCritical, 10, 1, true},
+	// Privileged Access Management (49)
 	{"kad-pam-001", "Dangerous Control over Privileged Objects", "Privileged Access Management", model.SeverityCritical, 6, 1, true},
 	{"kad-pam-002", "DNS Admins Group Not Empty", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
 	{"kad-pam-003", "High Number of Privileged Users", "Privileged Access Management", model.SeverityHigh, 5, 3, false},
@@ -224,6 +225,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-046", "Sensitive Attributes on Tier-0 Objects Changed in the Last 30 Days", "Privileged Access Management", model.SeverityModerate, 2, 2, false},
 	{"kad-pam-047", "Privileged Rights Held Through Shadow Principals (PAM Trust)", "Privileged Access Management", model.SeverityHigh, 5, 2, false},
 	{"kad-pam-048", "Tier-0 Users Not Restricted by an Authentication Policy or Silo", "Privileged Access Management", model.SeverityLow, 1, 4, false},
+	{"kad-pam-049", "Non-Administrators Can Log On to Domain Controllers", "Privileged Access Management", model.SeverityHigh, 5, 2, true},
 }
 
 // AllChecks returns every rule in the catalog.

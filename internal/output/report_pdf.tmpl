@@ -89,7 +89,7 @@ dd code{display:block;background:#f4f7fc;border-radius:4pt;padding:5pt 8pt;font-
 </section>
 <section>
   <h2 style="font-size:22pt;margin-bottom:0">Summary</h2>
-  <div class="score {{.GradeClass}}"><div class="n">{{.ScoreValue}}{{if .ScoreAvailable}}<small> / 100</small>{{end}}</div><p>{{if .ScoreAvailable}}<strong>{{.GradeLabel}}, grade {{.Grade}}.</strong> {{else}}<strong>No score, grade N/A.</strong> No check could be assessed from the data collected. {{end}}{{.ReachNote}}</p></div>
+  <div class="score {{.GradeClass}}"><div class="n">{{.ScoreValue}}{{if .ScoreAvailable}}<small> / 100</small>{{end}}</div><p>{{if .ScoreAvailable}}<strong>{{.GradeLabel}}, grade {{.Grade}}.</strong> {{else}}<strong>No score, grade N/A.</strong> No check could be assessed from the data collected. {{end}}{{.ReachNote}}{{with .ScoreNote}} {{.}}{{end}}</p></div>
   {{if .ExecutiveBrief}}<p class="note" style="margin-bottom:18pt"><strong>Executive Brief (AI-generated, review before sharing).</strong> {{.ExecutiveBrief}}</p>{{end}}
   {{if .Worst}}
   <h3>{{if eq (len .Worst) 1}}The worst problem{{else}}The {{if eq (len .Worst) 3}}three{{else}}two{{end}} worst problems{{end}}</h3>
@@ -98,7 +98,7 @@ dd code{display:block;background:#f4f7fc;border-radius:4pt;padding:5pt 8pt;font-
   <table><thead><tr><th>Fix</th><th style="width:82pt">Area</th><th style="width:54pt">Effort</th></tr></thead><tbody>
   {{range .Worst}}<tr><td>{{if .RemediationSummary}}{{sentence .RemediationSummary}}{{else}}Resolve: {{.Name}}{{end}}</td><td>{{.Area}}</td><td>{{.EffortLabel}}</td></tr>{{end}}
   </tbody></table>
-  {{with .Recovery}}{{if and .Available (or (gt .ScoreDelta 0) (lt .PathsAfter .PathsBefore))}}<p style="margin-top:8pt">{{if eq .ChokePoints 0}}These fixes take the score from <strong>{{$.SR.Score}} to {{.SimScore}}</strong>.{{else}}Together with {{if eq .ChokePoints 1}}the change{{else}}the top {{.ChokePoints}} changes{{end}} in section 2, this takes the score from <strong>{{$.SR.Score}} to {{.SimScore}}</strong> and the number of accounts and groups with a route to domain control from <strong>{{.PathsBefore}} to {{.PathsAfter}}</strong>.{{end}}</p>{{end}}{{end}}
+  {{with .Recovery}}{{if and .Available (or (gt .ScoreDelta 0) (lt .PathsAfter .PathsBefore))}}<p style="margin-top:8pt">{{if eq .ChokePoints 0}}These fixes take the score from <strong>{{$.SR.Score}} to {{.SimScore}}</strong>{{if lt .PathsAfter .PathsBefore}} and the number of accounts and groups with a route to domain control from <strong>{{.PathsBefore}} to {{.PathsAfter}}</strong>{{end}}.{{else}}Together with {{if eq .ChokePoints 1}}the change{{else}}the top {{.ChokePoints}} changes{{end}} in section 2, this takes the score from <strong>{{$.SR.Score}} to {{.SimScore}}</strong> and the number of accounts and groups with a route to domain control from <strong>{{.PathsBefore}} to {{.PathsAfter}}</strong>.{{end}}</p>{{end}}{{end}}
   {{else if .ScoreAvailable}}<p>No problem was found by the checks that could be made.</p>{{end}}
 </section>
 <section style="break-inside:avoid">

@@ -930,14 +930,7 @@ func r1DCPrivilegeHolders(data *model.ScanData, right string) ([]string, bool) {
 		if !ok {
 			continue
 		}
-		var out []string
-		for _, v := range vals {
-			v = strings.TrimPrefix(strings.TrimSpace(v), "*")
-			if v != "" {
-				out = append(out, v)
-			}
-		}
-		return out, true
+		return policyPrincipals(data, vals), true
 	}
 	return nil, false
 }

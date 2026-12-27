@@ -766,6 +766,19 @@ bloodyAD -d ${dom} -u '${srcSam}' -p '<pass>' --host <dc> set object '${stripDom
     references: ["MITRE ATT&CK T1136.002"]
   },
 
+  PasswordInFile: {
+    category: "Credential Access",
+    mitre: "T1552.001 (Credentials In Files)",
+    summary: "A file on a network share that the source can read holds a password or hash for the target account. KeylineAD does not try it, so it may be out of date.",
+    linuxAbuse: ({ srcSam, tgtName, dom, dc }) =>
+      `nxc smb ${dc} -d ${dom} -u '${srcSam}' -p '<pass>' --shares # open the file named in the proof, then check it: nxc smb ${dc} -d ${dom} -u '${stripDomain(tgtName)}' -p '<found>'`,
+    windowsAbuse: () =>
+      `Get-Content '<file named in the proof>'`,
+    opsec: "Reading a file raises Event ID 5145 on the file server only when detailed file share auditing is on.",
+    remediation: "Delete the file, change the account's password, and limit who can read the share.",
+    references: ["MITRE ATT&CK T1552.001"]
+  },
+
   ReadBitLockerRecovery: {
     category: "Credential Access",
     mitre: "T1552 (Unsecured Credentials)",

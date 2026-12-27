@@ -619,7 +619,11 @@ func (s *Store) recomputeScanScore(scanID string) (*model.ScanResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	score, _ := scoring.Evaluate(checks)
+	_, g, _, err := s.getScanUncached(scanID)
+	if err != nil {
+		return nil, err
+	}
+	score, _, _ := scoring.Posture(checks, g)
 	summary := scoring.Summarize(checks)
 	sumB, _ := json.Marshal(summary)
 
@@ -634,7 +638,7 @@ func (s *Store) recomputeScanScore(scanID string) (*model.ScanResult, error) {
 // SetNodeTag updates IsOwned and/or IsTier0 on a node, recalculates attack paths, and persists to SQLite.
 func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Graph, error) {
 	defer s.cache.drop(scanID)
-	_, g, _, err := s.getScanUncached(scanID)
+	sr, g, _, err := s.getScanUncached(scanID)
 	if err != nil {
 		return nil, err
 	}
@@ -667,7 +671,9 @@ func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Gr
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, graphB, goTotalPaths(g), scanID); err != nil {
+	// A node marked Tier-0 is no longer an ordinary account with a route, which the score uses.
+	score, _, _ := scoring.Posture(sr.Checks, g)
+	if _, err := tx.Exec(`UPDATE scans SET graph_json = ?, path_count = ?, score = ? WHERE scan_id = ?`, graphB, goTotalPaths(g), score, scanID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

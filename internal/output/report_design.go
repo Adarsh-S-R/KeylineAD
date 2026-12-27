@@ -145,6 +145,9 @@ func buildDeterministicTakeaway(sr *model.ScanResult, g *graph.Graph, vuln []rep
 			len(vuln), sr.Summary.Critical, sr.Summary.High, sr.Summary.Moderate, sr.Summary.Low, scoreText,
 		))
 	}
+	if note := scoring.Note(sr, g); note != "" {
+		parts = append(parts, note)
+	}
 	if total := g.Stats.TotalPaths; total > 0 || len(g.Paths) > 0 {
 		if total == 0 {
 			total = len(g.Paths)
@@ -169,10 +172,11 @@ func buildDeterministicTakeaway(sr *model.ScanResult, g *graph.Graph, vuln []rep
 	}
 	if rec.Available && (rec.ScoreDelta > 0 || rec.PathsAfter < rec.PathsBefore) {
 		if rec.ChokePoints == 0 {
-			// Only choke points remove graph edges in the forecast, so without one it says
-			// nothing about how many paths are left.
-			parts = append(parts, fmt.Sprintf("Fixing the %d worst finding(s) would raise the score to %d/100 (+%d).",
-				rec.FixedChecks, rec.SimScore, rec.ScoreDelta))
+			s := fmt.Sprintf("Fixing the %d worst finding(s) would raise the score to %d/100 (+%d)", rec.FixedChecks, rec.SimScore, rec.ScoreDelta)
+			if rec.PathsAfter < rec.PathsBefore {
+				s += fmt.Sprintf(" and leave %d principal(s) with a path to Tier-0", rec.PathsAfter)
+			}
+			parts = append(parts, s+".")
 		} else {
 			parts = append(parts, fmt.Sprintf(
 				"Fixing the %d worst finding(s) and the top %d choke point(s) would raise the score to %d/100 (+%d) and leave %d principal(s) with a path to Tier-0.",

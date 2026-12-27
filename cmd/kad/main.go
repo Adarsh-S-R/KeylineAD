@@ -139,7 +139,6 @@ func scanCmd() *cobra.Command {
 
 			fmt.Fprintf(os.Stderr, "[*] Running %d checks...\n", len(checks.Registry))
 			results := checks.RunAll(data)
-			score, scoreOK := scoring.Evaluate(results)
 			summary := scoring.Summarize(results)
 
 			fqdn := cfg.Domain
@@ -150,15 +149,13 @@ func scanCmd() *cobra.Command {
 				ScanID:    newScanID("KL"),
 				ScannedAt: time.Now().UTC(),
 				Domain:    fqdn,
-				Score:     score,
 				Summary:   summary,
 				Checks:    results,
 				ScanData:  data,
-				// ScoreAvailable: false means no rule could be evaluated (shown as N/A).
-				ScoreAvailable: scoreOK,
 			}
 
 			g := graph.Build(data)
+			scoring.Apply(sr, g)
 			fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
 
 			if dbPath != "" {
@@ -215,6 +212,7 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cfg.SysvolPath, "sysvol", "", "Local path to a copy/mount of SYSVOL\\<domain> (enables GPP cpassword, GptTmpl.inf, registry.pol checks)")
 	cmd.Flags().BoolVar(&cfg.AllACLs, "all-acls", false, "Collect DACLs for every user, group and computer (larger scan; enables multi-hop ACL attack paths)")
 	cmd.Flags().BoolVar(&cfg.SweepHosts, "sweep-hosts", false, "Sweep reachable computers over SMB (445/tcp) for active sessions, local Admin/RDP/WinRM/DCOM groups, and cleartext AutoLogon registry credentials; also probes VNC (5900/tcp), SNMP default community (161/udp), FTP anonymous login (21/tcp), Telnet (23/tcp), outdated/weak SSH banners (22/tcp), and unauthenticated Redis (6379/tcp) / MongoDB (27017/tcp) reachability - these unauthenticated protocol probes run even with no domain credential supplied")
+	cmd.Flags().BoolVar(&cfg.SearchShares, "search-shares", false, "Read small text files on the shares of reachable DCs and computers and report passwords in them (opens other people's files: get approval first; passwords are stored masked and never tried)")
 	cmd.Flags().BoolVar(&cfg.RevealSecrets, "reveal-secrets", false, "Store the real plaintext AutoLogon password found by --sweep-hosts in the scan data/exports instead of a redacted placeholder (handle the resulting .db/.json/.html/.pdf as highly sensitive)")
 	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", true, "Verify the DC's TLS certificate on LDAPS (disable only against a lab DC with a self-signed/untrusted cert)")
 	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
@@ -285,7 +283,6 @@ func analyzeCmd() *cobra.Command {
 func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, origin string) error {
 	acl.ResolveScanPrincipals(data)
 	results := checks.RunAll(data)
-	score, scoreOK := scoring.Evaluate(results)
 	summary := scoring.Summarize(results)
 
 	dom := "unknown.local"
@@ -293,16 +290,15 @@ func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, orig
 		dom = data.Domain.FQDN
 	}
 	sr := &model.ScanResult{
-		ScanID:         newScanID("KL"),
-		ScannedAt:      time.Now().UTC(),
-		Domain:         dom,
-		Score:          score,
-		ScoreAvailable: scoreOK,
-		Summary:        summary,
-		Checks:         results,
-		ScanData:       data,
+		ScanID:    newScanID("KL"),
+		ScannedAt: time.Now().UTC(),
+		Domain:    dom,
+		Summary:   summary,
+		Checks:    results,
+		ScanData:  data,
 	}
 	g := graph.Build(data)
+	scoring.Apply(sr, g)
 	fmt.Fprintln(os.Stderr, goSummaryLine(sr, g))
 
 	if dbPath != "" {
@@ -459,23 +455,21 @@ func importCmd() *cobra.Command {
 			}
 
 			results := checks.RunAll(data)
-			score, scoreOK := scoring.Evaluate(results)
 			summary := scoring.Summarize(results)
 			dom := "bh-import.local"
 			if data.Domain != nil && data.Domain.FQDN != "" {
 				dom = data.Domain.FQDN
 			}
 			sr := &model.ScanResult{
-				ScanID:         newScanID("BH"),
-				ScannedAt:      time.Now().UTC(),
-				Domain:         dom,
-				Score:          score,
-				ScoreAvailable: scoreOK,
-				Summary:        summary,
-				Checks:         results,
-				ScanData:       data,
+				ScanID:    newScanID("BH"),
+				ScannedAt: time.Now().UTC(),
+				Domain:    dom,
+				Summary:   summary,
+				Checks:    results,
+				ScanData:  data,
 			}
 			g := graph.Build(data)
+			scoring.Apply(sr, g)
 			st, err := store.Open(dbPath)
 			if err != nil {
 				return err
@@ -1015,6 +1009,25 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		cov.HostSweep = sw.Reachable > 0
 		if sw.Attempted > 0 && sw.Reachable < sw.Attempted {
 			cov.Notes = append(cov.Notes, fmt.Sprintf("Host sweep reached %d of %d hosts.", sw.Reachable, sw.Attempted))
+		}
+	}
+
+	if cfg != nil && cfg.SearchShares {
+		if cfg.CCachePath != "" || cfg.Username == "" || (!cfg.PasswordSet && cfg.Password == "" && cfg.NTHash == "") {
+			cov.Notes = append(cov.Notes, "Network shares were not searched: --search-shares needs a user name with a password or --nthash.")
+			fmt.Fprintln(os.Stderr, "[!] --search-shares needs --username with --password or --nthash; skipped")
+		} else {
+			fmt.Fprintln(os.Stderr, "[*] Searching text files on network shares for passwords...")
+			s := collector.SearchShares(data, *cfg)
+			data.ShareSearch = s
+			fmt.Fprintf(os.Stderr, "[+] Share search: %d/%d hosts, %d readable shares, %d files read, %d lines with credentials\n",
+				s.Reached, s.Hosts, s.Shares, s.Files, len(s.Findings))
+			if len(s.Truncated) > 0 {
+				cov.Notes = append(cov.Notes, "The share search stopped early at a size, depth or time limit on: "+strings.Join(s.Truncated, ", ")+".")
+			}
+			if s.Reached < s.Hosts {
+				cov.Notes = append(cov.Notes, fmt.Sprintf("The share search reached %d of %d hosts.", s.Reached, s.Hosts))
+			}
 		}
 	}
 

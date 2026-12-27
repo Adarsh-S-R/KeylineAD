@@ -81,6 +81,7 @@ Rules have stable `kad-<area>-<nnn>` IDs, easy-win flags, and pentest and remedi
 
 - Missing data never counts as a pass: the rule reports `NotEvaluable` with the exact reason.
 - Scores round down to a whole number, stay below 100 while any rule fails, and show as N/A when no rule could be evaluated.
+- The score starts as the weighted share of evaluated rules that pass. It is then multiplied by `0.6` when an account, computer or group outside Tier 0 has a likely route to domain control (estimated at 50% or better, see [Path ranking](#path-ranking)), and by `0.4` when any ordinary user has one, or when it starts at an account open to AS-REP roasting. Reports and the web UI show both numbers and the reason. Scans saved by older versions keep the score they were saved with, so compare like with like.
 
 ### How false positives are limited
 

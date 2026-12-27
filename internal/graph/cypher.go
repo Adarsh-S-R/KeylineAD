@@ -114,7 +114,7 @@ func BuiltinQueries() []SavedQuery {
 			Category:    "Lateral Movement",
 			Name:        "Host Access & Active Admin Sessions",
 			Description: "Non-Tier-0 local admin/WinRM/RDP edges chained into active logon sessions",
-			Cypher:      "MATCH p = (s)-[r:AdminTo|CanRDP|CanPSRemote|ExecuteDCOM|HasSession*1..3]->(t) RETURN p LIMIT 100",
+			Cypher:      "MATCH p = (s)-[r:AdminTo|CanRDP|CanPSRemote|ExecuteDCOM|HasSession|PasswordInFile*1..3]->(t) RETURN p LIMIT 100",
 		},
 	}
 }

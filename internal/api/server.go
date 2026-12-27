@@ -239,7 +239,6 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 
 	acl.ResolveScanPrincipals(data)
 	results := checks.RunAll(data)
-	score, scoreOK := scoring.Evaluate(results)
 	summary := scoring.Summarize(results)
 
 	dom := payload.DomainName
@@ -261,16 +260,15 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sr := &model.ScanResult{
-		ScanID:         scanID,
-		ScannedAt:      time.Now().UTC(),
-		Domain:         dom,
-		Score:          score,
-		ScoreAvailable: scoreOK,
-		Summary:        summary,
-		Checks:         results,
-		ScanData:       data,
+		ScanID:    scanID,
+		ScannedAt: time.Now().UTC(),
+		Domain:    dom,
+		Summary:   summary,
+		Checks:    results,
+		ScanData:  data,
 	}
 	g := graph.Build(data)
+	scoring.Apply(sr, g)
 	profile := payload.Profile
 	if profile == "" {
 		profile = "analyzed"
@@ -346,6 +344,7 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 		"meta":           meta,
 		"score":          sr.Score,
 		"scoreAvailable": sr.ScoreAvailable,
+		"scoreNote":      scoring.Note(sr, g),
 		"summary":        sr.Summary,
 		"checks":         sr.Checks,
 		"graphStats":     g.Stats,
@@ -895,23 +894,21 @@ func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) 
 	}
 
 	results := checks.RunAll(data)
-	score, scoreOK := scoring.Evaluate(results)
 	summary := scoring.Summarize(results)
 	dom := "bh-import.local"
 	if data.Domain != nil && data.Domain.FQDN != "" {
 		dom = data.Domain.FQDN
 	}
 	sr := &model.ScanResult{
-		ScanID:         fmt.Sprintf("BH-%d-%s", time.Now().Unix(), randHex(4)),
-		ScannedAt:      time.Now().UTC(),
-		Domain:         dom,
-		Score:          score,
-		ScoreAvailable: scoreOK,
-		Summary:        summary,
-		Checks:         results,
-		ScanData:       data,
+		ScanID:    fmt.Sprintf("BH-%d-%s", time.Now().Unix(), randHex(4)),
+		ScannedAt: time.Now().UTC(),
+		Domain:    dom,
+		Summary:   summary,
+		Checks:    results,
+		ScanData:  data,
 	}
 	g := graph.Build(data)
+	scoring.Apply(sr, g)
 	if err := s.store.SaveScan(sr, g, "bloodhound", "bh-import"); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
