@@ -170,34 +170,29 @@ func registerAdditionalChecks() {
 					break
 				}
 			}
+			seen := map[string]bool{} // one line per principal and OU
 			report := func(a model.ACE, what string) {
+				seen[a.PrincipalSID] = true
 				affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: r2PrincipalName(a) + " -> " + ou.Name + what, DN: ou.DN})
 			}
-			found := false
 			for _, a := range ou.ACEs {
-				if a.IsAllow && !a.IsInherited && untrustedPrincipal(a.PrincipalSID, priv) && r2OUControl(a) {
+				if !seen[a.PrincipalSID] && a.IsAllow && !a.IsInherited && untrustedPrincipal(a.PrincipalSID, priv) && r2OUControl(a) {
 					report(a, "")
-					found = true
-					break
 				}
 			}
-			if found {
-				continue
-			}
 			for _, a := range ou.InheritableACEs {
-				if !a.IsAllow || a.IsInherited || !untrustedPrincipal(a.PrincipalSID, priv) {
+				if seen[a.PrincipalSID] || !a.IsAllow || a.IsInherited || !untrustedPrincipal(a.PrincipalSID, priv) {
 					continue
 				}
 				iot := strings.ToLower(a.InheritedObjectType)
 				if (iot == "" || iot == "organizationalunit") && r2OUControl(a) {
 					report(a, " (child OUs)")
-					break
+					continue
 				}
 				// AdminSDHolder blocks inheritance on protected users and groups, but not on DC
 				// computer objects.
 				if holdsDC && (iot == "" || iot == "computer") && r2DangerousControl(a) {
 					report(a, " (domain controller objects)")
-					break
 				}
 			}
 		}

@@ -416,6 +416,8 @@ export function buildDemoScanData() {
         Name: "corp-DC01-CA",
         DN: "CN=corp-DC01-CA,CN=Enrollment Services,CN=Public Key Services,CN=Services,CN=Configuration,DC=corp,DC=local",
         DNSName: "DC01.corp.local",
+        RegistryCollected: true,
+        EditFlags: 262144,
         ArbitrarySANAllowed: true
       }
     ],

@@ -239,3 +239,24 @@ func TestHardenRoadmapMeasuresImpact(t *testing.T) {
 		t.Fatalf("roadmap impact %q, measured %d", note, want)
 	}
 }
+
+// Every route in the example comes from a finding, so fixing all findings leaves none.
+func TestExampleFixEverything(t *testing.T) {
+	d := outLoadExample(t)
+	g := graph.Build(d)
+	graph.Analyze(g)
+	sr := &model.ScanResult{Checks: checks.RunAll(d), ScanData: d}
+	var ids []string
+	for _, c := range sr.Checks {
+		if c.Outcome == model.OutcomeVulnerable {
+			ids = append(ids, c.TestID)
+		}
+	}
+	res, err := simulate.Run(sr, g, simulate.Request{FixFindings: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Before.Tier0Paths == 0 || res.After.Tier0Paths != 0 || res.After.Score != 100 {
+		t.Fatalf("%+v -> %+v", res.Before, res.After)
+	}
+}

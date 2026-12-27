@@ -119,6 +119,21 @@ func aclObj(o model.ObjectACL, a model.ACE) model.AffectedObject {
 	return model.AffectedObject{ID: a.PrincipalSID, Type: o.ObjectType, DisplayName: name + " -> " + o.ObjectDN, DN: o.ObjectDN}
 }
 
+// aclHolders lists each untrusted principal that holds a matching right on o, once. Every holder
+// counts: cleaning up only the first would leave the others in place.
+func aclHolders(o model.ObjectACL, priv map[string]bool, match func(model.ACE) bool) []model.AffectedObject {
+	var out []model.AffectedObject
+	seen := map[string]bool{}
+	for _, a := range o.ACEs {
+		if seen[a.PrincipalSID] || !a.IsAllow || !untrustedPrincipal(a.PrincipalSID, priv) || !match(a) {
+			continue
+		}
+		seen[a.PrincipalSID] = true
+		out = append(out, aclObj(o, a))
+	}
+	return out
+}
+
 func gpoRegistry(data *model.ScanData) (collected bool) {
 	for _, g := range data.GPOs {
 		if g.RegistrySettings != nil {
@@ -424,15 +439,7 @@ func registerExtraChecks() {
 		priv := privilegedSIDs(data)
 		var affected []model.AffectedObject
 		for _, o := range objs {
-			for _, a := range o.ACEs {
-				if !a.IsAllow || !untrustedPrincipal(a.PrincipalSID, priv) {
-					continue
-				}
-				if r2DangerousControl(a) {
-					affected = append(affected, aclObj(o, a))
-					break
-				}
-			}
+			affected = append(affected, aclHolders(o, priv, r2DangerousControl)...)
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -477,17 +484,10 @@ func registerExtraChecks() {
 		priv := privilegedSIDs(data)
 		var affected []model.AffectedObject
 		for _, o := range objs {
-			for _, a := range o.ACEs {
-				if !a.IsAllow || !untrustedPrincipal(a.PrincipalSID, priv) {
-					continue
-				}
-				m := a.AccessMask
-				canWriteKCL := m&aceWriteProp != 0 && (a.ObjectType == "" || strings.Contains(a.ObjectType, kclGUID))
-				if m&(aceGenericAll|aceGenericWrit) != 0 || canWriteKCL {
-					affected = append(affected, aclObj(o, a))
-					break
-				}
-			}
+			affected = append(affected, aclHolders(o, priv, func(a model.ACE) bool {
+				canWriteKCL := a.AccessMask&aceWriteProp != 0 && (a.ObjectType == "" || strings.Contains(a.ObjectType, kclGUID))
+				return a.AccessMask&(aceGenericAll|aceGenericWrit) != 0 || canWriteKCL
+			})...)
 		}
 		if len(affected) == 0 {
 			return secure()

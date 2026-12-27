@@ -105,6 +105,9 @@ var findingEdges = map[string]edgeRule{
 	"kad-cfg-073":  {kinds: []string{"PasswordInFile"}},
 	"kad-pam-049":  {kinds: []string{"CanRDP"}, scoped: true},
 	"kad-pam-042":  {kinds: []string{"BadSuccessor", "ReadGMSAPassword"}, scoped: true},
+	"kad-pam-014":  {kinds: []string{"CoerceToTGT"}, scoped: true},
+	"kad-cfg-063":  {kinds: []string{"WriteGPLink"}, scoped: true},
+	"kad-auth-016": {kinds: []string{"HasSIDHistory"}, scoped: true},
 }
 
 // EdgesForFinding returns the IDs of the graph edges that fixing check c would remove.
@@ -121,13 +124,24 @@ func EdgesForFinding(c model.CheckResult, g *graph.Graph) []string {
 	for _, n := range g.Nodes {
 		nodeDN[n.ID] = strings.ToLower(n.DN)
 	}
+	// Where each principal holds a grant of its own, for telling inherited copies apart.
+	granted := map[string][]string{}
+	if rule.scoped {
+		seen := map[string]bool{}
+		for _, e := range g.Edges {
+			if key := e.Source + "\x00" + e.Target; e.IsACL && !e.Inherited && !seen[key] {
+				seen[key] = true
+				granted[e.Source] = append(granted[e.Source], nodeDN[e.Target])
+			}
+		}
+	}
 	var all, scoped []string
 	for _, e := range g.Edges {
 		if !kinds[e.Kind] {
 			continue
 		}
 		all = append(all, e.ID)
-		if rule.scoped && edgeTouches(e, c.AffectedObjects, nodeDN) {
+		if rule.scoped && (edgeTouches(e, c.AffectedObjects, nodeDN) || inheritedFrom(e, c.AffectedObjects, granted[e.Source], nodeDN)) {
 			scoped = append(scoped, e.ID)
 		}
 	}
@@ -140,6 +154,33 @@ func EdgesForFinding(c model.CheckResult, g *graph.Graph) []string {
 	return scoped
 }
 
+// inheritedFrom reports whether e is the inherited copy of a grant an affected object describes:
+// the same principal, on an object below the one in the finding. Removing the grant removes its
+// copies. A copy that may come from a grant on a container in between is left alone.
+func inheritedFrom(e graph.Edge, objs []model.AffectedObject, granted []string, nodeDN map[string]string) bool {
+	if !e.Inherited {
+		return false
+	}
+	target := nodeDN[e.Target]
+	for _, ao := range objs {
+		dn := strings.ToLower(strings.TrimSpace(ao.DN))
+		if dn == "" || ao.ID != e.Source || nodeDN[e.Source] == dn || !strings.HasSuffix(target, ","+dn) {
+			continue
+		}
+		between := false
+		for _, d := range granted {
+			if strings.HasSuffix(target, ","+d) && strings.HasSuffix(d, ","+dn) {
+				between = true
+				break
+			}
+		}
+		if !between {
+			return true
+		}
+	}
+	return false
+}
+
 // edgeTouches reports whether an edge is one an affected object describes. When an affected
 // object names two different nodes (a principal by ID and the object it controls by DN, as ACL
 // findings do) both ends must match; otherwise either end may.
@@ -150,7 +191,7 @@ func edgeTouches(e graph.Edge, objs []model.AffectedObject, nodeDN map[string]st
 		srcMatch := (id != "" && id == e.Source) || (dn != "" && nodeDN[e.Source] == dn)
 		tgtMatch := (id != "" && id == e.Target) || (dn != "" && nodeDN[e.Target] == dn)
 		twoNodes := id != "" && dn != "" && nodeDN[id] != "" && nodeDN[id] != dn
-		if id != "" && dn != "" && nodeDN[id] == "" {
+		if strings.HasPrefix(id, "S-1-") && dn != "" && nodeDN[id] == "" {
 			// The ID is a principal with no DN in the graph (a well-known group): still two nodes.
 			twoNodes = true
 		}
