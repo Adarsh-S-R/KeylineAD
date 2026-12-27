@@ -267,6 +267,26 @@ func enrichFinding(c model.CheckResult) reportFindingItem {
 	}
 }
 
+var sevRank = map[model.Severity]int{
+	model.SeverityCritical: 0,
+	model.SeverityHigh:     1,
+	model.SeverityModerate: 2,
+	model.SeverityLow:      3,
+}
+
+// sortFindings puts the most severe first, then the heaviest rule, then the most objects.
+func sortFindings(list []reportFindingItem) {
+	sort.SliceStable(list, func(i, j int) bool {
+		if sevRank[list[i].Severity] != sevRank[list[j].Severity] {
+			return sevRank[list[i].Severity] < sevRank[list[j].Severity]
+		}
+		if list[i].Weight != list[j].Weight {
+			return list[i].Weight > list[j].Weight
+		}
+		return list[i].AffectedCount > list[j].AffectedCount
+	})
+}
+
 func gradeForScore(score int) (grade, label, cls string) {
 	switch {
 	case score >= 90:
@@ -463,23 +483,6 @@ func buildReportView(sr *model.ScanResult, data *model.ScanData, g *graph.Graph)
 		}
 	}
 
-	sevRank := map[model.Severity]int{
-		model.SeverityCritical: 0,
-		model.SeverityHigh:     1,
-		model.SeverityModerate: 2,
-		model.SeverityLow:      3,
-	}
-	sortFindings := func(list []reportFindingItem) {
-		sort.SliceStable(list, func(i, j int) bool {
-			if sevRank[list[i].Severity] != sevRank[list[j].Severity] {
-				return sevRank[list[i].Severity] < sevRank[list[j].Severity]
-			}
-			if list[i].Weight != list[j].Weight {
-				return list[i].Weight > list[j].Weight
-			}
-			return list[i].AffectedCount > list[j].AffectedCount
-		})
-	}
 	sortFindings(vuln)
 
 	sevPrefix := map[model.Severity]string{

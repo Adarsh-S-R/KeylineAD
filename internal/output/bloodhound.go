@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 )
 
 type bhMeta struct {
@@ -197,7 +197,7 @@ func WriteBloodHoundZip(data *model.ScanData, path string) error {
 	if err := WriteBloodHoundZipToWriter(data, f); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "[+] BloodHound CE archive written to %s\n", path)
+	term.Printf("[+] BloodHound CE archive written to %s\n", path)
 	return nil
 }
 

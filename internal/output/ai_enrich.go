@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 )
 
 const (
@@ -99,7 +101,7 @@ func applyOptionalAIEnrichment(v *reportViewData) string {
 		return ""
 	}
 	aiNotified.Do(func() {
-		fmt.Fprintln(os.Stderr, "[*] AI brief enabled: sending the domain name, score, finding counts and built-in rule "+
+		term.Println("[*] AI brief enabled: sending the domain name, score, finding counts and built-in rule " +
 			"names/severities to Google's Gemini API (never analyst-written custom findings or directory data).")
 	})
 
