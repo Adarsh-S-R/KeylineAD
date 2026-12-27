@@ -190,7 +190,10 @@ func TestR2ESC11OwnFlag(t *testing.T) {
 func TestR2ESC10CaseValues(t *testing.T) {
 	data := r2ADCSLab()
 	data.DCs = []model.DomainController{{Hostname: "DC1", StrongCertBinding: r2IntP(1)}}
-	r2Run(t, "kad-adcs-esc10", data, model.OutcomeSecure, "compatibility mode alone")
+	r2Run(t, "kad-adcs-esc10", data, model.OutcomeNotEvaluable, "compatibility mode, mapping value not read")
+	data.DCs[0].CertMappingRead = true
+	r2Run(t, "kad-adcs-esc10", data, model.OutcomeSecure, "compatibility mode, mapping value absent")
+	data.DCs[0].CertMappingRead = false
 	data.DCs[0].StrongCertBinding = r2IntP(0)
 	r2Run(t, "kad-adcs-esc10", data, model.OutcomeVulnerable, "binding disabled")
 	data.DCs[0].StrongCertBinding = nil

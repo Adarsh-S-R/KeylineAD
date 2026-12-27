@@ -127,7 +127,7 @@ func EdgeLikelihood(e Edge) float64 {
 		p *= 0.85
 	}
 	if e.Kind == "PasswordInFile" && strings.Contains(e.Proof, shareReaderProof) {
-		p = 0.6
+		p = 0.4 // below LikelyThreshold: an unchecked permission must not lower the score
 	}
 	if e.Kind == "CanRDP" && strings.Contains(e.Proof, dcSessionProof) {
 		p = likelihoodDCSession

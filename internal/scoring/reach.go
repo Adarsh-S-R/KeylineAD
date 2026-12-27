@@ -52,6 +52,24 @@ func Posture(checks []model.CheckResult, g *graph.Graph) (score int, available b
 	return score, true, fmt.Sprintf("The checks alone give %d/100; the score is lower because %s.", base, why)
 }
 
+// Method returns the way sr was scored, so a forecast compares like with like: with routes
+// (Posture), or by the checks alone, as versions up to v0.4.0 did. ok is false when neither gives
+// the stored score.
+func Method(sr *model.ScanResult, g *graph.Graph) (score func([]model.CheckResult, *graph.Graph) (int, bool), ok bool) {
+	posture := func(c []model.CheckResult, g *graph.Graph) (int, bool) {
+		n, avail, _ := Posture(c, g)
+		return n, avail
+	}
+	if n, _ := posture(sr.Checks, g); n == sr.Score {
+		return posture, true
+	}
+	checksOnly := func(c []model.CheckResult, _ *graph.Graph) (int, bool) { return Evaluate(c) }
+	if n, _ := Evaluate(sr.Checks); n == sr.Score {
+		return checksOnly, true
+	}
+	return posture, false
+}
+
 // Apply sets the score of sr from its checks and g.
 func Apply(sr *model.ScanResult, g *graph.Graph) {
 	sr.Score, sr.ScoreAvailable, _ = Posture(sr.Checks, g)

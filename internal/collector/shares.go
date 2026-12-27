@@ -1,7 +1,9 @@
 package collector
 
 import (
+	"errors"
 	"net"
+	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -63,8 +65,21 @@ type shareWalk struct {
 	listed    int
 	read      int
 	bytes     int
+	denied    int
 	truncated bool
 	findings  []model.ShareFinding
+}
+
+// failed records why something could not be opened: not allowed to, or anything else (a time
+// limit, a dropped connection), which leaves the search incomplete.
+func (w *shareWalk) failed(err error) {
+	switch {
+	case os.IsPermission(err), errors.Is(err, os.ErrPermission):
+		w.denied++
+	case os.IsNotExist(err), errors.Is(err, os.ErrNotExist): // removed meanwhile
+	default:
+		w.truncated = true
+	}
 }
 
 // searchShare walks one mounted share breadth first and reads its text files.
@@ -79,6 +94,7 @@ func (w *shareWalk) searchShare(fs remoteFS, host, share string) (readable bool)
 		queue = queue[1:]
 		infos, err := fs.ReadDir(d.p)
 		if err != nil {
+			w.failed(err)
 			continue
 		}
 		readable = true
@@ -113,6 +129,7 @@ func (w *shareWalk) searchShare(fs remoteFS, host, share string) (readable bool)
 			}
 			b, err := fs.ReadFile(p)
 			if err != nil {
+				w.failed(err)
 				continue
 			}
 			w.read++
@@ -141,12 +158,8 @@ func (w *shareWalk) searchFile(fs remoteFS, host, share, p string, b []byte) {
 		if n++; n > 20 || len(w.findings) >= shareMaxFindings {
 			return
 		}
-		text := []rune(model.RedactSecret(strings.TrimSpace(line), c.Secret))
-		if len(text) > 160 {
-			text = append(text[:157], []rune("...")...)
-		}
 		w.findings = append(w.findings, model.ShareFinding{Host: host, Share: share, Path: p, LineNum: i + 1,
-			Reason: c.Reason, Line: string(text), Account: c.Account, Readers: readers})
+			Reason: c.Reason, Secret: model.MaskSecret(c.Secret), Account: c.Account, Readers: readers})
 	}
 }
 
@@ -203,6 +216,7 @@ func SearchShares(data *model.ScanData, cfg model.ScanConfig) *model.ShareSearch
 				out.Reached += r.Reached
 				out.Shares += r.Shares
 				out.Files += r.Files
+				out.Denied += r.Denied
 				out.Truncated = append(out.Truncated, r.Truncated...)
 				out.Findings = append(out.Findings, r.Findings...)
 				mu.Unlock()
@@ -280,6 +294,7 @@ func searchHostShares(host string, cfg model.ScanConfig, account func(string) st
 		}
 		share, err := sess.Mount(name)
 		if err != nil {
+			w.failed(err)
 			continue
 		}
 		if w.searchShare(smbShareFS{share}, host, name) {
@@ -290,6 +305,6 @@ func searchHostShares(host string, cfg model.ScanConfig, account func(string) st
 	if w.truncated || time.Since(start) >= shareHostBudget {
 		out.Truncated = []string{host}
 	}
-	out.Files, out.Findings = w.read, w.findings
+	out.Files, out.Denied, out.Findings = w.read, w.denied, w.findings
 	return out
 }

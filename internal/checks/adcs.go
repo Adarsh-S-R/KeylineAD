@@ -397,8 +397,8 @@ func registerADCSChecks() {
 		var affected []model.AffectedObject
 		for _, dc := range data.DCs {
 			var reasons []string
-			if !dc.CertMappingRead && dc.StrongCertBinding == nil && dc.CertMappingMethods == nil {
-				probed = false // this DC did not answer; an absent value is the default only when it did
+			if !dc.CertMappingRead && (dc.StrongCertBinding == nil || dc.CertMappingMethods == nil) {
+				probed = false // a missing value is the default only when the DC answered for both
 			}
 			if dc.StrongCertBinding != nil {
 				if *dc.StrongCertBinding == 0 {

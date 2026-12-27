@@ -129,7 +129,7 @@ func TestNetlogonScriptCredentials(t *testing.T) {
 	d.Accounts[1].ScriptPath = `\\corp.local\NETLOGON\Map-Drives.bat`
 	d.Accounts = append(d.Accounts, model.Account{SAMAccountName: "u2", IsEnabled: true, ScriptPath: "map-drives.bat"})
 	d.LogonScriptCredentials = []model.LogonScriptCredential{
-		{File: "map-drives.bat", LineNum: 3, Reason: "net use with /user: and a password", Line: `net use S: \\fs01\finance /user:CORP\svc.files S******* /persistent:no`},
+		{File: "map-drives.bat", LineNum: 3, Reason: "net use with /user: and a password", Line: `net use S: \\fs01\finance /user:CORP\svc.files S******* & echo Summer2`},
 		{File: "map-drives.bat", LineNum: 4, Reason: "net use with /user: and a password", Line: `net use T: \\fs01\t /user:CORP\svc.files S*******`},
 		{File: "sub/setup.ps1", LineNum: 9, Reason: "ConvertTo-SecureString from a plain-text literal", Line: `$p = ConvertTo-SecureString "H*******" -AsPlainText -Force`},
 	}
@@ -138,7 +138,7 @@ func TestNetlogonScriptCredentials(t *testing.T) {
 		t.Fatalf("want 2 files, got %s %+v", res.Outcome, res.AffectedObjects)
 	}
 	first := res.AffectedObjects[0].DisplayName
-	for _, w := range []string{`NETLOGON\map-drives.bat line 3`, "+1 more line", "logon script of 2 enabled account(s)", "S*******"} {
+	for _, w := range []string{`NETLOGON\map-drives.bat line 3`, "+1 more line", "logon script of 2 enabled account(s)"} {
 		if !strings.Contains(first, w) {
 			t.Errorf("missing %q in %q", w, first)
 		}

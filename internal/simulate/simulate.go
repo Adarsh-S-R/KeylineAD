@@ -172,7 +172,8 @@ func Run(sr *model.ScanResult, g *graph.Graph, req Request) (*Result, error) {
 	if sr == nil {
 		return nil, fmt.Errorf("scan result is required")
 	}
-	before := snapshot(sr.Checks, g, nil)
+	score, _ := scoring.Method(sr, g)
+	before := snapshot(sr.Checks, g, nil, score)
 
 	byID := map[string]int{}
 	for i, c := range sr.Checks {
@@ -244,11 +245,11 @@ func Run(sr *model.ScanResult, g *graph.Graph, req Request) (*Result, error) {
 			res.RemovedEdges = append(res.RemovedEdges, RemovedEdge{EdgeID: id, Source: names[e.Source], Kind: e.Kind, Target: names[e.Target], Reason: removeReason[id]})
 		}
 	}
-	res.After = snapshot(checks, g, removeReason)
+	res.After = snapshot(checks, g, removeReason, score)
 	return res, nil
 }
 
-func snapshot(checks []model.CheckResult, g *graph.Graph, remove map[string]string) Snapshot {
+func snapshot(checks []model.CheckResult, g *graph.Graph, remove map[string]string, score func([]model.CheckResult, *graph.Graph) (int, bool)) Snapshot {
 	sum := scoring.Summarize(checks)
 	s := Snapshot{Vulnerable: sum.Vulnerable, Critical: sum.Critical, High: sum.High}
 	if g != nil {
@@ -265,6 +266,6 @@ func snapshot(checks []model.CheckResult, g *graph.Graph, remove map[string]stri
 		s.LikelyPaths = c.Stats.LikelyPaths
 		g = c
 	}
-	s.Score, s.ScoreAvailable, _ = scoring.Posture(checks, g)
+	s.Score, s.ScoreAvailable = score(checks, g)
 	return s
 }

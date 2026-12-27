@@ -85,6 +85,9 @@ CGO_ENABLED=0 go build -o kad ./cmd/kad
 kad scan -d corp.local -s 10.10.10.10 -u svc_audit -p 'Password!' \
   --db keylinead.db -o corp_report.html
 
+# Keep every scan in one place instead of the current folder
+export KAD_DB="$HOME/keylinead.db"
+
 # Deepest scan: DC probes, full DACLs and a host sweep
 kad scan -d corp.local -s 10.10.10.10 -u svc_audit -p 'Password!' \
   --profile full --all-acls --sweep-hosts --db keylinead.db

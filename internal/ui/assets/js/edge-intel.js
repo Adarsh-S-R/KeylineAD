@@ -18,10 +18,10 @@ function computerSam(name, fallback = "TARGET$") {
 }
 
 // Names come from the directory, and the commands below are pasted into a shell. Characters that a
-// shell would act on are replaced (PowerShell also takes typographic quotes as quotes), so an object
+// shell would act on are replaced (PowerShell also takes typographic quotes as quotes, and cmd expands %NAME% inside them), so an object
 // named "WS$(...)" cannot run anything. The $ that ends an account name (WS01$, WS01$@CORP) is
 // harmless and stays.
-const SHELL_UNSAFE = /[\u0000-\u001f\u007f-\u009f`'"\\;&|<>(){}\u2018-\u201b\u201c-\u201e\u2028\u2029]|\$(?=[^@])/g;
+const SHELL_UNSAFE = /[\u0000-\u001f\u007f-\u009f`'"\\;&|<>(){}%\u2018-\u201b\u201c-\u201e\u2028\u2029]|\$(?=[^@])/g;
 
 export function commandSafe(name) {
   return String(name || "").replace(SHELL_UNSAFE, "_").replace(/^[-\u2013-\u2015]/, "_");

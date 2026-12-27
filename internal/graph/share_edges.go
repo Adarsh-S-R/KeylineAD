@@ -28,6 +28,20 @@ func emitShareCredentialEdges(data *model.ScanData, bySAM map[string]string, isP
 			}
 		}
 	}
+	onDC, known := map[string]bool{}, map[string]bool{}
+	for _, dc := range data.DCs {
+		onDC[strings.ToLower(dc.Hostname)] = true
+		known[dc.SID] = true
+	}
+	for _, a := range data.Accounts {
+		known[a.SID] = a.IsEnabled
+	}
+	for _, g := range data.Groups {
+		known[g.SID] = true
+	}
+	for _, c := range data.Computers {
+		known[c.SID] = c.IsEnabled
+	}
 	done := map[[2]string]bool{}
 	for _, f := range data.ShareSearch.Findings {
 		tgt := bySAM[strings.ToLower(f.Account)]
@@ -48,9 +62,28 @@ func emitShareCredentialEdges(data *model.ScanData, bySAM map[string]string, isP
 			link(scanner, "The scan account read "+f.Account+"'s credentials in "+where)
 		}
 		for _, sid := range f.Readers {
-			if !isPriv(sid) && strings.HasPrefix(sid, "S-1-") && !strings.HasPrefix(sid, "S-1-22-") { // not Samba's Unix IDs
+			if sid = domainReader(sid, onDC[strings.ToLower(f.Host)], known); sid != "" && !isPriv(sid) {
 				link(ensure(sid), "Can read "+f.Account+"'s credentials in "+where+" ("+shareReaderProof+")")
 			}
 		}
 	}
+}
+
+// domainReader returns the domain principal behind a SID in a file's permissions, or "" when it
+// is none: a service account (S-1-5-80, S-1-5-19), a local account or group of the file server, a
+// Samba Unix ID, or an account that was not collected. On a DC the BUILTIN groups are the domain's;
+// elsewhere they are local, and only Users is followed, because Windows puts every domain user in it.
+func domainReader(sid string, onDC bool, known map[string]bool) string {
+	switch {
+	case sid == "S-1-1-0" || sid == "S-1-5-11":
+		return sid
+	case strings.HasPrefix(sid, "S-1-5-32-") && !onDC:
+		if sid == "S-1-5-32-545" {
+			return "S-1-5-11"
+		}
+		return ""
+	case known[sid]:
+		return sid
+	}
+	return ""
 }

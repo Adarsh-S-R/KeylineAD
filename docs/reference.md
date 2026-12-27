@@ -62,9 +62,9 @@ Off by default, because it opens other people's files: get approval first.
 
 - **What it reads:** text files up to 1 MB on every share the scan account can open, on reachable DCs and enabled computers. SYSVOL, NETLOGON, administrative and drive shares are skipped, and so are Office documents, archives and other binary files.
 - **What counts:** a password next to a key or in a connection string, a domain account followed by a password, a hash dump, a private key without a passphrase, or one of these encoded in base64. Placeholders, variables and text about passwords do not.
-- **What it stores:** the file, line number and the line with the secret masked. Passwords are never tried, so they can be out of date.
+- **What it stores:** the file, the line number, what kind of secret it is, the account it belongs to and the first character of the secret. The text of the line is never stored, because it can hold a second secret. Passwords are never tried, so they can be out of date.
 - **Limits per host:** 5,000 files, 256 MB, 8 folder levels and 10 minutes. A host that reaches one is named in the report, and finding nothing there is `NotEvaluable`, not a pass. The same goes for hosts that could not be reached.
-- **Attack paths:** when the file names a domain account, a `PasswordInFile` edge links the scan account to it. Other readers come from the file's NTFS permissions only and are rated less likely, because the share's own permissions are not checked.
+- **Attack paths:** when the file names a domain account, a `PasswordInFile` edge links the scan account to it. Other readers come from the file's NTFS permissions only and are rated less likely and do not lower the score, because the share's own permissions are not checked. Service accounts and the file server's local accounts are left out.
 - **Needs:** a password or `--nthash` (not `--ccache`).
 
 ### Snapshots and event logs
@@ -194,7 +194,7 @@ Files are streamed, up to 1 GiB each (about 500,000 users), and a UTF-8 byte-ord
 
 ### How data is interpreted
 
-- NETLOGON logon scripts (`SYSVOL\<domain>\scripts`, rule `kad-cfg-072`) are read with SYSVOL, over SMB or from a `--sysvol` copy that includes the `scripts` folder; the line is stored with the secret masked. Only literal values in places that take a password count (`net use ... /user:`, `schtasks /rp`, PsExec `-p`, `/password:` switches, `ConvertTo-SecureString` from a literal, password variables, passwords written in comments); variables, prompts and switches are skipped, so a credential built at run time is not seen.
+- NETLOGON logon scripts (`SYSVOL\<domain>\scripts`, rule `kad-cfg-072`) are read with SYSVOL, over SMB or from a `--sysvol` copy that includes the `scripts` folder; the file, line number and first character of the secret are stored, never the line. Only literal values in places that take a password count (`net use ... /user:`, `schtasks /rp`, PsExec `-p`, `/password:` switches, `ConvertTo-SecureString` from a literal, password variables, passwords written in comments); variables, prompts and switches are skipped, so a credential built at run time is not seen.
 - End-of-support rules (`kad-cfg-051` for DCs and CA servers, `kad-cfg-071` for member computers) judge Windows only, from `operatingSystem` and the build in `operatingSystemVersion`; Windows 10/11 use Enterprise/Education dates and paid ESU is noted, not counted as support. Samba DCs answer version queries as Windows 6.1 build 7600, so kad ignores the build on any DC whose `operatingSystem` is not Windows and leaves Windows-only verdicts (support dates, the KDC RC4 default) to the vendor.
 - Edge likelihoods are KeylineAD's estimates per edge kind (see [Path ranking](#path-ranking)), not measured probabilities; use them to rank, not to promise.
 - WMI filters are evaluated only when they test `Win32_OperatingSystem.ProductType`; any other filter keeps the GPO, as before. Member computers get no site-linked GPOs (their site depends on their IP and the subnet objects); DCs do.

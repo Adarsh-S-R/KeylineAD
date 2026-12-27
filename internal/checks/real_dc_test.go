@@ -92,6 +92,7 @@ func TestESC10DefaultDependsOnBuild(t *testing.T) {
 		{"set to the strong value on an old build", "17763.1098", true, &strong, model.OutcomeSecure},
 		{"absent, build unknown", "", true, nil, model.OutcomeSecure},
 		{"not read", "17763.1098", false, nil, model.OutcomeNotEvaluable},
+		{"only the mapping value read", "26100.8000", false, &strong, model.OutcomeNotEvaluable},
 	} {
 		if r := run(c.build, c.read, c.methods); r.Outcome != c.want {
 			t.Errorf("%s: %v want %v (%s)", c.name, r.Outcome, c.want, r.NotEvaluableReason)
@@ -116,7 +117,7 @@ func TestPre2kGroupIgnoresDCsAndCAHosts(t *testing.T) {
 }
 
 func TestShareSearchPassesOnlyWhenComplete(t *testing.T) {
-	found := []model.ShareFinding{{Host: "fs1", Share: "it", Path: "a.txt", LineNum: 1, Reason: "r", Line: "x"}}
+	found := []model.ShareFinding{{Host: "fs1", Share: "it", Path: "a.txt", LineNum: 1, Reason: "r", Secret: "x*******"}}
 	for _, c := range []struct {
 		name string
 		s    *model.ShareSearch
@@ -125,12 +126,26 @@ func TestShareSearchPassesOnlyWhenComplete(t *testing.T) {
 		{"not run", nil, model.OutcomeNotEvaluable},
 		{"no host reached", &model.ShareSearch{Hosts: 2}, model.OutcomeNotEvaluable},
 		{"one of eight reached", &model.ShareSearch{Hosts: 8, Reached: 1}, model.OutcomeNotEvaluable},
+		{"nothing but default shares", &model.ShareSearch{Hosts: 1, Reached: 1}, model.OutcomeNotEvaluable},
+		{"every share refused", &model.ShareSearch{Hosts: 1, Reached: 1, Denied: 3}, model.OutcomeNotEvaluable},
 		{"stopped early", &model.ShareSearch{Hosts: 1, Reached: 1, Truncated: []string{"fs1"}}, model.OutcomeNotEvaluable},
-		{"all searched", &model.ShareSearch{Hosts: 2, Reached: 2, Shares: 3}, model.OutcomeSecure},
+		{"all searched", &model.ShareSearch{Hosts: 2, Reached: 2, Shares: 3, Files: 9, Denied: 1}, model.OutcomeSecure},
 		{"found on a partial search", &model.ShareSearch{Hosts: 8, Reached: 1, Findings: found}, model.OutcomeVulnerable},
 	} {
 		if r := Registry["kad-cfg-073"](&model.ScanData{ShareSearch: c.s}); r.Outcome != c.want {
 			t.Errorf("%s: %v want %v", c.name, r.Outcome, c.want)
 		}
+	}
+}
+
+// A DC can give one of the two values and refuse the other.
+func TestESC10OneValueRefused(t *testing.T) {
+	two := 2
+	r := Registry["kad-adcs-esc10"](&model.ScanData{
+		CAs: []model.CertificateAuthority{{Name: "CA1"}},
+		DCs: []model.DomainController{{Hostname: "dc1", StrongCertBinding: &two}},
+	})
+	if r.Outcome != model.OutcomeNotEvaluable {
+		t.Errorf("StrongCertificateBindingEnforcement=2, the other refused: %v", r.Outcome)
 	}
 }

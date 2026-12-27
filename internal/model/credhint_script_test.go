@@ -70,10 +70,10 @@ func TestScriptLineCredential(t *testing.T) {
 	}
 }
 
-func TestRedactSecret(t *testing.T) {
-	got := RedactSecret(`net use S: \\fs01\finance /user:AURORA\svc.files Summer2026!Fs /persistent:no`, "Summer2026!Fs")
-	want := `net use S: \\fs01\finance /user:AURORA\svc.files S******* /persistent:no`
-	if got != want {
-		t.Fatalf("got %q", got)
+func TestMaskSecret(t *testing.T) {
+	for in, want := range map[string]string{"Summer2026!Fs": "S*******", "ab": "********", "": "", "  ": ""} {
+		if got := MaskSecret(in); got != want {
+			t.Errorf("%q: %q want %q", in, got, want)
+		}
 	}
 }

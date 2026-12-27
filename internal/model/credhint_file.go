@@ -17,7 +17,7 @@ import (
 // FileCredential is one credential found in a file.
 type FileCredential struct {
 	Reason  string
-	Secret  string // the text to mask before the line is stored
+	Secret  string // never stored; see MaskSecret
 	Account string // sAMAccountName of the domain account it belongs to, when the file says so
 }
 
@@ -111,11 +111,11 @@ func (s *FileScanner) judge(l string) (FileCredential, bool) {
 		return FileCredential{}, false
 	}
 	if m := fcXMLRe.FindStringSubmatch(l); m != nil && fcValue(m[1], m[2], true) {
-		return FileCredential{Reason: "value of " + m[1], Secret: m[2], Account: s.userIn(l)}, true
+		return FileCredential{Reason: "value of " + credKeyName(m[1]), Secret: m[2], Account: s.userIn(l)}, true
 	}
 	if m := fcQuotedRe.FindStringSubmatch(l); m != nil {
 		if v := m[2] + m[3]; fcValue(m[1], v, true) {
-			return FileCredential{Reason: "value of " + m[1], Secret: v, Account: s.userIn(l)}, true
+			return FileCredential{Reason: "value of " + credKeyName(m[1]), Secret: v, Account: s.userIn(l)}, true
 		}
 	}
 	if m := fcTextRe.FindStringSubmatch(l); m != nil {
@@ -126,7 +126,7 @@ func (s *FileScanner) judge(l string) (FileCredential, bool) {
 		v = strings.TrimRight(v, ",.;")
 		explicit := !strings.HasPrefix(strings.ToLower(m[2]), "is")
 		if fcValue(m[1], v, explicit) {
-			return FileCredential{Reason: "value after " + m[1], Secret: v, Account: s.userIn(l)}, true
+			return FileCredential{Reason: "value after " + credKeyName(m[1]), Secret: v, Account: s.userIn(l)}, true
 		}
 	}
 	if m := fcPairRe.FindStringSubmatch(l); m != nil {

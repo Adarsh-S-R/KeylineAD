@@ -122,7 +122,6 @@ func lcCheckLogonScriptCredentials(data *model.ScanData) model.CheckResult {
 		if n := users[k]; n > 0 {
 			d += fmt.Sprintf("; logon script of %d enabled account(s)", n)
 		}
-		d += ": " + first.Line
 		affected = append(affected, model.AffectedObject{ID: `NETLOGON\` + strings.ReplaceAll(first.File, "/", `\`), Type: "file", DisplayName: d})
 	}
 	if len(affected) > 0 {

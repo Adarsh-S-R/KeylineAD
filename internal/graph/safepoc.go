@@ -28,8 +28,8 @@ const renamedNote = "# Characters a shell would run were replaced with _ in the 
 var guidToken = regexp.MustCompile(`\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}`)
 
 // shellUnsafe lists what sh, PowerShell or cmd acts on. PowerShell also takes typographic quotes
-// as quotes.
-const shellUnsafe = "`'\"\\;&|<>(){}" + "\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u2028\u2029"
+// as quotes, and cmd expands %NAME% even inside them.
+const shellUnsafe = "`'\"\\;&|<>(){}%" + "\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u2028\u2029"
 
 // cmdf is fmt.Sprintf for commands: every string argument is made shell-safe. Pass text that is
 // already a command, or a placeholder such as "<dc>", as a shellCmd. A name with a space that the
