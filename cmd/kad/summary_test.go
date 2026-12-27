@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -63,6 +65,33 @@ func TestRouteText(t *testing.T) {
 	for _, l := range strings.Split(long, "\n") {
 		if utf8.RuneCountInString(l) > summaryWidth+2 {
 			t.Errorf("line too wide: %q", l)
+		}
+	}
+}
+
+// Creating the log empties the file, so it must never be one the command uses.
+func TestLogCannotReplaceAnotherFile(t *testing.T) {
+	dir := t.TempDir()
+	db, other, link := filepath.Join(dir, "scans.db"), filepath.Join(dir, "other.db"), filepath.Join(dir, "link")
+	for _, p := range []string{db, other} {
+		if err := os.WriteFile(p, []byte("SQLite format 3\x00data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(db, link); err != nil {
+		link = db
+	}
+	for _, log := range []string{db, link, other} {
+		root := rootCmd()
+		root.SetArgs([]string{"scans", "list", "--db", db, "--log", log})
+		root.SilenceErrors = true
+		if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "--log") {
+			t.Errorf("--log %s: %v", log, err)
+		}
+	}
+	for _, p := range []string{db, other} {
+		if b, _ := os.ReadFile(p); string(b) != "SQLite format 3\x00data" {
+			t.Errorf("%s was changed: %q", p, b)
 		}
 	}
 }

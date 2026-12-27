@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -34,6 +35,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/telemetry"
 	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 var version = "dev"
@@ -77,9 +79,9 @@ func rootCmd() *cobra.Command {
 				return err
 			}
 			if logPath != "" {
-				f, err := output.CreatePrivate(logPath)
+				f, err := openLog(cmd, args, logPath)
 				if err != nil {
-					return fmt.Errorf("--log: %w", err)
+					return err
 				}
 				term.LogTo(f) // open until kad exits
 			}
@@ -90,8 +92,8 @@ func rootCmd() *cobra.Command {
 		},
 		Run: func(cmd *cobra.Command, args []string) { _ = cmd.Help() },
 	}
-	root.SetErrPrefix(term.Paint(term.Alert, "Error:"))
-	root.SetErr(term.Writer{})
+	root.SetErrPrefix(term.ErrorPrefix())
+	root.SetErr(term.ErrorWriter{})
 	root.PersistentFlags().StringVar(&logPath, "log", "", "Also write the messages to this file, without color (use this instead of | tee)")
 	root.PersistentFlags().BoolVar(&noBanner, "no-banner", false, "Do not print the logo (NO_COLOR=1 turns color off)")
 	root.PersistentFlags().BoolVar(&aiBrief, "ai-brief", false, "Add an AI-written executive brief to HTML/PDF reports (sends the domain name, score and built-in rule names to Google Gemini; needs GEMINI_API_KEY; never sends custom findings or directory data)")
@@ -107,6 +109,49 @@ func rootCmd() *cobra.Command {
 	root.AddCommand(reportCmd())
 	root.AddCommand(kerberoastCmd())
 	return root
+}
+
+// openLog creates the --log file. It refuses a file the command also reads or writes, such as the
+// scan database, because creating the log would empty it.
+func openLog(cmd *cobra.Command, args []string, path string) (*os.File, error) {
+	used := append([]string{}, args...)
+	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		if f.Name == "log" {
+			return
+		}
+		if list, ok := f.Value.(pflag.SliceValue); ok {
+			used = append(used, list.GetSlice()...)
+			return
+		}
+		used = append(used, f.Value.String())
+	})
+	info, statErr := os.Stat(path)
+	for _, u := range used {
+		if u == "" {
+			continue
+		}
+		same := absPath(u) == absPath(path)
+		if other, err := os.Stat(u); !same && statErr == nil && err == nil {
+			same = os.SameFile(info, other)
+		}
+		if same {
+			return nil, fmt.Errorf("--log: %s is already used by this command; choose another file", path)
+		}
+	}
+	if head := make([]byte, 15); statErr == nil && info.Mode().IsRegular() {
+		if f, err := os.Open(path); err == nil {
+			_, _ = io.ReadFull(f, head)
+			_ = f.Close()
+		}
+		if string(head) == "SQLite format 3" {
+			return nil, fmt.Errorf("--log: %s is a database; choose another file", path)
+		}
+	}
+	f, err := output.CreatePrivate(path)
+	if err != nil {
+		return nil, fmt.Errorf("--log: %w", err)
+	}
+	return f, nil
 }
 
 func scanCmd() *cobra.Command {

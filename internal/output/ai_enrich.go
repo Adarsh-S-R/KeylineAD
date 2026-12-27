@@ -6,12 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 )
 
 const (

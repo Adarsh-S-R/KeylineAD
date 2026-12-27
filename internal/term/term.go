@@ -58,6 +58,22 @@ func (Writer) Write(b []byte) (int, error) {
 // Print prints text that is already styled and cleaned.
 func Print(s string) { _, _ = io.WriteString(Writer{}, s) }
 
+// ErrorPrefix starts the last line of a command that failed.
+func ErrorPrefix() string { return Paint(Alert, "Error:") }
+
+// ErrorWriter is for error lines written by other code. Such a line can hold text from a server,
+// so everything after ErrorPrefix is cleaned.
+type ErrorWriter struct{}
+
+func (ErrorWriter) Write(b []byte) (int, error) {
+	s, prefix := string(b), ""
+	if strings.HasPrefix(s, ErrorPrefix()) {
+		prefix, s = ErrorPrefix(), s[len(ErrorPrefix()):]
+	}
+	Print(prefix + Clean(s))
+	return len(b), nil
+}
+
 // Paint returns s in the given style, or s itself when color is off.
 func Paint(st Style, s string) string {
 	if !Color || s == "" {
@@ -90,12 +106,15 @@ func Printf(format string, args ...any) {
 func Println(s string) { Printf("%s\n", s) }
 
 // Clean replaces control characters, except newline and tab, and the characters that reverse the
-// direction of text.
+// direction of text. Carriage returns and the zero byte Active Directory puts at the end of its
+// error messages are dropped.
 func Clean(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
 		case r == '\n' || r == '\t':
 			return r
+		case r == '\r' || r == 0:
+			return -1
 		case unicode.IsControl(r), r >= '\u202a' && r <= '\u202e', r >= '\u2066' && r <= '\u2069':
 			return '?'
 		}

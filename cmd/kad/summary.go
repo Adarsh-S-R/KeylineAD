@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
@@ -145,7 +147,21 @@ func routeText(r output.Route) string {
 func printNext(dbPath string) {
 	cmd := "kad ui"
 	if dbPath != defaultDB() {
-		cmd += " --db '" + strings.ReplaceAll(dbPath, "'", `'\''`) + "'"
+		cmd += " --db " + shellArg(dbPath)
 	}
 	term.Print(term.Paint(term.Green, "[>]") + " Open it in the browser: " + term.Paint(term.Bold, term.Clean(cmd)) + "\n")
+}
+
+// shellArg quotes a path for the reader's shell, only when it needs it.
+func shellArg(s string) string {
+	plain := func(r rune) bool {
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-:", r) || r == filepath.Separator
+	}
+	if s != "" && !strings.ContainsFunc(s, func(r rune) bool { return !plain(r) }) {
+		return s
+	}
+	if runtime.GOOS == "windows" {
+		return `"` + s + `"` // a Windows file name cannot hold a double quote
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

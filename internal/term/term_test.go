@@ -97,3 +97,13 @@ func TestWrap(t *testing.T) {
 		t.Error("empty text gave lines")
 	}
 }
+
+// Error lines printed by cobra can hold text from a server too.
+func TestErrorWriterCleansTheMessage(t *testing.T) {
+	got := capture(t, true, true, func() {
+		_, _ = ErrorWriter{}.Write([]byte(ErrorPrefix() + " data 52e, v4563\x00\x1b[2J\x1b[32mok\r\n"))
+	})
+	if got != "\x1b[1;31mError:\x1b[0m data 52e, v4563?[2J?[32mok\n" {
+		t.Errorf("got %q", got)
+	}
+}
