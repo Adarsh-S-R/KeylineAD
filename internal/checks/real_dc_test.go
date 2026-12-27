@@ -114,3 +114,23 @@ func TestPre2kGroupIgnoresDCsAndCAHosts(t *testing.T) {
 		t.Errorf("workstation: %+v", r)
 	}
 }
+
+func TestShareSearchPassesOnlyWhenComplete(t *testing.T) {
+	found := []model.ShareFinding{{Host: "fs1", Share: "it", Path: "a.txt", LineNum: 1, Reason: "r", Line: "x"}}
+	for _, c := range []struct {
+		name string
+		s    *model.ShareSearch
+		want model.Outcome
+	}{
+		{"not run", nil, model.OutcomeNotEvaluable},
+		{"no host reached", &model.ShareSearch{Hosts: 2}, model.OutcomeNotEvaluable},
+		{"one of eight reached", &model.ShareSearch{Hosts: 8, Reached: 1}, model.OutcomeNotEvaluable},
+		{"stopped early", &model.ShareSearch{Hosts: 1, Reached: 1, Truncated: []string{"fs1"}}, model.OutcomeNotEvaluable},
+		{"all searched", &model.ShareSearch{Hosts: 2, Reached: 2, Shares: 3}, model.OutcomeSecure},
+		{"found on a partial search", &model.ShareSearch{Hosts: 8, Reached: 1, Findings: found}, model.OutcomeVulnerable},
+	} {
+		if r := Registry["kad-cfg-073"](&model.ScanData{ShareSearch: c.s}); r.Outcome != c.want {
+			t.Errorf("%s: %v want %v", c.name, r.Outcome, c.want)
+		}
+	}
+}

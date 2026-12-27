@@ -63,7 +63,7 @@ Off by default, because it opens other people's files: get approval first.
 - **What it reads:** text files up to 1 MB on every share the scan account can open, on reachable DCs and enabled computers. SYSVOL, NETLOGON, administrative and drive shares are skipped, and so are Office documents, archives and other binary files.
 - **What counts:** a password next to a key or in a connection string, a domain account followed by a password, a hash dump, a private key without a passphrase, or one of these encoded in base64. Placeholders, variables and text about passwords do not.
 - **What it stores:** the file, line number and the line with the secret masked. Passwords are never tried, so they can be out of date.
-- **Limits per host:** 5,000 files, 256 MB, 8 folder levels and 10 minutes. A host that reaches one is named in the report, and finding nothing there is `NotEvaluable`, not a pass.
+- **Limits per host:** 5,000 files, 256 MB, 8 folder levels and 10 minutes. A host that reaches one is named in the report, and finding nothing there is `NotEvaluable`, not a pass. The same goes for hosts that could not be reached.
 - **Attack paths:** when the file names a domain account, a `PasswordInFile` edge links the scan account to it. Other readers come from the file's NTFS permissions only and are rated less likely, because the share's own permissions are not checked.
 - **Needs:** a password or `--nthash` (not `--ccache`).
 

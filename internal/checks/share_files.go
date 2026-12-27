@@ -23,6 +23,8 @@ func checkShareCredentials(data *model.ScanData) model.CheckResult {
 		switch {
 		case s.Reached == 0:
 			return notEvaluable("no host let the scan account list its shares")
+		case s.Reached < s.Hosts:
+			return notEvaluable(fmt.Sprintf("nothing found, but only %d of %d hosts let the scan account list their shares", s.Reached, s.Hosts))
 		case len(s.Truncated) > 0:
 			return notEvaluable("nothing found, but the search stopped early on " + strings.Join(s.Truncated, ", "))
 		}
