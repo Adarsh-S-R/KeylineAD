@@ -106,3 +106,33 @@ want(fillPlaceholders("-u '<user>'", { user: " " }), "-u '<user>'", "empty value
 process.exit(bad ? 1 : 0);
 `)
 }
+
+func TestEdgeAbuseCommandsValid(t *testing.T) {
+	runEdgeJS(t, `
+import { EDGE_INTEL, getEdgeIntel } from "./edge-intel.js";
+import { checkStep, splitSteps } from "./edge-check.js";
+let bad = 0;
+const fail = (m) => { bad++; console.log(m); };
+for (const kind of Object.keys(EDGE_INTEL)) {
+  for (const tgtKind of ["User", "Group", "Computer", "GMSA", "OU", "Container", "Domain", "GPO", "CertTemplate", "EnterpriseCA"]) {
+    for (const srcKind of ["User", "Group", "Computer"]) {
+      const r = getEdgeIntel({ kind, srcName: "bob@CORP.LOCAL", srcKind, tgtName: "TGT@CORP.LOCAL", tgtKind, domain: "corp.local", dcHost: "dc01.corp.local" });
+      for (const s of splitSteps(r.linuxSteps).steps) {
+        const res = checkStep(s.cmd);
+        if (res.status === "bad" || res.status === "ip") {
+          fail(kind + " (" + srcKind + "->" + tgtKind + ") " + res.status + ": " + JSON.stringify(res) + " in " + s.cmd);
+        }
+        if (/--target-user|\simpacket-krbrelayx\b|-gpo-id\s+'TGT'/.test(s.cmd)) {
+          fail(kind + " (" + srcKind + "->" + tgtKind + ") invalid syntax: " + s.cmd);
+        }
+      }
+    }
+  }
+}
+const rUser = getEdgeIntel({ kind: "AllowedToAct", srcName: "bob@CORP.LOCAL", srcKind: "User", tgtName: "WS01.CORP.LOCAL", tgtKind: "Computer", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (/bob\$/.test(rUser.linuxSteps) || /bob\$/.test(rUser.windowsSteps)) {
+  fail("AllowedToAct added $ to User srcKind: " + rUser.linuxSteps + " | " + rUser.windowsSteps);
+}
+process.exit(bad ? 1 : 0);
+`)
+}
