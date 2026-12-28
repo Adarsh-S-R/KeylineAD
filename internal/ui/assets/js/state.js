@@ -140,7 +140,16 @@ export function renderCopyCodeBlock(labelText, codeText) {
   });
   head.appendChild(btn);
   wrap.appendChild(head);
-  wrap.appendChild(el("pre", "code-box mono", codeText));
+  // Build the code body line by line so comment lines (starting with '#') can be dimmed. Each
+  // line's text is set via textContent on its own node, so command text is never parsed as HTML.
+  const pre = el("pre", "code-box mono");
+  const lines = String(codeText ?? "").split("\n");
+  lines.forEach((line, i) => {
+    const span = el("span", line.trimStart().startsWith("#") ? "cmt" : "", line);
+    pre.appendChild(span);
+    if (i < lines.length - 1) pre.appendChild(document.createTextNode("\n"));
+  });
+  wrap.appendChild(pre);
   return wrap;
 }
 

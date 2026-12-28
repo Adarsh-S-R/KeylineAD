@@ -2508,6 +2508,24 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
   tabs.setAttribute("role", "tablist");
   const body = el("div", "insp-section");
 
+  // A command tab (Abuse/Linux/Windows) shows generated templates with the scan's names filled in.
+  // They are a starting point, not guaranteed to run as-is, so each such tab opens with a notice
+  // linking to the edge's BloodHound page, where SpecterOps keeps the verified, current commands.
+  const bhCommandNotice = () => {
+    const wrap = el("div", "edge-cmd-notice");
+    wrap.appendChild(el("span", "edge-cmd-notice-txt",
+      "Reference templates with the scan's names filled in — check names and flags before running. Verified, up-to-date commands:"));
+    if (intel.bhEdgeURL) {
+      const a = el("a", "edge-bh-link",
+        intel.bhEdgeHasPage ? `${edge.kind} on BloodHound ↗` : "BloodHound edge docs ↗");
+      a.href = intel.bhEdgeURL;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      wrap.appendChild(a);
+    }
+    return wrap;
+  };
+
   const renderTab = (which) => {
     tabs.querySelectorAll("button").forEach((b) => {
       const act = b.dataset.etab === which;
@@ -2518,15 +2536,18 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
     if (which === "abuse") {
       body.appendChild(el("div", "meta-label", "What this edge lets an attacker do"));
       body.appendChild(el("p", "insp-text", intel.baseSummary || intel.summary));
+      body.appendChild(bhCommandNotice());
       body.appendChild(renderCopyCodeBlock("Linux Abuse (NetExec / bloodyAD / Certipy / Impacket)", intel.linuxAbuse));
       body.appendChild(renderCopyCodeBlock("Windows Abuse (PowerView / Rubeus / Certify / SharpGPOAbuse)", intel.windowsAbuse));
     } else if (which === "linux") {
       body.appendChild(el("div", "meta-label", "Linux Tooling & Execution"));
       body.appendChild(el("p", "insp-text", "Run from a Linux jumpbox, Sliver/SSH pivot, or Kerberos ccache session using NetExec (nxc), bloodyAD, Certipy, or Impacket."));
+      body.appendChild(bhCommandNotice());
       body.appendChild(renderCopyCodeBlock("Linux Commands", intel.linuxAbuse));
     } else if (which === "windows") {
       body.appendChild(el("div", "meta-label", "Windows Tooling & Execution"));
       body.appendChild(el("p", "insp-text", "Execute from a domain-joined Windows implant or admin workstation via PowerView, Rubeus, Certify.exe, Whisker, or SharpGPOAbuse."));
+      body.appendChild(bhCommandNotice());
       body.appendChild(renderCopyCodeBlock("Windows Commands", intel.windowsAbuse));
     } else if (which === "opsec") {
       body.appendChild(el("div", "meta-label", "OPSEC & Detection Considerations"));

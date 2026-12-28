@@ -472,6 +472,7 @@ function bindUI() {
   qs("graphFullscreenBtn")?.addEventListener("click", toggleGraphFullscreen);
   qs("graphCanvasFullscreenBtn")?.addEventListener("click", toggleGraphFullscreen);
   qs("graphDrawerToggleBtn")?.addEventListener("click", toggleGraphDrawer);
+  bindGraphSideResize();
   qs("graphFitFloatingBtn")?.addEventListener("click", () => fitGraphToView(true));
   qs("graphZoomInBtn")?.addEventListener("click", () => zoomAroundCenter(1.22));
   qs("graphZoomOutBtn")?.addEventListener("click", () => zoomAroundCenter(0.82));
@@ -557,6 +558,63 @@ function bindUI() {
     const wrap = qs("graphCanvasWrap");
     if (wrap) ro.observe(wrap);
   }
+}
+
+// bindGraphSideResize makes the graph details panel width draggable via the handle on its left
+// edge. The chosen width is stored as the --graph-side-w CSS variable on .graph-layout (the grid
+// uses it for the right column) and persisted to localStorage; double-click resets to default.
+function bindGraphSideResize() {
+  const resizer = qs("graphSideResizer");
+  const layout = document.querySelector(".graph-layout");
+  if (!resizer || !layout) return;
+  const DEFAULT_W = 390;
+  const MIN_W = 300;
+  const maxW = () => Math.min(760, Math.round(layout.getBoundingClientRect().width * 0.62));
+  const clamp = (w) => Math.max(MIN_W, Math.min(maxW(), Math.round(w)));
+  const apply = (w) => layout.style.setProperty("--graph-side-w", clamp(w) + "px");
+
+  const saved = Number(localStorage.getItem("kadGraphSideW"));
+  if (saved && saved >= MIN_W) apply(saved);
+
+  let dragging = false;
+  const pointerX = (ev) => (ev.touches && ev.touches[0] ? ev.touches[0].clientX : ev.clientX);
+  const onMove = (ev) => {
+    if (!dragging) return;
+    // The sidebar is the right-hand grid column: its width is the layout's right edge minus the pointer.
+    apply(layout.getBoundingClientRect().right - pointerX(ev));
+    scheduleDraw();
+  };
+  const stop = () => {
+    if (!dragging) return;
+    dragging = false;
+    layout.classList.remove("resizing");
+    resizer.classList.remove("dragging");
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    const cur = layout.style.getPropertyValue("--graph-side-w").replace("px", "").trim();
+    if (cur) localStorage.setItem("kadGraphSideW", cur);
+    fitGraphToView(true);
+  };
+  const start = (ev) => {
+    dragging = true;
+    layout.classList.add("resizing");
+    resizer.classList.add("dragging");
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    ev.preventDefault();
+  };
+  resizer.addEventListener("mousedown", start);
+  resizer.addEventListener("touchstart", start, { passive: false });
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("touchmove", onMove, { passive: false });
+  window.addEventListener("mouseup", stop);
+  window.addEventListener("touchend", stop);
+  resizer.addEventListener("dblclick", () => {
+    layout.style.setProperty("--graph-side-w", DEFAULT_W + "px");
+    localStorage.removeItem("kadGraphSideW");
+    scheduleDraw();
+    fitGraphToView(true);
+  });
 }
 
 async function init() {
