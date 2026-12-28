@@ -1,5 +1,6 @@
 import { state, qs, el, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
 import { getEdgeIntel } from "./edge-intel.js";
+import { renderChecks, renderSteps, renderNotes } from "./edge-panel.js";
 import { EDGE_FAMILIES, EDGE_FAMILY_COLORS, NODE_COLORS, edgeFamily, isDangerEdge, shortEdgeLabel, nodeDisplayKind, propLabel, formatPropValue } from "./ad-meta.js";
 import { syncSelectUI } from "./ui-controls.js";
 
@@ -2478,53 +2479,59 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
   box.innerHTML = "";
 
   const head = el("div", "bh-entity-head");
-  const topRow = el("div", "bh-entity-title-row");
-  topRow.appendChild(el("div", "meta-label", `${intel.category} Edge · ${intel.mitre}`));
   if (returnNodeDetails) {
-    const backBtn = el("button", "btn btn-sm", "<- Node Info");
+    const backBtn = el("button", "btn btn-sm edge-back", `Back to ${displayName(returnNodeDetails.node || {}) || "node"}`);
+    backBtn.type = "button";
     backBtn.addEventListener("click", () => renderNodeDetails(returnNodeDetails));
-    topRow.appendChild(backBtn);
+    head.appendChild(backBtn);
   }
-  head.appendChild(topRow);
-  head.appendChild(el("div", "bh-entity-name", `${srcName} -[${edge.kind}]-> ${tgtName}`));
-  const tags = el("div", "bh-entity-badges");
+  const shortSrc = displayName(srcNode || { name: srcName });
+  const shortTgt = displayName(tgtNode || { name: tgtName });
+  const title = el("div", "edge-title");
+  title.title = `${srcName} ${edge.kind} ${tgtName}`;
+  title.appendChild(el("span", "edge-title-name", shortSrc));
+  title.appendChild(el("span", "edge-title-kind", `${edge.kind} \u2192`));
+  title.appendChild(el("span", "edge-title-name", shortTgt));
+  head.appendChild(title);
+  const tags = el("div", "bh-entity-badges edge-badges");
   tags.appendChild(el("span", `tag ${edge.isAcl ? "sev-high" : "out-NotEvaluable"}`, edge.isAcl ? "Explicit ACL" : "Relationship"));
   tags.appendChild(el("span", `tag ${isDangerEdge(edge.kind) ? "sev-critical" : "out-NotEvaluable"}`, EDGE_FAMILIES[edgeFamily(edge.kind)] || "Edge"));
   if (edge.inherited) tags.appendChild(el("span", "tag out-NotEvaluable", "Inherited"));
   if (/from GPO /.test(edge.proof || "")) tags.appendChild(el("span", "tag tag-custom", "From GPO setting"));
+  const technique = (intel.mitre || "").match(/T\d{4}(\.\d{3})?/);
+  if (technique) {
+    const chip = el("span", "tag out-NotEvaluable", `MITRE ${technique[0]}`);
+    chip.title = intel.mitre;
+    tags.appendChild(chip);
+  }
   const lkPill = likelihoodPill(edge.likelihood);
-  if (lkPill) tags.appendChild(lkPill);
+  if (lkPill) tags.prepend(lkPill);
   head.appendChild(tags);
   box.appendChild(head);
 
   if (edge.proof) {
     const ev = el("div", "bh-evidence");
-    ev.appendChild(el("div", "meta-label", "Why KeylineAD drew this edge"));
+    ev.appendChild(el("div", "edge-h", "Why KeylineAD drew this edge"));
     ev.appendChild(el("p", "insp-text", edge.proof));
     box.appendChild(ev);
   }
 
   const tabs = el("div", "bh-abuse-tabs");
   tabs.setAttribute("role", "tablist");
-  const body = el("div", "insp-section");
+  const body = el("div", "insp-section edge-body");
 
-  // A command tab (Abuse/Linux/Windows) shows generated templates with the scan's names filled in.
-  // They are a starting point, not guaranteed to run as-is, so each such tab opens with a notice
-  // linking to the edge's BloodHound page, where SpecterOps keeps the verified, current commands.
-  const bhCommandNotice = () => {
-    const wrap = el("div", "edge-cmd-notice");
-    wrap.appendChild(el("span", "edge-cmd-notice-txt",
-      "Reference templates with the scan's names filled in — check names and flags before running. Verified, up-to-date commands:"));
-    if (intel.bhEdgeURL) {
-      const a = el("a", "edge-bh-link",
-        intel.bhEdgeHasPage ? `${edge.kind} on BloodHound ↗` : "BloodHound edge docs ↗");
-      a.href = intel.bhEdgeURL;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      wrap.appendChild(a);
-    }
-    return wrap;
+  // Checks are read-only and come first: they show whether the edge is really there. Each abuse
+  // command is compared with its tool's own option list, and one that would fail is not shown.
+  const checkArgs = {
+    kind: edge.kind, srcName, srcKind: srcNode?.kind || "User", tgtName, tgtKind: tgtNode?.kind || "Object",
+    tgtDN: tgtNode?.dn || "", domain, dcHost: dcNode?.name || ""
   };
+  const names = [shortSrc, shortTgt, domain, dcNode?.name || ""];
+  const docs = { url: intel.bhEdgeURL, label: intel.bhEdgeHasPage ? `${edge.kind} on BloodHound` : "BloodHound edge docs" };
+  const checksCard = (os) => renderChecks(checkArgs, names, os);
+  const linuxCard = () => renderSteps("Linux", intel.linuxSteps, names, docs);
+  const windowsCard = () => renderSteps("Windows", intel.windowsSteps, names, docs);
+  const append = (...nodes) => nodes.filter(Boolean).forEach((n) => body.appendChild(n));
 
   const renderTab = (which) => {
     tabs.querySelectorAll("button").forEach((b) => {
@@ -2534,31 +2541,24 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
     });
     body.innerHTML = "";
     if (which === "abuse") {
-      body.appendChild(el("div", "meta-label", "What this edge lets an attacker do"));
-      body.appendChild(el("p", "insp-text", intel.baseSummary || intel.summary));
-      body.appendChild(bhCommandNotice());
-      body.appendChild(renderCopyCodeBlock("Linux Abuse (NetExec / bloodyAD / Certipy / Impacket)", intel.linuxAbuse));
-      body.appendChild(renderCopyCodeBlock("Windows Abuse (PowerView / Rubeus / Certify / SharpGPOAbuse)", intel.windowsAbuse));
+      const what = el("div", "edge-what");
+      what.appendChild(el("div", "edge-h", "What an attacker can do"));
+      what.appendChild(el("p", "insp-text", intel.baseSummary || intel.summary));
+      append(what, renderNotes(intel.notes), checksCard(""), linuxCard(), windowsCard());
     } else if (which === "linux") {
-      body.appendChild(el("div", "meta-label", "Linux Tooling & Execution"));
-      body.appendChild(el("p", "insp-text", "Run from a Linux jumpbox, Sliver/SSH pivot, or Kerberos ccache session using NetExec (nxc), bloodyAD, Certipy, or Impacket."));
-      body.appendChild(bhCommandNotice());
-      body.appendChild(renderCopyCodeBlock("Linux Commands", intel.linuxAbuse));
+      append(renderNotes(intel.notes), checksCard("linux"), linuxCard());
     } else if (which === "windows") {
-      body.appendChild(el("div", "meta-label", "Windows Tooling & Execution"));
-      body.appendChild(el("p", "insp-text", "Execute from a domain-joined Windows implant or admin workstation via PowerView, Rubeus, Certify.exe, Whisker, or SharpGPOAbuse."));
-      body.appendChild(bhCommandNotice());
-      body.appendChild(renderCopyCodeBlock("Windows Commands", intel.windowsAbuse));
+      append(renderNotes(intel.notes), checksCard("windows"), windowsCard());
     } else if (which === "opsec") {
-      body.appendChild(el("div", "meta-label", "OPSEC & Detection Considerations"));
+      body.appendChild(el("div", "edge-h", "What it leaves in the logs"));
       body.appendChild(el("p", "insp-text", intel.opsec));
     } else {
-      body.appendChild(el("div", "meta-label", "Remediation Guidance"));
+      body.appendChild(el("div", "edge-h", "How to fix it"));
       body.appendChild(el("p", "insp-text", intel.remediation));
       if (edge.poc) {
         body.appendChild(renderCopyCodeBlock("Proof of concept noted by the scan", edge.poc));
       }
-      body.appendChild(el("div", "meta-label", "Technique & BloodHound References"));
+      body.appendChild(el("div", "edge-h", "References"));
       if (intel.bhEdgeURL) {
         const bhWrap = el("p", "insp-text");
         const bhLink = el("a", "edge-bh-link",
