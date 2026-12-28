@@ -69,7 +69,7 @@ process.exit(bad ? 1 : 0);
 // A command the tool would reject must be caught, and a good one must pass.
 func TestCheckCommand(t *testing.T) {
 	runEdgeJS(t, `
-import { checkCommand, splitSteps, isProse, placeholders, fillPlaceholders } from "./edge-check.js";
+import { checkCommand, usableLines, splitSteps, isProse, placeholders, fillPlaceholders } from "./edge-check.js";
 let bad = 0;
 const want = (got, exp, what) => { if (JSON.stringify(got) !== JSON.stringify(exp)) { bad++; console.log(what + ": got " + JSON.stringify(got) + " want " + JSON.stringify(exp)); } };
 for (const [cmd, status] of [
@@ -88,11 +88,16 @@ for (const [cmd, status] of [
   ["findDelegation.py -dc-ip 10.0.0.1 'a.b/x:y'", "ok"],
   ["findDelegation.py -dc-ip <dc_ip> 'a.b/x:y'", "ok"],
   ["findDelegation.py -dc-ip dc01.a.b 'a.b/x:y'", "ip"],
+  ["targetedKerberoast.py -d a.b -u 'x' -p 'y' --request-user 'z'", "ok"],
+  ["targetedKerberoast.py -d a.b -u 'x' -p 'y' --nope 'z'", "bad"],
+  ["pygpoabuse.py 'a.b/x:y' -gpo-id '31B2F340-016D-11D2-945F-00C04FB984F9'", "ok"],
+  ["pygpoabuse.py 'a.b/x:y' -gpo-id 'Default Domain Policy'", "bad"],
   ["sometool --flag", "unknown"]
 ]) want(checkCommand(cmd).status, status, cmd);
 want(splitSteps("# Step 1: First thing\na 1\n# Option B: Second\nb 1\nb 2\n\n# only a note").steps,
   [{ title: "First thing", cmd: "a 1" }, { title: "Second", cmd: "b 1\nb 2" }], "steps");
 want(splitSteps("a\n# only a note").notes, ["only a note"], "notes");
+want(usableLines("nxc ldap dc --nope\nnxc ldap dc --users"), { cmd: "nxc ldap dc --users", dropped: 1 }, "a bad line does not hide a good one");
 want(isProse("Modify the template with AD PowerShell."), true, "a sentence");
 want(isProse("Get-ADUser -Filter *"), false, "a cmdlet");
 want(placeholders("x '<user>' '<password>' '<user>'"), ["user", "password"], "placeholders");

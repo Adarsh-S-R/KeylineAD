@@ -3369,6 +3369,10 @@ button.path-item {
   text-decoration: none;
 }
 
+.guide-more {
+  font-size: 12px;
+}
+
 .guide-link:hover {
   border-color: var(--accent);
 }

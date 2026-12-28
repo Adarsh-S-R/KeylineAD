@@ -226,6 +226,14 @@ function checkOptions(line) {
     const m = missing([...t.options, ...t.commands[w[1]]]);
     return m ? res("bad", label, `Certipy ${w[1]} has no option ${m}`) : res("ok", label);
   }
+  const script = first.endsWith(".py") && TOOL_OPTIONS.scripts.commands[first.slice(0, -3)];
+  if (script) {
+    const m = missing(script);
+    if (m) return res("bad", first, `${first} has no option ${m}`);
+    const id = w.indexOf("-gpo-id");
+    if (id > 0 && !/^['"]?(<|\{?[0-9a-f]{8}-)/i.test(w[id + 1] || "")) return res("bad", first, "-gpo-id needs the GPO's ID, not its name");
+    return res("ok", first);
+  }
   const imp = first.match(/^impacket-(\w+)$/) || first.match(/^(\w+)\.py$/);
   if (imp) {
     const label = `Impacket ${TOOL_OPTIONS.impacket.version}`;
@@ -236,6 +244,13 @@ function checkOptions(line) {
     return res("ok", label);
   }
   return res("unknown", first);
+}
+
+// usableLines splits a step into the lines its tools accept and the number they do not.
+export function usableLines(cmd) {
+  const lines = cmd.split("\n");
+  const good = lines.filter((l) => checkCommand(l).status !== "bad");
+  return { cmd: good.join("\n"), dropped: lines.length - good.length };
 }
 
 // checkStep checks every line of a step and returns the worst result.

@@ -1,5 +1,5 @@
 import { el, showToast } from "./state.js";
-import { edgeChecks, splitSteps, isProse, checkStep, placeholders, fillPlaceholders } from "./edge-check.js";
+import { edgeChecks, splitSteps, isProse, checkStep, usableLines, placeholders, fillPlaceholders } from "./edge-check.js";
 
 // The tool the reader last chose, and the account they typed. The account is kept in memory only.
 let lastTool = "";
@@ -120,7 +120,8 @@ export function renderChecks(args, names) {
     foot.textContent = "";
     const trust = cur.tool === "PowerShell" ? null : trustLine(checkStep(cur.cmd));
     if (trust) foot.appendChild(trust);
-    foot.classList.toggle("hidden", !trust);
+    if (usesCertipy(cur.cmd)) foot.appendChild(el("div", "cmd-trust", KALI_CERTIPY));
+    foot.classList.toggle("hidden", !foot.childNodes.length);
   };
   input.addEventListener("input", () => { account = input.value.trim(); draw(); });
   all.forEach((c) => {
@@ -144,6 +145,10 @@ export function renderChecks(args, names) {
   draw();
   return wrap;
 }
+
+// The same program has two names: pip installs "certipy", Kali's own package "certipy-ad".
+const KALI_CERTIPY = "Installed Certipy from Kali's packages? Type certipy-ad instead of certipy.";
+const usesCertipy = (cmd) => /^certipy /m.test(cmd);
 
 const TOOL_NAMES = {
   nxc: "NetExec", netexec: "NetExec", certipy: "Certipy", net: "Samba's net", "evil-winrm": "Evil-WinRM",
@@ -175,6 +180,7 @@ export function renderSteps(text, names, docs) {
   };
   const wrap = el("div", "guide");
   let marked = 0;
+  let certipy = false;
   let unmarked = 0;
   steps.forEach((s) => {
     const step = el("div", "guide-step");
@@ -183,26 +189,31 @@ export function renderSteps(text, names, docs) {
       wrap.appendChild(step);
       return;
     }
-    const tool = toolName(s.cmd);
+    const { cmd, dropped } = usableLines(s.cmd);
+    const tool = toolName(cmd || s.cmd);
     step.appendChild(el("p", "guide-text", s.title ? `${s.title.replace(/[.:]$/, "")}:` : tool ? `With ${tool}:` : "Run:"));
-    const r = checkStep(s.cmd);
-    if (r.status === "bad") {
-      step.appendChild(link(`Open this step on BloodHound \u2197`, "guide-link"));
+    if (!cmd) {
+      step.appendChild(link("Open this step on BloodHound \u2197", "guide-link"));
     } else {
+      const r = checkStep(cmd);
+      certipy = certipy || usesCertipy(cmd);
       const shell = el("div", "guide-cmd");
       const box = el("pre", "cmd-box");
-      paintCommand(box, s.cmd, names);
-      shell.append(box, copyButton(s.title || tool || "command", () => s.cmd));
+      paintCommand(box, cmd, names);
+      shell.append(box, copyButton(s.title || tool || "command", () => cmd));
       step.appendChild(shell);
       const trust = trustLine(r);
       if (trust) step.appendChild(trust);
-      if (r.status === "ok") marked++; else unmarked++;
+      if (r.status === "ok") marked++;
+      if (r.status === "unknown") unmarked++;
+      if (dropped) step.appendChild(link("Another way to do this step, on BloodHound \u2197", "edge-bh-link guide-more"));
     }
     wrap.appendChild(step);
   });
   notes.forEach((n) => wrap.appendChild(el("p", "guide-text", n)));
   const foot = el("div", "guide-foot");
   if (unmarked) foot.appendChild(el("span", "", marked ? "Commands without a \u2713 were not compared with the tool." : "Commands here were not compared with the tool."));
+  if (certipy) foot.appendChild(el("span", "", KALI_CERTIPY));
   foot.appendChild(link(`${docs.label} \u2197`, "edge-bh-link"));
   wrap.appendChild(foot);
   return wrap;
