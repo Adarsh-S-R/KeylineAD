@@ -93,6 +93,7 @@ function renderEntry(entry) {
   trigger.disabled = sel.disabled || opts.length === 0;
   if (selected) {
     valSpan.textContent = selected.dataset.display || selected.textContent || selected.value;
+    valSpan.title = valSpan.textContent;
     valSpan.classList.toggle("is-empty", opts.length === 0);
   } else {
     valSpan.textContent = "No scans available";

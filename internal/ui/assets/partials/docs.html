@@ -59,16 +59,16 @@
 
         <div class="docs-code-grid">
           <div class="code-block-wrap">
-            <div class="code-block-head"><span>Install or Build Static Binary</span><button type="button" class="btn btn-sm copy-btn" data-copy-target="docCmdInstall">Copy</button></div>
+            <div class="code-block-head"><span>Install or build (any system)</span><button type="button" class="btn btn-sm copy-btn" data-copy-target="docCmdInstall">Copy</button></div>
             <pre class="code-box mono" id="docCmdInstall">go install github.com/Adarsh-S-R/KeylineAD/cmd/kad@latest
 
-# Or build standalone static binary from source:
+# Or build from source (makes kad, or kad.exe on Windows)
 git clone https://github.com/Adarsh-S-R/KeylineAD.git
 cd KeylineAD
-CGO_ENABLED=0 go build -o kad ./cmd/kad</pre>
+go build ./cmd/kad</pre>
           </div>
           <div class="code-block-wrap">
-            <div class="code-block-head"><span>Jumpbox / SSH Pivot Workflow</span><button type="button" class="btn btn-sm copy-btn" data-copy-target="docCmdJump">Copy</button></div>
+            <div class="code-block-head"><span>Linux jumpbox over SSH</span><button type="button" class="btn btn-sm copy-btn" data-copy-target="docCmdJump">Copy</button></div>
             <pre class="code-box mono" id="docCmdJump"># On jumpbox: mount SYSVOL read-only, collect, start UI bound to localhost
 sudo mount -t cifs //10.10.10.10/SYSVOL /mnt/sysvol -o ro,user=svc_audit,domain=CORP
 kad scan -d corp.local -s 10.10.10.10 -u svc_audit -p 'Password!' --sysvol /mnt/sysvol/corp.local --db keylinead.db
@@ -389,7 +389,7 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
                 <tr><td class="mono">F / 0</td><td>Smooth animated fit graph to viewport</td></tr>
                 <tr><td class="mono">+ / - / Wheel</td><td>Cursor-centered damped zoom (15%–320%)</td></tr>
                 <tr><td class="mono">Right-click node</td><td>Set Start/Target, Path to Tier-0, Outbound/Inbound, Tag Owned / Tier-0</td></tr>
-                <tr><td class="mono">Click any edge</td><td>Opens target-aware <strong>Abuse | Linux | Windows | OPSEC | Fix</strong> drawer</td></tr>
+                <tr><td class="mono">Click any edge</td><td>Opens target-aware <strong>General | Windows | Linux | OPSEC | Fix</strong> panel</td></tr>
               </tbody>
             </table>
           </div>

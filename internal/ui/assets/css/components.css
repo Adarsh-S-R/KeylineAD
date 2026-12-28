@@ -1380,7 +1380,11 @@ tbody td:first-child {
 .code-block-wrap {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--bg-raised);
 }
 
 .code-block-head {
@@ -1388,6 +1392,17 @@ tbody td:first-child {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 7px 10px 7px 12px;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+}
+
+.code-block-head .meta-label {
+  margin: 0;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
 }
 
 .copy-btn {
@@ -1412,14 +1427,29 @@ tbody td:first-child {
 
 .code-box {
   background: var(--bg-page);
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: 8px;
   padding: 10px 12px;
+  margin: 0;
+  max-height: 300px;
+  overflow: auto;
   font-size: 12px;
   line-height: 18px;
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text-primary);
+  tab-size: 2;
+}
+
+/* A commented line inside a generated command (starts with '#'): dim it so the runnable
+   command stands out from the explanatory note. Applied per-line in renderCopyCodeBlock. */
+.code-block-wrap .code-box {
+  border-radius: 0;
+}
+
+.code-box .cmt {
+  color: var(--text-secondary);
+  opacity: 0.85;
 }
 
 .aff-list {
@@ -1433,6 +1463,16 @@ tbody td:first-child {
 .aff-list li {
   padding: 7px 0;
   border-bottom: 1px solid var(--border);
+}
+
+.edge-bh-link {
+  color: var(--accent, #6ea8fe);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.edge-bh-link:hover {
+  text-decoration: underline;
 }
 
 .inv-insp-title-wrap {
@@ -1474,9 +1514,8 @@ tbody td:first-child {
 }
 
 .inv-kv-k {
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 11.5px;
+  line-height: 16px;
   color: var(--text-muted);
   margin-bottom: 3px;
 }
@@ -1874,10 +1913,53 @@ tbody td:first-child {
 }
 
 .graph-layout {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 390px;
+  grid-template-columns: minmax(0, 1fr) min(var(--graph-side-w, 430px), 62%);
   gap: 12px;
+  transition: gap 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* While the user drags the resizer, suppress the width transition so the panel tracks
+   the pointer with no lag; it is re-enabled (for collapse/expand) when the drag ends. */
+.graph-layout:not(.resizing) {
   transition: grid-template-columns 220ms cubic-bezier(0.22, 1, 0.36, 1), gap 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.graph-side-resizer {
+  position: absolute;
+  top: 0;
+  /* Sits on the left edge of the right-hand column, anchored to the (non-scrolling) grid so it
+     stays put while the details panel scrolls. 7px = half the 14px grab width over the gap. */
+  right: calc(min(var(--graph-side-w, 430px), 62%) - 7px);
+  left: auto;
+  width: 14px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+}
+
+.graph-side-resizer::before {
+  content: "";
+  width: 4px;
+  height: 64px;
+  border-radius: 3px;
+  background: var(--border-stronger, var(--border-strong));
+  transition: background 120ms ease, height 120ms ease;
+}
+
+.graph-side-resizer:hover::before,
+.graph-side-resizer.dragging::before {
+  background: var(--accent);
+  height: 72px;
+}
+
+#tab-graph.drawer-collapsed .graph-side-resizer {
+  display: none;
 }
 
 #tab-graph.drawer-collapsed .graph-layout {
@@ -1924,8 +2006,6 @@ body.graph-fullscreen #tab-graph.active {
   position: fixed;
   inset: 0;
   z-index: 80;
-  width: 100vw;
-  height: 100vh;
   padding: 12px 14px;
   background: var(--bg-page);
   display: flex;
@@ -1944,7 +2024,7 @@ body.graph-fullscreen .bh-toolbar-card {
 body.graph-fullscreen .graph-layout {
   flex: 1;
   min-height: 0;
-  grid-template-columns: minmax(0, 1fr) 410px;
+  grid-template-columns: minmax(0, 1fr) min(var(--graph-side-w, 430px), 62%);
 }
 
 body.graph-fullscreen #tab-graph.drawer-collapsed .graph-layout {
@@ -1958,8 +2038,7 @@ body.graph-fullscreen .graph-sidebar {
   max-height: none;
 }
 
-body.graph-fullscreen .cypher-rows-wrap,
-body.graph-fullscreen .path-list {
+body.graph-fullscreen .cypher-rows-wrap {
   max-height: calc(100vh - 280px);
 }
 
@@ -2122,11 +2201,23 @@ body.graph-fullscreen .path-list {
 .line { width: 14px; height: 2px; border-radius: 2px; display: inline-block; background: var(--border-strong); }
 .line.risk { background: var(--sev-high); }
 
+.rows-empty {
+  margin: 0;
+  padding: 14px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
 .graph-sidebar {
+  position: relative;
   height: clamp(440px, calc(100vh - 284px), 780px);
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
   margin-bottom: 0;
-  padding: 14px 16px;
+  /* the scrollbar's own 10px sits inside the right padding, so both margins match */
+  padding: 14px 6px 22px 16px;
   transition: opacity 180ms ease, padding 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -2134,8 +2225,6 @@ body.graph-fullscreen .path-list {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  max-height: 520px;
-  overflow: auto;
 }
 
 .path-item {
@@ -2208,6 +2297,7 @@ body.graph-fullscreen .path-list {
   background: var(--bg-page);
   cursor: pointer;
   text-align: left;
+  font-family: inherit;
   transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -2577,6 +2667,7 @@ body.graph-fullscreen .path-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+  align-items: start;
 }
 
 .docs-grid-3 {
@@ -2752,7 +2843,7 @@ body.graph-fullscreen .path-list {
   display: block;
   white-space: nowrap;
   margin-top: 2px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 400;
   color: var(--text-muted);
   user-select: all;
@@ -2764,7 +2855,16 @@ body.graph-fullscreen .path-list {
 }
 
 .docs-catalog-wrap .docs-tbl td:first-child {
-  min-width: 240px;
+  min-width: 220px;
+}
+
+.docs-catalog-wrap .docs-tbl td:nth-child(2) {
+  min-width: 140px;
+}
+
+/* A long path may break anywhere, so a table never grows wider than its card */
+.docs-tbl td code {
+  overflow-wrap: anywhere;
 }
 
 .docs-catalog-wrap .docs-tbl thead th {
@@ -2799,6 +2899,25 @@ body.graph-fullscreen .path-list {
   .docs-toc {
     position: static;
   }
+  /* The section list becomes a row of buttons instead of filling the first screen */
+  .docs-toc-head,
+  .docs-nav-slider {
+    display: none;
+  }
+  .docs-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .docs-nav-item {
+    width: auto;
+  }
+  .docs-nav-item.active {
+    background: var(--accent-soft);
+  }
+  .bh-search-wrap {
+    flex-basis: 100%;
+  }
   .docs-body {
     height: auto;
     overflow: visible;
@@ -2826,6 +2945,7 @@ body.graph-fullscreen .path-list {
   }
   body.graph-fullscreen .graph-layout {
     grid-template-columns: minmax(0, 1fr) 330px;
+    column-gap: 12px;
   }
   body.graph-fullscreen #tab-graph.drawer-collapsed .graph-layout {
     grid-template-columns: minmax(0, 1fr) 0px;
@@ -2949,9 +3069,7 @@ button.path-item {
 
 .bh-evidence {
   padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--tier0);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--bg-page);
 }
 
@@ -2963,6 +3081,311 @@ button.path-item {
 .bh-prop-v {
   overflow-wrap: anywhere;
   word-break: normal;
+}
+
+/* A command word that must not split at a hyphen: --password, -DoesNotRequirePreAuth */
+.cmd-word {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* Attack graph: edge panel */
+.edge-back {
+  align-self: flex-start;
+}
+
+.edge-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+
+.edge-title-name {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.edge-title-kind {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sev-crit);
+}
+
+.edge-badges .tag,
+.edge-badges .lk-pill {
+  height: 24px;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.edge-badges .lk-high {
+  background: var(--sev-crit-bg);
+}
+
+.edge-h {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.edge-body {
+  gap: 12px;
+}
+
+.edge-what .insp-text {
+  margin: 4px 0 0;
+  line-height: 20px;
+}
+
+.edge-note {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--sev-mod-bg);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.edge-note p {
+  margin: 0;
+}
+
+.cmd-card {
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-card);
+}
+
+.cmd-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--bg-raised);
+}
+
+.cmd-card-side {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.cmd-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 12px 14px 0;
+}
+
+.cmd-tool {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.cmd-tool[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.cmd-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 14px;
+}
+
+.cmd-step-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cmd-look {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.cmd-step-head .copy-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cmd-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.cmd-user.hidden {
+  display: none;
+}
+
+.cmd-user input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg-page);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.cmd-box {
+  margin: 0;
+  max-height: 300px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  color: var(--text-primary);
+}
+
+.cmd-scan {
+  color: var(--accent);
+}
+
+.cmd-fill {
+  padding: 1px 3px;
+  border-radius: 4px;
+  background: var(--sev-mod-bg);
+  color: var(--sev-mod);
+}
+
+.cmd-trust {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--text-muted);
+}
+
+.cmd-trust.ok {
+  color: var(--sev-low);
+}
+
+.cmd-trust.warn {
+  color: var(--sev-high);
+}
+
+.cmd-foot.hidden {
+  display: none;
+}
+
+/* A platform's steps: a sentence, then its command */
+.guide {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-top: 4px;
+}
+
+.guide-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.guide-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+
+.guide-cmd {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 12px 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.guide-cmd .cmd-box {
+  flex: 1;
+  min-width: 0;
+}
+
+.guide-cmd .copy-btn {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.guide-link {
+  align-self: flex-start;
+  padding: 7px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  color: var(--accent);
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.guide-more {
+  font-size: 12px;
+}
+
+.guide-link:hover {
+  border-color: var(--accent);
+}
+
+.guide-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
 }
 
 /* Overview: what this scan collected */

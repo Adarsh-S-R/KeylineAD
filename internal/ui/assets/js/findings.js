@@ -1,4 +1,4 @@
-import { state, hooks, qs, el, api, showToast, buildEmptyNotice, setContainerLoader, withBusy, outcomeLabel } from "./state.js";
+import { state, hooks, qs, el, api, appendWords, showToast, buildEmptyNotice, setContainerLoader, withBusy, outcomeLabel } from "./state.js";
 import { syncSelectUI } from "./ui-controls.js";
 import { addSimFix, simulateFixes, renderSimDelta } from "./overview.js";
 
@@ -231,8 +231,9 @@ export function openInspector(f) {
   const simSec = qs("inspSimSection");
   if (simSec) simSec.classList.toggle("hidden", f.Outcome !== "Vulnerable");
   if (qs("inspSimResult")) qs("inspSimResult").innerHTML = "";
-  qs("inspPoC").textContent = f.HackerInsight || "No verification command attached";
-  qs("inspRem").textContent = f.Remediation || "No remediation steps attached";
+  const showText = (id, text) => { qs(id).textContent = ""; appendWords(qs(id), text); };
+  showText("inspPoC", f.HackerInsight || "No verification command attached");
+  showText("inspRem", f.Remediation || "No remediation steps attached");
   const objs = f.AffectedObjects || [];
   qs("inspAffCount").textContent = String(f.AffectedCount || objs.length);
   const ul = qs("inspAffected");

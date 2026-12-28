@@ -1,0 +1,108 @@
+package ui
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+// runEdgeJS runs a script with node next to copies of the panel's command modules.
+func runEdgeJS(t *testing.T, script string) {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	dir := t.TempDir()
+	files := map[string][]byte{"package.json": []byte(`{"type":"module"}`), "run.js": []byte(script)}
+	for _, name := range []string{"edge-check.js", "edge-intel.js", "tool-options.js"} {
+		b, err := os.ReadFile(filepath.Join("assets", "js", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = b
+	}
+	for name, b := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(node, "run.js")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+// Every check must exist in the real tool, only read, and survive a hostile name.
+func TestEdgeChecksAreReadOnly(t *testing.T) {
+	runEdgeJS(t, `
+import { EDGE_INTEL } from "./edge-intel.js";
+import { edgeChecks, checkStep } from "./edge-check.js";
+let bad = 0;
+const fail = (m) => { bad++; console.log(m); };
+const evil = "x'; whoami; $(id) \u0060id\u0060 | y\nz";
+const writes = /\b(add|set|remove|delete|write|restore|modify|new|req|shadow|relay|forge)\b(?!r)|\bSet-|\bAdd-|\bNew-|\bRemove-/i;
+let n = 0;
+for (const kind of Object.keys(EDGE_INTEL)) {
+  for (const tgtKind of ["User", "Group", "Computer", "GMSA", "OU", "Container", "Domain", "GPO", "CertTemplate", "EnterpriseCA"]) {
+    for (const srcKind of ["User", "Group", "Computer"]) {
+      const o = { kind, srcName: "bob@CORP.LOCAL", srcKind, tgtName: "TGT@CORP.LOCAL", tgtKind, tgtDN: "CN=TGT,DC=corp,DC=local", domain: "corp.local", dcHost: "dc01.corp.local" };
+      for (const c of edgeChecks(o)) {
+        n++;
+        if (c.tool !== "PowerShell" && checkStep(c.cmd).status !== "ok") fail(kind + " " + c.tool + ": " + JSON.stringify(checkStep(c.cmd)));
+        if (writes.test(c.cmd)) fail(kind + " " + c.tool + " is not read-only: " + c.cmd);
+        if (/-u '?(bob|TGT)/i.test(c.cmd)) fail(kind + ": logs in as an account from the graph");
+      }
+      for (const c of edgeChecks({ ...o, srcName: evil, tgtName: evil, tgtDN: evil, domain: evil, dcHost: evil })) {
+        if (/'; whoami|\$\(id\)|\u0060|\n/.test(c.cmd)) fail(kind + " " + c.tool + " keeps a hostile name: " + c.cmd);
+      }
+    }
+  }
+}
+if (n < 500) fail("only " + n + " checks were built");
+process.exit(bad ? 1 : 0);
+`)
+}
+
+// A command the tool would reject must be caught, and a good one must pass.
+func TestCheckCommand(t *testing.T) {
+	runEdgeJS(t, `
+import { checkCommand, usableLines, splitSteps, isProse, placeholders, fillPlaceholders } from "./edge-check.js";
+let bad = 0;
+const want = (got, exp, what) => { if (JSON.stringify(got) !== JSON.stringify(exp)) { bad++; console.log(what + ": got " + JSON.stringify(got) + " want " + JSON.stringify(exp)); } };
+for (const [cmd, status] of [
+  ["bloodyAD -d a.b -u 'x' -p 'y' --host dc get object 'z' --attr member", "ok"],
+  ["bloodyAD -d a.b -u 'add' -p 'y' --host dc get trusts", "ok"],
+  ["bloodyAD -d a.b -u 'x' -p 'y' --host dc get nothing 'z'", "bad"],
+  ["bloodyAD -d a.b -u 'x' -p 'y' --host dc get object 'z' --nope", "bad"],
+  ["nxc ldap dc -u 'x' -p 'y' -M daclread -o TARGET=z ACTION=read", "ok"],
+  ["nxc ldap dc -u 'x' -p 'y' -M nothing", "bad"],
+  ["nxc ldap dc -u 'x' -p 'y' --nope", "bad"],
+  ["nxc telnet dc", "bad"],
+  ["certipy find -u 'x@a.b' -p 'y' -stdout", "ok"],
+  ["certipy find -u 'x@a.b' -p 'y' -nope", "bad"],
+  ["impacket-nothing a.b/x", "bad"],
+  ["findDelegation.py -dc-host 'dc' 'a.b/x:y'", "ok"],
+  ["findDelegation.py -dc-ip 10.0.0.1 'a.b/x:y'", "ok"],
+  ["findDelegation.py -dc-ip <dc_ip> 'a.b/x:y'", "ok"],
+  ["findDelegation.py -dc-ip dc01.a.b 'a.b/x:y'", "ip"],
+  ["targetedKerberoast.py -d a.b -u 'x' -p 'y' --request-user 'z'", "ok"],
+  ["targetedKerberoast.py -d a.b -u 'x' -p 'y' --nope 'z'", "bad"],
+  ["pygpoabuse.py 'a.b/x:y' -gpo-id '31B2F340-016D-11D2-945F-00C04FB984F9'", "ok"],
+  ["pygpoabuse.py 'a.b/x:y' -gpo-id 'Default Domain Policy'", "bad"],
+  ["sometool --flag", "unknown"]
+]) want(checkCommand(cmd).status, status, cmd);
+want(splitSteps("# Step 1: First thing\na 1\n# Option B: Second\nb 1\nb 2\n\n# only a note").steps,
+  [{ title: "First thing", cmd: "a 1" }, { title: "Second", cmd: "b 1\nb 2" }], "steps");
+want(splitSteps("a\n# only a note").notes, ["only a note"], "notes");
+want(usableLines("nxc ldap dc --nope\nnxc ldap dc --users"), { cmd: "nxc ldap dc --users", dropped: 1 }, "a bad line does not hide a good one");
+want(isProse("Modify the template with AD PowerShell."), true, "a sentence");
+want(isProse("Get-ADUser -Filter *"), false, "a cmdlet");
+want(placeholders("x '<user>' '<password>' '<user>'"), ["user", "password"], "placeholders");
+want(fillPlaceholders("-u '<user>'", { user: "a'; id" }), "-u 'a__ id'", "typed value stays inside its quotes");
+want(fillPlaceholders("-u '<user>'", { user: " " }), "-u '<user>'", "empty value");
+process.exit(bad ? 1 : 0);
+`)
+}

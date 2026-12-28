@@ -1,5 +1,6 @@
 import { state, qs, el, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
 import { getEdgeIntel } from "./edge-intel.js";
+import { renderChecks, renderSteps, renderNotes } from "./edge-panel.js";
 import { EDGE_FAMILIES, EDGE_FAMILY_COLORS, NODE_COLORS, edgeFamily, isDangerEdge, shortEdgeLabel, nodeDisplayKind, propLabel, formatPropValue } from "./ad-meta.js";
 import { syncSelectUI } from "./ui-controls.js";
 
@@ -514,7 +515,7 @@ function renderCypherTable(cols, rows) {
   const wrap = qs("cypherRowsWrap");
   wrap.innerHTML = "";
   if (rows.length === 0) {
-    wrap.appendChild(el("div", "choke-sub", "No rows returned"));
+    wrap.appendChild(el("p", "rows-empty", "No rows returned"));
     return;
   }
   const table = el("table");
@@ -1567,6 +1568,7 @@ export function drawGraph() {
   // matter (Tier-0, owned, focus, selected path).
   const showAllNodeLabels = zoom >= 0.6 || state.graphLayout.length <= 45;
   const nodeLabels = [];
+  const drawn = [];
   for (const n of state.graphLayout) {
     const hovered = state.hoveredNodeId === n.id;
     const selected = state.selectedNodeId === n.id;
@@ -1574,6 +1576,7 @@ export function drawGraph() {
     const inFocus = !dimOthers || activeNodeIds.has(n.id) || focusNodeIds.has(n.id);
     ctx.globalAlpha = inFocus ? (n.enabled === false ? 0.55 : 1) : 0.22;
     const rad = nodeRadius(n);
+    drawn.push(n);
 
     if (n.isOwned) {
       ctx.beginPath();
@@ -1636,24 +1639,35 @@ export function drawGraph() {
   const placed = [];
   const k = 1 / (zoom || 1);
   const overlaps = (r) => placed.some((q) => r.x0 < q.x1 && r.x1 > q.x0 && r.y0 < q.y1 && r.y1 > q.y0);
+  // A label must not hide another object either. The core of each circle counts, not its ring, so
+  // rows can sit close together.
+  const hidesNode = (r, own) => drawn.some((m) => {
+    if (m === own) return false;
+    const c = nodeRadius(m) * 0.6;
+    return r.x0 < m.x + c && r.x1 > m.x - c && r.y0 < m.y + c && r.y1 > m.y - c;
+  });
   for (const l of nodeLabels) {
     const { n, rad } = l;
     const full = displayName(n);
     const font = `${l.important ? 600 : 500} ${px(12.5)}px "Plus Jakarta Sans", sans-serif`;
     ctx.font = font;
-    const y = n.y + rad + px(13);
-    const rectFor = (t) => {
+    const below = n.y + rad + px(13);
+    const above = n.y - rad - px(13);
+    let y = below;
+    const rectFor = (t, at) => {
       const w = ctx.measureText(t).width + 12 * k;
-      return { x0: n.x - w / 2, x1: n.x + w / 2, y0: y - 9 * k, y1: y + 9 * k };
+      return { x0: n.x - w / 2, x1: n.x + w / 2, y0: at - 9 * k, y1: at + 9 * k };
     };
     const forced = l.hovered || l.selected;
     const candidates = forced ? [full.length > 40 ? full.slice(0, 38) + "\u2026" : full]
       : [full.length > 28 ? full.slice(0, 26) + "\u2026" : full, full.length > 16 ? full.slice(0, 14) + "\u2026" : null].filter(Boolean);
     let label = null;
     let rect = null;
-    for (const c of candidates) {
-      const r = rectFor(c);
-      if (forced || !overlaps(r)) { label = c; rect = r; break; }
+    place: for (const c of candidates) {
+      for (const at of [below, above]) {
+        const r = rectFor(c, at);
+        if (forced || (!overlaps(r) && !hidesNode(r, n))) { label = c; rect = r; y = at; break place; }
+      }
     }
     if (!label) continue;
     placed.push(rect);
@@ -2478,35 +2492,59 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
   box.innerHTML = "";
 
   const head = el("div", "bh-entity-head");
-  const topRow = el("div", "bh-entity-title-row");
-  topRow.appendChild(el("div", "meta-label", `${intel.category} Edge · ${intel.mitre}`));
   if (returnNodeDetails) {
-    const backBtn = el("button", "btn btn-sm", "<- Node Info");
+    const backBtn = el("button", "btn btn-sm edge-back", `Back to ${displayName(returnNodeDetails.node || {}) || "node"}`);
+    backBtn.type = "button";
     backBtn.addEventListener("click", () => renderNodeDetails(returnNodeDetails));
-    topRow.appendChild(backBtn);
+    head.appendChild(backBtn);
   }
-  head.appendChild(topRow);
-  head.appendChild(el("div", "bh-entity-name", `${srcName} -[${edge.kind}]-> ${tgtName}`));
-  const tags = el("div", "bh-entity-badges");
+  const shortSrc = displayName(srcNode || { name: srcName });
+  const shortTgt = displayName(tgtNode || { name: tgtName });
+  const title = el("div", "edge-title");
+  title.title = `${srcName} ${edge.kind} ${tgtName}`;
+  title.appendChild(el("span", "edge-title-name", shortSrc));
+  title.appendChild(el("span", "edge-title-kind", `${edge.kind} \u2192`));
+  title.appendChild(el("span", "edge-title-name", shortTgt));
+  head.appendChild(title);
+  const tags = el("div", "bh-entity-badges edge-badges");
   tags.appendChild(el("span", `tag ${edge.isAcl ? "sev-high" : "out-NotEvaluable"}`, edge.isAcl ? "Explicit ACL" : "Relationship"));
   tags.appendChild(el("span", `tag ${isDangerEdge(edge.kind) ? "sev-critical" : "out-NotEvaluable"}`, EDGE_FAMILIES[edgeFamily(edge.kind)] || "Edge"));
   if (edge.inherited) tags.appendChild(el("span", "tag out-NotEvaluable", "Inherited"));
   if (/from GPO /.test(edge.proof || "")) tags.appendChild(el("span", "tag tag-custom", "From GPO setting"));
+  const technique = (intel.mitre || "").match(/T\d{4}(\.\d{3})?/);
+  if (technique) {
+    const chip = el("span", "tag out-NotEvaluable", `MITRE ${technique[0]}`);
+    chip.title = intel.mitre;
+    tags.appendChild(chip);
+  }
   const lkPill = likelihoodPill(edge.likelihood);
-  if (lkPill) tags.appendChild(lkPill);
+  if (lkPill) tags.prepend(lkPill);
   head.appendChild(tags);
   box.appendChild(head);
 
   if (edge.proof) {
     const ev = el("div", "bh-evidence");
-    ev.appendChild(el("div", "meta-label", "Why KeylineAD drew this edge"));
+    ev.appendChild(el("div", "edge-h", "Why KeylineAD drew this edge"));
     ev.appendChild(el("p", "insp-text", edge.proof));
     box.appendChild(ev);
   }
 
   const tabs = el("div", "bh-abuse-tabs");
   tabs.setAttribute("role", "tablist");
-  const body = el("div", "insp-section");
+  const body = el("div", "insp-section edge-body");
+
+  // General explains the edge and offers read-only checks that it is really there. Windows and Linux
+  // each hold that platform's commands, a sentence before each one.
+  const checkArgs = {
+    kind: edge.kind, srcName, srcKind: srcNode?.kind || "User", tgtName, tgtKind: tgtNode?.kind || "Object",
+    tgtDN: tgtNode?.dn || "", domain, dcHost: dcNode?.name || ""
+  };
+  const names = [shortSrc, shortTgt, domain, dcNode?.name || ""];
+  const docs = { url: intel.bhEdgeURL, label: intel.bhEdgeHasPage ? `${edge.kind} on BloodHound` : "BloodHound edge docs" };
+  const checksCard = () => renderChecks(checkArgs, names);
+  const linuxGuide = () => renderSteps(intel.linuxSteps, names, docs);
+  const windowsGuide = () => renderSteps(intel.windowsSteps, names, docs);
+  const append = (...nodes) => nodes.filter(Boolean).forEach((n) => body.appendChild(n));
 
   const renderTab = (which) => {
     tabs.querySelectorAll("button").forEach((b) => {
@@ -2516,38 +2554,59 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
     });
     body.innerHTML = "";
     if (which === "abuse") {
-      body.appendChild(el("div", "meta-label", "What this edge lets an attacker do"));
-      body.appendChild(el("p", "insp-text", intel.baseSummary || intel.summary));
-      body.appendChild(renderCopyCodeBlock("Linux Abuse (NetExec / bloodyAD / Certipy / Impacket)", intel.linuxAbuse));
-      body.appendChild(renderCopyCodeBlock("Windows Abuse (PowerView / Rubeus / Certify / SharpGPOAbuse)", intel.windowsAbuse));
+      const what = el("div", "edge-what");
+      what.appendChild(el("div", "edge-h", "What an attacker can do"));
+      what.appendChild(el("p", "insp-text", intel.baseSummary || intel.summary));
+      append(what, checksCard());
     } else if (which === "linux") {
-      body.appendChild(el("div", "meta-label", "Linux Tooling & Execution"));
-      body.appendChild(el("p", "insp-text", "Run from a Linux jumpbox, Sliver/SSH pivot, or Kerberos ccache session using NetExec (nxc), bloodyAD, Certipy, or Impacket."));
-      body.appendChild(renderCopyCodeBlock("Linux Commands", intel.linuxAbuse));
+      append(renderNotes(intel.notes), linuxGuide());
     } else if (which === "windows") {
-      body.appendChild(el("div", "meta-label", "Windows Tooling & Execution"));
-      body.appendChild(el("p", "insp-text", "Execute from a domain-joined Windows implant or admin workstation via PowerView, Rubeus, Certify.exe, Whisker, or SharpGPOAbuse."));
-      body.appendChild(renderCopyCodeBlock("Windows Commands", intel.windowsAbuse));
+      append(renderNotes(intel.notes), windowsGuide());
     } else if (which === "opsec") {
-      body.appendChild(el("div", "meta-label", "OPSEC & Detection Considerations"));
+      body.appendChild(el("div", "edge-h", "What it leaves in the logs"));
       body.appendChild(el("p", "insp-text", intel.opsec));
     } else {
-      body.appendChild(el("div", "meta-label", "Remediation Guidance"));
+      body.appendChild(el("div", "edge-h", "How to fix it"));
       body.appendChild(el("p", "insp-text", intel.remediation));
       if (edge.poc) {
         body.appendChild(renderCopyCodeBlock("Proof of concept noted by the scan", edge.poc));
       }
-      body.appendChild(el("div", "meta-label", "Technique & BloodHound References"));
+      body.appendChild(el("div", "edge-h", "References"));
+      if (intel.bhEdgeURL) {
+        const bhWrap = el("p", "insp-text");
+        const bhLink = el("a", "edge-bh-link",
+          intel.bhEdgeHasPage
+            ? `Up-to-date abuse commands for ${edge.kind} on BloodHound ↗`
+            : "BloodHound edge reference ↗");
+        bhLink.href = intel.bhEdgeURL;
+        bhLink.target = "_blank";
+        bhLink.rel = "noopener noreferrer";
+        bhWrap.appendChild(bhLink);
+        body.appendChild(bhWrap);
+      }
       const ul = el("ul", "aff-list");
-      (intel.references || []).forEach((ref) => ul.appendChild(el("li", "", ref)));
+      (intel.references || []).forEach((ref) => {
+        const m = typeof ref === "string" && ref.match(/^BloodHound CE Edge:\s*(.+)$/);
+        if (m && intel.bhEdgeURL) {
+          const li = el("li", "");
+          const a = el("a", "edge-bh-link", ref);
+          a.href = intel.bhEdgeURL;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          li.appendChild(a);
+          ul.appendChild(li);
+        } else {
+          ul.appendChild(el("li", "", ref));
+        }
+      });
       body.appendChild(ul);
     }
   };
 
   [
-    ["abuse", "Abuse"],
-    ["linux", "Linux"],
+    ["abuse", "General"],
     ["windows", "Windows"],
+    ["linux", "Linux"],
     ["opsec", "OPSEC"],
     ["fix", "Fix"]
   ].forEach(([id, label]) => {

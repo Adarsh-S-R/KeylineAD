@@ -118,6 +118,15 @@ export async function api(path, opts = {}) {
   return body;
 }
 
+// appendWords adds command text to a node so that a line never breaks inside an option such as
+// --password. The text itself is unchanged, so selecting and copying give the exact command.
+export function appendWords(node, text) {
+  (String(text ?? "").match(/\s+|\S+/g) || []).forEach((w) => {
+    node.appendChild(/^['"([]?-{1,2}[A-Za-z]/.test(w) ? el("span", "cmd-word", w) : document.createTextNode(w));
+  });
+  return node;
+}
+
 export function renderCopyCodeBlock(labelText, codeText) {
   const wrap = el("div", "code-block-wrap");
   const head = el("div", "code-block-head");
@@ -140,7 +149,16 @@ export function renderCopyCodeBlock(labelText, codeText) {
   });
   head.appendChild(btn);
   wrap.appendChild(head);
-  wrap.appendChild(el("pre", "code-box mono", codeText));
+  // Build the code body line by line so comment lines (starting with '#') can be dimmed. Each
+  // line's text is set via textContent on its own node, so command text is never parsed as HTML.
+  const pre = el("pre", "code-box mono");
+  const lines = String(codeText ?? "").split("\n");
+  lines.forEach((line, i) => {
+    const span = appendWords(el("span", line.trimStart().startsWith("#") ? "cmt" : ""), line);
+    pre.appendChild(span);
+    if (i < lines.length - 1) pre.appendChild(document.createTextNode("\n"));
+  });
+  wrap.appendChild(pre);
   return wrap;
 }
 
