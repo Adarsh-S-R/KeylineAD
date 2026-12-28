@@ -159,6 +159,25 @@ if (/enable_xp_cmdshell;\s*xp_cmdshell/.test(rSql.linuxSteps)) fail("SQLAdmin ms
 if (!rSql.windowsSteps.includes("show advanced options")) fail("SQLAdmin Windows missing show advanced options: " + rSql.windowsSteps);
 const rSgd = getEdgeIntel({ kind: "SelfGrantDelegation", srcName: "WS01$", srcKind: "Computer", domain: "corp.local", dcHost: "dc01.corp.local" });
 if (rSgd.windowsSteps.includes("...")) fail("SelfGrantDelegation Windows still unfinished: " + rSgd.windowsSteps);
+for (const ek of ["ESC1", "ESC2", "ESC3", "ESC4"]) {
+  const re = getEdgeIntel({ kind: ek, srcName: "UserWebAuth@CORP.LOCAL", srcKind: "CertTemplate", tgtName: "corp-DC01-CA@CORP.LOCAL", tgtKind: "EnterpriseCA", domain: "corp.local", dcHost: "dc01.corp.local" });
+  if (!re.linuxSteps.includes("-template 'UserWebAuth'") || !re.linuxSteps.includes("-ca 'corp-DC01-CA'")) {
+    fail(ek + " swapped template/CA names: " + re.linuxSteps);
+  }
+  if (!re.linuxSteps.includes("<user>@corp.local")) fail(ek + " should use <user>@corp.local: " + re.linuxSteps);
+}
+const rGp = getEdgeIntel({ kind: "GPLink", srcName: "Default Domain Policy@CORP.LOCAL", srcKind: "GPO", tgtName: "OU=Servers", tgtKind: "OU", domain: "corp.local" });
+if (/Default Domain Policy/.test(rGp.linuxSteps)) fail("GPLink used GPO name as login: " + rGp.linuxSteps);
+const rGmsa = getEdgeIntel({ kind: "GenericAll", srcName: "gmsa_svc@CORP.LOCAL", srcKind: "GMSA", tgtName: "Admins@CORP.LOCAL", tgtKind: "Group", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (!rGmsa.linuxSteps.includes("'gmsa_svc$'") || !rGmsa.notes.some((x) => /NT hash/i.test(x))) fail("GMSA source missing $ or hash note");
+const rEsc7 = getEdgeIntel({ kind: "ESC7", srcName: "bob@CORP.LOCAL", tgtName: "corp-DC01-CA@CORP.LOCAL", tgtKind: "EnterpriseCA", domain: "corp.local" });
+if (!rEsc7.linuxSteps.includes("-issue-request") || !rEsc7.linuxSteps.includes("-retrieve")) fail("ESC7 missing issue/retrieve steps: " + rEsc7.linuxSteps);
+const rEsc8 = getEdgeIntel({ kind: "ESC8", tgtName: "corp-DC01-CA@CORP.LOCAL", tgtKind: "EnterpriseCA", domain: "corp.local" });
+if (rEsc8.linuxSteps.includes("http://corp-DC01-CA")) fail("ESC8 used CA name as web host: " + rEsc8.linuxSteps);
+const rEsc11 = getEdgeIntel({ kind: "ESC11", tgtName: "corp-DC01-CA@CORP.LOCAL", tgtKind: "EnterpriseCA", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (rEsc11.linuxSteps.includes("rpc://dc01.corp.local")) fail("ESC11 assumed CA runs on DC: " + rEsc11.linuxSteps);
+const rGca = getEdgeIntel({ kind: "GetChangesAll", srcName: "bob@CORP.LOCAL", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (!rGca.linuxSteps.includes("GetChanges") || !rGca.windowsSteps.includes("GetChanges")) fail("GetChangesAll missing GetChanges note");
 process.exit(bad ? 1 : 0);
 `)
 }
