@@ -15,7 +15,7 @@ Requirements: Go (version in `go.mod`). No CGo is needed; SQLite is pure Go.
 ```bash
 git clone https://github.com/Adarsh-S-R/KeylineAD.git
 cd KeylineAD
-go build -o kad ./cmd/kad
+go build ./cmd/kad
 go vet ./...
 go test ./...
 ```

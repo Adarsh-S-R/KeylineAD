@@ -67,18 +67,31 @@
 
 ### 1. Install
 
+Download the archive for your system from [Releases](https://github.com/Adarsh-S-R/KeylineAD/releases) and unpack it. There is nothing else to install: it is one file, `kad` (`kad.exe` on Windows).
+
+| System | File |
+|---|---|
+| Linux | `linux_amd64.tar.gz`, or `linux_arm64.tar.gz` for ARM |
+| macOS | `darwin_arm64.tar.gz` for Apple silicon, `darwin_amd64.tar.gz` for Intel |
+| Windows | `windows_amd64.zip` |
+
+On macOS, a file downloaded with a browser is blocked at first. Allow it with `xattr -d com.apple.quarantine kad`.
+
+With Go installed, these work the same on every system:
+
 ```bash
-# Download a prebuilt archive (Linux, macOS, Windows) from GitHub Releases when tagged,
-# or install via Go (places `kad` in $GOBIN):
+# Puts kad in Go's bin folder
 go install github.com/Adarsh-S-R/KeylineAD/cmd/kad@latest
 
-# Or build from source (CGO_ENABLED=0 standalone binary)
+# Or build it from source
 git clone https://github.com/Adarsh-S-R/KeylineAD.git
 cd KeylineAD
-CGO_ENABLED=0 go build -o kad ./cmd/kad
+go build ./cmd/kad
 ```
 
 ### 2. Scan a domain
+
+The commands below are written for Linux and macOS. In Windows PowerShell, end a continued line with a backtick instead of `\`, and set the database with `$env:KAD_DB = "$HOME\keylinead.db"`.
 
 ```bash
 # Standard scan: LDAP + SYSVOL, saved to SQLite with an HTML report
