@@ -17,10 +17,11 @@ function paintCommand(box, cmd, names) {
   const known = [...new Set(names.filter((n) => n && n.length > 2))].sort((a, b) => b.length - a.length)
     .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const marks = new RegExp(`(<[A-Za-z][^<>\\n]*>)${known.length ? `|(${known.join("|")})` : ""}`, "gi");
-  cmd.split("\n").forEach((line, i) => {
-    if (i) box.appendChild(document.createTextNode("\n"));
+  // Each command is its own block, with a gap before the next, so two never read as one.
+  cmd.split("\n").forEach((line) => {
+    const row = box.appendChild(el("span", "cmd-line"));
     (line.match(WORDS) || []).forEach((word) => {
-      if (/^\s+$/.test(word)) { box.appendChild(document.createTextNode(word)); return; }
+      if (/^\s+$/.test(word)) { row.appendChild(document.createTextNode(word)); return; }
       const w = el("span", "cmd-word");
       let at = 0;
       for (const m of word.matchAll(marks)) {
@@ -29,7 +30,7 @@ function paintCommand(box, cmd, names) {
         at = m.index + m[0].length;
       }
       if (at < word.length) w.appendChild(document.createTextNode(word.slice(at)));
-      box.appendChild(w);
+      row.appendChild(w);
     });
   });
 }
@@ -149,6 +150,8 @@ export function renderChecks(args, names) {
 // The same program has two names: pip installs "certipy", Kali's own package "certipy-ad".
 const KALI_CERTIPY = "Installed Certipy from Kali's packages? Type certipy-ad instead of certipy.";
 const usesCertipy = (cmd) => /^certipy /m.test(cmd);
+const KALI_IMPACKET = "Using Impacket from pip instead of Kali? Type tool.py instead of impacket-tool (for example secretsdump.py instead of impacket-secretsdump).";
+const usesImpacket = (cmd) => /^(?:impacket-|(?:dacledit|owneredit|changepasswd|getST|getTGT|addcomputer|GetLAPSPassword|badsuccessor|ntlmrelayx|mssqlclient|wmiexec|dcomexec|secretsdump|ticketer|raiseChild)\.py\b)/m.test(cmd);
 
 const TOOL_NAMES = {
   nxc: "NetExec", netexec: "NetExec", certipy: "Certipy", net: "Samba's net", "evil-winrm": "Evil-WinRM",
@@ -181,6 +184,7 @@ export function renderSteps(text, names, docs) {
   const wrap = el("div", "guide");
   let marked = 0;
   let certipy = false;
+  let impacket = false;
   let unmarked = 0;
   steps.forEach((s) => {
     const step = el("div", "guide-step");
@@ -197,6 +201,7 @@ export function renderSteps(text, names, docs) {
     } else {
       const r = checkStep(cmd);
       certipy = certipy || usesCertipy(cmd);
+      impacket = impacket || usesImpacket(cmd);
       const shell = el("div", "guide-cmd");
       const box = el("pre", "cmd-box");
       paintCommand(box, cmd, names);
@@ -214,6 +219,7 @@ export function renderSteps(text, names, docs) {
   const foot = el("div", "guide-foot");
   if (unmarked) foot.appendChild(el("span", "", marked ? "Commands without a \u2713 were not compared with the tool." : "Commands here were not compared with the tool."));
   if (certipy) foot.appendChild(el("span", "", KALI_CERTIPY));
+  if (impacket) foot.appendChild(el("span", "", KALI_IMPACKET));
   foot.appendChild(link(`${docs.label} \u2197`, "edge-bh-link"));
   wrap.appendChild(foot);
   return wrap;

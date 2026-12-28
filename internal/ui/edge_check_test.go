@@ -106,3 +106,88 @@ want(fillPlaceholders("-u '<user>'", { user: " " }), "-u '<user>'", "empty value
 process.exit(bad ? 1 : 0);
 `)
 }
+
+func TestEdgeAbuseCommandsValid(t *testing.T) {
+	runEdgeJS(t, `
+import { EDGE_INTEL, getEdgeIntel } from "./edge-intel.js";
+import { checkStep, splitSteps } from "./edge-check.js";
+let bad = 0;
+const fail = (m) => { bad++; console.log(m); };
+for (const kind of Object.keys(EDGE_INTEL)) {
+  for (const tgtKind of ["User", "Group", "Computer", "GMSA", "OU", "Container", "Domain", "GPO", "CertTemplate", "EnterpriseCA"]) {
+    for (const srcKind of ["User", "Group", "Computer"]) {
+      const r = getEdgeIntel({ kind, srcName: "bob@CORP.LOCAL", srcKind, tgtName: "TGT@CORP.LOCAL", tgtKind, domain: "corp.local", dcHost: "dc01.corp.local" });
+      for (const s of splitSteps(r.linuxSteps).steps) {
+        const res = checkStep(s.cmd);
+        if (res.status === "bad" || res.status === "ip") {
+          fail(kind + " (" + srcKind + "->" + tgtKind + ") " + res.status + ": " + JSON.stringify(res) + " in " + s.cmd);
+        }
+        if (/--target-user|\simpacket-krbrelayx\b|-gpo-id\s+'TGT'/.test(s.cmd)) {
+          fail(kind + " (" + srcKind + "->" + tgtKind + ") invalid syntax: " + s.cmd);
+        }
+      }
+    }
+  }
+}
+const rUser = getEdgeIntel({ kind: "AllowedToAct", srcName: "bob@CORP.LOCAL", srcKind: "User", tgtName: "WS01.CORP.LOCAL", tgtKind: "Computer", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (/bob\$/.test(rUser.linuxSteps) || /bob\$/.test(rUser.windowsSteps)) {
+  fail("AllowedToAct added $ to User srcKind: " + rUser.linuxSteps + " | " + rUser.windowsSteps);
+}
+for (const k of ["WriteDacl", "WriteOwner", "Owns", "AddKeyCredentialLink"]) {
+  const rc = getEdgeIntel({ kind: k, srcName: "bob@CORP.LOCAL", srcKind: "User", tgtName: "WS01.CORP.LOCAL", tgtKind: "Computer", domain: "corp.local", dcHost: "dc01.corp.local" });
+  if (!rc.linuxSteps.includes("WS01$")) fail(k + " on Computer missing WS01$: " + rc.linuxSteps);
+}
+const rLaps = getEdgeIntel({ kind: "ReadLAPSPassword", srcName: "bob@CORP.LOCAL", srcKind: "User", tgtName: "WS01.CORP.LOCAL", tgtKind: "Computer", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (!rLaps.linuxSteps.includes("-computer 'WS01'")) fail("ReadLAPSPassword GetLAPSPassword should use short name WS01: " + rLaps.linuxSteps);
+if (!rLaps.linuxSteps.includes("'WS01$'")) fail("ReadLAPSPassword bloodyAD should use WS01$: " + rLaps.linuxSteps);
+const rDom = getEdgeIntel({ kind: "WriteDacl", srcName: "bob@CORP.LOCAL", srcKind: "User", tgtName: "CORP.LOCAL", tgtKind: "Domain", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (!rDom.linuxSteps.includes("DC=corp,DC=local")) fail("WriteDacl on Domain should use DC=corp,DC=local: " + rDom.linuxSteps);
+for (const tk of ["Group", "GPO"]) {
+  const rgw = getEdgeIntel({ kind: "GenericWrite", srcName: "bob@CORP.LOCAL", srcKind: "User", tgtName: "Admins@CORP.LOCAL", tgtKind: tk, domain: "corp.local", dcHost: "dc01.corp.local" });
+  if (/certipy shadow|targetedKerberoast/.test(rgw.linuxSteps)) fail("GenericWrite on " + tk + " should not emit account attacks: " + rgw.linuxSteps);
+}
+for (const tk of ["SpoofSIDHistory", "CrossForestTrust"]) {
+  const rt = getEdgeIntel({ kind: tk, domain: "corp.local" });
+  if (!rt.linuxSteps.includes("-domain-sid")) fail(tk + " missing -domain-sid: " + rt.linuxSteps);
+}
+const rEsc10 = getEdgeIntel({ kind: "ESC10", domain: "corp.local" });
+if (!/certipy account update -u /.test(rEsc10.linuxSteps)) fail("ESC10 certipy account update missing -u: " + rEsc10.linuxSteps);
+const rFcp = getEdgeIntel({ kind: "ForceChangePassword", srcName: "bob@CORP.LOCAL", tgtName: "alice@CORP.LOCAL", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (!rFcp.linuxSteps.includes("-reset")) fail("ForceChangePassword changepasswd missing -reset: " + rFcp.linuxSteps);
+const rSql = getEdgeIntel({ kind: "SQLAdmin", srcName: "bob@CORP.LOCAL", tgtName: "SQL01.CORP.LOCAL", domain: "corp.local" });
+if (/enable_xp_cmdshell;\s*xp_cmdshell/.test(rSql.linuxSteps)) fail("SQLAdmin mssqlclient should not join commands with semicolon: " + rSql.linuxSteps);
+if (!rSql.windowsSteps.includes("show advanced options")) fail("SQLAdmin Windows missing show advanced options: " + rSql.windowsSteps);
+const rSgd = getEdgeIntel({ kind: "SelfGrantDelegation", srcName: "WS01$", srcKind: "Computer", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (rSgd.windowsSteps.includes("...")) fail("SelfGrantDelegation Windows still unfinished: " + rSgd.windowsSteps);
+for (const ek of ["ESC1", "ESC2", "ESC3", "ESC4"]) {
+  const re = getEdgeIntel({ kind: ek, srcName: "UserWebAuth@CORP.LOCAL", srcKind: "CertTemplate", tgtName: "corp-DC01-CA@CORP.LOCAL", tgtKind: "EnterpriseCA", domain: "corp.local", dcHost: "dc01.corp.local" });
+  if (!re.linuxSteps.includes("-template 'UserWebAuth'") || !re.linuxSteps.includes("-ca 'corp-DC01-CA'")) {
+    fail(ek + " swapped template/CA names: " + re.linuxSteps);
+  }
+  if (!re.linuxSteps.includes("<user>@corp.local")) fail(ek + " should use <user>@corp.local: " + re.linuxSteps);
+}
+const rGp = getEdgeIntel({ kind: "GPLink", srcName: "Default Domain Policy@CORP.LOCAL", srcKind: "GPO", tgtName: "OU=Servers", tgtKind: "OU", domain: "corp.local" });
+if (/Default Domain Policy/.test(rGp.linuxSteps)) fail("GPLink used GPO name as login: " + rGp.linuxSteps);
+const rGmsa = getEdgeIntel({ kind: "GenericAll", srcName: "gmsa_svc@CORP.LOCAL", srcKind: "GMSA", tgtName: "Admins@CORP.LOCAL", tgtKind: "Group", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (!rGmsa.linuxSteps.includes("'gmsa_svc$'") || !rGmsa.notes.some((x) => /NT hash/i.test(x))) fail("GMSA source missing $ or hash note");
+const rEsc7 = getEdgeIntel({ kind: "ESC7", srcName: "bob@CORP.LOCAL", tgtName: "corp-DC01-CA@CORP.LOCAL", tgtKind: "EnterpriseCA", domain: "corp.local" });
+if (!rEsc7.linuxSteps.includes("-issue-request") || !rEsc7.linuxSteps.includes("-retrieve")) fail("ESC7 missing issue/retrieve steps: " + rEsc7.linuxSteps);
+const rEsc8 = getEdgeIntel({ kind: "ESC8", tgtName: "corp-DC01-CA@CORP.LOCAL", tgtKind: "EnterpriseCA", domain: "corp.local" });
+if (rEsc8.linuxSteps.includes("http://corp-DC01-CA")) fail("ESC8 used CA name as web host: " + rEsc8.linuxSteps);
+const rEsc11 = getEdgeIntel({ kind: "ESC11", tgtName: "corp-DC01-CA@CORP.LOCAL", tgtKind: "EnterpriseCA", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (rEsc11.linuxSteps.includes("rpc://dc01.corp.local")) fail("ESC11 assumed CA runs on DC: " + rEsc11.linuxSteps);
+const rGca = getEdgeIntel({ kind: "GetChangesAll", srcName: "bob@CORP.LOCAL", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (!rGca.linuxSteps.includes("GetChanges") || !rGca.windowsSteps.includes("GetChanges")) fail("GetChangesAll missing GetChanges note");
+for (const tk of ["Domain", "OU", "GPO", "CertTemplate"]) {
+  const wd = getEdgeIntel({ kind: "WriteDacl", srcName: "bob@CORP.LOCAL", tgtName: "TGT@CORP.LOCAL", tgtKind: tk, domain: "corp.local", dcHost: "dc01.corp.local" });
+  if (!wd.linuxSteps.includes("-target-dn ")) fail("WriteDacl on " + tk + " should use -target-dn: " + wd.linuxSteps);
+  if (wd.windowsSteps.includes("Whisker.exe")) fail("WriteDacl Windows on " + tk + " should not show Whisker: " + wd.windowsSteps);
+}
+for (const [kind, def] of Object.entries(EDGE_INTEL)) {
+  const r = getEdgeIntel({ kind, srcName: "bob@CORP.LOCAL", tgtName: "TGT@CORP.LOCAL", tgtKind: "User", domain: "corp.local", dcHost: "dc01.corp.local" });
+  for (const s of splitSteps(r.linuxSteps).steps) if (!s.title) fail(kind + " Linux step missing # title: " + s.cmd);
+  for (const s of splitSteps(r.windowsSteps).steps) if (!s.title) fail(kind + " Windows step missing # title: " + s.cmd);
+}
+process.exit(bad ? 1 : 0);
+`)
+}
