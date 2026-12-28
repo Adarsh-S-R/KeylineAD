@@ -46,6 +46,41 @@ function quoteNames(text) {
   }).join("\n");
 }
 
+// BH_EDGE_SLUGS maps a KeylineAD edge kind to the slug of its page in the official BloodHound
+// Community Edition edge documentation (https://bloodhound.specterops.io/resources/edges/<slug>),
+// where SpecterOps keeps the up-to-date Linux and Windows abuse commands. Every slug below was
+// verified against the live sitemap. Kinds with no dedicated BH CE page (BadSuccessor, ESC2/7/8/11,
+// SQLAdmin, UnconstrainedDelegation, PasswordInFile, ReadBitLockerRecovery, HasShadowPrincipal,
+// SelfGrantDelegation, CreateChild, WriteProperty) are intentionally absent and fall back to the
+// edges overview page.
+export const BH_EDGE_SLUGS = {
+  AbuseTGTDelegation: "abuse-tgt-delegation", AddKeyCredentialLink: "add-key-credential-link",
+  AddMember: "add-member", AddSelf: "add-self", AdminTo: "admin-to", AllExtendedRights: "all-extended-rights",
+  AllowedToAct: "allowed-to-act", AllowedToDelegate: "allowed-to-delegate", CanPSRemote: "can-ps-remote",
+  CanRDP: "can-rdp", CoerceAndRelayNTLMToADCS: "coerce-and-relay-ntlm-to-adcs",
+  CoerceAndRelayNTLMToADCSRPC: "coerce-and-relay-ntlm-to-adcs-rpc", CoerceAndRelayNTLMToLDAP: "coerce-and-relay-ntlm-to-ldap",
+  CoerceAndRelayNTLMToLDAPS: "coerce-and-relay-ntlm-to-ldaps", CoerceAndRelayNTLMToSMB: "coerce-and-relay-ntlm-to-smb",
+  CoerceToTGT: "coerce-to-tgt", Contains: "contains", CrossForestTrust: "cross-forest-trust", DCSync: "dc-sync",
+  DumpSMSAPassword: "dump-smsa-password", Enroll: "enroll", ESC1: "adcs-esc1", ESC3: "adcs-esc3", ESC4: "adcs-esc4",
+  ESC6: "adcs-esc6a", ESC9: "adcs-esc9a", ESC10: "adcs-esc10a", ESC13: "adcs-esc13", ESC16: "adcs-esc16",
+  ExecuteDCOM: "execute-dcom", ForceChangePassword: "force-change-password", GenericAll: "generic-all",
+  GenericWrite: "generic-write", GetChanges: "get-changes", GetChangesAll: "get-changes-all", GoldenCert: "golden-cert",
+  GPLink: "gp-link", HasSession: "has-session", HasSIDHistory: "has-sid-history", MemberOf: "member-of",
+  Owns: "owns", OwnsLimitedRights: "owns-limited-rights", ReadGMSAPassword: "read-gmsa-password",
+  ReadLAPSPassword: "read-laps-password", SameForestTrust: "same-forest-trust", SpoofSIDHistory: "spoof-sid-history",
+  WriteAccountRestrictions: "write-account-restrictions", WriteAltSecurityIdentities: "write-alt-security-identities",
+  WriteDacl: "write-dacl", WriteGPLink: "write-gp-link", WriteOwner: "write-owner", WriteOwnerLimitedRights: "write-owner-limited-rights",
+  WriteSPN: "write-spn"
+};
+
+// bloodhoundEdgeURL returns the canonical BloodHound CE documentation URL for an edge kind, or the
+// edges overview page when the kind has no dedicated page.
+export function bloodhoundEdgeURL(kind) {
+  const base = "https://bloodhound.specterops.io/resources/edges/";
+  const slug = BH_EDGE_SLUGS[kind];
+  return slug ? base + slug : base + "overview";
+}
+
 export const EDGE_INTEL = {
   GetChanges: {
     category: "ACL Abuse",
@@ -1109,6 +1144,8 @@ export function getEdgeIntel({
     windowsAbuse: warn + quoteNames(typeof base.windowsAbuse === "function" ? base.windowsAbuse(ctx) : base.windowsAbuse),
     opsec: base.opsec,
     remediation: remediation || base.remediation,
-    references: base.references || []
+    references: base.references || [],
+    bhEdgeURL: bloodhoundEdgeURL(kind),
+    bhEdgeHasPage: Boolean(BH_EDGE_SLUGS[kind])
   };
 }

@@ -2538,8 +2538,33 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
         body.appendChild(renderCopyCodeBlock("Proof of concept noted by the scan", edge.poc));
       }
       body.appendChild(el("div", "meta-label", "Technique & BloodHound References"));
+      if (intel.bhEdgeURL) {
+        const bhWrap = el("p", "insp-text");
+        const bhLink = el("a", "edge-bh-link",
+          intel.bhEdgeHasPage
+            ? `Up-to-date abuse commands for ${edge.kind} on BloodHound ↗`
+            : "BloodHound edge reference ↗");
+        bhLink.href = intel.bhEdgeURL;
+        bhLink.target = "_blank";
+        bhLink.rel = "noopener noreferrer";
+        bhWrap.appendChild(bhLink);
+        body.appendChild(bhWrap);
+      }
       const ul = el("ul", "aff-list");
-      (intel.references || []).forEach((ref) => ul.appendChild(el("li", "", ref)));
+      (intel.references || []).forEach((ref) => {
+        const m = typeof ref === "string" && ref.match(/^BloodHound CE Edge:\s*(.+)$/);
+        if (m && intel.bhEdgeURL) {
+          const li = el("li", "");
+          const a = el("a", "edge-bh-link", ref);
+          a.href = intel.bhEdgeURL;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          li.appendChild(a);
+          ul.appendChild(li);
+        } else {
+          ul.appendChild(el("li", "", ref));
+        }
+      });
       body.appendChild(ul);
     }
   };

@@ -1435,6 +1435,16 @@ tbody td:first-child {
   border-bottom: 1px solid var(--border);
 }
 
+.edge-bh-link {
+  color: var(--accent, #6ea8fe);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.edge-bh-link:hover {
+  text-decoration: underline;
+}
+
 .inv-insp-title-wrap {
   min-width: 0;
 }
