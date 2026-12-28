@@ -17,10 +17,11 @@ function paintCommand(box, cmd, names) {
   const known = [...new Set(names.filter((n) => n && n.length > 2))].sort((a, b) => b.length - a.length)
     .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const marks = new RegExp(`(<[A-Za-z][^<>\\n]*>)${known.length ? `|(${known.join("|")})` : ""}`, "gi");
-  cmd.split("\n").forEach((line, i) => {
-    if (i) box.appendChild(document.createTextNode("\n"));
+  // Each command is its own block, with a gap before the next, so two never read as one.
+  cmd.split("\n").forEach((line) => {
+    const row = box.appendChild(el("span", "cmd-line"));
     (line.match(WORDS) || []).forEach((word) => {
-      if (/^\s+$/.test(word)) { box.appendChild(document.createTextNode(word)); return; }
+      if (/^\s+$/.test(word)) { row.appendChild(document.createTextNode(word)); return; }
       const w = el("span", "cmd-word");
       let at = 0;
       for (const m of word.matchAll(marks)) {
@@ -29,7 +30,7 @@ function paintCommand(box, cmd, names) {
         at = m.index + m[0].length;
       }
       if (at < word.length) w.appendChild(document.createTextNode(word.slice(at)));
-      box.appendChild(w);
+      row.appendChild(w);
     });
   });
 }

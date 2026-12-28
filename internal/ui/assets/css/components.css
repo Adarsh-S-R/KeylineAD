@@ -3281,6 +3281,14 @@ button.path-item {
   color: var(--text-primary);
 }
 
+.cmd-line {
+  display: block;
+}
+
+.cmd-line + .cmd-line {
+  margin-top: 10px;
+}
+
 .cmd-scan {
   color: var(--accent);
 }
