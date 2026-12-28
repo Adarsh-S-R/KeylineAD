@@ -515,7 +515,7 @@ function renderCypherTable(cols, rows) {
   const wrap = qs("cypherRowsWrap");
   wrap.innerHTML = "";
   if (rows.length === 0) {
-    wrap.appendChild(el("div", "choke-sub", "No rows returned"));
+    wrap.appendChild(el("p", "rows-empty", "No rows returned"));
     return;
   }
   const table = el("table");
@@ -1568,6 +1568,7 @@ export function drawGraph() {
   // matter (Tier-0, owned, focus, selected path).
   const showAllNodeLabels = zoom >= 0.6 || state.graphLayout.length <= 45;
   const nodeLabels = [];
+  const drawn = [];
   for (const n of state.graphLayout) {
     const hovered = state.hoveredNodeId === n.id;
     const selected = state.selectedNodeId === n.id;
@@ -1575,6 +1576,7 @@ export function drawGraph() {
     const inFocus = !dimOthers || activeNodeIds.has(n.id) || focusNodeIds.has(n.id);
     ctx.globalAlpha = inFocus ? (n.enabled === false ? 0.55 : 1) : 0.22;
     const rad = nodeRadius(n);
+    drawn.push(n);
 
     if (n.isOwned) {
       ctx.beginPath();
@@ -1637,24 +1639,35 @@ export function drawGraph() {
   const placed = [];
   const k = 1 / (zoom || 1);
   const overlaps = (r) => placed.some((q) => r.x0 < q.x1 && r.x1 > q.x0 && r.y0 < q.y1 && r.y1 > q.y0);
+  // A label must not hide another object either. The core of each circle counts, not its ring, so
+  // rows can sit close together.
+  const hidesNode = (r, own) => drawn.some((m) => {
+    if (m === own) return false;
+    const c = nodeRadius(m) * 0.6;
+    return r.x0 < m.x + c && r.x1 > m.x - c && r.y0 < m.y + c && r.y1 > m.y - c;
+  });
   for (const l of nodeLabels) {
     const { n, rad } = l;
     const full = displayName(n);
     const font = `${l.important ? 600 : 500} ${px(12.5)}px "Plus Jakarta Sans", sans-serif`;
     ctx.font = font;
-    const y = n.y + rad + px(13);
-    const rectFor = (t) => {
+    const below = n.y + rad + px(13);
+    const above = n.y - rad - px(13);
+    let y = below;
+    const rectFor = (t, at) => {
       const w = ctx.measureText(t).width + 12 * k;
-      return { x0: n.x - w / 2, x1: n.x + w / 2, y0: y - 9 * k, y1: y + 9 * k };
+      return { x0: n.x - w / 2, x1: n.x + w / 2, y0: at - 9 * k, y1: at + 9 * k };
     };
     const forced = l.hovered || l.selected;
     const candidates = forced ? [full.length > 40 ? full.slice(0, 38) + "\u2026" : full]
       : [full.length > 28 ? full.slice(0, 26) + "\u2026" : full, full.length > 16 ? full.slice(0, 14) + "\u2026" : null].filter(Boolean);
     let label = null;
     let rect = null;
-    for (const c of candidates) {
-      const r = rectFor(c);
-      if (forced || !overlaps(r)) { label = c; rect = r; break; }
+    place: for (const c of candidates) {
+      for (const at of [below, above]) {
+        const r = rectFor(c, at);
+        if (forced || (!overlaps(r) && !hidesNode(r, n))) { label = c; rect = r; y = at; break place; }
+      }
     }
     if (!label) continue;
     placed.push(rect);
