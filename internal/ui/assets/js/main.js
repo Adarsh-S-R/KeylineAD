@@ -567,8 +567,8 @@ function bindGraphSideResize() {
   const resizer = qs("graphSideResizer");
   const layout = document.querySelector(".graph-layout");
   if (!resizer || !layout) return;
-  const DEFAULT_W = 390;
-  const MIN_W = 300;
+  const DEFAULT_W = 430;
+  const MIN_W = 320;
   const maxW = () => Math.min(760, Math.round(layout.getBoundingClientRect().width * 0.62));
   const clamp = (w) => Math.max(MIN_W, Math.min(maxW(), Math.round(w)));
   const apply = (w) => layout.style.setProperty("--graph-side-w", clamp(w) + "px");
