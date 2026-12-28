@@ -395,12 +395,8 @@
   }
   .sidebar-nav {
     flex-direction: row;
-    overflow-x: auto;
-    scrollbar-width: none;
+    flex-wrap: wrap;
     gap: 4px;
-  }
-  .sidebar-nav::-webkit-scrollbar {
-    display: none;
   }
   .sidebar-section {
     flex-direction: row;

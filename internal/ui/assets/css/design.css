@@ -170,6 +170,8 @@ tbody tr.selected {
 }
 
 .lg-cov b { color: var(--accent); }
+/* Coverage is a share, not a part of the bar above, so it has no colour key */
+.bar-legend .lg-cov::before { display: none; }
 .hero-bar-block .hero-foot-sub { margin-top: -2px; }
 
 .choke-card .choke-list,
@@ -244,10 +246,8 @@ tbody tr.selected {
 }
 
 .leg-head {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   color: var(--text-muted);
   min-width: 52px;
 }
@@ -325,7 +325,7 @@ tbody tr.selected {
 
 /* Stack the posture hero and choke points once the content area gets narrow. Kept last so it
    wins over the two-column rule above. */
-@media (max-width: 1180px) {
+@media (max-width: 1260px) {
   .hero-grid { grid-template-columns: minmax(0, 1fr); }
   .choke-card .choke-list { flex: none; }
 }
@@ -364,10 +364,15 @@ button.path-item.path-alt { padding: 7px 10px; background: transparent; }
    shared --tier0 variable, which also drives graphics elsewhere that don't need 4.5:1. */
 [data-theme="light"] .tag.tag-tier0 { color: #9a5b0a; }
 .tag.tag-role { color: var(--accent); background: var(--accent-soft); }
-.choke-card .choke-fix { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+.choke-card .choke-fix { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .choke-card .choke-more { align-self: flex-start; margin-top: 2px; }
 .card-head .btn, .card-header .btn { white-space: nowrap; flex-shrink: 0; }
-.choke-card .choke-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* Beside the score the card is narrow: the text gets the full width and the numbers go under it */
+@media (min-width: 1261px) {
+  .choke-card .choke-item { flex-direction: column; gap: 6px; }
+  .choke-card .choke-item > div:first-child { width: 100%; }
+  .choke-card .choke-impact { flex-direction: row; align-items: baseline; gap: 10px; }
+}
 
 /* Phones: let the simulator and scan comparison shrink with the page instead of widening it. */
 @media (max-width: 880px) {
@@ -379,4 +384,18 @@ button.path-item.path-alt { padding: 7px 10px; background: transparent; }
   .drift-picker { flex-wrap: wrap; min-width: 0; }
   .drift-picker .kl-select { flex: 1 1 100%; }
   .drift-picker .kl-select-trigger { width: 100%; min-width: 0; }
+}
+
+@media (max-width: 880px) {
+  .page-header-inner { flex-wrap: wrap; }
+  .page-header .btn { white-space: nowrap; }
+  #tab-findings td:first-child { min-width: 180px; }
+}
+
+/* Small laptops: four severity tiles still fit on one line each */
+@media (min-width: 1261px) and (max-width: 1380px) {
+  .hero-split { grid-template-columns: 150px minmax(0, 1fr); }
+  .sev-strip { gap: 6px; }
+  .sev-cell { padding-left: 8px; padding-right: 6px; }
+  .sev-cell-k { gap: 4px; font-size: 11.5px; white-space: nowrap; }
 }

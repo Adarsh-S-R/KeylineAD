@@ -1,4 +1,4 @@
-import { state, hooks, qs, el, api, showToast, outcomeLabel } from "./state.js";
+import { state, hooks, qs, el, api, appendWords, showToast, outcomeLabel } from "./state.js";
 import { syncSelectUI } from "./ui-controls.js";
 
 let catalogLoaded = false;
@@ -222,7 +222,7 @@ function toggleRuleDetail(tr, r) {
     if (!text) return;
     const sec = el("div", "docs-rule-sec");
     sec.appendChild(el("div", "meta-label", label));
-    sec.appendChild(el(code ? "pre" : "p", code ? "code-box mono" : "insp-text", text));
+    sec.appendChild(code ? appendWords(el("pre", "code-box mono"), text) : el("p", "insp-text", text));
     box.appendChild(sec);
   };
   addSection("What it checks", r.description, false);
@@ -338,6 +338,13 @@ function bindDocsInteractions() {
     });
   });
 
+  // Options listed in the tables and text keep their dashes and name on one line.
+  document.querySelectorAll("#tab-docs .docs-tbl td.mono, #tab-docs code").forEach((cell) => {
+    if (cell.children.length || !/(^|\s)-{1,2}[A-Za-z]/.test(cell.textContent)) return;
+    const text = cell.textContent;
+    cell.textContent = "";
+    appendWords(cell, text);
+  });
   document.querySelectorAll("#tab-docs [data-copy-target]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const target = qs(btn.dataset.copyTarget);
