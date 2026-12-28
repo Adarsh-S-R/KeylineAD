@@ -574,7 +574,9 @@ function bindGraphSideResize() {
   const apply = (w) => layout.style.setProperty("--graph-side-w", clamp(w) + "px");
 
   const saved = Number(localStorage.getItem("kadGraphSideW"));
-  if (saved && saved >= MIN_W) apply(saved);
+  // Restore the saved width directly. Do not run it through clamp() here: the graph tab is hidden at
+  // load, so the layout measures ~0 wide and clamp() would collapse any saved width to the minimum.
+  if (saved && saved >= MIN_W) layout.style.setProperty("--graph-side-w", Math.min(760, saved) + "px");
 
   let dragging = false;
   const pointerX = (ev) => (ev.touches && ev.touches[0] ? ev.touches[0].clientX : ev.clientX);

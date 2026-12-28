@@ -1930,6 +1930,7 @@ tbody td:first-child {
 }
 
 .graph-layout {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--graph-side-w, 430px);
   gap: 12px;
@@ -1945,7 +1946,10 @@ tbody td:first-child {
 .graph-side-resizer {
   position: absolute;
   top: 0;
-  left: -8px;
+  /* Sits on the left edge of the right-hand column, anchored to the (non-scrolling) grid so it
+     stays put while the details panel scrolls. 7px = half the 14px grab width over the gap. */
+  right: calc(var(--graph-side-w, 430px) - 7px);
+  left: auto;
   width: 14px;
   height: 100%;
   cursor: col-resize;
@@ -1958,10 +1962,10 @@ tbody td:first-child {
 
 .graph-side-resizer::before {
   content: "";
-  width: 3px;
-  height: 46px;
+  width: 4px;
+  height: 64px;
   border-radius: 3px;
-  background: var(--border-strong);
+  background: var(--border-stronger, var(--border-strong));
   transition: background 120ms ease, height 120ms ease;
 }
 
