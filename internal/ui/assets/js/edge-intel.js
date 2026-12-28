@@ -1161,6 +1161,9 @@ export function getEdgeIntel({
     srcSam = computerSam(safeSrc);
     idNote = `# ${srcSam} is a computer account. Authenticate with its hash (-H <nt>) or AES key, not a password; swap -p '<pass>' for -H '<nt>' below.\n`;
   }
+  if (!["User", "Group", "Computer", "GMSA"].includes(srcKind)) {
+    idNote = `# ${stripDomain(srcName)} is not an account, so nothing can log in as it. Where a command uses it as the user name, put an account of your own.\n`;
+  }
   const ctx = { kind, srcName: markName(safeSrc), srcSam, srcKind, tgtName: markName(safeTgt), tgtKind, dom, dc };
   const renamed = safeSrc !== String(srcName || "") || safeTgt !== String(tgtName || "");
   const warn = (renamed ? "# Characters a shell would run were replaced with _ in the names below: check the real names first.\n" : "") + idNote;
@@ -1178,17 +1181,24 @@ export function getEdgeIntel({
 
   let linuxCmd = typeof base.linuxAbuse === "function" ? base.linuxAbuse(ctx) : base.linuxAbuse;
   if (linuxCmd !== poc) linuxCmd = quoteNames(linuxCmd);
+  const linuxSteps = linuxCmd;
   if (poc && EDGE_INTEL[kind]) {
     linuxCmd += `\n\n# Scan PoC note:\n# ${poc.replace(/\n/g, "\n# ")}`;
   }
 
+  const windowsSteps = quoteNames(typeof base.windowsAbuse === "function" ? base.windowsAbuse(ctx) : base.windowsAbuse);
+
   return {
     category: base.category,
     mitre: base.mitre,
+    // The commands alone, and the notes about them, for a panel that shows one step at a time.
+    linuxSteps,
+    windowsSteps,
+    notes: warn.split("\n").filter(Boolean).map((l) => l.replace(/^#\s*/, "")),
     summary: proof ? `${base.summary}\n\nEvidence: ${proof}` : base.summary,
     baseSummary: base.summary,
     linuxAbuse: warn + linuxCmd,
-    windowsAbuse: warn + quoteNames(typeof base.windowsAbuse === "function" ? base.windowsAbuse(ctx) : base.windowsAbuse),
+    windowsAbuse: warn + windowsSteps,
     opsec: base.opsec,
     remediation: remediation || base.remediation,
     references: base.references || [],
