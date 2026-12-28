@@ -178,6 +178,16 @@ const rEsc11 = getEdgeIntel({ kind: "ESC11", tgtName: "corp-DC01-CA@CORP.LOCAL",
 if (rEsc11.linuxSteps.includes("rpc://dc01.corp.local")) fail("ESC11 assumed CA runs on DC: " + rEsc11.linuxSteps);
 const rGca = getEdgeIntel({ kind: "GetChangesAll", srcName: "bob@CORP.LOCAL", domain: "corp.local", dcHost: "dc01.corp.local" });
 if (!rGca.linuxSteps.includes("GetChanges") || !rGca.windowsSteps.includes("GetChanges")) fail("GetChangesAll missing GetChanges note");
+for (const tk of ["Domain", "OU", "GPO", "CertTemplate"]) {
+  const wd = getEdgeIntel({ kind: "WriteDacl", srcName: "bob@CORP.LOCAL", tgtName: "TGT@CORP.LOCAL", tgtKind: tk, domain: "corp.local", dcHost: "dc01.corp.local" });
+  if (!wd.linuxSteps.includes("-target-dn ")) fail("WriteDacl on " + tk + " should use -target-dn: " + wd.linuxSteps);
+  if (wd.windowsSteps.includes("Whisker.exe")) fail("WriteDacl Windows on " + tk + " should not show Whisker: " + wd.windowsSteps);
+}
+for (const [kind, def] of Object.entries(EDGE_INTEL)) {
+  const r = getEdgeIntel({ kind, srcName: "bob@CORP.LOCAL", tgtName: "TGT@CORP.LOCAL", tgtKind: "User", domain: "corp.local", dcHost: "dc01.corp.local" });
+  for (const s of splitSteps(r.linuxSteps).steps) if (!s.title) fail(kind + " Linux step missing # title: " + s.cmd);
+  for (const s of splitSteps(r.windowsSteps).steps) if (!s.title) fail(kind + " Windows step missing # title: " + s.cmd);
+}
 process.exit(bad ? 1 : 0);
 `)
 }

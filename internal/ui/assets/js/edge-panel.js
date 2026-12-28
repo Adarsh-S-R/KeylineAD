@@ -149,8 +149,8 @@ export function renderChecks(args, names) {
 // The same program has two names: pip installs "certipy", Kali's own package "certipy-ad".
 const KALI_CERTIPY = "Installed Certipy from Kali's packages? Type certipy-ad instead of certipy.";
 const usesCertipy = (cmd) => /^certipy /m.test(cmd);
-const KALI_IMPACKET = "Installed Impacket with pip instead of Kali's packages? Type tool.py instead of impacket-tool (and impacket-tool on Kali).";
-const usesImpacket = (cmd) => /^(?:impacket-|\w+\.py\b)/m.test(cmd);
+const KALI_IMPACKET = "Using Impacket from pip instead of Kali? Type tool.py instead of impacket-tool (for example secretsdump.py instead of impacket-secretsdump).";
+const usesImpacket = (cmd) => /^(?:impacket-|(?:dacledit|owneredit|changepasswd|getST|getTGT|addcomputer|GetLAPSPassword|badsuccessor|ntlmrelayx|mssqlclient|wmiexec|dcomexec|secretsdump|ticketer|raiseChild)\.py\b)/m.test(cmd);
 
 const TOOL_NAMES = {
   nxc: "NetExec", netexec: "NetExec", certipy: "Certipy", net: "Samba's net", "evil-winrm": "Evil-WinRM",
