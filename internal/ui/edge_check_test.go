@@ -133,6 +133,32 @@ const rUser = getEdgeIntel({ kind: "AllowedToAct", srcName: "bob@CORP.LOCAL", sr
 if (/bob\$/.test(rUser.linuxSteps) || /bob\$/.test(rUser.windowsSteps)) {
   fail("AllowedToAct added $ to User srcKind: " + rUser.linuxSteps + " | " + rUser.windowsSteps);
 }
+for (const k of ["WriteDacl", "WriteOwner", "Owns", "AddKeyCredentialLink"]) {
+  const rc = getEdgeIntel({ kind: k, srcName: "bob@CORP.LOCAL", srcKind: "User", tgtName: "WS01.CORP.LOCAL", tgtKind: "Computer", domain: "corp.local", dcHost: "dc01.corp.local" });
+  if (!rc.linuxSteps.includes("WS01$")) fail(k + " on Computer missing WS01$: " + rc.linuxSteps);
+}
+const rLaps = getEdgeIntel({ kind: "ReadLAPSPassword", srcName: "bob@CORP.LOCAL", srcKind: "User", tgtName: "WS01.CORP.LOCAL", tgtKind: "Computer", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (!rLaps.linuxSteps.includes("-computer 'WS01'")) fail("ReadLAPSPassword GetLAPSPassword should use short name WS01: " + rLaps.linuxSteps);
+if (!rLaps.linuxSteps.includes("'WS01$'")) fail("ReadLAPSPassword bloodyAD should use WS01$: " + rLaps.linuxSteps);
+const rDom = getEdgeIntel({ kind: "WriteDacl", srcName: "bob@CORP.LOCAL", srcKind: "User", tgtName: "CORP.LOCAL", tgtKind: "Domain", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (!rDom.linuxSteps.includes("DC=corp,DC=local")) fail("WriteDacl on Domain should use DC=corp,DC=local: " + rDom.linuxSteps);
+for (const tk of ["Group", "GPO"]) {
+  const rgw = getEdgeIntel({ kind: "GenericWrite", srcName: "bob@CORP.LOCAL", srcKind: "User", tgtName: "Admins@CORP.LOCAL", tgtKind: tk, domain: "corp.local", dcHost: "dc01.corp.local" });
+  if (/certipy shadow|targetedKerberoast/.test(rgw.linuxSteps)) fail("GenericWrite on " + tk + " should not emit account attacks: " + rgw.linuxSteps);
+}
+for (const tk of ["SpoofSIDHistory", "CrossForestTrust"]) {
+  const rt = getEdgeIntel({ kind: tk, domain: "corp.local" });
+  if (!rt.linuxSteps.includes("-domain-sid")) fail(tk + " missing -domain-sid: " + rt.linuxSteps);
+}
+const rEsc10 = getEdgeIntel({ kind: "ESC10", domain: "corp.local" });
+if (!/certipy account update -u /.test(rEsc10.linuxSteps)) fail("ESC10 certipy account update missing -u: " + rEsc10.linuxSteps);
+const rFcp = getEdgeIntel({ kind: "ForceChangePassword", srcName: "bob@CORP.LOCAL", tgtName: "alice@CORP.LOCAL", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (!rFcp.linuxSteps.includes("-reset")) fail("ForceChangePassword changepasswd missing -reset: " + rFcp.linuxSteps);
+const rSql = getEdgeIntel({ kind: "SQLAdmin", srcName: "bob@CORP.LOCAL", tgtName: "SQL01.CORP.LOCAL", domain: "corp.local" });
+if (/enable_xp_cmdshell;\s*xp_cmdshell/.test(rSql.linuxSteps)) fail("SQLAdmin mssqlclient should not join commands with semicolon: " + rSql.linuxSteps);
+if (!rSql.windowsSteps.includes("show advanced options")) fail("SQLAdmin Windows missing show advanced options: " + rSql.windowsSteps);
+const rSgd = getEdgeIntel({ kind: "SelfGrantDelegation", srcName: "WS01$", srcKind: "Computer", domain: "corp.local", dcHost: "dc01.corp.local" });
+if (rSgd.windowsSteps.includes("...")) fail("SelfGrantDelegation Windows still unfinished: " + rSgd.windowsSteps);
 process.exit(bad ? 1 : 0);
 `)
 }

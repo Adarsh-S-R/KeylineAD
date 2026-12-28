@@ -149,6 +149,8 @@ export function renderChecks(args, names) {
 // The same program has two names: pip installs "certipy", Kali's own package "certipy-ad".
 const KALI_CERTIPY = "Installed Certipy from Kali's packages? Type certipy-ad instead of certipy.";
 const usesCertipy = (cmd) => /^certipy /m.test(cmd);
+const KALI_IMPACKET = "Installed Impacket with pip instead of Kali's packages? Type tool.py instead of impacket-tool (and impacket-tool on Kali).";
+const usesImpacket = (cmd) => /^(?:impacket-|\w+\.py\b)/m.test(cmd);
 
 const TOOL_NAMES = {
   nxc: "NetExec", netexec: "NetExec", certipy: "Certipy", net: "Samba's net", "evil-winrm": "Evil-WinRM",
@@ -181,6 +183,7 @@ export function renderSteps(text, names, docs) {
   const wrap = el("div", "guide");
   let marked = 0;
   let certipy = false;
+  let impacket = false;
   let unmarked = 0;
   steps.forEach((s) => {
     const step = el("div", "guide-step");
@@ -197,6 +200,7 @@ export function renderSteps(text, names, docs) {
     } else {
       const r = checkStep(cmd);
       certipy = certipy || usesCertipy(cmd);
+      impacket = impacket || usesImpacket(cmd);
       const shell = el("div", "guide-cmd");
       const box = el("pre", "cmd-box");
       paintCommand(box, cmd, names);
@@ -214,6 +218,7 @@ export function renderSteps(text, names, docs) {
   const foot = el("div", "guide-foot");
   if (unmarked) foot.appendChild(el("span", "", marked ? "Commands without a \u2713 were not compared with the tool." : "Commands here were not compared with the tool."));
   if (certipy) foot.appendChild(el("span", "", KALI_CERTIPY));
+  if (impacket) foot.appendChild(el("span", "", KALI_IMPACKET));
   foot.appendChild(link(`${docs.label} \u2197`, "edge-bh-link"));
   wrap.appendChild(foot);
   return wrap;
