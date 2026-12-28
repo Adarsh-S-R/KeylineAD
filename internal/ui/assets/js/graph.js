@@ -2520,17 +2520,17 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
   tabs.setAttribute("role", "tablist");
   const body = el("div", "insp-section edge-body");
 
-  // Checks are read-only and come first: they show whether the edge is really there. Each abuse
-  // command is compared with its tool's own option list, and one that would fail is not shown.
+  // General explains the edge and offers read-only checks that it is really there. Windows and Linux
+  // each hold that platform's commands, a sentence before each one.
   const checkArgs = {
     kind: edge.kind, srcName, srcKind: srcNode?.kind || "User", tgtName, tgtKind: tgtNode?.kind || "Object",
     tgtDN: tgtNode?.dn || "", domain, dcHost: dcNode?.name || ""
   };
   const names = [shortSrc, shortTgt, domain, dcNode?.name || ""];
   const docs = { url: intel.bhEdgeURL, label: intel.bhEdgeHasPage ? `${edge.kind} on BloodHound` : "BloodHound edge docs" };
-  const checksCard = (os) => renderChecks(checkArgs, names, os);
-  const linuxCard = () => renderSteps("Linux", intel.linuxSteps, names, docs);
-  const windowsCard = () => renderSteps("Windows", intel.windowsSteps, names, docs);
+  const checksCard = () => renderChecks(checkArgs, names);
+  const linuxGuide = () => renderSteps(intel.linuxSteps, names, docs);
+  const windowsGuide = () => renderSteps(intel.windowsSteps, names, docs);
   const append = (...nodes) => nodes.filter(Boolean).forEach((n) => body.appendChild(n));
 
   const renderTab = (which) => {
@@ -2544,11 +2544,11 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
       const what = el("div", "edge-what");
       what.appendChild(el("div", "edge-h", "What an attacker can do"));
       what.appendChild(el("p", "insp-text", intel.baseSummary || intel.summary));
-      append(what, renderNotes(intel.notes), checksCard(""), linuxCard(), windowsCard());
+      append(what, checksCard());
     } else if (which === "linux") {
-      append(renderNotes(intel.notes), checksCard("linux"), linuxCard());
+      append(renderNotes(intel.notes), linuxGuide());
     } else if (which === "windows") {
-      append(renderNotes(intel.notes), checksCard("windows"), windowsCard());
+      append(renderNotes(intel.notes), windowsGuide());
     } else if (which === "opsec") {
       body.appendChild(el("div", "edge-h", "What it leaves in the logs"));
       body.appendChild(el("p", "insp-text", intel.opsec));
@@ -2591,9 +2591,9 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
   };
 
   [
-    ["abuse", "Abuse"],
-    ["linux", "Linux"],
+    ["abuse", "General"],
     ["windows", "Windows"],
+    ["linux", "Linux"],
     ["opsec", "OPSEC"],
     ["fix", "Fix"]
   ].forEach(([id, label]) => {

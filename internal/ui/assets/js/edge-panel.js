@@ -60,14 +60,15 @@ function copyButton(what, getCmd) {
   return btn;
 }
 
+// trustLine marks a command whose options were compared with the real tool. A command without the
+// mark was not compared; the line under the steps says so once.
 function trustLine(r) {
   if (r.status === "ok") {
-    const t = el("div", "cmd-trust ok", `Options match ${r.tool}`);
-    t.title = "Every subcommand, module and option exists in this version of the tool. It does not mean the command was run in your domain.";
+    const t = el("div", "cmd-trust ok", `\u2713 ${r.tool}`);
+    t.title = "Every subcommand, module and option exists in this version of the tool. The command was not run in your domain.";
     return t;
   }
-  if (r.status === "ip") return el("div", "cmd-trust warn", `Change before running: ${r.why}.`);
-  return el("div", "cmd-trust", "Options not checked. Compare with the tool's help first.");
+  return r.status === "ip" ? el("div", "cmd-trust warn", `${r.why}.`) : null;
 }
 
 export function renderNotes(notes) {
@@ -81,15 +82,14 @@ function card(title, side) {
   const wrap = el("section", "cmd-card");
   const head = el("div", "cmd-card-head");
   head.appendChild(el("span", "edge-h", title));
-  if (side) head.appendChild(typeof side === "string" ? el("span", "cmd-card-side", side) : side);
+  head.appendChild(el("span", "cmd-card-side", side));
   wrap.appendChild(head);
   return wrap;
 }
 
-// renderChecks shows the read-only checks for an edge with a choice of tool. os "linux" or
-// "windows" keeps only the tools for that side.
-export function renderChecks(args, names, os = "") {
-  const all = edgeChecks(args).filter((c) => !os || (os === "windows") === (c.tool === "PowerShell"));
+// renderChecks shows the read-only checks for an edge with a choice of tool.
+export function renderChecks(args, names) {
+  const all = edgeChecks(args);
   if (!all.length) return null;
   const wrap = card("Check that it is real", "Read only");
   const row = el("div", "cmd-tools");
@@ -118,7 +118,9 @@ export function renderChecks(args, names, os = "") {
     paintCommand(box, cmd(), account ? [...names, account] : names);
     user.classList.toggle("hidden", !cur.cmd.includes("<user>"));
     foot.textContent = "";
-    foot.appendChild(trustLine(cur.tool === "PowerShell" ? { status: "unknown" } : checkStep(cur.cmd)));
+    const trust = cur.tool === "PowerShell" ? null : trustLine(checkStep(cur.cmd));
+    if (trust) foot.appendChild(trust);
+    foot.classList.toggle("hidden", !trust);
   };
   input.addEventListener("input", () => { account = input.value.trim(); draw(); });
   all.forEach((c) => {
@@ -143,45 +145,65 @@ export function renderChecks(args, names, os = "") {
   return wrap;
 }
 
-// renderSteps shows a command text one step at a time, each with its own Copy. A step whose command
-// the tool would reject is replaced by the reason and a link to the current documentation.
-export function renderSteps(title, text, names, docs) {
+const TOOL_NAMES = {
+  nxc: "NetExec", netexec: "NetExec", certipy: "Certipy", net: "Samba's net", "evil-winrm": "Evil-WinRM",
+  xfreerdp3: "FreeRDP", rpcclient: "rpcclient", mstsc: "Remote Desktop", certutil: "certutil"
+};
+
+// toolName reads the tool from the first word of a command, for a step that has no title.
+function toolName(cmd) {
+  const first = cmd.split(/\s/)[0].replace(/^\.[\\/]/, "");
+  const key = first.replace(/\.(exe|py)$/i, "");
+  if (TOOL_NAMES[key.toLowerCase()]) return TOOL_NAMES[key.toLowerCase()];
+  if (/^impacket-/.test(key)) return `Impacket's ${key.slice(9)}`;
+  if (/^(Get|Set|Add|New|Remove|Invoke|Find|Convert)-Domain/.test(key)) return "PowerView";
+  if (/^(Get|Set|Add|New|Remove|Invoke|Enter|Import|Find)-/.test(key)) return "PowerShell";
+  return /^[A-Za-z][\w-]*$/.test(key) ? key : "";
+}
+
+// renderSteps shows one platform the way a guide reads: a sentence, then its command, then the next
+// sentence. A command the installed tools no longer accept is left to the linked page, which is kept
+// up to date.
+export function renderSteps(text, names, docs) {
   const { steps, notes } = splitSteps(text);
-  const link = () => {
-    const a = el("a", "edge-bh-link", docs.label);
+  const link = (label, cls) => {
+    const a = el("a", cls, label);
     a.href = docs.url;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     return a;
   };
-  const wrap = card(title, link());
-  steps.forEach((s, i) => {
-    const step = el("div", "cmd-step");
+  const wrap = el("div", "guide");
+  let marked = 0;
+  let unmarked = 0;
+  steps.forEach((s) => {
+    const step = el("div", "guide-step");
     if (isProse(s.cmd)) {
-      if (s.title) step.appendChild(el("div", "cmd-step-title", s.title));
-      step.appendChild(el("p", "cmd-look", s.cmd));
+      step.appendChild(el("p", "guide-text", s.title ? `${s.title}. ${s.cmd}` : s.cmd));
       wrap.appendChild(step);
       return;
     }
-    const top = el("div", "cmd-step-head");
-    const label = el("div", "cmd-step-title");
-    if (steps.length > 1) label.appendChild(el("span", "cmd-step-n", String(i + 1)));
-    label.appendChild(el("span", "", s.title || "Run"));
-    top.appendChild(label);
-    step.appendChild(top);
+    const tool = toolName(s.cmd);
+    step.appendChild(el("p", "guide-text", s.title ? `${s.title.replace(/[.:]$/, "")}:` : tool ? `With ${tool}:` : "Run:"));
     const r = checkStep(s.cmd);
     if (r.status === "bad") {
-      const p = el("p", "cmd-hidden", `Not shown, because it would fail: ${r.why} (${r.tool}). Current command: `);
-      p.appendChild(link());
-      step.appendChild(p);
+      step.appendChild(link(`Open this step on BloodHound \u2197`, "guide-link"));
     } else {
-      top.appendChild(copyButton(s.title || title, () => s.cmd));
+      const shell = el("div", "guide-cmd");
       const box = el("pre", "cmd-box");
       paintCommand(box, s.cmd, names);
-      step.append(box, trustLine(r));
+      shell.append(box, copyButton(s.title || tool || "command", () => s.cmd));
+      step.appendChild(shell);
+      const trust = trustLine(r);
+      if (trust) step.appendChild(trust);
+      if (r.status === "ok") marked++; else unmarked++;
     }
     wrap.appendChild(step);
   });
-  notes.forEach((n) => wrap.appendChild(el("p", "cmd-step cmd-look", n)));
+  notes.forEach((n) => wrap.appendChild(el("p", "guide-text", n)));
+  const foot = el("div", "guide-foot");
+  if (unmarked) foot.appendChild(el("span", "", marked ? "Commands without a \u2713 were not compared with the tool." : "Commands here were not compared with the tool."));
+  foot.appendChild(link(`${docs.label} \u2197`, "edge-bh-link"));
+  wrap.appendChild(foot);
   return wrap;
 }

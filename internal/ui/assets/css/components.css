@@ -3137,14 +3137,9 @@ button.path-item {
   background: var(--bg-raised);
 }
 
-.cmd-card-side,
-.cmd-card-head .edge-bh-link {
+.cmd-card-side {
   font-size: 12px;
   color: var(--text-secondary);
-}
-
-.cmd-card-head .edge-bh-link {
-  color: var(--accent);
 }
 
 .cmd-tools {
@@ -3182,28 +3177,11 @@ button.path-item {
   padding: 12px 14px;
 }
 
-.cmd-step + .cmd-step {
-  border-top: 1px solid var(--border);
-}
-
 .cmd-step-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-}
-
-.cmd-step-title {
-  display: flex;
-  gap: 8px;
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.cmd-step-n {
-  color: var(--text-muted);
 }
 
 .cmd-look {
@@ -3290,9 +3268,80 @@ button.path-item {
   color: var(--sev-high);
 }
 
-.cmd-hidden {
+.cmd-foot.hidden {
+  display: none;
+}
+
+/* A platform's steps: a sentence, then its command */
+.guide {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-top: 4px;
+}
+
+.guide-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.guide-text {
   margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-primary);
+}
+
+.guide-cmd {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 12px 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.guide-cmd .cmd-box {
+  flex: 1;
+  min-width: 0;
+}
+
+.guide-cmd .copy-btn {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.guide-link {
+  align-self: flex-start;
+  padding: 7px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  color: var(--accent);
   font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.guide-link:hover {
+  border-color: var(--accent);
+}
+
+.guide-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
   line-height: 18px;
   color: var(--text-secondary);
 }
