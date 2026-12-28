@@ -2414,7 +2414,7 @@
     "id": "kad-cfg-045",
     "name": "MongoDB Unauthenticated Access",
     "description": "A domain-joined computer or Domain Controller runs a MongoDB server on TCP/27017 that answers a listDatabases command with no authentication. An unauthenticated MongoDB instance exposes every database it holds to full read, and typically write, access to anyone who can reach the port - one of the most common causes of mass data-exposure incidents in the wild.",
-    "hacker_insight": "mongo --host <host> --eval 'db.adminCommand(\"listDatabases\")' with no credentials lists every database; mongodump against an unauthenticated instance can exfiltrate the entire dataset in one command.",
+    "hacker_insight": "mongosh --host <host> --eval 'db.adminCommand(\"listDatabases\")' with no credentials lists every database; mongodump against an unauthenticated instance can exfiltrate the entire dataset in one command.",
     "verification_cmd": "mongosh --host <host> --eval 'db.adminCommand(\"listDatabases\")'",
     "remediation_summary": "Enable MongoDB's authentication/authorization (security.authorization: enabled), create least-privilege users, and bind MongoDB to localhost/an internal management interface only rather than the general network.",
     "remediation_cli": "mongod --auth --bind_ip 127.0.0.1",
