@@ -548,11 +548,11 @@ func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanRe
 	if c.Weight <= 0 {
 		switch c.Severity {
 		case model.SeverityCritical:
-			c.Weight = 10
+			c.Weight = 12
 		case model.SeverityHigh:
-			c.Weight = 5
+			c.Weight = 6
 		case model.SeverityModerate:
-			c.Weight = 2
+			c.Weight = 3
 		default:
 			c.Weight = 1
 		}

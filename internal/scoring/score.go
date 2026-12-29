@@ -9,7 +9,7 @@ import (
 
 // Calculate computes the overall posture score (0-100):
 //
-//	score = floor(100 × Σ(weight×difficulty for Secure) / Σ(weight×difficulty for Secure+Vulnerable))
+//	score = floor(100 × Σ(weight of Secure rules) / Σ(weight of Secure and Vulnerable rules))
 //
 // capped at 99 while any rule is Vulnerable, so an open finding never rounds to a perfect score.
 // NotEvaluable rules are excluded entirely, so a rule that could not run neither helps nor hurts.
@@ -31,7 +31,7 @@ func Evaluate(checks []model.CheckResult) (score int, available bool) {
 			continue
 		}
 		evaluated++
-		ws := float64(c.Weight) * float64(c.StarRating)
+		ws := float64(c.Weight)
 		totalSum += ws
 		if c.Outcome == model.OutcomeSecure {
 			secureSum += ws
