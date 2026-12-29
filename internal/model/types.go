@@ -309,6 +309,8 @@ type Group struct {
 }
 
 type OU struct {
+	// ObjectGUID is the directory objectGUID, upper case without braces (empty when not collected).
+	ObjectGUID            string `json:"objectGUID,omitempty"`
 	DN                    string
 	Name                  string
 	ProtectedFromDeletion bool
@@ -364,9 +366,11 @@ type Trust struct {
 
 // ADCS
 type CertificateAuthority struct {
-	Name    string
-	DN      string
-	DNSName string
+	// ObjectGUID is the directory objectGUID, upper case without braces (empty when not collected).
+	ObjectGUID string `json:"objectGUID,omitempty"`
+	Name       string
+	DN         string
+	DNSName    string
 	// RootOnly marks a CA known only from CN=Certification Authorities (an offline root).
 	RootOnly           bool `json:"rootOnly,omitempty"`
 	CAType             int  // 0=Enterprise Root, 1=Enterprise Sub, 3=Standalone Root
@@ -412,6 +416,8 @@ type CertificateAuthority struct {
 }
 
 type CertTemplate struct {
+	// ObjectGUID is the directory objectGUID, upper case without braces (empty when not collected).
+	ObjectGUID              string `json:"objectGUID,omitempty"`
 	ID                      string
 	Name                    string
 	DN                      string
@@ -441,6 +447,9 @@ type CertTemplate struct {
 
 // GPO
 type GPO struct {
+	// ObjectGUID is the directory objectGUID, upper case without braces (empty when not collected). GUID below is the
+	// policy GUID (the cn), which is a different value.
+	ObjectGUID  string `json:"objectGUID,omitempty"`
 	GUID        string
 	Name        string
 	DN          string
@@ -448,7 +457,9 @@ type GPO struct {
 	// Flags is the GPO's flags attribute: bit 0 = user settings disabled,
 	// bit 1 = computer settings disabled (3 = whole GPO disabled).
 	Flags int
-	ACEs  []ACE
+	// OwnerSID is the owner of the GPO object (empty when not collected).
+	OwnerSID string `json:"ownerSID,omitempty"`
+	ACEs     []ACE
 	// GptTmpl.inf parsed fields
 	PasswordPolicy   *PasswordPolicy
 	LockoutPolicy    *LockoutPolicy
@@ -616,6 +627,8 @@ type ACE struct {
 }
 
 type ObjectACL struct {
+	// ObjectGUID is the directory objectGUID, upper case without braces (empty when not collected).
+	ObjectGUID string `json:"objectGUID,omitempty"`
 	ObjectDN   string
 	ObjectType string // domain | ou | gpo | group | user | computer | ca | template | gmsa
 	OwnerSID   string
@@ -1076,7 +1089,7 @@ type CheckResult struct {
 	Category           string
 	Severity           Severity
 	Weight             int // 1–10
-	StarRating         int // 1–5 (difficulty)
+	StarRating         int // effort to fix, 1-5
 	IsEasyWin          bool
 	Outcome            Outcome
 	NotEvaluableReason string

@@ -601,7 +601,7 @@ func TestR1BuiltinAdminNotHygieneNoise(t *testing.T) {
 // The JSON guidance (by rule ID) must win over the curated by-name text, so rule fixes that
 // update rule_guidance.json show up in reports.
 func TestGuidanceJSONWinsOverCuratedText(t *testing.T) {
-	res := model.CheckResult{TestID: "kad-pam-012", Name: "Risky DCSync Permissions"}
+	res := model.CheckResult{TestID: "kad-pam-012", Name: "DCSync Rights Granted to Non-Privileged Principals"}
 	applyGuidance(&res)
 	rg := richByID["kad-pam-012"]
 	if rg.Description == "" {

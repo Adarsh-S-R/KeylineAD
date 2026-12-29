@@ -659,7 +659,7 @@ func (c *Client) CollectOUs() ([]model.OU, error) {
 		c.baseDN,
 		"(objectClass=organizationalUnit)",
 		[]string{"distinguishedName", "name", "gPLink", "gPOptions",
-			"isCriticalSystemObject", "nTSecurityDescriptor"},
+			"isCriticalSystemObject", "objectGUID", "nTSecurityDescriptor"},
 	)
 	if err != nil {
 		return nil, err
@@ -668,6 +668,7 @@ func (c *Client) CollectOUs() ([]model.OU, error) {
 	var ous []model.OU
 	for _, e := range entries {
 		ou := model.OU{
+			ObjectGUID:        objectGUID(e),
 			DN:                e.GetAttributeValue("distinguishedName"),
 			Name:              e.GetAttributeValue("name"),
 			BlocksInheritance: attrInt(e, "gPOptions")&1 != 0,
@@ -721,7 +722,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 	caEntries, err := c.searchWithSDFlags(
 		"CN=Certification Authorities,"+pkiBase,
 		"(objectClass=certificationAuthority)",
-		[]string{"cn", "distinguishedName", "cACertificate", "nTSecurityDescriptor"},
+		[]string{"cn", "distinguishedName", "cACertificate", "objectGUID", "nTSecurityDescriptor"},
 	)
 	if err != nil {
 		return nil, nil, false, false, err
@@ -733,7 +734,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		"(objectClass=pKIEnrollmentService)",
 		[]string{
 			"cn", "distinguishedName", "dNSHostName", "cACertificateDN", "cACertificate",
-			"certificateTemplates", "flags", "nTSecurityDescriptor",
+			"certificateTemplates", "flags", "objectGUID", "nTSecurityDescriptor",
 		},
 	)
 
@@ -756,6 +757,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
 		sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
 		cas = append(cas, model.CertificateAuthority{
+			ObjectGUID:         objectGUID(e),
 			Name:               cn,
 			DN:                 e.GetAttributeValue("distinguishedName"),
 			DNSName:            e.GetAttributeValue("dNSHostName"),
@@ -775,6 +777,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
 		sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
 		cas = append(cas, model.CertificateAuthority{
+			ObjectGUID:         objectGUID(e),
 			Name:               cn,
 			DN:                 e.GetAttributeValue("distinguishedName"),
 			RootOnly:           esErr == nil, // no enrollment service of that name
@@ -812,7 +815,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 			"pKIExtendedKeyUsage", "msPKI-RA-Signature",
 			"msPKI-Template-Schema-Version", "msPKI-Certificate-Application-Policy",
 			"msPKI-RA-Application-Policies", "msPKI-Minimal-Key-Size",
-			"msPKI-Template-Minor-Revision", "flags",
+			"msPKI-Template-Minor-Revision", "flags", "objectGUID",
 			"nTSecurityDescriptor", "pKIOverlapPeriod", "pKIExpirationPeriod",
 			"msPKI-Supersede-Templates", "revision",
 			"msPKI-Cert-Template-OID", "msPKI-Certificate-Policy", "msPKI-RA-Policies",
@@ -839,6 +842,7 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 		}
 		name := e.GetAttributeValue("cn")
 		t := model.CertTemplate{
+			ObjectGUID:              objectGUID(e),
 			Name:                    name,
 			DN:                      e.GetAttributeValue("distinguishedName"),
 			SchemaVersion:           attrInt(e, "msPKI-Template-Schema-Version"),
@@ -866,12 +870,17 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 	return cas, templates, oidLinksCollected, publishedCollected, nil
 }
 
+// objectGUID reads an entry's objectGUID in the form BloodHound uses: upper case, no braces.
+func objectGUID(e *ldap.Entry) string {
+	return strings.ToUpper(acl.FormatGUID(e.GetRawAttributeValue("objectGUID")))
+}
+
 // GPOs (LDAP portion - no SYSVOL)
 func (c *Client) CollectGPOs() ([]model.GPO, error) {
 	entries, err := c.searchWithSDFlags(
 		"CN=Policies,CN=System,"+c.baseDN,
 		"(objectClass=groupPolicyContainer)",
-		[]string{"cn", "distinguishedName", "displayName", "gPCFileSysPath", "flags", "gPCWQLFilter", "nTSecurityDescriptor"},
+		[]string{"cn", "distinguishedName", "displayName", "gPCFileSysPath", "flags", "gPCWQLFilter", "objectGUID", "nTSecurityDescriptor"},
 	)
 	if err != nil {
 		return nil, err
@@ -879,13 +888,15 @@ func (c *Client) CollectGPOs() ([]model.GPO, error) {
 
 	var gpos []model.GPO
 	for _, e := range entries {
-		_, gpoACEs := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+		gpoOwner, gpoACEs := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
 		gpo := model.GPO{
+			ObjectGUID:  objectGUID(e),
 			GUID:        e.GetAttributeValue("cn"),
 			Name:        e.GetAttributeValue("displayName"),
 			DN:          e.GetAttributeValue("distinguishedName"),
 			FileSysPath: e.GetAttributeValue("gPCFileSysPath"),
 			Flags:       attrInt(e, "flags"),
+			OwnerSID:    gpoOwner,
 			ACEs:        gpoACEs,
 			WMIFilter:   ParseGPCWQLFilter(e.GetAttributeValue("gPCWQLFilter")),
 		}
@@ -993,7 +1004,7 @@ func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 			BaseDN:     t.dn,
 			Scope:      ldap.ScopeBaseObject,
 			Filter:     "(objectClass=*)",
-			Attributes: []string{"nTSecurityDescriptor"},
+			Attributes: []string{"objectGUID", "nTSecurityDescriptor"},
 			// SD flags control: request DACL+OWNER+GROUP (0x07)
 			Controls: []ldap.Control{
 				ldap.NewControlString("1.2.840.113556.1.4.801", false, "\x30\x03\x02\x01\x07"),
@@ -1004,6 +1015,7 @@ func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 		}
 		ownerSID, aces, inheritable := parseSDRawFull(entry.Entries[0].GetRawAttributeValue("nTSecurityDescriptor"))
 		acls = append(acls, model.ObjectACL{
+			ObjectGUID:      objectGUID(entry.Entries[0]),
 			ObjectDN:        t.dn,
 			ObjectType:      t.objType,
 			OwnerSID:        ownerSID,

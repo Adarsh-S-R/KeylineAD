@@ -89,6 +89,8 @@ cd KeylineAD
 go build ./cmd/kad
 ```
 
+Go 1.21 or newer works; it downloads the Go version this project needs by itself. `kad` lands in `$(go env GOPATH)/bin`, so add that folder to your `PATH` if the command is not found.
+
 ### 2. Scan a domain
 
 The commands below are written for Linux and macOS. In Windows PowerShell, end a continued line with a backtick instead of `\`, and set the database with `$env:KAD_DB = "$HOME\keylinead.db"`.
@@ -223,7 +225,9 @@ Run KeylineAD only against environments you own or are explicitly authorized to 
 
 ## Contributing
 
-Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the source layout, how to add a check, and commit conventions.
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, the source layout, how to add a check, and commit conventions. To report a security problem, see [SECURITY.md](SECURITY.md).
+
+Parts of this project were written with AI assistance.
 
 ## License
 

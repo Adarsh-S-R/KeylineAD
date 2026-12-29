@@ -165,7 +165,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
               <li><strong>Title</strong> is required. <strong>Category</strong> defaults to <em>Custom Pentest Findings</em>; <strong>Severity</strong> to <em>High</em>; <strong>Outcome</strong> to <em>Vulnerable</em>.</li>
               <li><strong>Affected targets</strong>: comma-separated names (for example <code>svc_deploy, FILESRV01$</code>); they become the affected objects.</li>
               <li><strong>Description</strong>, <strong>Pentest verification</strong> and <strong>Remediation</strong> are free text and appear in the details panel and the HTML report.</li>
-              <li>It counts toward the score like any rule, weighted by severity (critical 10, high 5, moderate 2, low 1; difficulty 2), and appears in the severity counts and in every export.</li>
+              <li>It counts toward the score like any rule, weighted by severity (critical 12, high 6, moderate 3, low 1), and appears in the severity counts and in every export.</li>
               <li>It belongs to the active scan only and needs a loaded scan. Remove it with <strong>Delete custom</strong>.</li>
             </ul>
           </div>
@@ -216,10 +216,10 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
           <table class="docs-tbl">
             <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
             <tbody>
-              <tr><td>Rule / check</td><td>One test, such as <em>AS-REP Roastable Accounts</em>. Each has a category, severity, weight and difficulty rating.</td></tr>
+              <tr><td>Rule / check</td><td>One test, such as <em>Kerberos Pre-Authentication Disabled (AS-REP Roasting)</em>. Each has a category, severity, weight and effort rating.</td></tr>
               <tr><td>Outcome</td><td><strong>Secure</strong>: the rule ran and the setting is fine. <strong>Vulnerable</strong>: it ran and found a problem. <strong>Not evaluable</strong>: the data needed was not collected, so the rule is not counted either way. The reason is shown on the finding.</td></tr>
               <tr><td>Severity</td><td>Critical, High, Moderate or Low impact of a failing rule.</td></tr>
-              <tr><td>Weight &times; star</td><td>How much a rule counts in the score. Weight follows severity; the star rating is how hard the fix is.</td></tr>
+              <tr><td>Weight and effort</td><td>Weight is how much a rule counts in the score and follows its severity. Effort (1-5) is how much work the fix takes.</td></tr>
               <tr><td>Audit coverage</td><td>Share of rules that could be evaluated (Secure + Vulnerable). The score reflects only those rules, so a low coverage score is partial.</td></tr>
               <tr><td>Rule ID</td><td>A permanent label such as <code>kad-auth-001</code> or <code>kad-adcs-esc8</code>: <code>kad-</code>, the area (<code>auth</code>, <code>dir</code>, <code>cfg</code>, <code>pam</code>, or <code>adcs</code> for ADCS escalation rules), then a number. IDs never change once released, so you can reference a rule in tickets and compare scans over time.</td></tr>
               <tr><td>Easy win</td><td>A failing rule that is quick and low-risk to fix.</td></tr>
@@ -466,19 +466,20 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
       <article class="card docs-card" id="doc-scoring">
         <div class="card-head">
           <h2>Posture Scoring Methodology</h2>
-          <span class="meta-sub">Severity Weight &times; Star Difficulty</span>
+          <span class="meta-sub">Weighted by severity</span>
         </div>
         <p class="docs-lead">
           Only evaluated <code>Secure</code> and <code>Vulnerable</code> rules count toward the domain posture score. <code>NotEvaluable</code> rules (the data they need was not collected) neither help nor hurt it.
         </p>
         <ul class="docs-ul">
-          <li><strong>Weight</strong> follows severity (critical 10, high 5, moderate 2, low 1; catalog rules may use their own value). <strong>Star rating</strong> is remediation difficulty.</li>
+          <li><strong>Severity</strong> says how directly a finding leads to Tier-0. Critical: someone outside Tier-0 already has a direct route there, Tier-0 credentials are exposed, or data is open to anyone without a login. High: it takes one more condition, such as a relay, a cracked password or control of one other host. Moderate: it weakens a defence, or puts availability or logging at risk. Low: hygiene or something to review.</li>
+          <li><strong>Weight</strong> follows severity: critical 12, high 6, moderate 3, low 1. <strong>Effort</strong> (1-5) is how much work the fix takes and does not change the score.</li>
           <li>Crafted findings and analyst overrides count like any other rule; a rule overridden to <em>Not evaluable</em> drops out of the score.</li>
           <li>The score only covers rules that could be evaluated. Read it together with <em>Audit coverage</em> on the Overview.</li>
         </ul>
         <div class="code-block-wrap">
           <div class="code-block-head"><span>Posture Score Formula &amp; Grading Scale</span><button type="button" class="btn btn-sm copy-btn" data-copy-target="docCmdFormula">Copy</button></div>
-          <pre class="code-box mono" id="docCmdFormula">score = ceil( 100 * sum(weight * starRating for Secure) / sum(weight * starRating for Secure + Vulnerable) )
+          <pre class="code-box mono" id="docCmdFormula">score = floor( 100 * sum(weight of Secure rules) / sum(weight of Secure and Vulnerable rules) )
 
 Grades:  90-100 = A  |  75-89 = B  |  60-74 = C  |  40-59 = D  |  &lt; 40 = F</pre>
         </div>
@@ -556,7 +557,7 @@ Grades:  90-100 = A  |  75-89 = B  |  60-74 = C  |  40-59 = D  |  &lt; 40 = F</p
         <div class="docs-table-wrap docs-catalog-wrap">
           <table class="docs-tbl">
             <thead>
-              <tr><th>Rule</th><th>Category</th><th>Severity</th><th>Weight &times; Star</th><th>Status</th><th>Active scan</th></tr>
+              <tr><th>Rule</th><th>Category</th><th>Severity</th><th>Weight</th><th>Status</th><th>Active scan</th></tr>
             </thead>
             <tbody id="docRuleBody"></tbody>
           </table>

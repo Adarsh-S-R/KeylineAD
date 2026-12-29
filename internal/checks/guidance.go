@@ -54,67 +54,67 @@ type guidanceEntry struct {
 }
 
 var checkGuidance = map[string]guidanceEntry{
-	"AS-REP Roastable Accounts": {
+	"Kerberos Pre-Authentication Disabled (AS-REP Roasting)": {
 		Description:   "Accounts with DONT_REQ_PREAUTH (UAC 0x400000) allow attackers to request Kerberos AS-REP tickets without knowing the password and crack the encrypted part offline.",
 		HackerInsight: "nxc ldap <dc> -u user -p pass --asreproast asrep.txt && hashcat -m 18200 asrep.txt wordlist.txt",
 		Remediation:   "Set-ADAccountControl -Identity <user> -DoesNotRequirePreAuth $false",
 	},
-	"Kerberoastable Service Accounts": {
+	"User Accounts Exposed to Kerberoasting": {
 		Description:   "Enabled user accounts with registered ServicePrincipalNames (SPNs) allow any authenticated domain user to request TGS tickets encrypted with the account's password hash for offline cracking.",
 		HackerInsight: "nxc ldap <dc> -u user -p pass --kerberoasting tgs.txt && hashcat -m 13100 tgs.txt wordlist.txt",
 		Remediation:   "Migrate service accounts to gMSA (New-ADServiceAccount) or enforce 25+ char random passwords and AES-only msDS-SupportedEncryptionTypes=24.",
 	},
-	"Accounts with Password Not Required": {
+	"PASSWD_NOTREQD Flag Set on Accounts": {
 		Description:   "Accounts with PASSWD_NOTREQD (UAC 0x20) bypass domain minimum password length and complexity requirements and may hold blank passwords.",
 		HackerInsight: "nxc smb <dc> -u <target_user> -p '' --shares",
 		Remediation:   "Set-ADAccountControl -Identity <user> -PasswordNotRequired $false",
 	},
-	"KRBTGT Password Age": {
+	"krbtgt Password Not Rotated": {
 		Description:   "If the krbtgt password is not rotated periodically, compromised krbtgt NTLM/AES keys remain valid indefinitely for Golden Ticket forging.",
 		HackerInsight: "impacket-ticketer -nthash <krbtgt_nt> -domain-sid <sid> -domain <domain> Administrator",
 		Remediation:   "Rotate krbtgt twice (at least 10 hours apart) using Microsoft's official New-KrbtgtKeys.ps1 workflow.",
 	},
-	"Risky DCSync Permissions": {
+	"DCSync Rights Granted to Non-Privileged Principals": {
 		Description:   "Non-privileged principals hold DS-Replication-Get-Changes-All or GenericAll on the domain naming context, allowing full domain credential extraction via DRSUAPI.",
 		HackerInsight: "secretsdump.py '<domain>/<user>:<pass>@<dc>' -just-dc-ntlm",
 		Remediation:   "Remove non-DC/non-Enterprise-Admin replication ACEs on the domain root object ACL.",
 	},
-	"Unconstrained Delegations Detected": {
+	"Unconstrained Kerberos Delegation": {
 		Description:   "Non-DC systems/accounts configured for unconstrained Kerberos delegation cache incoming TGTs in LSASS memory, enabling privilege escalation via coercion (PrinterBug/PetitPotam).",
 		HackerInsight: "Coerce DC auth to compromised unconstrained host and extract DC$ TGT from LSASS, then DCSync.",
 		Remediation:   "Disable TrustedForDelegation (Set-ADAccountControl -Identity <obj> -TrustedForDelegation $false) or move to constrained delegation.",
 	},
-	"Privileged Users Allowed to Be Delegated": {
+	"Privileged Accounts Not Marked as Sensitive (Delegation Allowed)": {
 		Description:   "Privileged accounts are not marked 'Account is sensitive and cannot be delegated', allowing captured TGTs/S4U transitions to impersonate them.",
 		HackerInsight: "Add-ADGroupMember / S4U2Self impersonation when constrained delegation trusts target services.",
 		Remediation:   "Set-ADUser -Identity <user> -AccountNotDelegated $true and add to Protected Users.",
 	},
-	"Non-Administrative Users Can Add Computer Accounts": {
+	"Machine Account Quota Allows Domain Join by Any User": {
 		Description:   "ms-DS-MachineAccountQuota > 0 lets standard authenticated users join up to 10 arbitrary machine accounts for RBCD, Kerberos relay, or SPN-based attacks.",
 		HackerInsight: "bloodyAD -u <user> -p '<pass>' -d <domain> --host <dc> add computer 'FAKEPC$' 'Pass123!'",
 		Remediation:   "Set-ADDomain -Identity (Get-ADDomain) -Replace @{'ms-DS-MachineAccountQuota'='0'}",
 	},
-	"LAPS Not in Use": {
+	"LAPS Not Deployed": {
 		Description:   "Computers lack Local Administrator Password Solution (LAPS) expiry metadata, risking shared static local administrator credentials across endpoints.",
 		HackerInsight: "Check local admin hash reuse across subnets: nxc smb <cidr> -u Administrator -H <nt_hash> --local-auth",
 		Remediation:   "Deploy Windows LAPS (msLAPS) via GPO and restrict ReadPassword rights to Tiered admin groups.",
 	},
-	"Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)": {
+	"AD CS ESC1: Enrollee-Supplied Subject in Certificate Template": {
 		Description:   "ADCS template allows low-privileged enrollment, sets CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT, requires no manager approval, and includes an authentication EKU.",
 		HackerInsight: "certipy req -u <user>@<domain> -p '<pass>' -ca <ca> -template <tmpl> -upn Administrator@<domain>",
 		Remediation:   "Disable CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT or require Manager Approval and restrict Enroll ACLs.",
 	},
-	"Unrestricted Certificate Template Modification Rights in ADCS (ESC4)": {
+	"AD CS ESC4: Writable Certificate Template": {
 		Description:   "Non-privileged principals have GenericAll/WriteDacl/WriteOwner/WriteProperty on a certificate template and can reconfigure it into an ESC1 template.",
 		HackerInsight: "certipy template -u <user>@<domain> -p '<pass>' -template <tmpl> -save-old",
 		Remediation:   "Remove non-admin write ACEs from the template under CN=Certificate Templates,CN=Public Key Services.",
 	},
-	"Certificate Authority Allows Arbitrary SAN in ADCS (ESC6)": {
+	"AD CS ESC6: EDITF_ATTRIBUTESUBJECTALTNAME2 Enabled on CA": {
 		Description:   "The CA sets EDITF_ATTRIBUTESUBJECTALTNAME2, enabling enrollees on any client-auth template to specify arbitrary SANs for impersonation.",
 		HackerInsight: "certipy req -u <user>@<domain> -p '<pass>' -ca <ca> -template User -upn Administrator@<domain>",
 		Remediation:   "certutil -config '<host>\\<ca>' -setreg policy\\EditFlags -EDITF_ATTRIBUTESUBJECTALTNAME2 && net stop certsvc && net start certsvc",
 	},
-	"Web Enrollment Allows NTLM Relay in ADCS (ESC8)": {
+	"AD CS ESC8: NTLM Relay to Web Enrollment": {
 		Description:   "ADCS HTTP/HTTPS web enrollment (/certsrv/) accepts NTLM authentication without Extended Protection for Authentication (EPA), permitting NTLM relay.",
 		HackerInsight: "impacket-ntlmrelayx -t http://<ca>/certsrv/certfnsh.asp -smb2support --adcs --template DomainController",
 		Remediation:   "Disable unused Web Enrollment or enforce HTTPS + Extended Protection for Authentication (EPA) in IIS.",

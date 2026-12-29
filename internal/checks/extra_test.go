@@ -59,7 +59,7 @@ func TestDangerousControlAndOwners(t *testing.T) {
 
 func TestDangerousControlExcludesUnprivilegedObjects(t *testing.T) {
 	// A regular, unprivileged user object with a permissive ACE must not be reported as a
-	// "Dangerous Control over Privileged Objects" finding - only genuinely privileged targets.
+	// "Non-Privileged Control over Tier-0 Objects" finding - only genuinely privileged targets.
 	d := &model.ScanData{
 		Accounts: []model.Account{{DN: "CN=regular.employee,DC=x", SID: "S-1-5-21-1-9999"}},
 		ACLs: []model.ObjectACL{{

@@ -119,14 +119,14 @@ func parseACE(aceType, aceFlags byte, b []byte) (ace model.ACE, ok bool) {
 		objFlags := binary.LittleEndian.Uint32(b[offset : offset+4])
 		offset += 4
 		if objFlags&0x01 != 0 && len(b) >= offset+16 {
-			ace.ObjectType = formatGUID(b[offset : offset+16])
+			ace.ObjectType = FormatGUID(b[offset : offset+16])
 			if name, ok := ExtendedRightNames[ace.ObjectType]; ok {
 				ace.ObjectType = name + " (" + ace.ObjectType + ")"
 			}
 			offset += 16
 		}
 		if objFlags&0x02 != 0 && len(b) >= offset+16 {
-			g := formatGUID(b[offset : offset+16])
+			g := FormatGUID(b[offset : offset+16])
 			if name, ok := ClassNames[g]; ok {
 				ace.InheritedObjectType = name
 			} else {
@@ -161,8 +161,8 @@ func parseSID(b []byte) string {
 	return sid
 }
 
-// formatGUID converts 16 raw bytes to a lowercase UUID string (mixed-endian Windows format).
-func formatGUID(b []byte) string {
+// FormatGUID converts 16 raw bytes to a lowercase UUID string (mixed-endian Windows format).
+func FormatGUID(b []byte) string {
 	if len(b) < 16 {
 		return ""
 	}

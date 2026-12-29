@@ -10,7 +10,7 @@ import (
 
 func registerDirectoryChecks() {
 
-	// AdminSDHolder ACL Modified: a non-Tier-0 principal holds a takeover right on
+	// Non-Default Permissions on AdminSDHolder: a non-Tier-0 principal holds a takeover right on
 	// AdminSDHolder, which SDProp copies to every protected account and group within the hour.
 	Registry["kad-dir-027"] = func(data *model.ScanData) model.CheckResult {
 		priv := privilegedSIDs(data)
@@ -47,7 +47,7 @@ func registerDirectoryChecks() {
 		return notEvaluable("AdminSDHolder ACL not collected")
 	}
 
-	// External Trust Without SID Filtering: an outbound (we trust them) external trust - not a
+	// SID Filtering Disabled on External Trust: an outbound (we trust them) external trust - not a
 	// forest trust (0x8), not a parent/child or tree-root trust inside the forest (0x20), not an
 	// MIT realm - without TRUST_ATTRIBUTE_QUARANTINED_DOMAIN (0x4). SID filtering is enforced
 	// by the trusting side, so only trusts with the outbound bit (direction & 2) count.
@@ -68,7 +68,7 @@ func registerDirectoryChecks() {
 		return secure()
 	}
 
-	// Forest Trust with SID History Enabled: forest trusts filter SIDs by default; the weakening
+	// SID History Allowed Across Forest Trust: forest trusts filter SIDs by default; the weakening
 	// is TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL (0x40, "netdom /enablesidhistory:yes"), which lets
 	// SID history with RIDs >= 1000 from the other forest through. Outbound direction only.
 	Registry["kad-dir-016"] = func(data *model.ScanData) model.CheckResult {
@@ -87,7 +87,7 @@ func registerDirectoryChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Stale Computer Account Passwords (enabled, pwdLastSet > 90d). A computer that still logs
+	// Computer Account Passwords Not Rotated (enabled, pwdLastSet > 90d). A computer that still logs
 	// on but never changes its password points to DisablePasswordChange or a broken secure
 	// channel; one that does neither is an abandoned object.
 	Registry["kad-dir-008"] = func(data *model.ScanData) model.CheckResult {
@@ -113,7 +113,7 @@ func registerDirectoryChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Legacy Domain Functional Level Detected (< DFL 7 = Windows Server 2016)
+	// Outdated Domain Functional Level (< DFL 7 = Windows Server 2016)
 	Registry["kad-dir-003"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil {
 			return notEvaluable("domain info not collected")
@@ -128,7 +128,7 @@ func registerDirectoryChecks() {
 		return secure()
 	}
 
-	// No Domain Controller Redundancy: fewer than two writable DCs. RODCs cannot take over
+	// Domain Has a Single Domain Controller: fewer than two writable DCs. RODCs cannot take over
 	// writes, and the Entra Kerberos object (CN=AzureADKerberos) is not a DC at all.
 	Registry["kad-dir-004"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DCs) == 0 {
@@ -151,7 +151,7 @@ func registerDirectoryChecks() {
 		return vulnerable(1, obj)
 	}
 
-	// AD Recycle Bin Not Enabled
+	// Active Directory Recycle Bin Disabled
 	Registry["kad-dir-001"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil {
 			return notEvaluable("domain info not collected")
@@ -165,7 +165,7 @@ func registerDirectoryChecks() {
 		return secure()
 	}
 
-	// Accidental Deletion Protection Not on OUs. OU=Domain Controllers always exists, so an
+	// OUs Not Protected from Accidental Deletion. OU=Domain Controllers always exists, so an
 	// empty OU list means the OUs were not collected.
 	Registry["kad-dir-002"] = func(data *model.ScanData) model.CheckResult {
 		if !hasOUs(data) || len(data.OUs) == 0 {
@@ -183,7 +183,7 @@ func registerDirectoryChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Azure AD Kerberos Not Configured: Entra Connect is in use but there is no Entra Kerberos
+	// Microsoft Entra Kerberos Not Deployed: Entra Connect is in use but there is no Entra Kerberos
 	// server object (CN=AzureADKerberos,OU=Domain Controllers, with its krbtgt_AzureAD
 	// account). Detected by those objects, not by DC SPNs: the E3514235-... SPN is the DRS
 	// replication SPN every writable DC carries.
@@ -209,7 +209,7 @@ func registerDirectoryChecks() {
 		return vulnerable(1)
 	}
 
-	// Unsecured DNS Zone Configuration
+	// Unauthenticated DNS Zone Transfer (AXFR) Allowed
 	Registry["kad-dir-009"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DNSZones) == 0 {
 			return notEvaluable("DNS zone data not collected")
@@ -307,7 +307,7 @@ func registerDirectoryChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// No Fine-Grained Password Policies
+	// Fine-Grained Password Policies Not Defined
 	Registry["kad-dir-022"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.FGPPs) == 0 {
 			if !data.FGPPsCollected {
@@ -320,7 +320,7 @@ func registerDirectoryChecks() {
 		return secure()
 	}
 
-	// Inactive Trust Detected: a disabled trust object (trustDirection 0), or a trust whose
+	// Inactive or Disabled Domain Trust: a disabled trust object (trustDirection 0), or a trust whose
 	// interdomain trust account (FLATNAME$, UAC 0x800) has not rotated its password for 45
 	// days - the trust password changes every 30 days while both sides can reach each other.
 	Registry["kad-dir-007"] = func(data *model.ScanData) model.CheckResult {
