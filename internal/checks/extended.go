@@ -90,7 +90,7 @@ func isBroadRODCPrincipal(data *model.ScanData, dnOrSID string) bool {
 }
 
 func registerExtendedChecks() {
-	// Service Accounts with Weak SPNs: enabled non-krbtgt user accounts whose SPNs are
+	// Insecure SPN Configuration on Service Accounts: enabled non-krbtgt user accounts whose SPNs are
 	// malformed/wildcard/IP-targeted or paired with weak/unrotated credential settings.
 	Registry["kad-auth-019"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Accounts) == 0 {
@@ -119,7 +119,7 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// RODC Configuration Issues: missing Denied PRP list, overly broad RevealOnDemand, or missing ManagedBy.
+	// Insecure RODC Configuration: missing Denied PRP list, overly broad RevealOnDemand, or missing ManagedBy.
 	Registry["kad-dir-017"] = func(data *model.ScanData) model.CheckResult {
 		var rodcs []model.DomainController
 		for _, dc := range data.DCs {
@@ -160,7 +160,7 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// AD Integrated DNS Allows Unsecured Updates (MS-DNSP DSPROPERTY_ZONE_ALLOW_UPDATE == 1).
+	// Insecure Dynamic DNS Updates Allowed (MS-DNSP DSPROPERTY_ZONE_ALLOW_UPDATE == 1).
 	Registry["kad-dir-025"] = func(data *model.ScanData) model.CheckResult {
 		probed := false
 		var affected []model.AffectedObject
@@ -182,7 +182,7 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// SDProp Interval Too Long (AdminSDProtectFrequency > 3600 seconds on a DC).
+	// SDProp Run Interval Above Default (AdminSDProtectFrequency > 3600 seconds on a DC).
 	Registry["kad-dir-028"] = func(data *model.ScanData) model.CheckResult {
 		probed := false
 		var affected []model.AffectedObject
@@ -209,7 +209,7 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// LDAP Null Base Search Allowed (unauthenticated RootDSE namingContexts search).
+	// Domain Object Readable by Anonymous LDAP Bind (unauthenticated RootDSE namingContexts search).
 	Registry["kad-dir-029"] = func(data *model.ScanData) model.CheckResult {
 		probed := false
 		var affected []model.AffectedObject
@@ -231,7 +231,7 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Computers with SMB Signing Not Required (populated by --sweep-hosts).
+	// SMB Signing Not Enforced on Member Computers (populated by --sweep-hosts).
 	Registry["kad-cfg-005"] = func(data *model.ScanData) model.CheckResult {
 		probed := false
 		var affected []model.AffectedObject
@@ -253,7 +253,7 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Net Session Enumeration Allowed (SrvsvcSessionInfo grants non-admin read or anonymous srvsvc open).
+	// SMB Session Enumeration (NetSessionEnum) Not Restricted (SrvsvcSessionInfo grants non-admin read or anonymous srvsvc open).
 	Registry["kad-cfg-025"] = func(data *model.ScanData) model.CheckResult {
 		probed := false
 		var affected []model.AffectedObject
@@ -275,7 +275,7 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// WSUS Using Weak SSL Protocol (TLS <= 1.1 accepted on HTTPS WUServer, or SCHANNEL SSL3/TLS1.0 enabled in GPO).
+	// WSUS Accepts Deprecated TLS Versions (TLS <= 1.1 accepted on HTTPS WUServer, or SCHANNEL SSL3/TLS1.0 enabled in GPO).
 	Registry["kad-cfg-027"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		evaluated := false
@@ -305,7 +305,7 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Weak Certificate Encryption or Signing (CA certificate uses MD2/MD5/SHA1 or <2048-bit key).
+	// Weak CA Certificate Key or Signature Algorithm (CA certificate uses MD2/MD5/SHA1 or <2048-bit key).
 	Registry["kad-cfg-028"] = func(data *model.ScanData) model.CheckResult {
 		collected := false
 		var affected []model.AffectedObject
@@ -342,7 +342,7 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Weak Hashing Algorithm in Use (NoLMHash disabled or LMCompatibilityLevel < 3 via DC registry or GPO).
+	// LM Hash Storage or LM Authentication Enabled (NoLMHash disabled or LMCompatibilityLevel < 3 via DC registry or GPO).
 	Registry["kad-cfg-029"] = func(data *model.ScanData) model.CheckResult {
 		evaluated := false
 		var affected []model.AffectedObject

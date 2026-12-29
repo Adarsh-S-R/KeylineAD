@@ -1089,7 +1089,7 @@ type CheckResult struct {
 	Category           string
 	Severity           Severity
 	Weight             int // 1–10
-	StarRating         int // 1–5 (difficulty)
+	StarRating         int // effort to fix, 1-5
 	IsEasyWin          bool
 	Outcome            Outcome
 	NotEvaluableReason string

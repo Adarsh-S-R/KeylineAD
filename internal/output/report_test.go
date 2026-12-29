@@ -35,8 +35,8 @@ func TestWriteHTMLToWriterLightReport(t *testing.T) {
 		Checks: []model.CheckResult{
 			{
 				TestID:        "kad-auth-001",
-				Name:          "AS-REP Roastable Accounts",
-				Category:      "Authentication and Authorization",
+				Name:          "Kerberos Pre-Authentication Disabled (AS-REP Roasting)",
+				Category:      "Accounts and Sign-in",
 				Severity:      model.SeverityCritical,
 				Weight:        10,
 				StarRating:    2,
@@ -49,15 +49,15 @@ func TestWriteHTMLToWriterLightReport(t *testing.T) {
 			},
 			{
 				TestID:   "kad-dir-001",
-				Name:     "AD Recycle Bin Not Enabled",
-				Category: "Directory Services Issues",
+				Name:     "Active Directory Recycle Bin Disabled",
+				Category: "Domain and Forest",
 				Severity: model.SeverityModerate,
 				Outcome:  model.OutcomeSecure,
 			},
 			{
 				TestID:             "kad-cfg-001",
-				Name:               "Password in GPO",
-				Category:           "Policy and Configuration Management",
+				Name:               "Group Policy Preferences Password in SYSVOL (cpassword)",
+				Category:           "Servers and Network",
 				Severity:           model.SeverityCritical,
 				Outcome:            model.OutcomeNotEvaluable,
 				NotEvaluableReason: "SYSVOL not mounted",
@@ -109,7 +109,7 @@ func TestWriteHTMLToWriterLightReport(t *testing.T) {
 		`Scores by area`,
 		`Fix plan`,
 		`Findings and checks`,
-		`AS-REP Roastable Accounts`,
+		`Kerberos Pre-Authentication Disabled (AS-REP Roasting)`,
 		`CRIT-1`,
 		`id="finding-kad-auth-001"`,
 		`Why it matters`,
@@ -164,7 +164,7 @@ func TestAIEnrichmentFallbacks(t *testing.T) {
 				{
 					TestID:      "custom-001",
 					Name:        "Custom Unhardened SPN",
-					Category:    "Authentication and Authorization",
+					Category:    "Accounts and Sign-in",
 					Severity:    model.SeverityCritical,
 					Outcome:     model.OutcomeVulnerable,
 					IsCustom:    true,
@@ -255,7 +255,7 @@ func TestAIEnrichmentFallbacks(t *testing.T) {
 // An area with no completed check must not be shown as "0% OK": nothing was measured.
 func TestAreaWithoutChecksIsNotZeroPercent(t *testing.T) {
 	sr := &model.ScanResult{Domain: "x.local", Checks: []model.CheckResult{{
-		TestID: "kad-auth-001", Name: "AS-REP Roastable Accounts", Category: "Authentication and Authorization", Severity: model.SeverityHigh,
+		TestID: "kad-auth-001", Name: "Kerberos Pre-Authentication Disabled (AS-REP Roasting)", Category: "Accounts and Sign-in", Severity: model.SeverityHigh,
 		Outcome: model.OutcomeNotEvaluable, NotEvaluableReason: "accounts not collected",
 	}}}
 	var buf bytes.Buffer

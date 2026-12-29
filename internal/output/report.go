@@ -322,14 +322,18 @@ func functionalLevelName(lvl int) string {
 
 func shortCategoryName(name string) string {
 	switch name {
-	case "Authentication and Authorization":
-		return "Authentication"
-	case "Directory Services Issues":
-		return "Directory Services"
-	case "Policy and Configuration Management":
-		return "Policy & Config"
-	case "Privileged Access Management":
-		return "Privileged Access"
+	case "Accounts and Sign-in":
+		return "Accounts"
+	case "Domain and Forest":
+		return "Domain"
+	case "Certificate Services":
+		return "Certificates"
+	case "Group Policy and Passwords":
+		return "Group Policy"
+	case "Servers and Network":
+		return "Servers"
+	case "Tier-0 and Delegation":
+		return "Tier-0"
 	default:
 		return name
 	}

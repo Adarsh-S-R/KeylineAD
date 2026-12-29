@@ -163,7 +163,7 @@ function renderCatalogRows() {
     tdSev.appendChild(el("span", `tag sev-${r.severity}`, r.severity));
     tr.appendChild(tdSev);
 
-    tr.appendChild(el("td", "mono", `${r.weight} x ${r.starRating}`));
+    tr.appendChild(el("td", "mono", `${r.weight}`));
 
     const tdStat = el("td");
     const statTag = el("span", `tag ${r.implemented ? "out-Secure" : "out-NotEvaluable"}`, r.implemented ? "Implemented" : "Needs data");
@@ -214,7 +214,7 @@ function toggleRuleDetail(tr, r) {
 
   const facts = el("div", "docs-rule-facts");
   facts.appendChild(el("span", `tag sev-${r.severity}`, r.severity));
-  facts.appendChild(el("span", "mono", `weight ${r.weight} \u00d7 difficulty ${r.starRating}`));
+  facts.appendChild(el("span", "mono", `weight ${r.weight}, effort ${r.starRating} of 5`));
   if (r.isEasyWin) facts.appendChild(el("span", "tag out-NotEvaluable", "Easy win"));
   box.appendChild(facts);
 

@@ -62,7 +62,7 @@ func r1Join(names []string, max int) string {
 
 func registerPAMChecks() {
 
-	// Privileged Users Allowed to Be Delegated: enabled privileged accounts without "Account
+	// Privileged Accounts Not Marked as Sensitive (Delegation Allowed): enabled privileged accounts without "Account
 	// is sensitive and cannot be delegated" (NOT_DELEGATED, UAC 0x100000) and not in Protected
 	// Users (RID 525, nested membership included). Any service trusted for delegation can then
 	// impersonate them.
@@ -85,7 +85,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// DNS Admins Group Not Empty (effective members, nested groups expanded)
+	// Members Present in DnsAdmins Group (effective members, nested groups expanded)
 	Registry["kad-pam-002"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Groups) == 0 {
 			return notEvaluable("groups not collected")
@@ -102,7 +102,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// High Number of Privileged Users: more than 5 enabled accounts with effective membership
+	// Excessive Number of Privileged Accounts: more than 5 enabled accounts with effective membership
 	// of a protected group (nested groups and primary group included), the RID-500 account and
 	// krbtgt not counted.
 	Registry["kad-pam-003"] = func(data *model.ScanData) model.CheckResult {
@@ -128,7 +128,7 @@ func registerPAMChecks() {
 		return secure()
 	}
 
-	// LAPS Not in Use - enabled Windows member computers missing LAPS (legacy ms-Mcs or Windows
+	// LAPS Not Deployed - enabled Windows member computers missing LAPS (legacy ms-Mcs or Windows
 	// msLAPS), or whose LAPS password expired over 30 days ago while the computer is still
 	// logging on (the LAPS client is not rotating). Cluster name objects are skipped.
 	Registry["kad-pam-004"] = func(data *model.ScanData) model.CheckResult {
@@ -167,7 +167,7 @@ func registerPAMChecks() {
 		return secure()
 	}
 
-	// Non-Administrative Users Can Add Computer Accounts (ms-DS-MachineAccountQuota > 0, with
+	// Machine Account Quota Allows Domain Join by Any User (ms-DS-MachineAccountQuota > 0, with
 	// SeMachineAccountPrivilege still granted to a broad group on the DCs).
 	Registry["kad-pam-005"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil {
@@ -198,7 +198,7 @@ func registerPAMChecks() {
 		return vulnerable(1, obj)
 	}
 
-	// Possible DCShadow Activity: DC objects (SERVER_TRUST_ACCOUNT 0x2000) outside
+	// DCShadow Indicators Detected: DC objects (SERVER_TRUST_ACCOUNT 0x2000) outside
 	// OU=Domain Controllers, and non-DC computers that carry the DRS replication or GC SPN -
 	// DCShadow registers both to make a workstation look like a DC.
 	Registry["kad-pam-006"] = func(data *model.ScanData) model.CheckResult {
@@ -250,7 +250,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Privileged SIDs in sIDHistory (any Tier-0 SID, from this or another domain)
+	// Privileged SID in SID History (any Tier-0 SID, from this or another domain)
 	Registry["kad-pam-008"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
@@ -267,7 +267,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Unconstrained Delegations Detected (enabled computers + accounts, excluding DCs and RODCs)
+	// Unconstrained Kerberos Delegation (enabled computers + accounts, excluding DCs and RODCs)
 	Registry["kad-pam-014"] = func(data *model.ScanData) model.CheckResult {
 		dcDNs := r1DCDNs(data)
 		var affected []model.AffectedObject
@@ -290,7 +290,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Risky DCSync Permissions: a principal that, from the domain root's ACL, ends up holding
+	// DCSync Rights Granted to Non-Privileged Principals: a principal that, from the domain root's ACL, ends up holding
 	// both DS-Replication-Get-Changes and DS-Replication-Get-Changes-All (or -In-Filtered-Set),
 	// or full control / all extended rights, which include both. Rights are combined per
 	// principal across the groups it belongs to. DCs, Enterprise DCs, Administrators, Domain
@@ -303,7 +303,7 @@ func registerPAMChecks() {
 		return r1DCSync(data, root)
 	}
 
-	// Schema Admins Group Not Empty (RID 518, nested membership expanded, enabled members)
+	// Permanent Members in Schema Admins Group (RID 518, nested membership expanded, enabled members)
 	Registry["kad-pam-032"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Groups) == 0 {
 			return notEvaluable("groups not collected")
@@ -339,7 +339,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// gMSAs Not in Use
+	// Group Managed Service Accounts Not Deployed
 	Registry["kad-pam-033"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GMSAs) == 0 {
 			if !data.GMSAsCollected {
@@ -352,7 +352,7 @@ func registerPAMChecks() {
 		return secure()
 	}
 
-	// gMSA with Stale Password: pwdLastSet older than its msDS-ManagedPasswordInterval (30
+	// gMSA Password Not Rotated: pwdLastSet older than its msDS-ManagedPasswordInterval (30
 	// days by default) plus 7 days. The password is only recomputed when next requested after
 	// the interval, so a few days over is normal.
 	Registry["kad-pam-027"] = func(data *model.ScanData) model.CheckResult {
@@ -387,7 +387,7 @@ func registerPAMChecks() {
 		return secure()
 	}
 
-	// Built-In Administrator Account Password Not Rotated: the enabled RID-500 account's
+	// Built-in Administrator (RID 500) Password Not Rotated: the enabled RID-500 account's
 	// password is older than 180 days. (Routine use of the account is kad-auth-003.)
 	Registry["kad-pam-017"] = func(data *model.ScanData) model.CheckResult {
 		if !r1HasPwdLastSet(data, false) {
@@ -405,7 +405,7 @@ func registerPAMChecks() {
 		return notEvaluable("built-in Administrator (RID 500) not among the collected accounts")
 	}
 
-	// Computer Account Detected in Privileged Group (effective membership, DCs excluded)
+	// Computer Account Member of Privileged Group (effective membership, DCs excluded)
 	Registry["kad-pam-018"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Groups) == 0 {
 			return notEvaluable("groups not collected")
@@ -608,7 +608,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Disabled Privileged Accounts (cleanup hygiene - disabled accounts still in privileged
+	// Disabled Accounts in Privileged Groups (cleanup hygiene - disabled accounts still in privileged
 	// groups; krbtgt is disabled by AD design)
 	Registry["kad-pam-019"] = func(data *model.ScanData) model.CheckResult {
 		isPriv := r1PrivAccounts(data)
@@ -628,7 +628,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Inactive Privileged Users: enabled privileged accounts not logged on for 90 days (+14 days
+	// Dormant Privileged Accounts: enabled privileged accounts not logged on for 90 days (+14 days
 	// lastLogonTimestamp lag), or never logged on and older than 30 days.
 	Registry["kad-pam-020"] = func(data *model.ScanData) model.CheckResult {
 		if !r1HasLastLogon(data) {
@@ -655,7 +655,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Privileged Group Contains Foreign Security Principal: every protected group (and group
+	// Foreign Security Principals in Privileged Groups: every protected group (and group
 	// nested in one) with a member from another domain or forest, one entry per group.
 	Registry["kad-pam-021"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Groups) == 0 {
@@ -685,7 +685,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Possible Duplicated Accounts: replication-conflict objects (CNF: in the RDN) and
+	// Duplicate or Conflicting Account Objects (CNF): replication-conflict objects (CNF: in the RDN) and
 	// sAMAccountName collisions renamed by AD ($DUPLICATE-...). Both mean two objects were
 	// created for one name and the "loser" may still hold rights or group membership.
 	Registry["kad-pam-031"] = func(data *model.ScanData) model.CheckResult {
@@ -784,7 +784,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Administrator Accounts with Email Addresses
+	// Email Address Set on Privileged Accounts
 	Registry["kad-pam-016"] = func(data *model.ScanData) model.CheckResult {
 		isPriv := r1PrivAccounts(data)
 		var affected []model.AffectedObject
@@ -799,7 +799,7 @@ func registerPAMChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Operator Groups in Use: Account, Server, Print or Backup Operators (S-1-5-32-548..551)
+	// Members Present in Built-in Operator Groups: Account, Server, Print or Backup Operators (S-1-5-32-548..551)
 	// with any effective member, one entry per group.
 	Registry["kad-pam-029"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.Groups) == 0 {

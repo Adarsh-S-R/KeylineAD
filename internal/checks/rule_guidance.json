@@ -1,7 +1,7 @@
 [
   {
     "id": "kad-auth-001",
-    "name": "AS-REP Roastable Accounts",
+    "name": "Kerberos Pre-Authentication Disabled (AS-REP Roasting)",
     "description": "Accounts with the DONT_REQ_PREAUTH flag set allow attackers to request Kerberos AS-REP tickets without providing a password. This enables offline brute-force attacks against the user's password hash, leading to potential account compromise.",
     "hacker_insight": "Attackers use tools like nxc or Rubeus to request tickets for these accounts and crack them offline. This provides a low-noise path to domain user credentials.",
     "verification_cmd": "Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' -Properties DoesNotRequirePreAuth",
@@ -31,7 +31,7 @@
   },
   {
     "id": "kad-auth-003",
-    "name": "Default Administrator Account in Use",
+    "name": "Built-in Administrator (RID 500) in Active Use",
     "description": "The domain's built-in Administrator account (RID 500, found by SID so a renamed account is still detected) is enabled and has logged on in the last 30 days. It cannot be locked out, is the first account attackers target, and should be kept for break-glass use only, with day-to-day administration done through named admin accounts.",
     "hacker_insight": "Attackers spray and pass-the-hash against the RID-500 account because it never locks out; if it is used daily its credentials are likely cached on admin workstations and servers.",
     "verification_cmd": "Get-ADUser -Filter * -Properties LastLogonDate,SID | Where-Object { $_.SID.Value -like '*-500' } | Select-Object SamAccountName,Enabled,LastLogonDate",
@@ -45,7 +45,7 @@
   },
   {
     "id": "kad-auth-004",
-    "name": "Kerberoastable Service Accounts",
+    "name": "User Accounts Exposed to Kerberoasting",
     "description": "Enabled user accounts with registered ServicePrincipalNames (SPNs) allow any authenticated user to request TGS tickets. These tickets are encrypted with the account's password hash, which can be cracked offline.",
     "hacker_insight": "Attackers use tools like GetUserSPNs.py to identify these accounts and extract TGS tickets for offline cracking. This is a primary method for escalating to service account privileges.",
     "verification_cmd": "Get-ADUser -LDAPFilter '(&(servicePrincipalName=*)(!(sAMAccountName=krbtgt)))' -Properties servicePrincipalName,msDS-SupportedEncryptionTypes,PasswordLastSet",
@@ -60,7 +60,7 @@
   },
   {
     "id": "kad-auth-005",
-    "name": "Weak Kerberos Encryption on User and Computer Accounts",
+    "name": "Accounts Without AES Kerberos Encryption",
     "description": "Enabled user accounts whose Kerberos keys stop at RC4: msDS-SupportedEncryptionTypes is set without the AES bits (0x8/0x10) but with RC4 (0x4), or the attribute is unset on an account that has an SPN, so service tickets for it fall back to the DC default, RC4-HMAC on DCs without the newer AES-only default. RC4 tickets crack far faster offline (Kerberoasting) and RC4 is being removed from Windows. DES-only accounts are reported by kad-auth-020.",
     "hacker_insight": "Attackers request RC4-encrypted service tickets for these accounts (Rubeus kerberoast /rc4opsec or GetUserSPNs.py) and crack them with hashcat -m 13100, which is many times faster than AES (-m 19700).",
     "verification_cmd": "Get-ADUser -Filter 'Enabled -eq $true' -Properties msDS-SupportedEncryptionTypes,ServicePrincipalName | Where-Object { ($_.'msDS-SupportedEncryptionTypes' -band 0x18) -eq 0 -and ($_.'msDS-SupportedEncryptionTypes' -band 0x4 -or $_.ServicePrincipalName) }",
@@ -74,7 +74,7 @@
   },
   {
     "id": "kad-auth-006",
-    "name": "KRBTGT Password Age",
+    "name": "krbtgt Password Not Rotated",
     "description": "The KRBTGT account password is used to sign Kerberos tickets. If not rotated, compromised keys allow for permanent Golden Ticket persistence.",
     "hacker_insight": "Attackers who have obtained the KRBTGT hash can forge tickets for any user in the domain. Rotating the password twice invalidates existing forged tickets.",
     "verification_cmd": "Get-ADUser -Identity krbtgt -Properties PasswordLastSet",
@@ -88,7 +88,7 @@
   },
   {
     "id": "kad-auth-007",
-    "name": "Accounts with Password Not Required",
+    "name": "PASSWD_NOTREQD Flag Set on Accounts",
     "description": "The PASSWD_NOTREQD flag allows accounts to exist without a password. This bypasses domain password complexity and length policies.",
     "hacker_insight": "Attackers identify these accounts to gain access without needing to crack or guess a password. It is a trivial entry point for lateral movement.",
     "verification_cmd": "Get-ADUser -Filter 'PasswordNotRequired -eq $true'",
@@ -102,7 +102,7 @@
   },
   {
     "id": "kad-auth-008",
-    "name": "Inactive User Accounts",
+    "name": "Dormant User Accounts Still Enabled",
     "description": "Enabled user accounts that have logged on before but not in the last 90 days (plus 14 days for lastLogonTimestamp replication lag). Forgotten accounts keep their rights and group memberships and are rarely monitored. Accounts that never logged on are reported by kad-auth-017; Guest, krbtgt, DefaultAccount and trust accounts are skipped by RID.",
     "hacker_insight": "Attackers target stale accounts because they are less likely to trigger alerts or be noticed by administrators. They are ideal for maintaining persistence.",
     "verification_cmd": "Search-ADAccount -AccountInactive -UsersOnly -TimeSpan 104.00:00:00 | Where-Object { $_.Enabled }",
@@ -116,7 +116,7 @@
   },
   {
     "id": "kad-auth-009",
-    "name": "Stale User Account Passwords",
+    "name": "User Passwords Not Changed Recently",
     "description": "Enabled user accounts whose password was last set more than 365 days ago, including accounts whose password never expires (those keep old passwords the longest). Old passwords are more likely to appear in breach corpora and to have been cracked or reused.",
     "hacker_insight": "Attackers use password spraying against accounts with old passwords, as these are more likely to be reused or weak.",
     "verification_cmd": "Get-ADUser -Filter 'Enabled -eq $true' -Properties PasswordLastSet,PasswordNeverExpires | Where-Object { $_.PasswordLastSet -lt (Get-Date).AddDays(-365) }",
@@ -130,7 +130,7 @@
   },
   {
     "id": "kad-auth-010",
-    "name": "Users with Password Never Expires",
+    "name": "Non-Expiring Passwords (DONT_EXPIRE_PASSWORD)",
     "description": "Enabled accounts with 'Password never expires' (userAccountControl 0x10000), or a domain password policy with no maximum password age, which makes every password non-expiring. Such passwords are rarely changed after a compromise.",
     "hacker_insight": "Attackers prioritize these accounts because they do not need to worry about password rotation invalidating their access.",
     "verification_cmd": "Get-ADUser -Filter 'PasswordNeverExpires -eq $true'",
@@ -144,7 +144,7 @@
   },
   {
     "id": "kad-auth-011",
-    "name": "Account Lockout Policy Not Configured",
+    "name": "Missing Account Lockout Threshold",
     "description": "The domain's account lockout threshold (lockoutThreshold on the domain root, the policy for every account without a PSO) is 0, so there is no lockout. Fine-grained password policies only cover their msDS-PSOAppliesTo targets and cannot make the domain safe; PSOs that themselves set a threshold of 0 are listed as well.",
     "hacker_insight": "Attackers use slow-and-low password spraying to avoid detection while eventually guessing the correct password for an account.",
     "verification_cmd": "Get-ADDefaultDomainPasswordPolicy",
@@ -158,7 +158,7 @@
   },
   {
     "id": "kad-auth-012",
-    "name": "LDAP Signing Not Enforced on DCs",
+    "name": "LDAP Signing Not Required on Domain Controllers",
     "description": "Without LDAP signing, LDAP traffic is vulnerable to man-in-the-middle attacks. Attackers can intercept and modify requests between clients and domain controllers.",
     "hacker_insight": "Attackers use tools like Responder to intercept LDAP traffic and perform relay attacks if signing is not enforced.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity'",
@@ -172,7 +172,7 @@
   },
   {
     "id": "kad-auth-013",
-    "name": "LDAPS Channel Binding Not Required",
+    "name": "LDAP Channel Binding Not Enforced",
     "description": "LDAPS channel binding prevents man-in-the-middle attacks by binding the authentication to the TLS channel. Without it, LDAPS is still vulnerable to relaying.",
     "hacker_insight": "Attackers can relay authentication requests to LDAPS if channel binding is not enforced, even over encrypted connections.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LdapEnforceChannelBinding'",
@@ -186,7 +186,7 @@
   },
   {
     "id": "kad-auth-014",
-    "name": "Anonymous LDAP Enumeration Allowed",
+    "name": "Anonymous LDAP Access to the Directory",
     "description": "Allowing anonymous LDAP queries (dSHeuristics 7th character = 2, fLDAPBlockAnonOps off) enables attackers to enumerate domain users, groups, and computers without authentication. Not Evaluable when dSHeuristics could not be read.",
     "hacker_insight": "Attackers use anonymous LDAP to map the network, identify targets, and gather information for further exploitation.",
     "verification_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics",
@@ -200,7 +200,7 @@
   },
   {
     "id": "kad-auth-015",
-    "name": "NTLMv1 Authentication Allowed",
+    "name": "NTLMv1 Accepted by Domain Controllers",
     "description": "NTLMv1 is cryptographically broken and easily cracked. Allowing it in the domain exposes credentials to rapid offline recovery.",
     "hacker_insight": "Attackers force NTLMv1 authentication to capture and crack hashes in seconds, bypassing modern password complexity.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name 'LmCompatibilityLevel'",
@@ -214,7 +214,7 @@
   },
   {
     "id": "kad-auth-016",
-    "name": "Accounts with SID History",
+    "name": "SID History Present on Accounts",
     "description": "SID History allows an account to inherit permissions from another account. If an account has a high-privilege SID in its history, it can be used for privilege escalation.",
     "hacker_insight": "Attackers inject high-privilege SIDs into the SID History of a compromised account to gain unauthorized access to resources.",
     "verification_cmd": "Get-ADObject -LDAPFilter '(sIDHistory=*)' -Properties sIDHistory | Select-Object Name,ObjectClass,sIDHistory",
@@ -228,7 +228,7 @@
   },
   {
     "id": "kad-auth-017",
-    "name": "Stale User Accounts Never Logged On",
+    "name": "Enabled Accounts That Never Logged On",
     "description": "Enabled accounts that have never logged on and were created more than 30 days ago (newer accounts are skipped: lastLogonTimestamp stays empty until the first logon replicates). These are often test, pre-provisioned or forgotten accounts with initial passwords.",
     "hacker_insight": "Attackers use these accounts to gain a foothold in the domain, as they are often overlooked by security monitoring.",
     "verification_cmd": "Get-ADUser -Filter 'Enabled -eq $true' -Properties LastLogonDate,whenCreated | Where-Object { -not $_.LastLogonDate -and $_.whenCreated -lt (Get-Date).AddDays(-30) }",
@@ -242,7 +242,7 @@
   },
   {
     "id": "kad-auth-018",
-    "name": "Reversible Password Encryption Enabled on Users",
+    "name": "Reversible Encryption Enabled on User Accounts",
     "description": "Storing passwords with reversible encryption allows the password to be recovered if the database is compromised. This is a significant security risk.",
     "hacker_insight": "Attackers who gain access to the NTDS.dit file can easily recover passwords stored with reversible encryption.",
     "verification_cmd": "Get-ADUser -LDAPFilter '(userAccountControl:1.2.840.113556.1.4.803:=128)' | Select-Object SamAccountName,Enabled",
@@ -256,7 +256,7 @@
   },
   {
     "id": "kad-auth-019",
-    "name": "Service Accounts with Weak SPNs",
+    "name": "Insecure SPN Configuration on Service Accounts",
     "description": "Service accounts with poorly defined SPNs can lead to unintended Kerberoasting targets or privilege escalation paths.",
     "hacker_insight": "Attackers analyze SPNs to identify high-value service accounts and target them for Kerberoasting.",
     "verification_cmd": "Get-ADUser -Filter 'ServicePrincipalName -like \"*/*\"' -Properties ServicePrincipalName",
@@ -270,7 +270,7 @@
   },
   {
     "id": "kad-auth-020",
-    "name": "Accounts with DES Encryption Only",
+    "name": "DES-Only Kerberos Accounts (USE_DES_KEY_ONLY)",
     "description": "Enabled accounts restricted to DES: USE_DES_KEY_ONLY (userAccountControl 0x200000) or an msDS-SupportedEncryptionTypes value with only DES bits. DES is broken and disabled by default since Windows 7/2008 R2, so these accounts either fail Kerberos or force DES to stay enabled.",
     "hacker_insight": "Attackers exploit the weakness of DES to quickly recover cleartext passwords from captured traffic.",
     "verification_cmd": "Get-ADUser -LDAPFilter '(userAccountControl:1.2.840.113556.1.4.803:=2097152)' -Properties msDS-SupportedEncryptionTypes",
@@ -284,7 +284,7 @@
   },
   {
     "id": "kad-auth-021",
-    "name": "Entra ID Sync Account Detected",
+    "name": "Entra Connect Synchronization Account Present",
     "description": "Entra ID (Azure AD) Connect accounts exist in the domain: the MSOL_ AD DS connector account, which holds directory replication (DCSync) rights, the AZUREADSSOACC$ Seamless SSO computer account, whose key can forge Kerberos tickets to Entra ID, and Cloud Sync agent gMSAs. They are Tier-0 assets and are listed so they get Tier-0 protection; Secure means none were found.",
     "hacker_insight": "Attackers target the MSOL_ account to perform DCSync attacks or manipulate cloud-synced attributes. The blast radius includes full control over the hybrid identity bridge.",
     "verification_cmd": "Get-ADUser -LDAPFilter '(sAMAccountName=MSOL_*)' -Properties Description; Get-ADComputer -LDAPFilter '(sAMAccountName=AZUREADSSOACC$)' -Properties PasswordLastSet",
@@ -298,7 +298,7 @@
   },
   {
     "id": "kad-auth-022",
-    "name": "SSO Account Stale Password",
+    "name": "Seamless SSO Account (AZUREADSSOACC) Key Not Rotated",
     "description": "The AZUREADSSOACC$ computer account holds the Kerberos key for Entra Seamless SSO, and Windows never rolls that key over by itself. kad flags it when the key is older than 30 days. Anyone who obtains an old key can forge SSO tickets for synced users until it changes.",
     "hacker_insight": "Attackers perform password spraying or look for cleartext credentials in scripts to exploit stale SSO accounts. This provides a persistent foothold in the environment.",
     "verification_cmd": "Get-ADComputer -Identity AZUREADSSOACC -Properties PasswordLastSet | Select-Object Name,PasswordLastSet",
@@ -312,7 +312,7 @@
   },
   {
     "id": "kad-auth-023",
-    "name": "No Entra ID Conditional Access Signals",
+    "name": "Entra Conditional Access Not Verified",
     "description": "Lack of Conditional Access (CA) signals means authentication requests are processed without evaluating risk factors like device health or location. This creates a risk of unauthorized access from compromised devices or untrusted locations.",
     "hacker_insight": "Attackers exploit the absence of CA policies to perform credential stuffing or session hijacking from any location. The blast radius is the entire identity perimeter.",
     "verification_cmd": "Get-MgIdentityConditionalAccessPolicy",
@@ -326,7 +326,7 @@
   },
   {
     "id": "kad-auth-024",
-    "name": "Legacy Authentication Protocols Detected",
+    "name": "LM or NTLMv1 Logons Recorded on Domain Controllers",
     "description": "Protocols like NTLMv1 and LM are vulnerable to relay and cracking attacks. Their presence allows attackers to bypass modern authentication protections. KeylineAD reads DC Security logs exported with --evtx and lists logons (event 4624) whose LmPackageName is NTLM V1 or LM, grouped by account and source workstation.",
     "hacker_insight": "Attackers use Responder or NTLM relay tools to capture and relay hashes. The blast radius includes lateral movement and privilege escalation.",
     "verification_cmd": "Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4624} | Where-Object { $_.Properties[14].Value -in 'NTLM V1','LM' }",
@@ -355,7 +355,7 @@
   },
   {
     "id": "kad-dir-001",
-    "name": "AD Recycle Bin Not Enabled",
+    "name": "Active Directory Recycle Bin Disabled",
     "description": "The AD Recycle Bin allows for the recovery of accidentally deleted objects without restoring from backups. Without it, object recovery is complex and time-consuming.",
     "hacker_insight": "Attackers may delete objects to cause DoS or disrupt services. Lack of recovery options increases the impact of such attacks.",
     "verification_cmd": "Get-ADOptionalFeature -Filter 'Name -like \"Recycle Bin Feature\"'",
@@ -369,7 +369,7 @@
   },
   {
     "id": "kad-dir-002",
-    "name": "Accidental Deletion Protection Not on OUs",
+    "name": "OUs Not Protected from Accidental Deletion",
     "description": "Protecting OUs from accidental deletion prevents critical infrastructure from being removed by human error or malicious intent. It adds an object-level permission that requires explicit removal.",
     "hacker_insight": "Attackers with limited write access may attempt to delete OUs to disrupt operations. Protection forces them to escalate privileges first.",
     "verification_cmd": "Get-ADOrganizationalUnit -Filter * -Properties ProtectedFromAccidentalDeletion | Where-Object {$_.ProtectedFromAccidentalDeletion -eq $false}",
@@ -383,7 +383,7 @@
   },
   {
     "id": "kad-dir-003",
-    "name": "Legacy Domain Functional Level Detected",
+    "name": "Outdated Domain Functional Level",
     "description": "Lower domain functional levels support outdated protocols and lack modern security features like Kerberos Armoring. Upgrading ensures the domain supports current security standards.",
     "hacker_insight": "Attackers exploit legacy features available in older functional levels to perform downgrade attacks. Upgrading reduces the attack surface.",
     "verification_cmd": "Get-ADDomain | Select-Object DomainMode",
@@ -397,7 +397,7 @@
   },
   {
     "id": "kad-dir-004",
-    "name": "No Domain Controller Redundancy",
+    "name": "Domain Has a Single Domain Controller",
     "description": "A single domain controller creates a single point of failure for authentication and directory services. It also limits the ability to perform maintenance without downtime.",
     "hacker_insight": "Attackers can easily perform a DoS attack on a single DC to take down the entire domain. Redundancy improves resilience.",
     "verification_cmd": "Get-ADDomainController -Filter * | Measure-Object",
@@ -411,7 +411,7 @@
   },
   {
     "id": "kad-dir-005",
-    "name": "Tombstone Lifetime Below Recommended",
+    "name": "Tombstone Lifetime Too Short",
     "description": "The tombstone lifetime determines how long deleted objects remain in the directory before being permanently removed. A value too low can cause replication issues.",
     "hacker_insight": "Attackers may rely on short tombstone lifetimes to hide evidence of object deletion or to cause replication inconsistencies.",
     "verification_cmd": "Get-ADObject -Identity 'CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration,DC=domain,DC=com' -Properties tombstoneLifetime",
@@ -425,7 +425,7 @@
   },
   {
     "id": "kad-dir-006",
-    "name": "Forest Schema Version Outdated",
+    "name": "Outdated Active Directory Schema Version",
     "description": "An outdated schema version may lack security updates and support for newer features. Keeping the schema updated is critical for long-term security.",
     "hacker_insight": "Attackers exploit known vulnerabilities in older schema versions. Updating ensures the latest security patches are applied.",
     "verification_cmd": "Get-ADObject -Identity 'CN=Schema,CN=Configuration,DC=domain,DC=com' -Properties objectVersion",
@@ -439,7 +439,7 @@
   },
   {
     "id": "kad-dir-007",
-    "name": "Inactive Trust Detected",
+    "name": "Inactive or Disabled Domain Trust",
     "description": "A trust is disabled (trustDirection 0) or idle: its interdomain trust account (FLATNAME$) has not rotated its password for 45 days, although trust passwords change every 30 days while both sides can reach each other. Idle trusts are an unmonitored path between domains.",
     "hacker_insight": "Attackers use trusts to pivot between domains. Inactive trusts are often overlooked and poorly monitored.",
     "verification_cmd": "Get-ADTrust -Filter * | Select-Object Name,Direction; Get-ADUser -LDAPFilter '(userAccountControl:1.2.840.113556.1.4.803:=2048)' -Properties PasswordLastSet",
@@ -453,7 +453,7 @@
   },
   {
     "id": "kad-dir-008",
-    "name": "Stale Computer Account Passwords",
+    "name": "Computer Account Passwords Not Rotated",
     "description": "Computer accounts that have not changed their password in over 30-90 days are considered stale. These accounts are prime targets for credential harvesting.",
     "hacker_insight": "Attackers use stale computer accounts to perform Kerberoasting or to impersonate machines. The blast radius is lateral movement.",
     "verification_cmd": "Search-ADAccount -ComputersOnly -AccountInactive -TimeSpan 90.00:00:00",
@@ -467,7 +467,7 @@
   },
   {
     "id": "kad-dir-009",
-    "name": "Unsecured DNS Zone Configuration",
+    "name": "Unauthenticated DNS Zone Transfer (AXFR) Allowed",
     "description": "A domain controller answered an unauthenticated zone transfer (AXFR) request for an AD-integrated zone with the zone's records. Anyone on the network can then download every host name and address in the zone. kad tests this only with --profile full, by sending one AXFR request per zone to a DC and reading the first reply; without it the rule is not evaluated.",
     "hacker_insight": "A zone transfer hands an attacker a full map of the network in one request: every server, workstation, service alias and IP address, which speeds up target selection for relay, coercion and lateral movement. AD-integrated zones replicate through Active Directory, so they rarely need zone transfers at all; an open transfer is usually a leftover from a secondary DNS setup.",
     "verification_cmd": "dig axfr <zone> @<dc>   # or: nslookup, then server <dc>, then ls -d <zone>",
@@ -482,7 +482,7 @@
   },
   {
     "id": "kad-dir-010",
-    "name": "Azure AD Kerberos Not Configured",
+    "name": "Microsoft Entra Kerberos Not Deployed",
     "description": "Azure AD Kerberos allows for passwordless authentication to on-premises resources. Lack of configuration limits the ability to modernize authentication.",
     "hacker_insight": "Attackers exploit legacy NTLM authentication. Modernizing to Kerberos reduces the risk of relay attacks.",
     "verification_cmd": "Get-AzureADKerberosServer -Domain <domain> -CloudCredential (Get-Credential) -DomainCredential (Get-Credential)",
@@ -496,7 +496,7 @@
   },
   {
     "id": "kad-dir-011",
-    "name": "Missing AD Sites and Services Config",
+    "name": "AD Sites and Subnets Not Configured",
     "description": "Properly configured AD sites ensure efficient replication and authentication traffic flow. Misconfiguration can lead to performance issues and security gaps.",
     "hacker_insight": "Attackers exploit inefficient replication to hide malicious changes. Proper configuration ensures consistent security state.",
     "verification_cmd": "Get-ADReplicationSubnet -Filter *",
@@ -510,7 +510,7 @@
   },
   {
     "id": "kad-dir-012",
-    "name": "Stale DC Objects",
+    "name": "Inactive Domain Controller Accounts",
     "description": "Stale DC objects in the configuration partition can lead to replication errors and security inconsistencies. They should be cleaned up after a DC is decommissioned.",
     "hacker_insight": "Attackers may use stale DC objects to inject malicious replication data. Cleaning them up reduces the attack surface.",
     "verification_cmd": "Get-ADDomainController -Filter *",
@@ -524,7 +524,7 @@
   },
   {
     "id": "kad-dir-013",
-    "name": "Single DC Forest",
+    "name": "Forest Has a Single Domain Controller",
     "description": "A single DC forest is a critical risk. If the DC fails, the entire domain is inaccessible, and there is no redundancy for authentication.",
     "hacker_insight": "Attackers can easily perform a DoS attack on a single DC to take down the entire domain. Redundancy improves resilience.",
     "verification_cmd": "Get-ADDomainController -Filter * | Measure-Object",
@@ -538,7 +538,7 @@
   },
   {
     "id": "kad-dir-014",
-    "name": "Bidirectional Trust Misconfiguration",
+    "name": "Two-Way Domain Trust Requires Review",
     "description": "Bidirectional trusts allow two-way authentication. If one domain is compromised, the other is at risk. Misconfiguration can exacerbate this risk.",
     "hacker_insight": "Attackers use bidirectional trusts to move laterally between domains. Limiting trust scope is critical.",
     "verification_cmd": "Get-ADTrust -Filter * | Select-Object Name,Direction,SelectiveAuthentication,IntraForest",
@@ -552,7 +552,7 @@
   },
   {
     "id": "kad-dir-015",
-    "name": "External Trust Without SID Filtering",
+    "name": "SID Filtering Disabled on External Trust",
     "description": "An outbound external trust (this domain trusts a domain outside the forest; not a forest trust and not a parent/child trust inside the forest) has SID filtering (quarantine, trustAttributes 0x4) turned off. Users from the trusted domain can then present any SID in their SID history, including this domain's Domain Admins.",
     "hacker_insight": "Attackers use SID history injection to escalate privileges across domain boundaries. SID filtering is a mandatory defense.",
     "verification_cmd": "Get-ADTrust -Filter * | Where-Object { -not $_.ForestTransitive -and -not $_.IntraForest -and $_.Direction -ne 'Inbound' } | Select-Object Name,SIDFilteringQuarantined",
@@ -566,7 +566,7 @@
   },
   {
     "id": "kad-dir-016",
-    "name": "Forest Trust with SID History Enabled",
+    "name": "SID History Allowed Across Forest Trust",
     "description": "An outbound forest trust has TRUST_ATTRIBUTE_TREAT_AS_EXTERNAL (trustAttributes 0x40, set by 'netdom trust /enablesidhistory:yes'). Forest trusts filter SIDs strictly by default; this flag relaxes them to external-trust filtering, so SID history entries with RID 1000 or above from the other forest pass through and can grant access to this forest's resources and custom admin groups.",
     "hacker_insight": "An attacker who controls the trusted forest forges a ticket with SID history of a custom privileged group (RID >= 1000) in this forest and uses it across the trust.",
     "verification_cmd": "Get-ADTrust -Filter 'ForestTransitive -eq $true' | Select-Object Name,SIDFilteringForestAware,TrustAttributes",
@@ -581,7 +581,7 @@
   },
   {
     "id": "kad-dir-017",
-    "name": "RODC Configuration Issues",
+    "name": "Insecure RODC Configuration",
     "description": "Read-Only Domain Controllers (RODCs) must have restricted Password Replication Policies (PRP) to prevent credential caching for unauthorized users. kad flags an RODC with no msDS-NeverRevealGroup deny list, no ManagedBy delegation, or an Allowed list that names a broad principal (Everyone, Authenticated Users, BUILTIN\\Users, Domain Users or Domain Computers, by SID or exact DN). The default Allowed RODC Password Replication Group is not broad.",
     "hacker_insight": "Attackers compromise the RODC host to extract cached credentials from the NTDS.dit file. This provides lateral movement paths into the production environment.",
     "verification_cmd": "Get-ADDomainController -Filter 'IsReadOnly -eq $true' | ForEach-Object { Get-ADDomainControllerPasswordReplicationPolicy -Identity $_ -Allowed }",
@@ -595,7 +595,7 @@
   },
   {
     "id": "kad-dir-018",
-    "name": "Duplicate SPN Detected",
+    "name": "Duplicate Service Principal Names",
     "description": "Duplicate Service Principal Names (SPNs) cause authentication failures and potential Kerberos ticket hijacking. When two accounts share an SPN, the KDC may issue a ticket for the wrong service account. Each affected account or computer is listed once with all of its duplicated SPNs.",
     "hacker_insight": "Attackers exploit duplicate SPNs to intercept service tickets intended for legitimate services, facilitating Kerberoasting or service impersonation.",
     "verification_cmd": "setspn -X",
@@ -609,7 +609,7 @@
   },
   {
     "id": "kad-dir-019",
-    "name": "AD DS Audit Policy Not Configured",
+    "name": "Directory Service Auditing Not Enabled",
     "description": "Inadequate AD DS auditing prevents detection of malicious activities like DCSync, credential dumping, or group policy tampering. kad checks, for each domain controller, the audit settings that win among the GPOs that actually apply to it (enabled links, link order, enforcement, block inheritance and security filtering): Directory Service Changes or Directory Service Access auditing must be on. An advanced audit setting for the subcategory wins over the legacy category; once advanced audit policy applies, legacy categories are ignored.",
     "hacker_insight": "Attackers rely on disabled logging to perform reconnaissance and persistence without triggering security alerts. Lack of logs prevents incident response.",
     "verification_cmd": "auditpol /get /category:*",
@@ -623,7 +623,7 @@
   },
   {
     "id": "kad-dir-020",
-    "name": "DisplaySpecifiers Backdoor",
+    "name": "Suspicious Script in Display Specifiers (Possible Backdoor)",
     "description": "The DisplaySpecifiers container holds configuration for AD object UI representation. Modifying these objects can execute arbitrary code or scripts when an administrator opens AD management tools. Secure state requires strict ACLs on the DisplaySpecifiers container.",
     "hacker_insight": "Attackers inject malicious scripts into display specifiers to achieve code execution on the workstations of domain administrators. This is a high-impact persistence mechanism.",
     "verification_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
@@ -637,7 +637,7 @@
   },
   {
     "id": "kad-dir-021",
-    "name": "Custom AD Display Specifiers",
+    "name": "Non-Default Display Specifiers in Configuration",
     "description": "Custom display specifiers can be used to hide malicious objects or modify the behavior of AD management consoles. These should be reviewed for unauthorized or unexpected entries. Secure state involves only using standard Microsoft-provided display specifiers.",
     "hacker_insight": "Attackers use custom specifiers to hide backdoored objects from standard administrative views. This facilitates stealthy persistence.",
     "verification_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
@@ -651,7 +651,7 @@
   },
   {
     "id": "kad-dir-022",
-    "name": "No Fine-Grained Password Policies",
+    "name": "Fine-Grained Password Policies Not Defined",
     "description": "Default domain password policies apply to all users, often resulting in weak security for high-privileged accounts. Fine-Grained Password Policies (FGPP) allow for stronger, unique policies for sensitive groups. Secure state uses FGPP to enforce longer, more complex passwords for admins.",
     "hacker_insight": "Attackers target accounts with weak passwords to gain initial access or escalate privileges. Lack of FGPP makes brute-forcing easier.",
     "verification_cmd": "Get-ADFineGrainedPasswordPolicy -Filter *",
@@ -665,7 +665,7 @@
   },
   {
     "id": "kad-dir-023",
-    "name": "GPO Inheritance Blocked on OUs",
+    "name": "GPO Block Inheritance Enabled on OUs",
     "description": "Blocking GPO inheritance prevents security policies from applying to specific OUs, potentially bypassing critical security controls. While sometimes necessary, it is often used to hide malicious activity or bypass hardening. Secure state requires minimal use of Block Inheritance.",
     "hacker_insight": "Attackers block inheritance on OUs containing their backdoored accounts to prevent security GPOs from resetting their permissions or auditing settings.",
     "verification_cmd": "Get-ADOrganizationalUnit -Filter * | ForEach-Object { Get-GPInheritance -Target $_.DistinguishedName } | Where-Object GpoInheritanceBlocked | Select-Object Path",
@@ -679,8 +679,8 @@
   },
   {
     "id": "kad-dir-024",
-    "name": "Writable DC Exposed in DMZ",
-    "description": "Placing a Writable Domain Controller in a DMZ exposes the core of the AD infrastructure to direct network attacks. If compromised, the attacker gains full control over the domain. Secure state requires DCs to be isolated in a secure internal segment.",
+    "name": "Writable Domain Controller in DMZ",
+    "description": "Placing a Writable Domain Controller in DMZ exposes the core of the AD infrastructure to direct network attacks. If compromised, the attacker gains full control over the domain. Secure state requires DCs to be isolated in a secure internal segment.",
     "hacker_insight": "Attackers target exposed DCs to perform network-based exploitation of RPC or SMB services, leading to full domain compromise.",
     "verification_cmd": "Get-ADDomainController -Filter * | Select-Object Name, IPv4Address",
     "remediation_summary": "Move writable DCs to a secure internal network segment and restrict access via firewall.",
@@ -693,7 +693,7 @@
   },
   {
     "id": "kad-dir-025",
-    "name": "AD Integrated DNS Allows Unsecured Updates",
+    "name": "Insecure Dynamic DNS Updates Allowed",
     "description": "Allowing unsecured DNS updates enables unauthorized devices to register arbitrary records in AD-integrated DNS zones. This can lead to man-in-the-middle attacks or traffic redirection. Secure state requires only secure updates.",
     "hacker_insight": "Attackers register malicious records for existing services to intercept traffic or perform relay attacks.",
     "verification_cmd": "Get-DnsServerZone | Select-Object ZoneName, DynamicUpdate",
@@ -707,7 +707,7 @@
   },
   {
     "id": "kad-dir-026",
-    "name": "SYSVOL Replication Issues",
+    "name": "SYSVOL Replication Unhealthy",
     "description": "SYSVOL replication issues can lead to inconsistent GPO application across domain controllers. This creates security gaps where some DCs apply policies while others do not. Secure state requires healthy DFSR replication.",
     "hacker_insight": "Attackers exploit inconsistent GPO application to ensure their malicious GPO changes are not overwritten by legitimate ones on specific DCs.",
     "verification_cmd": "dfsrmig /getmigrationstate",
@@ -721,7 +721,7 @@
   },
   {
     "id": "kad-dir-027",
-    "name": "AdminSDHolder ACL Modified",
+    "name": "Non-Default Permissions on AdminSDHolder",
     "description": "The AdminSDHolder object defines the permissions for all protected groups and users in AD. Unauthorized modifications to this ACL allow attackers to maintain persistent access to all high-privileged accounts. Secure state requires strict, default-only ACLs.",
     "hacker_insight": "Attackers add their own accounts to the AdminSDHolder ACL to ensure they retain Domain Admin rights even if their group membership is removed.",
     "verification_cmd": "(Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
@@ -735,7 +735,7 @@
   },
   {
     "id": "kad-dir-028",
-    "name": "SDProp Interval Too Long",
+    "name": "SDProp Run Interval Above Default",
     "description": "The SDProp process applies the AdminSDHolder ACL to protected objects. A long interval allows a window of opportunity for attackers to modify permissions on protected objects before they are reset. Secure state requires a short, reasonable interval.",
     "hacker_insight": "Attackers modify permissions on a Domain Admin account and wait for the SDProp interval to pass, hoping to perform actions before the ACL is reverted.",
     "verification_cmd": "(Get-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters\").\"AdminSDProtectFrequency\"",
@@ -749,7 +749,7 @@
   },
   {
     "id": "kad-dir-029",
-    "name": "LDAP Null Base Search Allowed",
+    "name": "Domain Object Readable by Anonymous LDAP Bind",
     "description": "kad could read the domain object on this DC without logging in. Every DC lets anonymous clients read the rootDSE, which is normal; reading the domain itself is not, and gives outsiders information about the domain. It usually means the 7th character of dSHeuristics is 2.",
     "hacker_insight": "Attackers use null base searches to enumerate domain information, including domain controllers and policies, without authentication.",
     "verification_cmd": "ldapsearch -x -H ldap://<dc> -b \"DC=<domain>,DC=<tld>\" -s base \"(objectClass=*)\"",
@@ -763,7 +763,7 @@
   },
   {
     "id": "kad-dir-030",
-    "name": "Replication Failure Detected",
+    "name": "Active Directory Replication Failures",
     "description": "Replication failures lead to inconsistent directory data, preventing security updates from propagating. This can result in stale accounts remaining active or security changes not being applied. Secure state requires all DCs to be in sync.",
     "hacker_insight": "Attackers exploit replication delays to perform actions on one DC that are not immediately visible to security monitoring tools on other DCs.",
     "verification_cmd": "repadmin /showrepl",
@@ -777,7 +777,7 @@
   },
   {
     "id": "kad-adcs-esc1",
-    "name": "Certificate Templates with Enrollee-Supplied Subject in ADCS (ESC1)",
+    "name": "AD CS ESC1: Enrollee-Supplied Subject in Certificate Template",
     "description": "A published template lets the enrollee supply the subject (CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT), issues a logon-capable certificate (Client Authentication, Smart Card Logon, PKINIT, Any Purpose or no EKU; for schema v2+ templates the application policies decide), needs no manager approval or authorized signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA that publishes it. A CA whose policy module pends every request (RequestDisposition) is not counted.",
     "hacker_insight": "Attackers use certipy to request a certificate for a high-privileged user, then use it for Kerberos authentication (PKINIT).",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
@@ -792,7 +792,7 @@
   },
   {
     "id": "kad-adcs-esc2",
-    "name": "Certificate Templates with Any Purpose or No EKU in ADCS (ESC2)",
+    "name": "AD CS ESC2: Any Purpose Certificate Template",
     "description": "A published template issues certificates with the Any Purpose EKU or no EKU at all (schema v2+ templates are judged by their application policies), needs no manager approval and no authorized signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA. Such a certificate works for client authentication and as an enrollment agent certificate.",
     "hacker_insight": "Attackers use these templates to generate certificates that can be used for any authentication scenario, effectively impersonating any user.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
@@ -806,7 +806,7 @@
   },
   {
     "id": "kad-adcs-esc3",
-    "name": "Misconfigured Enrollment Agent Templates in ADCS (ESC3)",
+    "name": "AD CS ESC3: Enrollment Agent Template Abuse",
     "description": "A published template issues Certificate Request Agent certificates to non-Tier-0 principals without approval or signatures, and another published logon template accepts enrollment-agent requests (a schema v1 template, or a v2+ template that requires one authorized signature with the Certificate Request Agent application policy). The agent certificate lets the attacker request a logon certificate on behalf of any user, including Domain Admins.",
     "hacker_insight": "Attackers use the Enrollment Agent certificate to sign requests for other users, effectively bypassing authentication.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
@@ -820,7 +820,7 @@
   },
   {
     "id": "kad-adcs-esc4",
-    "name": "Unrestricted Certificate Template Modification Rights in ADCS (ESC4)",
+    "name": "AD CS ESC4: Writable Certificate Template",
     "description": "A non-Tier-0 principal can reconfigure a certificate template: full control, generic write, WriteDacl, WriteOwner, ownership of the template, or a write to all properties or to an attribute that decides issuance (msPKI-Certificate-Name-Flag, msPKI-Enrollment-Flag, pKIExtendedKeyUsage, msPKI-Certificate-Application-Policy, msPKI-RA-Signature). Writes scoped to other attributes are not counted. Unpublished templates are marked, since the attacker also needs a CA that publishes them.",
     "hacker_insight": "Attackers modify a template they have access to, turn it into an ESC1-style template, request a certificate, and then revert the changes to hide their tracks.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
@@ -834,7 +834,7 @@
   },
   {
     "id": "kad-adcs-esc5",
-    "name": "Vulnerable PKI Object Access Control in ADCS (ESC5)",
+    "name": "AD CS ESC5: Vulnerable PKI Object Permissions",
     "description": "A non-Tier-0 principal has full control, generic write, WriteDacl, WriteOwner, or a write to all properties or to cACertificate, certificateTemplates or msDS-OIDToGroupLink on a PKI object: the Public Key Services containers, NTAuthCertificates, root and intermediate CA certificates, CRL distribution points, issuance policies, Enrollment Services or a CA's own enrollment object. Each principal and object pair is listed. The CA's own computer account and Cert Publishers hold such rights by design and are not counted.",
     "hacker_insight": "Attackers gain control over the CA server or AD objects to issue certificates for any user, leading to total domain compromise.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
@@ -848,7 +848,7 @@
   },
   {
     "id": "kad-adcs-esc6",
-    "name": "Certificate Authority Allows Arbitrary SAN in ADCS (ESC6)",
+    "name": "AD CS ESC6: EDITF_ATTRIBUTESUBJECTALTNAME2 Enabled on CA",
     "description": "The CA has EDITF_ATTRIBUTESUBJECTALTNAME2 set, so any requester can add a SAN to the request, and a non-Tier-0 principal can enroll in a logon template at that CA. If every domain controller was probed and is in Full Enforcement (StrongCertificateBindingEnforcement=2) with no Schannel UPN mapping, the DCs reject a certificate whose SID extension does not match the SAN, so kad reports the CA only when the extension is also missing (ESC9 or ESC16), because the requester can then put the target's SID in the SAN; the flag should be removed either way.",
     "hacker_insight": "Attackers use tools like Certipy to request certificates with a spoofed UPN in the SAN, effectively escalating privileges to the target account. The blast radius is full domain compromise if a Domain Admin or high-privilege account is impersonated.",
     "verification_cmd": "certutil -config \"<CAHost>\\<CAName>\" -getreg policy\\EditFlags",
@@ -863,7 +863,7 @@
   },
   {
     "id": "kad-adcs-esc7",
-    "name": "Risky Certificate Authority Access Control in ADCS (ESC7)",
+    "name": "AD CS ESC7: Vulnerable CA Permissions",
     "description": "The CA's own security descriptor (CertSvc configuration Security value, read over MS-RRP) grants Manage CA or Manage Certificates to a principal outside Tier 0. Only the CA's own security descriptor holds these rights; the AD object's DACL is judged by ESC5. Without the registry read kad reports Not Evaluable. The CA host's own computer account is not counted.",
     "hacker_insight": "Attackers with these permissions can enable templates, modify CA security descriptors, or issue certificates for arbitrary users. This often leads to full control over the PKI infrastructure.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
@@ -878,7 +878,7 @@
   },
   {
     "id": "kad-adcs-esc8",
-    "name": "Web Enrollment Allows NTLM Relay in ADCS (ESC8)",
+    "name": "AD CS ESC8: NTLM Relay to Web Enrollment",
     "description": "The CA's web enrollment endpoint (/certsrv) accepts NTLM over HTTP, so a coerced machine's authentication can be relayed to it to obtain a certificate for that machine. When only HTTPS answers NTLM, kad cannot tell whether Extended Protection for Authentication (channel binding) is required and reports Not Evaluable; check EPA manually. CAs that pend every request are not counted.",
     "hacker_insight": "Attackers use impacket-ntlmrelayx to relay captured NTLM hashes to the /certsrv/ endpoint. This allows them to obtain valid certificates for any user, bypassing standard authentication.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
@@ -893,7 +893,7 @@
   },
   {
     "id": "kad-adcs-esc9",
-    "name": "Certificate Template Missing Security Extension in ADCS (ESC9)",
+    "name": "AD CS ESC9: No Security Extension on Template",
     "description": "A published logon template has CT_FLAG_NO_SECURITY_EXTENSION, so issued certificates lack the requester's SID, needs no approval or signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA. With write access to another account's UPN this allows impersonation through implicit mapping. If every DC was probed and is in Full Enforcement (StrongCertificateBindingEnforcement=2) with no Schannel UPN mapping, implicit mapping is refused and kad reports the template only when its CA also accepts a requester-supplied SAN (ESC6). BloodHound data does not carry the enrollment flag, so the rule is Not Evaluable there.",
     "hacker_insight": "Attackers identify templates with weak ACLs and use them to request certificates for impersonation. This is often used to bypass template-level security restrictions.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
@@ -907,7 +907,7 @@
   },
   {
     "id": "kad-adcs-esc10",
-    "name": "Weak Certificate Mapping on Domain Controllers in ADCS (ESC10)",
+    "name": "AD CS ESC10: Weak Certificate Mapping on Domain Controllers",
     "description": "A domain controller maps certificates weakly: StrongCertificateBindingEnforcement=0 (case 1, strong binding disabled) or Schannel CertificateMappingMethods includes the UPN bit 0x4 (case 2). Value 1 (compatibility mode) is not ESC10 by itself. When a key is absent the default of the DC's build applies: weak (0x1F) before the May 10, 2022 update, 0x18 since, and Full Enforcement on builds patched since February 2025.",
     "hacker_insight": "Attackers use certificates with spoofed identities to authenticate to the DC. If the DC accepts weak mappings, the attacker gains the privileges of the mapped user.",
     "verification_cmd": "reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v StrongCertificateBindingEnforcement ; reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\Schannel /v CertificateMappingMethods",
@@ -921,7 +921,7 @@
   },
   {
     "id": "kad-adcs-esc11",
-    "name": "Unencrypted Certificate Authority RPC Enrollment in ADCS (ESC11)",
+    "name": "AD CS ESC11: NTLM Relay to CA RPC Interface",
     "description": "The CA does not enforce encryption on its RPC enrollment interface (IF_ENFORCEENCRYPTICERTREQUEST not set in InterfaceFlags), so NTLM authentication can be relayed to ICertPassage to obtain certificates. Evaluated only when InterfaceFlags was read on the CA. CAs that pend every request are not counted.",
     "hacker_insight": "Attackers intercept RPC traffic to modify certificate requests or capture authentication tokens. This can lead to unauthorized certificate issuance.",
     "verification_cmd": "certutil -config \"<CAHost>\\<CAName>\" -getreg CA\\InterfaceFlags",
@@ -935,7 +935,7 @@
   },
   {
     "id": "kad-adcs-esc13",
-    "name": "Certificate Template Grants Group Membership via Issuance Policy in ADCS (ESC13)",
+    "name": "AD CS ESC13: Issuance Policy Linked to a Group",
     "description": "A published logon template carries an issuance policy that msDS-OIDToGroupLink links to a group, needs no approval or signature, and a non-Tier-0 principal can enroll in it. Authenticating with the certificate adds that group to the user's token. When the OID group links were not read, kad reports Not Evaluable instead of guessing.",
     "hacker_insight": "Attackers request certificates with specific issuance policies to automatically join sensitive AD groups. This provides a path to privilege escalation.",
     "verification_cmd": "Get-ADObject -SearchBase \"CN=OID,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(msDS-OIDToGroupLink=*)' -Properties displayName,msDS-OIDToGroupLink | Select-Object DistinguishedName,displayName,msDS-OIDToGroupLink",
@@ -949,7 +949,7 @@
   },
   {
     "id": "kad-adcs-esc14",
-    "name": "Weak Certificate Mapping Write Access in ADCS (ESC14)",
+    "name": "AD CS ESC14: Writable altSecurityIdentities Mapping",
     "description": "A non-Tier-0 principal can write altSecurityIdentities (explicitly, through the Public Information property set, or through full control, generic write or write-all-properties) on a privileged account or a domain controller, so it can map a certificate it holds to that account. Key credential writes are reported by kad-pam-013 and AdminSDHolder by kad-dir-027. Ordinary accounts are not counted.",
     "hacker_insight": "Attackers with write access to user objects modify the altSecurityIdentities attribute to link their certificate to a Domain Admin account.",
     "verification_cmd": "Get-ADUser -Identity <TargetUser> -Properties altSecurityIdentities",
@@ -963,7 +963,7 @@
   },
   {
     "id": "kad-adcs-esc15",
-    "name": "Schema V1 Certificate Template Allows Arbitrary Application Policy in ADCS (ESC15)",
+    "name": "AD CS ESC15: Application Policy Injection in V1 Template (EKUwu)",
     "description": "A published schema version 1 template lets the enrollee supply the subject and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA. On an unpatched CA the requester can add any application policy to the request (CVE-2024-49019, 'EKUwu'), such as Client Authentication or Certificate Request Agent, whatever the template's own EKUs say. The November 2024 security update on the CA blocks the injection; kad cannot read the CA's patch level, so the template is still reported.",
     "hacker_insight": "Attackers request certificates with extended key usages (EKUs) that grant them elevated access, such as smart card logon or code signing.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
@@ -977,7 +977,7 @@
   },
   {
     "id": "kad-adcs-esc16",
-    "name": "Certificate Authority Disables SID Security Extension in ADCS (ESC16)",
+    "name": "AD CS ESC16: SID Extension Disabled on CA",
     "description": "The CA has the SID security extension (1.3.6.1.4.1.311.25.2) in DisableExtensionList, so no certificate it issues carries the requester's SID, and a non-Tier-0 principal can enroll in a logon template there. If every DC was probed and is in Full Enforcement with no Schannel UPN mapping, implicit mapping is refused and kad reports the CA only when it also accepts a requester-supplied SAN (ESC6). Evaluated only when DisableExtensionList was read on the CA (not available from BloodHound data).",
     "hacker_insight": "Attackers exploit this to impersonate users by providing certificates that lack SID information, causing the DC to fall back to weaker authentication methods.",
     "verification_cmd": "certutil -config \"<CAHost>\\<CAName>\" -getreg policy\\DisableExtensionList",
@@ -991,7 +991,7 @@
   },
   {
     "id": "kad-adcs-esc17",
-    "name": "Server Authentication Template with Enrollee-Supplied Subject in ADCS (ESC17)",
+    "name": "AD CS ESC17: Enrollee-Supplied Subject for Server Authentication",
     "description": "A published template with the Server Authentication EKU (application policies on schema v2+) lets the enrollee supply the subject, needs no approval or signature, and a non-Tier-0 principal can enroll in it, so the requester can obtain a TLS certificate for any host name (for example a DC or an internal web service) and use it for man-in-the-middle attacks.",
     "hacker_insight": "Attackers request a certificate for a sensitive server (e.g., a DC) and use it to intercept traffic or impersonate the server in the network.",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
@@ -1005,7 +1005,7 @@
   },
   {
     "id": "kad-cfg-001",
-    "name": "Password in GPO",
+    "name": "Group Policy Preferences Password in SYSVOL (cpassword)",
     "description": "Storing passwords in Group Policy Preferences (GPP) creates a critical vulnerability. These passwords are encrypted with a static key and can be easily decrypted by any domain user.",
     "hacker_insight": "Attackers scan SYSVOL for Groups.xml or other GPP files containing 'cpassword' attributes. Decrypting these provides cleartext credentials for local or domain accounts.",
     "verification_cmd": "findstr /S /I /M cpassword \\\\<domain>\\SYSVOL\\<domain>\\Policies\\*.xml",
@@ -1020,7 +1020,7 @@
   },
   {
     "id": "kad-cfg-002",
-    "name": "Print Spooler Service Enabled on Domain Controllers",
+    "name": "Print Spooler Running on Domain Controllers",
     "description": "The Print Spooler service is a common vector for privilege escalation via the PrintNightmare vulnerability. It should be disabled on all Domain Controllers where it is not strictly required.",
     "hacker_insight": "Attackers use the Print Spooler service to force a machine account to authenticate to an attacker-controlled server, facilitating NTLM relay or resource-based constrained delegation attacks.",
     "verification_cmd": "Get-Service Spooler -ComputerName <DC_Name>",
@@ -1035,7 +1035,7 @@
   },
   {
     "id": "kad-cfg-003",
-    "name": "Password Policy Set for Less than 14 Characters",
+    "name": "Weak Minimum Password Length (Below 14)",
     "description": "The domain's minimum password length (minPwdLength on the domain root, which every account without a PSO uses) is below 14 characters, or a fine-grained password policy applied to users sets a shorter minimum. Short passwords fall quickly to spraying and offline cracking.",
     "hacker_insight": "Attackers use tools like Hashcat or John the Ripper to crack captured hashes. Shorter passwords significantly reduce the time required for successful recovery.",
     "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object MinPasswordLength; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,MinPasswordLength",
@@ -1049,7 +1049,7 @@
   },
   {
     "id": "kad-cfg-004",
-    "name": "Exchange Not Hardened",
+    "name": "Exchange Groups Hold WriteDACL on the Domain",
     "description": "Exchange servers are high-value targets that often run with excessive privileges. Failure to harden Exchange (e.g., removing unnecessary roles, applying security updates) exposes the domain to critical vulnerabilities.",
     "hacker_insight": "Attackers exploit unpatched Exchange vulnerabilities (e.g., ProxyLogon) to gain SYSTEM-level access, then use the Exchange Windows Permissions group to escalate to Domain Admin.",
     "verification_cmd": "(Get-Acl 'AD:\\DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited | Where-Object IdentityReference -match 'Exchange'",
@@ -1064,7 +1064,7 @@
   },
   {
     "id": "kad-cfg-005",
-    "name": "Computers with SMB Signing Not Required",
+    "name": "SMB Signing Not Enforced on Member Computers",
     "description": "SMB signing is disabled or not required, allowing attackers to perform man-in-the-middle attacks. This enables relaying of NTLM authentication across the network.",
     "hacker_insight": "Attackers use Responder or ntlmrelayx to intercept and relay SMB traffic, gaining unauthorized access to systems without needing to crack passwords.",
     "verification_cmd": "Get-SmbServerConfiguration | Select-Object RequireSecuritySignature",
@@ -1078,7 +1078,7 @@
   },
   {
     "id": "kad-cfg-006",
-    "name": "Dangerous User Rights Assigned by GPO",
+    "name": "Dangerous User Rights Assigned via Group Policy",
     "description": "Assigning sensitive user rights (e.g., SeDebugPrivilege, SeBackupPrivilege) to non-administrative users allows them to bypass security controls and access sensitive data.",
     "hacker_insight": "Attackers with SeBackupPrivilege can read the NTDS.dit file, enabling offline password cracking. SeDebugPrivilege allows process injection into high-privileged services.",
     "verification_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf",
@@ -1092,7 +1092,7 @@
   },
   {
     "id": "kad-cfg-007",
-    "name": "Domain Controllers with SMB Signing Not Required",
+    "name": "SMB Signing Not Enforced on Domain Controllers",
     "description": "Domain Controllers not requiring SMB signing are vulnerable to NTLM relay attacks, which can lead to immediate domain compromise.",
     "hacker_insight": "Attackers relay authentication to the DC's SMB service to execute commands or extract sensitive information.",
     "verification_cmd": "Get-SmbServerConfiguration | Select-Object RequireSecuritySignature",
@@ -1106,7 +1106,7 @@
   },
   {
     "id": "kad-cfg-008",
-    "name": "Domain Controllers with SMBv1 Enabled",
+    "name": "SMBv1 Enabled on Domain Controllers",
     "description": "SMBv1 is an obsolete and insecure protocol vulnerable to numerous exploits, including EternalBlue. It should be disabled on all systems, especially Domain Controllers.",
     "hacker_insight": "Attackers use SMBv1 exploits to gain remote code execution on the DC, leading to full domain compromise.",
     "verification_cmd": "Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol",
@@ -1120,7 +1120,7 @@
   },
   {
     "id": "kad-cfg-009",
-    "name": "Insecure dSHeuristics Configuration",
+    "name": "Insecure dSHeuristics Value",
     "description": "dSHeuristics enables an insecure behaviour: anonymous LDAP operations (7th character = 2), anonymous NSPI address-book access (8th = 1), operator groups excluded from AdminSDHolder protection (16th character not 0) or UPN/SPN uniqueness checks disabled (21st not 0).",
     "hacker_insight": "Attackers check dSHeuristics to see if they can perform anonymous LDAP queries to map the domain structure.",
     "verification_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics",
@@ -1134,7 +1134,7 @@
   },
   {
     "id": "kad-cfg-010",
-    "name": "LLMNR Enabled",
+    "name": "LLMNR Not Disabled",
     "description": "Link-Local Multicast Name Resolution (LLMNR) is a fallback protocol for name resolution when DNS fails. It is inherently insecure as it allows attackers to spoof responses and capture NTLMv2 hashes. kad checks the winning value of EnableMulticast for every collected computer and DC among the GPOs that actually apply to it, and lists the OUs and DCs where LLMNR is not turned off; a GPO linked only to some OUs no longer counts for the whole domain.",
     "hacker_insight": "Attackers use tools like Responder to listen for LLMNR broadcast traffic and perform man-in-the-middle attacks to capture user hashes for offline cracking or relaying. This often leads to rapid domain credential compromise.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient' -Name 'EnableMulticast'",
@@ -1149,7 +1149,7 @@
   },
   {
     "id": "kad-cfg-011",
-    "name": "Overly Permissive GPO-Deployed File",
+    "name": "GPO-Deployed Files Writable by Non-Privileged Users",
     "description": "GPOs deploy their settings from files in SYSVOL: security templates (GptTmpl.inf), Registry.pol, Group Policy Preferences XML and the GPO folders that hold them. KeylineAD reads the NTFS owner and DACL of the SYSVOL root, the Policies folder, each GPO folder and its Machine/User folders, and each policy file it parses, over the same SMB session as the SYSVOL fetch (read-only, READ_CONTROL), and lists those that a non-Tier-0 principal can write, delete or re-permission, or owns. If these files have weak NTFS permissions, anyone with that access changes what the GPO deploys without touching the GPO object in AD.",
     "hacker_insight": "Attackers enumerate SYSVOL for GPO-deployed files and check ACLs for write access. If found, they inject malicious payloads into scripts or configuration files to achieve persistence or privilege escalation.",
     "verification_cmd": "icacls \"<listed path>\"",
@@ -1164,7 +1164,7 @@
   },
   {
     "id": "kad-cfg-012",
-    "name": "Password Policy Enables Reversible Encryption",
+    "name": "Reversible Encryption Enabled in Password Policy",
     "description": "Passwords are stored with reversible encryption: the domain policy (pwdProperties 0x10 on the domain root), a fine-grained password policy applied to users, or a domain-linked GPO (ClearTextPassword = 1). Anyone who can read the directory database or replicate secrets then gets plaintext passwords.",
     "hacker_insight": "Attackers who gain access to the NTDS.dit file or memory can easily recover passwords stored with reversible encryption, bypassing the need for complex offline cracking.",
     "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object ReversibleEncryptionEnabled; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,ReversibleEncryptionEnabled",
@@ -1178,7 +1178,7 @@
   },
   {
     "id": "kad-cfg-013",
-    "name": "Risky GPO Assignment to Local Groups",
+    "name": "Broad Groups Added to Local Privileged Groups via GPO",
     "description": "A GPO's Restricted Groups place a broad principal (Everyone, Authenticated Users, Domain Users, Domain Computers, Users) in a local admin-class group (Administrators, Remote Desktop Users, Remote Management Users, Backup Operators), either as '<group>__Members' or as '<principal>__Memberof'. Every user then gets that access on every computer the GPO applies to.",
     "hacker_insight": "Attackers identify domain groups with local admin rights via GPO and target those accounts for compromise to gain full control over the workstation fleet.",
     "verification_cmd": "Get-GPOReport -All -ReportType Xml | Select-String 'RestrictedGroups'",
@@ -1192,7 +1192,7 @@
   },
   {
     "id": "kad-cfg-014",
-    "name": "Risky GPO Control Permissions",
+    "name": "GPOs Writable by Non-Privileged Principals",
     "description": "If non-privileged users have 'Edit' or 'Full Control' permissions on a GPO, they can modify its settings to gain elevated privileges. This is a common vector for privilege escalation.",
     "hacker_insight": "Attackers use tools like BloodHound to identify GPOs where they have write access, then modify the GPO to add a malicious startup script or local admin user.",
     "verification_cmd": "Get-GPO -All | ForEach-Object { $g = $_; Get-GPPermission -Guid $g.Id -All | Where-Object Permission -match 'GpoEdit' | Select-Object @{n='GPO';e={$g.DisplayName}},Trustee,Permission }",
@@ -1206,7 +1206,7 @@
   },
   {
     "id": "kad-cfg-015",
-    "name": "Risky GPO Login Script Permissions",
+    "name": "Logon Scripts Writable by Non-Privileged Users",
     "description": "Login scripts stored in SYSVOL must be protected from unauthorized modification. If a user can write to these scripts, they can execute code as any user who logs into the machine. KeylineAD reads the NTFS permissions of the scripts folder (NETLOGON), executable files under it, and each GPO's Machine/User Scripts folders and files over SMB, and lists any a non-Tier-0 principal can write, delete or re-permission, or owns.",
     "hacker_insight": "Attackers modify login scripts to include malicious commands that execute when a user logs in, often leading to credential harvesting or further lateral movement.",
     "verification_cmd": "icacls \"<listed path>\"",
@@ -1220,7 +1220,7 @@
   },
   {
     "id": "kad-cfg-016",
-    "name": "WebClient Service Running on Domain Controllers",
+    "name": "WebClient (WebDAV) Service Running on Domain Controllers",
     "description": "The WebClient service allows Windows to interact with WebDAV resources. It is unnecessary on Domain Controllers and introduces a risk of NTLM relay attacks.",
     "hacker_insight": "Attackers trigger the WebClient service on a DC to force authentication to a malicious server, allowing them to capture or relay NTLM credentials.",
     "verification_cmd": "Get-Service WebClient",
@@ -1234,7 +1234,7 @@
   },
   {
     "id": "kad-cfg-017",
-    "name": "DES/RC4 Support Enabled",
+    "name": "RC4 or DES Kerberos Encryption Enabled on Domain Controllers",
     "description": "DES and RC4 are legacy, weak encryption algorithms. They are vulnerable to modern cryptanalysis and should be disabled in favor of AES.",
     "hacker_insight": "Attackers exploit weak encryption to perform Kerberoasting or downgrade attacks, making it easier to crack service account passwords.",
     "verification_cmd": "Get-ADComputer -SearchBase \"OU=Domain Controllers,$((Get-ADDomain).DistinguishedName)\" -Filter * -Properties msDS-SupportedEncryptionTypes | Select-Object Name,msDS-SupportedEncryptionTypes",
@@ -1248,7 +1248,7 @@
   },
   {
     "id": "kad-cfg-018",
-    "name": "Hardened UNC Paths Not Enforced",
+    "name": "UNC Path Hardening Not Configured",
     "description": "Hardened UNC paths prevent attackers from performing man-in-the-middle attacks on network shares by requiring mutual authentication and integrity checks. kad requires both \\\\*\\SYSVOL and \\\\*\\NETLOGON to be set to RequireMutualAuthentication=1 and RequireIntegrity=1 by the GPOs that win on every collected computer and DC, and lists the OUs and DCs where they are not.",
     "hacker_insight": "Attackers exploit unhardened UNC paths to intercept traffic or perform relay attacks against file shares.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\NetworkProvider\\HardenedPaths'",
@@ -1262,7 +1262,7 @@
   },
   {
     "id": "kad-cfg-019",
-    "name": "LDAP Client Signing Disabled by GPO",
+    "name": "LDAP Client Signing Disabled via Group Policy",
     "description": "LDAP signing ensures that LDAP traffic is not tampered with in transit. Disabling it allows attackers to perform man-in-the-middle attacks.",
     "hacker_insight": "Attackers intercept LDAP traffic to modify queries or inject malicious data, potentially leading to unauthorized access.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LDAP' -Name LDAPClientIntegrity",
@@ -1276,7 +1276,7 @@
   },
   {
     "id": "kad-cfg-020",
-    "name": "WSUS Configured with User Proxy",
+    "name": "WSUS User Proxy Fallback Enabled",
     "description": "Since the September 2020 update, Windows Update clients use only the system proxy unless SetProxyBehaviorForUpdateDetection=1 lets them fall back to the user's proxy. With an http:// WSUS server that fallback lets a low-privileged user's proxy intercept and inject updates (WSUSpect-style) that run as SYSTEM. kad flags GPOs that set the value to 1 for an http:// server; HTTPS servers and the default are not flagged.",
     "hacker_insight": "Attackers exploit proxy configurations to intercept or redirect update traffic to malicious WSUS servers.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' | Select-Object WUServer,SetProxyBehaviorForUpdateDetection",
@@ -1290,7 +1290,7 @@
   },
   {
     "id": "kad-cfg-021",
-    "name": "WSUS Using HTTP",
+    "name": "WSUS Configured Over HTTP",
     "description": "Using HTTP for WSUS traffic allows for interception and modification of updates, which can lead to the deployment of malicious software.",
     "hacker_insight": "Attackers perform man-in-the-middle attacks on HTTP WSUS traffic to inject malicious updates into the environment.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name 'WUServer'",
@@ -1304,7 +1304,7 @@
   },
   {
     "id": "kad-cfg-022",
-    "name": "Custom AD Display Specifiers",
+    "name": "Unrecognized Display Specifier Entries",
     "description": "Custom AD display specifiers can be used to hide objects or modify the UI in ways that facilitate malicious activity.",
     "hacker_insight": "Attackers modify display specifiers to hide backdoors or malicious objects from administrators.",
     "verification_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
@@ -1318,7 +1318,7 @@
   },
   {
     "id": "kad-cfg-023",
-    "name": "Fine-Grained Password Policy Not Applied",
+    "name": "Fine-Grained Password Policy Without Assigned Targets",
     "description": "Fine-Grained Password Policies (FGPP) allow for different password requirements for different groups. Not using them limits the ability to enforce stronger policies for privileged accounts.",
     "hacker_insight": "Attackers target accounts with weak password policies to gain initial access or escalate privileges.",
     "verification_cmd": "Get-ADFineGrainedPasswordPolicy -Filter * -Properties AppliesTo | Select-Object Name,AppliesTo",
@@ -1332,7 +1332,7 @@
   },
   {
     "id": "kad-cfg-024",
-    "name": "Insufficient Domain Controller Logging",
+    "name": "Insufficient Audit Logging on Domain Controllers",
     "description": "Insufficient logging makes it difficult to detect and investigate security incidents on Domain Controllers. kad requires success and failure auditing of Logon and Credential Validation (or the legacy Logon Events and Account Logon Events categories) in the GPO settings that win on each domain controller; a higher-precedence GPO that turns auditing off wins over one that turns it on.",
     "hacker_insight": "Attackers rely on poor logging to perform malicious activities without being detected by security teams.",
     "verification_cmd": "auditpol /get /category:*",
@@ -1346,7 +1346,7 @@
   },
   {
     "id": "kad-cfg-025",
-    "name": "Net Session Enumeration Allowed",
+    "name": "SMB Session Enumeration (NetSessionEnum) Not Restricted",
     "description": "Allowing net session enumeration enables attackers to map active sessions on servers, facilitating lateral movement.",
     "hacker_insight": "Attackers use 'net session' to identify which servers have active administrative sessions, allowing them to target those machines for credential theft.",
     "verification_cmd": "$b = (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\DefaultSecurity').SrvsvcSessionInfo; (New-Object System.Security.AccessControl.CommonSecurityDescriptor $true,$false,$b,0).DiscretionaryAcl | Select-Object SecurityIdentifier,AccessMask",
@@ -1360,7 +1360,7 @@
   },
   {
     "id": "kad-cfg-026",
-    "name": "WSUS Certificate Pinning Disabled",
+    "name": "WSUS TLS Certificate Pinning Not Enforced",
     "description": "Disabling certificate pinning for WSUS allows attackers to present fraudulent certificates to clients, leading to malicious update deployment.",
     "hacker_insight": "Attackers use spoofed certificates to bypass WSUS security checks and push malicious updates to clients.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate' -Name DoNotEnforceEnterpriseTLSCertPinningForUpdateDetection",
@@ -1374,7 +1374,7 @@
   },
   {
     "id": "kad-cfg-027",
-    "name": "WSUS Using Weak SSL Protocol",
+    "name": "WSUS Accepts Deprecated TLS Versions",
     "description": "Using weak SSL protocols (e.g., SSL 3.0, TLS 1.0) for WSUS exposes traffic to decryption and interception.",
     "hacker_insight": "Attackers exploit weak SSL protocols to perform man-in-the-middle attacks on WSUS traffic.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\SCHANNEL\\Protocols\\SSL 3.0\\Server' -Name 'Enabled'",
@@ -1388,7 +1388,7 @@
   },
   {
     "id": "kad-cfg-028",
-    "name": "Weak Certificate Encryption or Signing",
+    "name": "Weak CA Certificate Key or Signature Algorithm",
     "description": "Using weak algorithms for certificate signing (e.g., SHA-1) makes certificates vulnerable to forgery.",
     "hacker_insight": "Attackers forge certificates using weak signing algorithms to impersonate trusted services or sign malicious code.",
     "verification_cmd": "certutil -config \"<CAHost>\\<CAName>\" -ca.cert ca.cer ; certutil -dump ca.cer",
@@ -1402,7 +1402,7 @@
   },
   {
     "id": "kad-cfg-029",
-    "name": "Weak Hashing Algorithm in Use",
+    "name": "LM Hash Storage or LM Authentication Enabled",
     "description": "Domain controllers that keep LM hashes (NoLmHash=0) or accept LM/NTLMv1 authentication (LmCompatibilityLevel 0-2) expose credentials to cheap offline cracking and downgrade attacks. kad reads the DC registry when probed; otherwise it judges the NoLmHash and LmCompatibilityLevel values that win among the GPOs applying to each DC.",
     "hacker_insight": "Attackers exploit hash collisions to replace legitimate files or data with malicious versions that produce the same hash.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' | Select-Object NoLMHash,LmCompatibilityLevel",
@@ -1416,7 +1416,7 @@
   },
   {
     "id": "kad-cfg-030",
-    "name": "Weak PowerShell Logging",
+    "name": "PowerShell Logging Not Enabled",
     "description": "PowerShell Script Block Logging is not enabled by the GPOs that win on every collected computer and DC. This prevents security teams from auditing malicious script execution, obfuscated payloads, or fileless malware activity. kad lists the OUs and DCs where script block logging is not turned on; module logging is recommended too.",
     "hacker_insight": "Attackers rely on the lack of logging to execute memory-resident payloads without detection. Without these logs, incident responders cannot reconstruct the command history or identify the source of the compromise.",
     "verification_cmd": "Get-GPRegistryValue -Name 'Default Domain Policy' -Key 'HKLM\\Software\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging' -ValueName 'EnableScriptBlockLogging'",
@@ -1507,7 +1507,7 @@
   },
   {
     "id": "kad-pam-001",
-    "name": "Dangerous Control over Privileged Objects",
+    "name": "Non-Privileged Control over Tier-0 Objects",
     "description": "Unprivileged users or groups hold rights that hand over a privileged object (Domain Admins and other protected groups, privileged accounts, DCs, AdminSDHolder or the domain root): full control, generic write, WriteDacl, WriteOwner, write-all-properties, all extended rights, writes to member or the Membership property set, Self-Membership, password reset, or SPN / key credential / RBCD / altSecurityIdentities / scriptPath writes. Replication rights are reported by the DCSync rule.",
     "hacker_insight": "Attackers use tools like BloodHound to identify paths to Domain Admin via object control. Once identified, they modify the DACL to grant themselves full control.",
     "verification_cmd": "(Get-Acl 'AD:\\<object DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
@@ -1522,7 +1522,7 @@
   },
   {
     "id": "kad-pam-002",
-    "name": "DNS Admins Group Not Empty",
+    "name": "Members Present in DnsAdmins Group",
     "description": "The DNS Admins group is a high-privilege group that can load arbitrary DLLs into the DNS service process. If the DNS service runs as SYSTEM, this leads to immediate domain compromise. Secure state requires the group to be empty or strictly limited to authorized administrators.",
     "hacker_insight": "Attackers add themselves to DNS Admins, then use dnscmd to load a malicious DLL, achieving SYSTEM execution on the Domain Controller.",
     "verification_cmd": "Get-ADGroupMember -Identity 'DNSAdmins'",
@@ -1537,7 +1537,7 @@
   },
   {
     "id": "kad-pam-003",
-    "name": "High Number of Privileged Users",
+    "name": "Excessive Number of Privileged Accounts",
     "description": "More than five enabled accounts are effective members of a protected (AdminSDHolder) group: Domain Admins, Enterprise Admins, Schema Admins, Administrators or the operator groups, counting nested groups and primary group, not adminCount. The RID-500 account and krbtgt are not counted. Each privileged account is a credential-theft target.",
     "hacker_insight": "Attackers target the 'weakest link' among privileged users to gain initial high-level access. A large pool of admins makes monitoring and containment significantly harder.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Domain Admins' | Measure-Object",
@@ -1552,7 +1552,7 @@
   },
   {
     "id": "kad-pam-004",
-    "name": "LAPS Not in Use",
+    "name": "LAPS Not Deployed",
     "description": "Computers lack Local Administrator Password Solution (LAPS) expiry metadata, risking shared static local administrator credentials across endpoints. This allows lateral movement via credential harvesting. Secure state requires deploying LAPS to manage unique, rotating local admin passwords.",
     "hacker_insight": "Check local admin hash reuse across subnets: nxc smb <cidr> -u Administrator -H <nt_hash> --local-auth. If successful, the attacker gains local admin on all machines.",
     "verification_cmd": "Get-ADComputer -LDAPFilter '(&(!(msLAPS-PasswordExpirationTime=*))(!(ms-Mcs-AdmPwdExpirationTime=*)))' | Select-Object Name   # drop an attribute the schema does not have",
@@ -1567,7 +1567,7 @@
   },
   {
     "id": "kad-pam-005",
-    "name": "Non-Administrative Users Can Add Computer Accounts",
+    "name": "Machine Account Quota Allows Domain Join by Any User",
     "description": "ms-DS-MachineAccountQuota > 0 lets standard authenticated users join up to 10 arbitrary machine accounts for RBCD, Kerberos relay, or SPN-based attacks. This is a common vector for privilege escalation. Secure state requires setting this quota to 0.",
     "hacker_insight": "bloodyAD -u <user> -p '<pass>' -d <domain> --host <dc> add computer 'FAKEPC$' 'Pass123!'. Attackers use these accounts to perform Kerberos-based attacks.",
     "verification_cmd": "Get-ADObject (Get-ADDomain).DistinguishedName -Properties ms-DS-MachineAccountQuota | Select-Object ms-DS-MachineAccountQuota",
@@ -1582,7 +1582,7 @@
   },
   {
     "id": "kad-pam-006",
-    "name": "Possible DCShadow Activity",
+    "name": "DCShadow Indicators Detected",
     "description": "Signs of a rogue domain controller registration: an object with SERVER_TRUST_ACCOUNT (userAccountControl 0x2000) outside OU=Domain Controllers, or a non-DC computer that carries the DRS replication SPN (E3514235-4B06-11D1-AB04-00C04FC2DCD2/...) or a GC/ SPN. DCShadow adds exactly these to push changes through replication without normal logging.",
     "hacker_insight": "Attackers use DCShadow to modify object attributes (like group membership or SIDHistory) without triggering standard audit logs. This is a stealthy persistence mechanism.",
     "verification_cmd": "Get-ADComputer -LDAPFilter '(|(userAccountControl:1.2.840.113556.1.4.803:=8192)(servicePrincipalName=E3514235-4B06-11D1-AB04-00C04FC2DCD2/*)(servicePrincipalName=GC/*))' -Properties servicePrincipalName,userAccountControl",
@@ -1597,7 +1597,7 @@
   },
   {
     "id": "kad-pam-007",
-    "name": "Privileged Objects with Unprivileged Owners",
+    "name": "Non-Privileged Owners on Tier-0 Objects",
     "description": "Privileged objects (groups/users) owned by unprivileged accounts allow the owner to modify the object's DACL, effectively granting themselves full control. Secure state requires that privileged objects are owned by highly privileged accounts (e.g., Domain Admins).",
     "hacker_insight": "Attackers look for objects where they have 'Take Ownership' rights or are the current owner to escalate privileges by modifying the object's security descriptor.",
     "verification_cmd": "Get-Acl 'AD:\\<object DN>' | Select-Object Owner",
@@ -1612,7 +1612,7 @@
   },
   {
     "id": "kad-pam-008",
-    "name": "Privileged SIDs in sIDHistory",
+    "name": "Privileged SID in SID History",
     "description": "Accounts carry a Tier-0 SID in sIDHistory: Domain/Enterprise/Schema Admins, Administrators, the RID-500 account, Domain Controllers, Enterprise or read-only DC groups, Key Admins or the operator groups, from this or another domain. SID history grants that SID's access at logon.",
     "hacker_insight": "Attackers use sIDHistory to maintain persistence or escalate privileges by injecting the SID of a Domain Admin into a compromised account's history.",
     "verification_cmd": "Get-ADObject -LDAPFilter '(sIDHistory=*)' -Properties sIDHistory | Select-Object Name,ObjectClass,sIDHistory",
@@ -1627,7 +1627,7 @@
   },
   {
     "id": "kad-pam-009",
-    "name": "Privileged Users Allowed to Be Delegated",
+    "name": "Privileged Accounts Not Marked as Sensitive (Delegation Allowed)",
     "description": "Enabled privileged accounts (effective members of a protected group) are not marked 'Account is sensitive and cannot be delegated' (NOT_DELEGATED, userAccountControl 0x100000) and are not in Protected Users (nested membership counted). Any service trusted for delegation can then impersonate them.",
     "hacker_insight": "Add-ADGroupMember / S4U2Self impersonation when constrained delegation trusts target services. Attackers use this to impersonate admins to access sensitive services.",
     "verification_cmd": "Get-ADUser -Filter 'AccountNotDelegated -eq $false' -Properties AccountNotDelegated",
@@ -1642,7 +1642,7 @@
   },
   {
     "id": "kad-pam-010",
-    "name": "RODC Privileged Users Exposed",
+    "name": "Privileged Credentials Cached on RODC",
     "description": "Read-Only Domain Controllers (RODCs) may cache credentials for users who are not authorized to be on the RODC. If the RODC is compromised, these credentials can be extracted. Secure state requires strict control over the Password Replication Policy (PRP).",
     "hacker_insight": "Attackers compromise an RODC and extract cached credentials of users who have authenticated against it, leading to further lateral movement.",
     "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicyUsage -Identity <RODC> -RevealedAccounts",
@@ -1657,7 +1657,7 @@
   },
   {
     "id": "kad-pam-011",
-    "name": "RODC with SYSVOL Write Access",
+    "name": "RODC Has Write Access to SYSVOL",
     "description": "RODCs should not have write access to SYSVOL. If they do, they could potentially be used to modify GPOs, leading to domain-wide compromise. KeylineAD reads the NTFS permissions of SYSVOL folders, GPO files and scripts over SMB and flags any that grant write, delete or DACL/owner change to an RODC computer account or to the Read-only Domain Controllers or Enterprise Read-only Domain Controllers groups. SYSVOL permissions replicate between DCs, so the writable DC's view is the RODC's view.",
     "hacker_insight": "Attackers exploit write access on an RODC to inject malicious scripts into GPOs, which are then replicated to all clients.",
     "verification_cmd": "icacls \\\\<domain>\\SYSVOL\\<domain>\\Policies /T | findstr /i \"<RODC>$ Read-only\"",
@@ -1672,7 +1672,7 @@
   },
   {
     "id": "kad-pam-012",
-    "name": "Risky DCSync Permissions",
+    "name": "DCSync Rights Granted to Non-Privileged Principals",
     "description": "A principal other than the DCs, Enterprise DCs, Administrators, Domain Admins or Enterprise Admins can replicate secrets from the domain: from the domain root's ACL it holds both DS-Replication-Get-Changes and DS-Replication-Get-Changes-All (or -In-Filtered-Set), or full control / all extended rights, which include both. Rights are combined per principal across the groups it belongs to. The Entra Connect MSOL_ account legitimately holds these rights and is labelled as expected if it is the active sync account.",
     "hacker_insight": "secretsdump.py '<domain>/<user>:<pass>@<dc>' -just-dc-ntlm. Attackers use this to dump all domain hashes, effectively gaining full control.",
     "verification_cmd": "(Get-Acl 'AD:\\DC=domain,DC=com').Access | Where-Object { $_.ObjectType -in '1131f6aa-9c07-11d1-f79f-00c04fc2dcd2','1131f6ad-9c07-11d1-f79f-00c04fc2dcd2' -or $_.ActiveDirectoryRights -match 'GenericAll|ExtendedRight' }",
@@ -1687,7 +1687,7 @@
   },
   {
     "id": "kad-pam-013",
-    "name": "Shadow Credential Write Access on Privileged Objects",
+    "name": "Shadow Credentials Attack Possible on Tier-0 Objects",
     "description": "Users with write access to the msDS-KeyCredentialLink attribute can add their own public keys to an account, allowing them to authenticate as that account. This is a powerful privilege escalation vector. Secure state requires removing write access to this attribute for all non-privileged users.",
     "hacker_insight": "Attackers use this to perform 'Shadow Credentials' attacks, gaining persistent access to high-value accounts without needing the original password.",
     "verification_cmd": "(Get-Acl 'AD:\\<object DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
@@ -1702,7 +1702,7 @@
   },
   {
     "id": "kad-pam-014",
-    "name": "Unconstrained Delegations Detected",
+    "name": "Unconstrained Kerberos Delegation",
     "description": "Non-DC systems/accounts configured for unconstrained Kerberos delegation cache incoming TGTs in LSASS memory, enabling privilege escalation via coercion. This is a high-risk configuration. Secure state requires disabling unconstrained delegation.",
     "hacker_insight": "Coerce DC auth to compromised unconstrained host and extract DC$ TGT from LSASS, then DCSync. This is a classic path to Domain Admin.",
     "verification_cmd": "Get-ADComputer -Filter 'TrustedForDelegation -eq $true'",
@@ -1717,7 +1717,7 @@
   },
   {
     "id": "kad-pam-015",
-    "name": "gMSA Password Readable by Unprivileged Principals",
+    "name": "gMSA Password Readable by Non-Privileged Principals",
     "description": "A gMSA's password (msDS-ManagedPassword) can be retrieved by a non-Tier-0 user, a broad group (Everyone, Authenticated Users, Domain Users, Domain Computers), or a non-Tier-0 group that contains users. Computers and groups made only of computers are the intended readers and are not flagged; Tier-0 principals are not flagged.",
     "hacker_insight": "Attackers read the gMSA password to gain access to services running under that account, often leading to further privilege escalation.",
     "verification_cmd": "Get-ADServiceAccount -Identity <gMSA> -Properties PrincipalsAllowedToRetrieveManagedPassword | Select-Object Name,PrincipalsAllowedToRetrieveManagedPassword",
@@ -1732,7 +1732,7 @@
   },
   {
     "id": "kad-pam-016",
-    "name": "Administrator Accounts with Email Addresses",
+    "name": "Email Address Set on Privileged Accounts",
     "description": "Administrator accounts with email addresses are more susceptible to phishing and social engineering attacks. Secure state requires removing email addresses from highly privileged accounts to reduce the risk of targeted phishing.",
     "hacker_insight": "Attackers use the email address to send targeted phishing emails to administrators, aiming to compromise their credentials.",
     "verification_cmd": "Get-ADUser -LDAPFilter '(&(adminCount=1)(mail=*))' -Properties mail | Select-Object SamAccountName,mail",
@@ -1747,7 +1747,7 @@
   },
   {
     "id": "kad-pam-017",
-    "name": "Built-In Administrator Account Password Not Rotated",
+    "name": "Built-in Administrator (RID 500) Password Not Rotated",
     "description": "The enabled built-in Administrator account (RID 500, found by SID) has a password older than 180 days. It never locks out, so an old password is exposed to spraying and to any hash that leaked earlier. Routine use of the account is reported by kad-auth-003.",
     "hacker_insight": "Attackers reuse old NT hashes or cracked passwords of the RID-500 account: it cannot be locked out and its password is often unchanged since the domain was built.",
     "verification_cmd": "Get-ADUser -Filter * -Properties PasswordLastSet | Where-Object { $_.SID.Value -like '*-500' } | Select-Object SamAccountName,Enabled,PasswordLastSet",
@@ -1762,7 +1762,7 @@
   },
   {
     "id": "kad-pam-018",
-    "name": "Computer Account Detected in Privileged Group",
+    "name": "Computer Account Member of Privileged Group",
     "description": "Computer accounts should not be members of highly privileged groups like Domain Admins.",
     "hacker_insight": "Attackers can compromise a computer account to gain elevated domain privileges if it is a member of a privileged group.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Domain Admins' | Where-Object {$_.objectClass -eq 'computer'}",
@@ -1776,7 +1776,7 @@
   },
   {
     "id": "kad-pam-019",
-    "name": "Disabled Privileged Accounts",
+    "name": "Disabled Accounts in Privileged Groups",
     "description": "Privileged accounts that are disabled should be removed from privileged groups to prevent accidental re-enablement.",
     "hacker_insight": "Disabled accounts can be re-enabled by attackers with sufficient permissions to gain unauthorized access.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Domain Admins' | Get-ADUser -Properties Enabled | Where-Object {$_.Enabled -eq $false}",
@@ -1790,7 +1790,7 @@
   },
   {
     "id": "kad-pam-020",
-    "name": "Inactive Privileged Users",
+    "name": "Dormant Privileged Accounts",
     "description": "Privileged accounts that have not logged in for a significant period should be audited and disabled.",
     "hacker_insight": "Stale accounts are often overlooked and provide a quiet entry point for attackers.",
     "verification_cmd": "Search-ADAccount -AccountInactive -TimeSpan 90.00:00:00 | Where-Object {$_.Enabled -eq $true}",
@@ -1804,7 +1804,7 @@
   },
   {
     "id": "kad-pam-021",
-    "name": "Privileged Group Contains Foreign Security Principal",
+    "name": "Foreign Security Principals in Privileged Groups",
     "description": "Foreign Security Principals (FSPs) in privileged groups indicate cross-domain trust risks.",
     "hacker_insight": "Attackers can leverage cross-domain trusts to escalate privileges from a less secure domain to a more secure one.",
     "verification_cmd": "(Get-ADGroup -Identity '<PrivilegedGroup>' -Properties member).member | Where-Object { $_ -like '*CN=ForeignSecurityPrincipals*' }",
@@ -1818,7 +1818,7 @@
   },
   {
     "id": "kad-pam-022",
-    "name": "Privileged Groups Missing from RODC Denied List",
+    "name": "Incomplete RODC Password Replication Deny List",
     "description": "Tier-0 groups (Domain/Enterprise/Schema Admins, Administrators, Account/Server/Backup Operators) must be kept off RODCs, either through the Denied RODC Password Replication Group (directly or nested) or through every RODC's msDS-NeverRevealGroup list, where Administrators and the operator groups sit by default. Domain Controllers, Read-only Domain Controllers, Key Admins, Enterprise Key Admins, Print Operators and Replicator are not required here (privileged members of any group are still covered by kad-pam-024).",
     "hacker_insight": "If a RODC is compromised, credentials of users in privileged groups cached on it can be extracted.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Denied RODC Password Replication Group'",
@@ -1832,7 +1832,7 @@
   },
   {
     "id": "kad-pam-023",
-    "name": "Protected Users Group Not Utilized",
+    "name": "Privileged Accounts Not in Protected Users Group",
     "description": "Enabled privileged accounts (effective members of protected groups, including nested and primary-group membership) are not in Protected Users, directly or through a nested group, so they keep NTLM, RC4/DES, delegation and long-lived TGTs. The Protected Users group provides non-configurable protection for sensitive accounts.",
     "hacker_insight": "Accounts not in Protected Users are vulnerable to credential theft techniques like Pass-the-Hash.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Protected Users'",
@@ -1846,7 +1846,7 @@
   },
   {
     "id": "kad-pam-024",
-    "name": "RODC Privileged Groups Can Be Exposed",
+    "name": "RODC Password Replication Policy Allows Privileged Accounts",
     "description": "An RODC may cache the password of a privileged account or group: the account is (transitively) in the RODC's Allowed list (msDS-RevealOnDemandGroup) and not (transitively) in its Denied list (msDS-NeverRevealGroup) or the Denied RODC Password Replication Group. Deny wins on an RODC, so allowed-but-denied accounts are not reported.",
     "hacker_insight": "Exposure of privileged credentials on RODCs allows attackers to bypass domain security.",
     "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Allowed",
@@ -1860,7 +1860,7 @@
   },
   {
     "id": "kad-pam-025",
-    "name": "Risky AdminSDHolder Permissions",
+    "name": "AdminSDHolder Writable by Non-Privileged Principals",
     "description": "The AdminSDHolder object controls permissions for protected groups; unauthorized changes are critical.",
     "hacker_insight": "Modifying AdminSDHolder allows attackers to maintain persistence by injecting backdoors into all protected objects.",
     "verification_cmd": "(Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
@@ -1874,7 +1874,7 @@
   },
   {
     "id": "kad-pam-026",
-    "name": "Risky LAPS Read Permissions",
+    "name": "LAPS Passwords Readable by Non-Privileged Principals",
     "description": "A non-Tier-0 principal holds full control or all extended rights on an OU or the domain root, directly or through a delegation that flows to computer objects, which lets it read LAPS passwords of the computers beneath it.",
     "hacker_insight": "Unauthorized access to LAPS passwords allows attackers to compromise local administrator accounts on workstations.",
     "verification_cmd": "Find-LapsADExtendedRights -Identity '<OU DN>'",
@@ -1888,7 +1888,7 @@
   },
   {
     "id": "kad-pam-027",
-    "name": "gMSA with Stale Password",
+    "name": "gMSA Password Not Rotated",
     "description": "gMSAs should rotate passwords automatically; stale passwords indicate a failure in the rotation mechanism.",
     "hacker_insight": "Stale passwords may indicate that the gMSA is not being managed correctly, potentially leading to service disruption or security gaps.",
     "verification_cmd": "Get-ADServiceAccount -Filter * -Properties PasswordLastSet,ManagedPasswordIntervalInDays | Select-Object Name,PasswordLastSet,ManagedPasswordIntervalInDays",
@@ -1902,7 +1902,7 @@
   },
   {
     "id": "kad-pam-028",
-    "name": "Custom \"Pre-Windows 2000 Compatible Access\" Group Membership",
+    "name": "Non-Default Members in Pre-Windows 2000 Compatible Access",
     "description": "Pre-Windows 2000 Compatible Access (S-1-5-32-554, found by SID) has members other than its defaults (Authenticated Users, or Everyone/ANONYMOUS LOGON in pre-2000 mode, which kad-pam-030 reports, and Enterprise Domain Controllers). Every added member gets the group's broad read access to users and groups.",
     "hacker_insight": "Excessive membership allows unauthorized users to enumerate sensitive AD information.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Pre-Windows 2000 Compatible Access'",
@@ -1916,7 +1916,7 @@
   },
   {
     "id": "kad-pam-029",
-    "name": "Operator Groups in Use",
+    "name": "Members Present in Built-in Operator Groups",
     "description": "Accounts are members of Account, Server, Print or Backup Operators, directly or through nested groups. These built-in groups hold rights on domain controllers that lead to control of the domain, so every member is in practice a domain administrator. Microsoft recommends keeping them empty.",
     "hacker_insight": "Backup Operators can read the DC's SAM, SYSTEM and SECURITY registry hives remotely and use its machine account to pull every password hash. Server Operators can change a service on a DC to run as SYSTEM, Print Operators can load a driver there, and Account Operators can take over most users and groups. Reviews of Domain Admins miss all four.",
     "verification_cmd": "'Account Operators','Server Operators','Print Operators','Backup Operators' | ForEach-Object { Get-ADGroupMember -Identity $_ -Recursive }",
@@ -1930,7 +1930,7 @@
   },
   {
     "id": "kad-pam-030",
-    "name": "Over-Permissioned \"Pre-Windows 2000 Compatible Access\" Group",
+    "name": "Pre-Windows 2000 Compatible Access Allows Broad Read",
     "description": "Pre-Windows 2000 Compatible Access (S-1-5-32-554) contains Everyone or ANONYMOUS LOGON, which lets unauthenticated users read users and groups (anonymous enumeration), or Authenticated Users, which gives every account read access beyond what the default ACLs grant.",
     "hacker_insight": "Over-permissioning allows attackers to gather reconnaissance data about the domain.",
     "verification_cmd": "Get-ADGroupMember -Identity 'S-1-5-32-554'",
@@ -1944,7 +1944,7 @@
   },
   {
     "id": "kad-pam-031",
-    "name": "Possible Duplicated Accounts",
+    "name": "Duplicate or Conflicting Account Objects (CNF)",
     "description": "Replication-conflict objects (CNF: in the name) or sAMAccountName collisions renamed by AD ($DUPLICATE-...). Two objects were created for one name; the leftover may still hold group memberships or rights and is easy to overlook.",
     "hacker_insight": "Attackers often create 'shadow' accounts to maintain persistence if the primary account is disabled.",
     "verification_cmd": "Get-ADObject -LDAPFilter '(|(cn=*\\0ACNF:*)(sAMAccountName=$DUPLICATE-*))' -IncludeDeletedObjects:$false",
@@ -1958,7 +1958,7 @@
   },
   {
     "id": "kad-pam-032",
-    "name": "Schema Admins Group Not Empty",
+    "name": "Permanent Members in Schema Admins Group",
     "description": "The Schema Admins group should be empty except when schema changes are required.",
     "hacker_insight": "Schema Admins have the power to modify the AD schema, which can be used to inject malicious attributes or backdoors.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Schema Admins'",
@@ -1972,7 +1972,7 @@
   },
   {
     "id": "kad-pam-033",
-    "name": "gMSAs Not in Use",
+    "name": "Group Managed Service Accounts Not Deployed",
     "description": "Services should use gMSAs instead of standard user accounts for better security.",
     "hacker_insight": "Standard service accounts often have static, long-lived passwords that are easily compromised.",
     "verification_cmd": "Get-ADServiceAccount -Filter *",

@@ -150,7 +150,7 @@ func gpoRegDWORD(g model.GPO, key string) (uint32, bool) {
 
 func registerExtraChecks() {
 
-	// Protected Users Group Not Utilized: enabled privileged accounts (acl.MarkPrivileged) that are
+	// Privileged Accounts Not in Protected Users Group: enabled privileged accounts (acl.MarkPrivileged) that are
 	// not in Protected Users, directly, through a nested group or by primary group.
 	Registry["kad-pam-023"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain != nil && data.Domain.DomainFunctionalLevel < 6 {
@@ -177,7 +177,7 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Single DC Forest
+	// Forest Has a Single Domain Controller
 	Registry["kad-dir-013"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DCs) == 0 {
 			return notEvaluable("domain controllers not collected")
@@ -188,7 +188,7 @@ func registerExtraChecks() {
 		return secure()
 	}
 
-	// Forest Schema Version Outdated (88 = Windows Server 2019)
+	// Outdated Active Directory Schema Version (88 = Windows Server 2019)
 	Registry["kad-dir-006"] = func(data *model.ScanData) model.CheckResult {
 		if data.Domain == nil || data.Domain.SchemaVersion == 0 {
 			return notEvaluable("schema version not collected")
@@ -199,7 +199,7 @@ func registerExtraChecks() {
 		return secure()
 	}
 
-	// Stale DC Objects (no logon for 90+ days)
+	// Inactive Domain Controller Accounts (no logon for 90+ days)
 	Registry["kad-dir-012"] = func(data *model.ScanData) model.CheckResult {
 		known := false
 		var affected []model.AffectedObject
@@ -221,7 +221,7 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Duplicate SPN Detected: one affected object per account/computer, listing its duplicate SPNs.
+	// Duplicate Service Principal Names: one affected object per account/computer, listing its duplicate SPNs.
 	Registry["kad-dir-018"] = func(data *model.ScanData) model.CheckResult {
 		owners := map[string]map[string]bool{} // SPN -> object keys
 		objs := map[string]model.AffectedObject{}
@@ -278,7 +278,7 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Bidirectional Trust Misconfiguration (two-way, not intra-forest, no selective authentication)
+	// Two-Way Domain Trust Requires Review (two-way, not intra-forest, no selective authentication)
 	Registry["kad-dir-014"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		for _, t := range data.Trusts {
@@ -292,7 +292,7 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Fine-Grained Password Policy Not Applied
+	// Fine-Grained Password Policy Without Assigned Targets
 	Registry["kad-cfg-023"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.FGPPs) == 0 {
 			return notEvaluable("no fine-grained password policies defined")
@@ -309,7 +309,7 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// DES/RC4 Support Enabled on DCs
+	// RC4 or DES Kerberos Encryption Enabled on Domain Controllers on DCs
 	Registry["kad-cfg-017"] = func(data *model.ScanData) model.CheckResult {
 		known := false
 		var affected []model.AffectedObject
@@ -334,7 +334,7 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Dangerous User Rights Assigned by GPO
+	// Dangerous User Rights Assigned via Group Policy
 	Registry["kad-cfg-006"] = func(data *model.ScanData) model.CheckResult {
 		dangerous := map[string]bool{
 			"sedebugprivilege": true, "setcbprivilege": true, "seloaddriverprivilege": true,
@@ -374,7 +374,7 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// LLMNR Enabled: the winning GPO for every computer must set EnableMulticast=0.
+	// LLMNR Not Disabled: the winning GPO for every computer must set EnableMulticast=0.
 	Registry["kad-cfg-010"] = func(data *model.ScanData) model.CheckResult {
 		read := r2RegDWORD(`software\policies\microsoft\windows nt\dnsclient\enablemulticast`)
 		return r2GPOSettingRule(data, func(gpos []model.GPO) bool {
@@ -383,7 +383,7 @@ func registerExtraChecks() {
 		}, "no applied GPO disables LLMNR (EnableMulticast=0)")
 	}
 
-	// Weak PowerShell Logging: the winning GPO for every computer must enable script block logging.
+	// PowerShell Logging Not Enabled: the winning GPO for every computer must enable script block logging.
 	Registry["kad-cfg-030"] = func(data *model.ScanData) model.CheckResult {
 		read := r2RegDWORD(`software\policies\microsoft\windows\powershell\scriptblocklogging\enablescriptblocklogging`)
 		return r2GPOSettingRule(data, func(gpos []model.GPO) bool {
@@ -392,7 +392,7 @@ func registerExtraChecks() {
 		}, "no applied GPO enables PowerShell script block logging")
 	}
 
-	// Hardened UNC Paths Not Enforced: \\*\SYSVOL and \\*\NETLOGON must both require
+	// UNC Path Hardening Not Configured: \\*\SYSVOL and \\*\NETLOGON must both require
 	// mutual authentication and integrity in the GPOs that apply to every computer.
 	Registry["kad-cfg-018"] = func(data *model.ScanData) model.CheckResult {
 		return r2GPOSettingRule(data, func(gpos []model.GPO) bool {
@@ -400,7 +400,7 @@ func registerExtraChecks() {
 		}, "no applied GPO hardens the SYSVOL and NETLOGON UNC paths")
 	}
 
-	// LDAP Client Signing Disabled by GPO
+	// LDAP Client Signing Disabled via Group Policy
 	Registry["kad-cfg-019"] = func(data *model.ScanData) model.CheckResult {
 		collected := false
 		var affected []model.AffectedObject
@@ -426,7 +426,7 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Dangerous Control over Privileged Objects: full control, generic write, DACL/owner change,
+	// Non-Privileged Control over Tier-0 Objects: full control, generic write, DACL/owner change,
 	// write-all-properties, all extended rights, group membership writes (member attribute,
 	// Membership property set, Self-Membership), password reset and SPN / key-credential /
 	// RBCD / altSecurityIdentities / scriptPath writes on privileged groups, accounts, DCs,
@@ -447,7 +447,7 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Privileged Objects with Unprivileged Owners
+	// Non-Privileged Owners on Tier-0 Objects
 	Registry["kad-pam-007"] = func(data *model.ScanData) model.CheckResult {
 		objs := privilegedObjectACLs(data)
 		if len(objs) == 0 {
@@ -475,7 +475,7 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Shadow Credential Write Access on Privileged Objects
+	// Shadow Credentials Attack Possible on Tier-0 Objects
 	Registry["kad-pam-013"] = func(data *model.ScanData) model.CheckResult {
 		objs := privilegedObjectACLs(data)
 		if len(objs) == 0 {
@@ -495,15 +495,15 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Risky AdminSDHolder Permissions: kad-dir-027 already evaluates the exact same
+	// AdminSDHolder Writable by Non-Privileged Principals: kad-dir-027 already evaluates the exact same
 	// AdminSDHolder ACEs. Returning its result here too (the previous behavior) double-counted
 	// one real issue as two findings and scored its weight twice; this is tracked under
 	// kad-dir-027 alone.
 	Registry["kad-pam-025"] = func(data *model.ScanData) model.CheckResult {
-		return notEvaluable("tracked under kad-dir-027 (AdminSDHolder ACL Modified) to avoid double-counting")
+		return notEvaluable("tracked under kad-dir-027 (Non-Default Permissions on AdminSDHolder) to avoid double-counting")
 	}
 
-	// gMSA Password Readable by Unprivileged Principals: a non-Tier-0 user, a broad group, or a
+	// gMSA Password Readable by Non-Privileged Principals: a non-Tier-0 user, a broad group, or a
 	// non-Tier-0 group that holds users may read the password. Computers (the hosts that run the
 	// service) and groups made only of computers are the intended readers.
 	Registry["kad-pam-015"] = func(data *model.ScanData) model.CheckResult {

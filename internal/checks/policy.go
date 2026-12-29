@@ -16,7 +16,7 @@ func init() {
 
 func registerPolicyChecks() {
 
-	// LDAP Signing Not Enforced on DCs (probe or GPO)
+	// LDAP Signing Not Required on Domain Controllers (probe or GPO)
 	Registry["kad-auth-012"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
@@ -79,7 +79,7 @@ func registerPolicyChecks() {
 		return notEvaluable("LDAP signing requires DC probe or a DC-linked GPO that sets LDAPServerIntegrity")
 	}
 
-	// LDAPS Channel Binding Not Required
+	// LDAP Channel Binding Not Enforced
 	Registry["kad-auth-013"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
@@ -100,7 +100,7 @@ func registerPolicyChecks() {
 		return secure()
 	}
 
-	// Domain Controllers with SMB Signing Not Required
+	// SMB Signing Not Enforced on Domain Controllers
 	Registry["kad-cfg-007"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
@@ -143,7 +143,7 @@ func registerPolicyChecks() {
 		return notEvaluable("SMB signing requires DC probe or GPO/SYSVOL data")
 	}
 
-	// Domain Controllers with SMBv1 Enabled
+	// SMBv1 Enabled on Domain Controllers
 	Registry["kad-cfg-008"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
@@ -164,7 +164,7 @@ func registerPolicyChecks() {
 		return secure()
 	}
 
-	// Print Spooler Service Enabled on Domain Controllers
+	// Print Spooler Running on Domain Controllers
 	Registry["kad-cfg-002"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
@@ -185,7 +185,7 @@ func registerPolicyChecks() {
 		return secure()
 	}
 
-	// WebClient Service Running on Domain Controllers
+	// WebClient (WebDAV) Service Running on Domain Controllers
 	Registry["kad-cfg-016"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
 		probed := false
@@ -206,7 +206,7 @@ func registerPolicyChecks() {
 		return secure()
 	}
 
-	// Password in GPO (GPP cpassword or SYSVOL scripts)
+	// Group Policy Preferences Password in SYSVOL (cpassword) (GPP cpassword or SYSVOL scripts)
 	Registry["kad-cfg-001"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GPOs) == 0 {
 			return notEvaluable("GPOs not collected")
@@ -239,7 +239,7 @@ func registerPolicyChecks() {
 		return secure()
 	}
 
-	// Password Policy Set for Less than 14 Characters. The domain root's minPwdLength is the
+	// Weak Minimum Password Length (Below 14). The domain root's minPwdLength is the
 	// policy in force (always collected over LDAP); GPOs are only a fallback for SYSVOL-only
 	// data. PSOs with a shorter minimum weaken the policy for their targets and are listed too.
 	Registry["kad-cfg-003"] = func(data *model.ScanData) model.CheckResult {
@@ -294,7 +294,7 @@ func registerPolicyChecks() {
 		return secure()
 	}
 
-	// Password Policy Enables Reversible Encryption: domain root pwdProperties bit 0x10
+	// Reversible Encryption Enabled in Password Policy: domain root pwdProperties bit 0x10
 	// (DOMAIN_PASSWORD_STORE_CLEARTEXT), PSOs with msDS-PasswordReversibleEncryptionEnabled,
 	// and (SYSVOL-only data) a domain-linked GPO with ClearTextPassword = 1.
 	Registry["kad-cfg-012"] = func(data *model.ScanData) model.CheckResult {
@@ -333,7 +333,7 @@ func registerPolicyChecks() {
 		return secure()
 	}
 
-	// Risky GPO Control Permissions: a non-Tier-0 principal that can edit a GPO (GenericAll,
+	// GPOs Writable by Non-Privileged Principals: a non-Tier-0 principal that can edit a GPO (GenericAll,
 	// GenericWrite, write-all-properties - GPMC's "Edit settings" -, WriteDacl/WriteOwner, or a
 	// write to gPCFileSysPath) can run code on everything the GPO applies to.
 	Registry["kad-cfg-014"] = func(data *model.ScanData) model.CheckResult {
@@ -379,7 +379,7 @@ func registerPolicyChecks() {
 		return secure()
 	}
 
-	// Insecure dSHeuristics Configuration, read position by position (1-based):
+	// Insecure dSHeuristics Value, read position by position (1-based):
 	//   7  fLDAPBlockAnonOps: '2' lets anonymous users run LDAP operations beyond rootDSE;
 	//   8  fAllowAnonNSPI: '1' allows anonymous NSPI (address book) enumeration;
 	//   16 dwAdminSDExMask: non-'0' removes operator groups from AdminSDHolder protection;

@@ -335,7 +335,7 @@ func TestExtendedChecksCoverage(t *testing.T) {
 		t.Fatalf("kad-cfg-045 no auth: want Vulnerable, got %s", got.Outcome)
 	}
 
-	// kad-dir-022 (No Fine-Grained Password Policies): a failed/skipped collection must not
+	// kad-dir-022 (Fine-Grained Password Policies Not Defined): a failed/skipped collection must not
 	// look like a confirmed "no FGPPs configured" finding.
 	if got := Registry["kad-dir-022"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
 		t.Fatalf("kad-dir-022 FGPPs not collected: want NotEvaluable, got %s", got.Outcome)
@@ -350,7 +350,7 @@ func TestExtendedChecksCoverage(t *testing.T) {
 		t.Fatalf("kad-dir-022 collected and present: want Secure, got %s", got.Outcome)
 	}
 
-	// kad-pam-033 (gMSAs Not in Use): same failed/skipped-collection distinction.
+	// kad-pam-033 (Group Managed Service Accounts Not Deployed): same failed/skipped-collection distinction.
 	if got := Registry["kad-pam-033"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
 		t.Fatalf("kad-pam-033 gMSAs not collected: want NotEvaluable, got %s", got.Outcome)
 	}
