@@ -383,7 +383,7 @@ func TestGMSAInOperatorGroupViaAccountMemberOf(t *testing.T) {
 	}
 }
 
-func TestSentinelOneInspiredChecks(t *testing.T) {
+func TestIdentityHardeningChecks(t *testing.T) {
 	// Nested group chain: Bob -> Engineering -> CAD Tools -> Service Installers -> Domain Admins
 	daDN := "CN=Domain Admins,CN=Users,DC=corp,DC=local"
 	siDN := "CN=Service Installers,OU=Groups,DC=corp,DC=local"
