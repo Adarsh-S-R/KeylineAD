@@ -1153,6 +1153,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		}
 		objACL := fromBHACL(gpo.Aces)
 		data.GPOs = append(data.GPOs, model.GPO{
+			ObjectGUID:  strings.ToUpper(gpo.ObjectIdentifier),
 			GUID:        gpo.ObjectIdentifier,
 			Name:        name,
 			DN:          dn,
@@ -1173,6 +1174,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		}
 		objACL := fromBHACL(ou.Aces)
 		data.OUs = append(data.OUs, model.OU{
+			ObjectGUID:        strings.ToUpper(ou.ObjectIdentifier),
 			Name:              name,
 			DN:                dn,
 			LinkedGPOs:        links,
@@ -1198,7 +1200,11 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		} else if strings.Contains(strings.ToLower(dn), "public key services") {
 			objType = "pki"
 		}
+		before := len(data.ACLs)
 		appendACL(dn, objType, fromBHACL(cont.Aces))
+		if len(data.ACLs) > before {
+			data.ACLs[before].ObjectGUID = strings.ToUpper(cont.ObjectIdentifier)
+		}
 	}
 
 	if applyBHHostExtras(data, buckets) {
@@ -1232,6 +1238,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			cov.TemplateACLs = true
 		}
 		data.CertTemplates = append(data.CertTemplates, model.CertTemplate{
+			ObjectGUID:              strings.ToUpper(t.ObjectIdentifier),
 			Name:                    name,
 			DN:                      propStr(t.Properties, "distinguishedname"),
 			SchemaVersion:           propInt(t.Properties, "schemaversion"),
@@ -1264,6 +1271,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		_, hasSANProp := ca.Properties["isuserspecifiessanenabled"]
 		objACL := fromBHACL(ca.Aces)
 		entry := model.CertificateAuthority{
+			ObjectGUID:          strings.ToUpper(ca.ObjectIdentifier),
 			Name:                name,
 			DN:                  propStr(ca.Properties, "distinguishedname"),
 			DNSName:             propStr(ca.Properties, "dnshostname"),

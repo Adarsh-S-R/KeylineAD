@@ -245,6 +245,27 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	// one domain's BUILTIN\Administrators with another's.
 	bhID := func(sid string) string { return bhSIDFor(sid, domFQDN) }
 
+	// gPLink names a GPO by its policy GUID, BloodHound by its objectGUID. The two default policies
+	// have the same policy GUID in every domain, so the domain of the linking object decides.
+	gpoIDs := map[string]string{}
+	for _, g := range data.GPOs {
+		pol := strings.Trim(strings.ToUpper(g.GUID), "{}")
+		gpoIDs[pol+"|"+domainSuffix(g.DN)] = gpoExportID(g)
+		if _, dup := gpoIDs[pol]; !dup {
+			gpoIDs[pol] = gpoExportID(g)
+		}
+	}
+	gpoID := func(policyGUID, linkedFrom string) string {
+		pol := strings.Trim(strings.ToUpper(policyGUID), "{}")
+		if id, ok := gpoIDs[pol+"|"+domainSuffix(linkedFrom)]; ok {
+			return id
+		}
+		if id, ok := gpoIDs[pol]; ok {
+			return id
+		}
+		return pol
+	}
+
 	// Build DN -> Principal and host -> SID maps
 	dnToPrincipal := map[string]bhTypedPrincipal{}
 	hostToPrincipal := map[string]bhTypedPrincipal{}
@@ -320,7 +341,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	}
 	for _, ou := range data.OUs {
 		if ou.DN != "" {
-			dnToPrincipal[strings.ToLower(ou.DN)] = bhTypedPrincipal{ObjectIdentifier: deterministicGUID(ou.DN), ObjectType: "OU"}
+			dnToPrincipal[strings.ToLower(ou.DN)] = bhTypedPrincipal{ObjectIdentifier: exportGUID(ou.ObjectGUID, ou.DN), ObjectType: "OU"}
 		}
 	}
 	// childrenOf lists the objects directly under a container DN (BloodHound's Contains edges).
@@ -644,7 +665,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		links := make([]bhGPLink, 0, len(data.DomainGPLinks))
 		for _, l := range data.DomainGPLinks {
 			if !l.Disabled {
-				links = append(links, bhGPLink{GUID: strings.Trim(strings.ToUpper(l.GUID), "{}"), IsEnforced: l.Enforced})
+				links = append(links, bhGPLink{GUID: gpoID(l.GUID, domDN), IsEnforced: l.Enforced})
 			}
 		}
 		domains = append(domains, bhDomain{
@@ -669,13 +690,9 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	// GPOs
 	var gpos []bhGPO
 	for _, gpo := range data.GPOs {
-		guid := strings.Trim(strings.ToUpper(gpo.GUID), "{}")
-		if guid == "" {
-			guid = deterministicGUID(gpo.DN)
-		}
 		gpos = append(gpos, bhGPO{
-			ObjectIdentifier: guid,
-			Aces:             objACEs(gpo.DN, "gpo", gpo.ACEs, ""),
+			ObjectIdentifier: gpoExportID(gpo),
+			Aces:             objACEs(gpo.DN, "gpo", gpo.ACEs, gpo.OwnerSID),
 			Properties: map[string]any{
 				"name":              strings.ToUpper(gpo.Name + "@" + domFQDN),
 				"domain":            domFQDN,
@@ -699,13 +716,13 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		links := make([]bhGPLink, 0, len(ou.LinkedGPOs))
 		for _, g := range ou.LinkedGPOs {
 			id := strings.Trim(strings.ToUpper(g), "{}")
-			links = append(links, bhGPLink{GUID: id, IsEnforced: enforced[id]})
+			links = append(links, bhGPLink{GUID: gpoID(g, ou.DN), IsEnforced: enforced[id]})
 		}
 		ous = append(ous, bhOU{
-			ObjectIdentifier: deterministicGUID(ou.DN),
+			ObjectIdentifier: exportGUID(ou.ObjectGUID, ou.DN),
 			Links:            links,
 			ChildObjects:     childrenOf(ou.DN),
-			Aces:             objACEs(ou.DN, "ou", ou.ACEs, ""),
+			Aces:             objACEs(ou.DN, "ou", ou.ACEs, ou.OwnerSID),
 			Properties: map[string]any{
 				"name":              strings.ToUpper(ou.Name + "@" + domFQDN),
 				"domain":            domFQDN,
@@ -726,7 +743,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 				aces = append(aces, bhACE{PrincipalSID: bhID(a.OwnerSID), PrincipalType: "Base", RightName: "Owns"})
 			}
 			containers = append(containers, bhContainer{
-				ObjectIdentifier: deterministicGUID(a.ObjectDN),
+				ObjectIdentifier: exportGUID(a.ObjectGUID, a.ObjectDN),
 				ChildObjects:     []bhTypedPrincipal{},
 				Aces:             aces,
 				Properties: map[string]any{
@@ -748,7 +765,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	}
 	tmplRefs := map[string][]namedRef{} // lower-case template name -> one ref per forest
 	for _, t := range data.CertTemplates {
-		id := deterministicGUID(t.DN)
+		id := exportGUID(t.ObjectGUID, t.DN)
 		aces := toBHACEsFor(t.ACEs, "template", bhID)
 		if t.OwnerSID != "" {
 			aces = append(aces, bhACE{PrincipalSID: bhID(t.OwnerSID), PrincipalType: "Base", RightName: "Owns"})
@@ -814,7 +831,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		}
 		aces := append(objACEs(ca.DN, "ca", ca.ACEs, ""), bhCASecurityACEs(ca.CASecurityACEs, bhID)...)
 		enterpriseCAs = append(enterpriseCAs, bhEnterpriseCA{
-			ObjectIdentifier:     deterministicGUID(ca.DN),
+			ObjectIdentifier:     exportGUID(ca.ObjectGUID, ca.DN),
 			EnabledCertTemplates: nonNilSlice(refs),
 			CARegistryData:       reg,
 			Aces:                 aces,
@@ -897,6 +914,9 @@ func toBHACEsFor(aces []model.ACE, kind string, bhID func(string) string) []bhAC
 			continue
 		}
 		for _, right := range bhRightNamesFor(a, kind) {
+			if !bhRightApplies(right, kind) {
+				continue
+			}
 			ptype := a.PrincipalType
 			if ptype == "" || ptype == "Unknown" {
 				ptype = "Group"
@@ -918,6 +938,23 @@ func toBHACEsFor(aces []model.ACE, kind string, bhID func(string) string) []bhAC
 		return []bhACE{}
 	}
 	return out
+}
+
+// bhRightKinds lists the object kinds each attribute-specific right means something on. An ACE for
+// the member attribute inherited by a user, for example, grants nothing there.
+var bhRightKinds = map[string]string{
+	"AddMember": "group", "AddSelf": "group",
+	"ForceChangePassword": "user computer", "WriteSPN": "user computer",
+	"WriteAltSecurityIdentities": "user computer", "AddKeyCredentialLink": "user computer",
+	"WriteAccountRestrictions": "user computer", "ReadLAPSPassword": "computer",
+	"WriteGPLink": "ou domain", "GetChanges": "domain", "GetChangesAll": "domain",
+	"GetChangesInFilteredSet": "domain", "Enroll": "template ca", "AutoEnroll": "template",
+	"WritePKIEnrollmentFlag": "template", "WritePKINameFlag": "template",
+}
+
+func bhRightApplies(right, kind string) bool {
+	kinds, limited := bhRightKinds[right]
+	return !limited || kind == "" || strings.Contains(" "+kinds+" ", " "+kind+" ")
 }
 
 func bhRightNames(a model.ACE) []string { return bhRightNamesFor(a, "") }
@@ -991,10 +1028,38 @@ func bhRightNamesFor(a model.ACE, kind string) []string {
 	return rights
 }
 
+// exportGUID is the ID an object gets in the export: its real objectGUID, so the data merges with a
+// SharpHound collection, or a stable hash of its DN for scans that predate objectGUID collection.
+func exportGUID(guid, dn string) string {
+	if guid != "" {
+		return strings.ToUpper(strings.Trim(guid, "{}"))
+	}
+	return deterministicGUID(dn)
+}
+
+func gpoExportID(g model.GPO) string {
+	if g.ObjectGUID == "" && g.GUID != "" {
+		return strings.Trim(strings.ToUpper(g.GUID), "{}")
+	}
+	return exportGUID(g.ObjectGUID, g.DN)
+}
+
 func deterministicGUID(seed string) string {
 	h := sha256.Sum256([]byte(strings.ToUpper(seed)))
 	b := hex.EncodeToString(h[:16])
 	return strings.ToUpper(fmt.Sprintf("%s-%s-%s-%s-%s", b[0:8], b[8:12], b[12:16], b[16:20], b[20:32]))
+}
+
+// domainSuffix is the DC= part of a DN in lower case ("dc=corp,dc=local").
+func domainSuffix(dn string) string {
+	dn = strings.ToLower(dn)
+	if strings.HasPrefix(dn, "dc=") {
+		return dn
+	}
+	if i := strings.Index(dn, ",dc="); i >= 0 {
+		return dn[i+1:]
+	}
+	return ""
 }
 
 func dnToDomainName(dn string) string {
