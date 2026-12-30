@@ -129,7 +129,10 @@ func registerAdditionalChecks() {
 		}
 		for _, c := range data.Computers {
 			dn := strings.ToLower(c.DN)
-			if dcDN[dn] && !reported[dn] && len(c.AllowedToActPrincipals) > 0 {
+			// The Seamless SSO computer: its key signs users in to Entra ID, and Microsoft wants no
+			// account to have delegation permissions on it.
+			sso := strings.EqualFold(strings.TrimSuffix(c.Name, "$"), "AZUREADSSOACC")
+			if (dcDN[dn] || sso) && !reported[dn] && len(c.AllowedToActPrincipals) > 0 {
 				reported[dn] = true
 				affected = append(affected, computerObjText(c, c.Name+" (RBCD allows "+rbcdPrincipalList(data, c.AllowedToActPrincipals)+")"))
 			}
@@ -425,7 +428,7 @@ var additionalGuidance = map[string]guidanceEntry{
 		HackerInsight: "nxc ldap <dc> -u user -p pass --kerberoasting tgs.txt; prioritise hashes of privileged accounts.",
 		Remediation:   "Remove the SPN or move the service to a gMSA. Never run services under Tier-0 accounts; use 25+ character random passwords where unavoidable.",
 	},
-	"RBCD Configured on Domain Controllers or Privileged Accounts": {
+	"RBCD Configured on Domain Controllers, Privileged Accounts or the Seamless SSO Account": {
 		Description:   "msDS-AllowedToActOnBehalfOfOtherIdentity on a DC or privileged account lets the listed principals impersonate any user to it, including Domain Admins.",
 		HackerInsight: "impacket-getST -spn cifs/<dc> -impersonate Administrator -dc-ip <dc> <domain>/<controlled$>:<pass>",
 		Remediation:   "Clear the attribute (Set-ADComputer <dc> -Clear msDS-AllowedToActOnBehalfOfOtherIdentity) and mark privileged accounts 'sensitive and cannot be delegated'.",

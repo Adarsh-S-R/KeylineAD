@@ -2020,8 +2020,8 @@
   },
   {
     "id": "kad-pam-036",
-    "name": "RBCD Configured on Domain Controllers or Privileged Accounts",
-    "description": "The msDS-AllowedToActOnBehalfOfOtherIdentity attribute allows a specified principal to impersonate any user to the target object. When set on a Domain Controller or privileged account, it allows full domain compromise.",
+    "name": "RBCD Configured on Domain Controllers, Privileged Accounts or the Seamless SSO Account",
+    "description": "The msDS-AllowedToActOnBehalfOfOtherIdentity attribute allows a specified principal to impersonate any user to the target object. When set on a Domain Controller or privileged account, it allows full domain compromise. On AZUREADSSOACC, the computer account of Microsoft Entra seamless single sign-on, it gives tickets that Entra ID accepts for any synchronized user; Microsoft says that no other account should have delegation permissions on it.",
     "hacker_insight": "Attackers who control a computer account with this attribute set can impersonate Domain Admins to the target DC. This is a common technique for privilege escalation and lateral movement.",
     "verification_cmd": "Get-ADComputer -Filter 'msDS-AllowedToActOnBehalfOfOtherIdentity -like \"*\"' -Properties msDS-AllowedToActOnBehalfOfOtherIdentity",
     "remediation_summary": "Clear the msDS-AllowedToActOnBehalfOfOtherIdentity attribute and mark privileged accounts as sensitive and cannot be delegated.",
@@ -2030,6 +2030,7 @@
     "validation_cmd": "Get-ADComputer -Identity <DCName> -Properties msDS-AllowedToActOnBehalfOfOtherIdentity",
     "references": [
       "Microsoft Learn: Resource-Based Constrained Delegation",
+      "Microsoft Defender for Identity: Remove resource-based constrained delegation for Microsoft Entra seamless SSO account",
       "MITRE ATT&CK T1558.003"
     ]
   },

@@ -223,7 +223,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-033", "Group Managed Service Accounts Not Deployed", "Tier-0 and Delegation", model.SeverityLow, 1, 3, false},
 	{"kad-pam-034", "Orphaned adminCount Accounts", "Tier-0 and Delegation", model.SeverityModerate, 3, 2, true},
 	{"kad-pam-035", "Kerberoastable Privileged Accounts", "Tier-0 and Delegation", model.SeverityCritical, 12, 3, true},
-	{"kad-pam-036", "RBCD Configured on Domain Controllers or Privileged Accounts", "Tier-0 and Delegation", model.SeverityHigh, 6, 3, false},
+	{"kad-pam-036", "RBCD Configured on Domain Controllers, Privileged Accounts or the Seamless SSO Account", "Tier-0 and Delegation", model.SeverityHigh, 6, 3, false},
 	{"kad-pam-037", "Group-Managed Service Account in an Operator Group With a Readable Password", "Tier-0 and Delegation", model.SeverityCritical, 12, 2, true},
 	{"kad-pam-038", "Nested Groups Inside Privileged Groups", "Tier-0 and Delegation", model.SeverityHigh, 6, 2, true},
 	{"kad-pam-039", "Privileged Accounts with Active Sessions on Non-DC Hosts", "Tier-0 and Delegation", model.SeverityCritical, 12, 2, true},

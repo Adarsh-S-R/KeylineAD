@@ -179,3 +179,19 @@ func TestGuestAccountEnabled(t *testing.T) {
 		t.Fatalf("foreign Guest: want NotEvaluable, got %s", got)
 	}
 }
+
+// Microsoft: no other account may have delegation permissions on the Seamless SSO account, whose
+// key signs users in to Entra ID. An RBCD entry there is as bad as one on a DC.
+func TestRBCDOnSeamlessSSOAccount(t *testing.T) {
+	d := &model.ScanData{Domain: &model.DomainInfo{SID: "S-1-5-21-1-2-3"}, DCs: []model.DomainController{{Hostname: "dc1", DN: "CN=DC1,DC=corp,DC=local"}},
+		Computers: []model.Computer{{Name: "AZUREADSSOACC", DN: "CN=AZUREADSSOACC,CN=Computers,DC=corp,DC=local", SID: "S-1-5-21-1-2-3-1500", IsEnabled: true},
+			{Name: "WEB1", DN: "CN=WEB1,DC=corp,DC=local", SID: "S-1-5-21-1-2-3-1501", IsEnabled: true, AllowedToActPrincipals: []string{"S-1-5-21-1-2-3-1500"}}}}
+	if r := Registry["kad-pam-036"](d); r.Outcome != model.OutcomeSecure {
+		t.Fatalf("RBCD on an ordinary server: %s %+v", r.Outcome, r.AffectedObjects)
+	}
+	d.Computers[0].AllowedToActPrincipals = []string{"S-1-5-21-1-2-3-1501"}
+	r := Registry["kad-pam-036"](d)
+	if r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 1 || !strings.Contains(r.AffectedObjects[0].DisplayName, "RBCD allows WEB1$") {
+		t.Fatalf("RBCD on AZUREADSSOACC: %s %+v", r.Outcome, r.AffectedObjects)
+	}
+}
