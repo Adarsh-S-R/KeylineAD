@@ -90,9 +90,10 @@ func auditEnabled(data *model.ScanData, legacy, advanced string, min int) bool {
 // subcategory in a precedence-ordered GPO chain. An advanced (audit.csv) setting for the
 // subcategory wins; once any advanced audit policy applies, legacy category settings are
 // ignored (Audit: Force audit policy subcategory settings, SCENoApplyLegacyAuditPolicy, is on by
-// default) unless a GPO explicitly turns that option off.
-func r2AuditLevel(gpos []model.GPO, legacy, advanced string) int {
-	adv, _, advSet := gposcope.Winning(gpos, func(g model.GPO) (int, bool) {
+// default) unless a GPO explicitly turns that option off. by names the GPO, or is empty when no
+// policy sets it: Windows then audits some of it by default, which Group Policy does not show.
+func r2AuditLevel(gpos []model.GPO, legacy, advanced string) (level int, by string) {
+	adv, from, advSet := gposcope.Winning(gpos, func(g model.GPO) (int, bool) {
 		for name, v := range g.AdvancedAudit {
 			n := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(name), "Audit "))
 			if strings.EqualFold(n, advanced) {
@@ -102,7 +103,7 @@ func r2AuditLevel(gpos []model.GPO, legacy, advanced string) int {
 		return 0, false
 	})
 	if advSet {
-		return adv
+		return adv, from.Name
 	}
 	advancedMode := false
 	for _, g := range gpos {
@@ -115,13 +116,41 @@ func r2AuditLevel(gpos []model.GPO, legacy, advanced string) int {
 		advancedMode = advancedMode && v != "0"
 	}
 	if advancedMode {
-		return 0
+		return 0, ""
 	}
-	lv, _, _ := gposcope.Winning(gpos, func(g model.GPO) (int, bool) {
+	lv, from, _ := gposcope.Winning(gpos, func(g model.GPO) (int, bool) {
 		v, ok := g.AuditPolicy[legacy]
 		return v, ok
 	})
-	return lv
+	return lv, from.Name
+}
+
+// auditGap says what the winning policies lack of the audit level need for a subcategory, or "".
+func auditGap(gpos []model.GPO, legacy, advanced string, need int) string {
+	level, by := r2AuditLevel(gpos, legacy, advanced)
+	switch {
+	case level&need == need:
+		return ""
+	case by == "":
+		return advanced + " set by no policy"
+	case level&3 == 0:
+		return advanced + " turned off by " + by
+	case level&1 != 0:
+		return advanced + " for success only by " + by
+	}
+	return advanced + " for failure only by " + by
+}
+
+// auditOnDCs reports each DC for which gap finds something missing in the policies that win on it.
+func auditOnDCs(data *model.ScanData, gap func([]model.GPO) string) ([]model.AffectedObject, bool) {
+	perDC, ok := dcEffectiveGPOs(data)
+	var affected []model.AffectedObject
+	for i, dc := range data.DCs {
+		if why := gap(perDC[i]); ok && why != "" && !dc.AzureADKerberos {
+			affected = append(affected, fpDCObj(dc, why))
+		}
+	}
+	return affected, ok
 }
 
 // checkNTLMv1OnDCs decides each DC on its own. A value in its registry is what the DC uses. A
@@ -386,36 +415,45 @@ func registerRemainingChecks() {
 	Registry["kad-cfg-022"] = func(d *model.ScanData) model.CheckResult { return custom(d, false) }
 	Registry["kad-dir-020"] = func(d *model.ScanData) model.CheckResult { return custom(d, true) }
 
-	// Directory Service Auditing Not Enabled: directory service access or changes auditing must be on
+	// Directory Service Auditing Not Enabled by Policy: directory service access or changes auditing must be on
 	// in the GPOs that win on every DC.
 	Registry["kad-dir-019"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoAuditSet(data) {
 			return notEvaluable(sysvolReason)
 		}
-		good := func(gpos []model.GPO) bool {
-			return r2AuditLevel(gpos, "AuditDSAccess", "directory service changes")&1 != 0 ||
-				r2AuditLevel(gpos, "AuditDSAccess", "directory service access")&1 != 0
-		}
-		if affected, ok := r2DCScopeCheck(data, good); ok {
+		affected, ok := auditOnDCs(data, func(gpos []model.GPO) string {
+			changes := auditGap(gpos, "AuditDSAccess", "directory service changes", 1)
+			access := auditGap(gpos, "AuditDSAccess", "directory service access", 1)
+			if changes == "" || access == "" {
+				return ""
+			}
+			return changes + ", " + access
+		})
+		if ok {
 			return r2Result(affected)
 		}
 		if auditEnabled(data, "AuditDSAccess", "directory service changes", 1) ||
 			auditEnabled(data, "AuditDSAccess", "directory service access", 1) {
 			return secure()
 		}
-		return vulnerable(1)
+		return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: "no policy audits directory service changes or access"})
 	}
 
-	// Insufficient Audit Logging on Domain Controllers (logon + credential validation, success and failure)
+	// Logon Auditing on Domain Controllers Not Fully Enabled by Policy (logon + credential validation, success and failure)
 	Registry["kad-cfg-024"] = func(data *model.ScanData) model.CheckResult {
 		if !gpoAuditSet(data) {
 			return notEvaluable(sysvolReason)
 		}
-		good := func(gpos []model.GPO) bool {
-			return r2AuditLevel(gpos, "AuditLogonEvents", "logon")&3 == 3 &&
-				r2AuditLevel(gpos, "AuditAccountLogon", "credential validation")&3 == 3
-		}
-		if affected, ok := r2DCScopeCheck(data, good); ok {
+		affected, ok := auditOnDCs(data, func(gpos []model.GPO) string {
+			var why []string
+			for _, w := range []string{auditGap(gpos, "AuditLogonEvents", "logon", 3), auditGap(gpos, "AuditAccountLogon", "credential validation", 3)} {
+				if w != "" {
+					why = append(why, w)
+				}
+			}
+			return strings.Join(why, ", ")
+		})
+		if ok {
 			return r2Result(affected)
 		}
 		logon := auditEnabled(data, "AuditLogonEvents", "logon", 3)
@@ -423,7 +461,7 @@ func registerRemainingChecks() {
 		if logon && cred {
 			return secure()
 		}
-		return vulnerable(1)
+		return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: "no policy audits both logon and credential validation for success and failure"})
 	}
 
 	// RODC checks

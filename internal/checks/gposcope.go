@@ -176,18 +176,3 @@ func r2ScopeCheck(data *model.ScanData, good func([]model.GPO) bool) (affected [
 	}
 	return affected, true
 }
-
-// r2DCScopeCheck evaluates good() on the GPOs that apply to each DC. ok=false
-// when link scope or DC DNs are unknown.
-func r2DCScopeCheck(data *model.ScanData, good func([]model.GPO) bool) (affected []model.AffectedObject, ok bool) {
-	perDC, ok := dcEffectiveGPOs(data)
-	if !ok {
-		return nil, false
-	}
-	for i, dc := range data.DCs {
-		if !good(perDC[i]) {
-			affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
-		}
-	}
-	return affected, true
-}

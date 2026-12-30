@@ -611,8 +611,8 @@
   },
   {
     "id": "kad-dir-019",
-    "name": "Directory Service Auditing Not Enabled",
-    "description": "Inadequate AD DS auditing prevents detection of malicious activities like DCSync, credential dumping, or group policy tampering. kad checks, for each domain controller, the audit settings that win among the GPOs that actually apply to it (enabled links, link order, enforcement, block inheritance and security filtering): Directory Service Changes or Directory Service Access auditing must be on. An advanced audit setting for the subcategory wins over the legacy category; once advanced audit policy applies, legacy categories are ignored.",
+    "name": "Directory Service Auditing Not Enabled by Policy",
+    "description": "Without auditing of directory service changes or access, DCSync, permission changes and Group Policy tampering leave no trace in the Security log. kad reads Group Policy, not the audit settings in use: for each domain controller it takes the audit settings that win among the GPOs that apply to it, and Directory Service Changes or Directory Service Access must be on for success. The finding says which policy turns it off, or that no policy sets it. Windows audits some of this by default, but a default that no policy holds can be changed on one DC without anybody noticing; auditpol shows what a DC does now. An advanced audit setting wins over the legacy category, and once advanced audit policy applies, legacy categories are ignored.",
     "hacker_insight": "Attackers rely on disabled logging to perform reconnaissance and persistence without triggering security alerts. Lack of logs prevents incident response.",
     "verification_cmd": "auditpol /get /category:*",
     "remediation_summary": "Enable Advanced Audit Policy settings via GPO to log critical AD events.",
@@ -1334,13 +1334,13 @@
   },
   {
     "id": "kad-cfg-024",
-    "name": "Insufficient Audit Logging on Domain Controllers",
-    "description": "Insufficient logging makes it difficult to detect and investigate security incidents on Domain Controllers. kad requires success and failure auditing of Logon and Credential Validation (or the legacy Logon Events and Account Logon Events categories) in the GPO settings that win on each domain controller; a higher-precedence GPO that turns auditing off wins over one that turns it on.",
+    "name": "Logon Auditing on Domain Controllers Not Fully Enabled by Policy",
+    "description": "Without a record of failed and successful logons on domain controllers, password spraying and the use of stolen accounts are hard to see. kad reads Group Policy, not the audit settings in use: the settings that win on each domain controller must audit both success and failure of Logon and of Credential Validation (or the legacy categories Logon Events and Account Logon Events). The finding says what is missing: turned off, for success only, or set by no policy. Windows audits some of this by default, but a default that no policy holds can be changed on one DC without anybody noticing; auditpol shows what a DC does now.",
     "hacker_insight": "Attackers rely on poor logging to perform malicious activities without being detected by security teams.",
     "verification_cmd": "auditpol /get /category:*",
-    "remediation_summary": "Enable comprehensive auditing for all critical AD events.",
-    "remediation_cli": "auditpol /set /subcategory:'Directory Service Access' /success:enable /failure:enable",
-    "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration > Windows Settings > Security Settings > Advanced Audit Policy Configuration. 3. Enable required audit categories.",
+    "remediation_summary": "Audit Logon and Credential Validation for success and failure in a GPO linked to the Domain Controllers OU.",
+    "remediation_cli": "# set it in the GPO; to try it on one DC: auditpol /set /subcategory:\"{0CCE9215-69AE-11D9-BED3-505054503030}\",\"{0CCE923F-69AE-11D9-BED3-505054503030}\" /success:enable /failure:enable",
+    "remediation_gui": "1. Open GPMC and edit the policy linked to the Domain Controllers OU. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Advanced Audit Policy Configuration > Audit Policies. 3. Under Logon/Logoff set 'Audit Logon' and under Account Logon set 'Audit Credential Validation' to Success and Failure.",
     "validation_cmd": "auditpol /get /category:*",
     "references": [
       "Microsoft Learn: AD Auditing"
