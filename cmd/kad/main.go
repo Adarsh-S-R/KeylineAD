@@ -571,7 +571,7 @@ func snapshotCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err := os.WriteFile(saveData, b, 0o600); err != nil {
+				if err := output.WriteFile(saveData, func(w io.Writer) error { _, err := w.Write(b); return err }); err != nil {
 					return err
 				}
 				term.Printf("[+] ScanData written to %s\n", saveData)

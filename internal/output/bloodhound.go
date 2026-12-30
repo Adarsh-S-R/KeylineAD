@@ -210,27 +210,18 @@ type bhPKIObject struct {
 // WriteBloodHound exports a full BloodHound CE v5 .zip archive (or JSON bundle if path ends with .json).
 func WriteBloodHound(data *model.ScanData, path string) error {
 	if strings.HasSuffix(strings.ToLower(path), ".json") {
-		files := buildBloodHoundFiles(data)
-		f, err := CreatePrivate(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		enc := json.NewEncoder(f)
-		enc.SetIndent("", "  ")
-		return enc.Encode(files)
+		return WriteFile(path, func(w io.Writer) error {
+			enc := json.NewEncoder(w)
+			enc.SetIndent("", "  ")
+			return enc.Encode(buildBloodHoundFiles(data))
+		})
 	}
 	return WriteBloodHoundZip(data, path)
 }
 
 // WriteBloodHoundZip creates a multi-file BloodHound CE v5 zip archive at path.
 func WriteBloodHoundZip(data *model.ScanData, path string) error {
-	f, err := CreatePrivate(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if err := WriteBloodHoundZipToWriter(data, f); err != nil {
+	if err := WriteFile(path, func(w io.Writer) error { return WriteBloodHoundZipToWriter(data, w) }); err != nil {
 		return err
 	}
 	term.Printf("[+] BloodHound CE archive written to %s\n", path)
