@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/krb/krbtest"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -39,7 +40,15 @@ func TestNormalizeNTHash(t *testing.T) {
 func TestValidateAuth(t *testing.T) {
 	dir := t.TempDir()
 	cc := filepath.Join(dir, "krb5cc")
-	if err := os.WriteFile(cc, []byte("x"), 0o600); err != nil {
+	ticket, err := krbtest.CCache("u", "CORP.LOCAL", krbtest.Ticket{Service: []string{"krbtgt", "CORP.LOCAL"}, End: time.Now().Add(time.Hour)})
+	if err == nil {
+		err = os.WriteFile(cc, ticket, 0o600)
+	}
+	empty := filepath.Join(dir, "empty")
+	if err == nil {
+		err = os.WriteFile(empty, nil, 0o600)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	nt := "31d6cfe0d16ae931b73c59d7e0c089c0"
@@ -61,6 +70,7 @@ func TestValidateAuth(t *testing.T) {
 		{"both", model.ScanConfig{Domain: "corp.local", Username: "u", Password: "p", NTHash: nt}, false},
 		{"ccache ok", model.ScanConfig{Domain: "corp.local", Server: "dc01.corp.local", CCachePath: cc}, true},
 		{"ccache ip", model.ScanConfig{Domain: "corp.local", Server: "10.0.0.5", CCachePath: cc}, false},
+		{"ccache empty", model.ScanConfig{Domain: "corp.local", Server: "dc01.corp.local", CCachePath: empty}, false},
 		{"ccache missing", model.ScanConfig{Domain: "corp.local", Server: "dc01.corp.local", CCachePath: filepath.Join(dir, "nope")}, false},
 	}
 	for _, c := range cases {

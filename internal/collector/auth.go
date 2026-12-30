@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/krb"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/go-ldap/ldap/v3"
 	"github.com/go-ldap/ldap/v3/gssapi"
@@ -218,7 +219,7 @@ func validateAuth(cfg *model.ScanConfig) error {
 		}
 	}
 	if cfg.CCachePath != "" {
-		if _, err := os.Stat(cfg.CCachePath); err != nil {
+		if _, err := krb.LoadCCache(cfg.CCachePath, time.Now()); err != nil {
 			return fmt.Errorf("--ccache: %w", err)
 		}
 		if cfg.Domain == "" {
@@ -309,12 +310,20 @@ func bind(conn *ldap.Conn, cfg *model.ScanConfig, server string) error {
 			return err
 		}
 		defer cleanup()
+		cc, err := krb.LoadCCache(cfg.CCachePath, time.Now())
+		if err != nil {
+			return fmt.Errorf("--ccache: %w", err)
+		}
+		realm := krb.RealmHint(cc, cfg.Domain)
 		client, err := gssapi.NewClientFromCCache(cfg.CCachePath, confPath)
 		if err != nil {
-			return fmt.Errorf("kerberos ccache: %w", err)
+			return fmt.Errorf("kerberos ccache: %w%s", err, realm)
 		}
 		defer client.Close()
 		if err := conn.GSSAPIBind(client, "ldap/"+server, ""); err != nil {
+			if realm != "" {
+				return fmt.Errorf("kerberos bind: %w%s", err, realm)
+			}
 			return fmt.Errorf("kerberos bind: %w (if this is \"data 57\"/AcceptSecurityContext, the DC may enforce an LDAP SASL security layer that this client's GSSAPI negotiation does not request; verify with 'ldapsearch -Y GSSAPI' - a nonzero SASL SSF confirms it, and there is no workaround via this client's Kerberos path)", err)
 		}
 	case cfg.NTHash != "":

@@ -2,8 +2,12 @@ package kerberoast
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
 func TestHashcatFormat(t *testing.T) {
@@ -27,5 +31,16 @@ func TestHashcatFormat(t *testing.T) {
 	}
 	if _, err := hashcatFormat("", "CORP.LOCAL", "http/web", 23, cipher); err != nil {
 		t.Errorf("RC4 needs no account name: %v", err)
+	}
+}
+
+func TestBrokenTicketFileIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "krb5cc")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, fails := Roast(&model.ScanConfig{Domain: "corp.local", Server: "127.0.0.1:1", CCachePath: path}, []Target{{SPN: "http/web"}})
+	if len(fails) != 1 || !strings.Contains(fails[0].Err.Error(), "is empty") {
+		t.Fatalf("empty ticket file: %+v", fails)
 	}
 }

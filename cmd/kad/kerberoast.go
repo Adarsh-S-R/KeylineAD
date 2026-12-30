@@ -49,9 +49,17 @@ func kerberoastCmd() *cobra.Command {
 			if len(targets) == 0 {
 				return fmt.Errorf("no SPNs given: pass --spn or --db/--scan-id")
 			}
-			term.Printf("[*] Requesting %d service ticket(s) from %s as %s...\n", len(targets), cfg.Domain, cfg.Username)
+			as := cfg.Username
+			if as == "" {
+				as = "the user of the ticket"
+			}
+			term.Printf("[*] Requesting %d service ticket(s) from %s as %s...\n", len(targets), cfg.Domain, as)
 			hashes, fails := kerberoast.Roast(cfg, targets)
 			for _, f := range fails {
+				if f.SPN == "" { // the logon failed, not one ticket
+					term.Printf("[-] %v\n", f.Err)
+					continue
+				}
 				term.Printf("[-] %s: %v\n", f.SPN, f.Err)
 			}
 			if len(hashes) == 0 {
