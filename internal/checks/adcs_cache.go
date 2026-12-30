@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
@@ -14,8 +15,18 @@ import (
 // Outside RunAll (a rule called on its own, as tests do) nothing is cached, so data changed
 // between calls is always read again.
 
+// templateID names a template. A merged import may carry no DN, and then two domains' templates
+// can share a name; the objectGUID tells them apart when it was collected.
+type templateID struct {
+	dn, guid, name string
+}
+
+func templateIDOf(t model.CertTemplate) templateID {
+	return templateID{dn: strings.ToLower(t.DN), guid: t.ObjectGUID, name: t.Name}
+}
+
 type enrollKey struct {
-	dn, name string
+	templateID
 	needAuth bool
 }
 
@@ -28,6 +39,8 @@ type runCache struct {
 	priv     map[string]bool
 	groupsOf func(string) map[string]bool
 	enroll   map[enrollKey]enrollAnswer
+	// templates counts the templates per identity: an answer is kept only for one that is unique.
+	templates map[templateID]int
 }
 
 var runCaches struct {
@@ -64,7 +77,10 @@ func cacheFor(data *model.ScanData) *runCache {
 	}
 	c := runCaches.byData[data]
 	if c == nil {
-		c = &runCache{enroll: map[enrollKey]enrollAnswer{}}
+		c = &runCache{enroll: map[enrollKey]enrollAnswer{}, templates: map[templateID]int{}}
+		for _, t := range data.CertTemplates {
+			c.templates[templateIDOf(t)]++
+		}
 		runCaches.byData[data] = c
 	}
 	return c
@@ -104,13 +120,15 @@ func cachedGroupClosure(data *model.ScanData) func(string) map[string]bool {
 	}
 }
 
-// cachedEnrollment memoises compute per template and needAuth for the run.
+// cachedEnrollment memoises compute per template and needAuth for the run. Templates that cannot be
+// told apart are computed each time, so none gets the answer of another.
 func cachedEnrollment(data *model.ScanData, t model.CertTemplate, needAuth bool, compute func() ([]string, []string)) ([]string, []string) {
 	c := cacheFor(data)
-	if c == nil {
+	id := templateIDOf(t)
+	if c == nil || c.templates[id] != 1 {
 		return compute()
 	}
-	k := enrollKey{dn: t.DN, name: t.Name, needAuth: needAuth}
+	k := enrollKey{templateID: id, needAuth: needAuth}
 	c.mu.Lock()
 	a, ok := c.enroll[k]
 	c.mu.Unlock()

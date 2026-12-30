@@ -199,6 +199,82 @@ func TestRunCacheGivesSameResults(t *testing.T) {
 	}
 }
 
+func runAllRule(t *testing.T, d *model.ScanData, id string) model.CheckResult {
+	t.Helper()
+	for _, r := range RunAll(d) {
+		if r.TestID == id {
+			return r
+		}
+	}
+	t.Fatalf("%s not in RunAll", id)
+	return model.CheckResult{}
+}
+
+// Two templates of the same name, one that only admins can enroll in and one open to HelpDesk:
+// inside RunAll neither may be given the other's enrollment answer, whatever tells them apart.
+func TestRunCacheKeepsSameNamedTemplatesApart(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(locked, open *model.CertTemplate)
+	}{
+		{"by DN", func(l, o *model.CertTemplate) {
+			l.DN, o.DN = "CN=T,CN=Certificate Templates,DC=corp,DC=local", "CN=T,CN=Certificate Templates,DC=partner,DC=local"
+		}},
+		{"by GUID", func(l, o *model.CertTemplate) {
+			l.DN, o.DN, l.ObjectGUID, o.ObjectGUID = "", "", "A", "B"
+		}},
+		{"by nothing", func(l, o *model.CertTemplate) { l.DN, o.DN = "", "" }},
+	} {
+		d := esc1Lab()
+		open := d.CertTemplates[0]
+		locked := open
+		locked.ACEs = []model.ACE{{PrincipalSID: tSID + "-512", IsAllow: true, AccessMask: 0xF01FF}}
+		c.set(&locked, &open)
+		for _, order := range [][]model.CertTemplate{{locked, open}, {open, locked}} {
+			d.CertTemplates = order
+			if r := runAllRule(t, d, "kad-adcs-esc1"); r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 1 {
+				t.Errorf("%s: kad-adcs-esc1 = %s %d, want the open template only", c.name, r.Outcome, r.AffectedCount)
+			}
+		}
+	}
+}
+
+// At a CA outside NTAuth the template can be enrolled in, but not for a logon. The two questions
+// have different answers and must not share one.
+func TestRunCacheKeepsLogonEnrollmentApart(t *testing.T) {
+	d := esc1Lab()
+	d.NTAuthCollected, d.NTAuthThumbprints = true, []string{"CCDD"} // corp-CA is not in the store
+	beginRunCache()
+	defer endRunCache()
+	for i := 0; i < 2; i++ {
+		if templateEnrollableByLowPriv(d, d.CertTemplates[0], true) {
+			t.Fatal("enrollable for logon at a CA outside NTAuth")
+		}
+		if !templateEnrollableByLowPriv(d, d.CertTemplates[0], false) {
+			t.Fatal("not enrollable at the CA that publishes it")
+		}
+	}
+}
+
+// Nothing is kept after a run: the scan can be freed, and one changed between two runs is read
+// again.
+func TestRunCacheClearedAfterRun(t *testing.T) {
+	d := esc1Lab()
+	if r := runAllRule(t, d, "kad-adcs-esc1"); r.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("open template: %s", r.Outcome)
+	}
+	runCaches.Lock()
+	left := len(runCaches.byData)
+	runCaches.Unlock()
+	if left != 0 {
+		t.Fatalf("%d scan(s) still held by the cache after RunAll", left)
+	}
+	d.CertTemplates[0].ACEs = []model.ACE{{PrincipalSID: tSID + "-512", IsAllow: true, AccessMask: 0xF01FF}}
+	if r := runAllRule(t, d, "kad-adcs-esc1"); r.Outcome != model.OutcomeSecure {
+		t.Fatalf("after the template was locked down: %s, want Secure", r.Outcome)
+	}
+}
+
 // The usual BitLocker delegation (dsacls /I:S /G "HelpDesk:CA;msFVE-RecoveryPassword;
 // msFVE-RecoveryInformation" plus RP) scopes the ACE to the msFVE-RecoveryPassword attribute
 // GUID and inherits it onto msFVE-RecoveryInformation objects.
