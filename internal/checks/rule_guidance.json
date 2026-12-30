@@ -512,15 +512,17 @@
   },
   {
     "id": "kad-dir-012",
-    "name": "Inactive Domain Controller Accounts",
-    "description": "Stale DC objects in the configuration partition can lead to replication errors and security inconsistencies. They should be cleaned up after a DC is decommissioned.",
-    "hacker_insight": "Attackers may use stale DC objects to inject malicious replication data. Cleaning them up reduces the attack surface.",
-    "verification_cmd": "Get-ADDomainController -Filter *",
-    "remediation_summary": "Remove a DC's metadata only after confirming it is gone for good (decommissioned, never coming back). Metadata cleanup of a DC that is only offline or unreachable breaks that DC for good; it then has to be rebuilt.",
-    "remediation_cli": "ntdsutil \"metadata cleanup\" \"remove selected server CN=<dc>,CN=Servers,CN=<site>,CN=Sites,CN=Configuration,DC=<domain>,DC=<tld>\" quit quit   # only for a DC that is gone for good, never for one that is just offline",
-    "remediation_gui": "1. Confirm the DC is permanently gone. 2. In AD Users and Computers, delete its computer object from the Domain Controllers OU and confirm that it is permanently offline, which also removes its metadata. 3. In AD Sites and Services, delete the server object if it is still there.",
-    "validation_cmd": "Get-ADDomainController -Filter *",
+    "name": "Inactive Domain Controllers and DC Passwords Not Rotated",
+    "description": "Domain controllers that have not logged on for 90 days, or whose machine account password is older than 45 days. A DC changes its password every 30 days, so an older one means that the change is switched off or failing, or that the DC is gone and its account was left behind.",
+    "hacker_insight": "Whoever holds a DC's machine password can replicate every secret of the domain (DCSync) or forge tickets for the DC. While the password does not change, a hash from an old backup, disk image or decommissioned DC keeps working.",
+    "verification_cmd": "Get-ADComputer -LDAPFilter '(userAccountControl:1.2.840.113556.1.4.803:=8192)' -Properties PasswordLastSet,LastLogonDate | Select-Object Name,PasswordLastSet,LastLogonDate; Get-ADDomainController -Filter 'IsReadOnly -eq $true'",
+    "remediation_summary": "On a DC that is in use, let the password change again: DisablePasswordChange must be 0 or absent and MaximumPasswordAge 30. Remove a DC's metadata only after confirming it is gone for good (decommissioned, never coming back). Metadata cleanup of a DC that is only offline or unreachable breaks that DC for good; it then has to be rebuilt.",
+    "remediation_cli": "reg query HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters   # on the DC: check DisablePasswordChange and MaximumPasswordAge. For a DC that is gone for good, never for one that is just offline: ntdsutil \"metadata cleanup\" \"remove selected server CN=<dc>,CN=Servers,CN=<site>,CN=Sites,CN=Configuration,DC=<domain>,DC=<tld>\" quit quit",
+    "remediation_gui": "1. If the DC is in use, check 'Domain member: Disable machine account password changes' (off) and 'Domain member: Maximum machine account password age' (30 days) in the policy that applies to it, and the DC's replication health. 2. If the DC is permanently gone, delete its computer object from the Domain Controllers OU in AD Users and Computers and confirm that it is permanently offline, which also removes its metadata. 3. In AD Sites and Services, delete the server object if it is still there.",
+    "validation_cmd": "Get-ADComputer -Identity '<dc>' -Properties PasswordLastSet,LastLogonDate",
     "references": [
+      "Microsoft Defender for Identity: Change Domain Controller computer account old password",
+      "ANSSI AD security checklist: vuln1_password_change_dc_no_change",
       "Microsoft Learn: Cleaning up Server Metadata"
     ]
   },

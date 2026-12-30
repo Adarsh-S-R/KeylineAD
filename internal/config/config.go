@@ -78,7 +78,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-009", "Unauthenticated DNS Zone Transfer (AXFR) Allowed", "Domain and Forest", model.SeverityModerate, 3, 1, true},
 	{"kad-dir-010", "Microsoft Entra Kerberos Not Deployed", "Domain and Forest", model.SeverityLow, 1, 2, false},
 	{"kad-dir-011", "AD Sites and Subnets Not Configured", "Domain and Forest", model.SeverityLow, 1, 2, false},
-	{"kad-dir-012", "Inactive Domain Controller Accounts", "Domain and Forest", model.SeverityModerate, 3, 2, false},
+	{"kad-dir-012", "Inactive Domain Controllers and DC Passwords Not Rotated", "Domain and Forest", model.SeverityModerate, 3, 2, false},
 	{"kad-dir-013", "Forest Has a Single Domain Controller", "Domain and Forest", model.SeverityModerate, 3, 4, false},
 	{"kad-dir-014", "Two-Way Domain Trust Requires Review", "Domain and Forest", model.SeverityModerate, 3, 3, false},
 	{"kad-dir-015", "SID Filtering Disabled on External Trust", "Domain and Forest", model.SeverityHigh, 6, 2, false},

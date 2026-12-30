@@ -596,6 +596,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 				"unconstraineddelegation": !dc.IsRODC,
 				"isdc":                    true,
 				"lastlogontimestamp":      timeOr(dc.LastLogon),
+				"pwdlastset":              timeOr(dc.PasswordLastSet),
 			},
 		})
 	}

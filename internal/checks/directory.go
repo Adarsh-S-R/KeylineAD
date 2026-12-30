@@ -134,9 +134,10 @@ func registerDirectoryChecks() {
 	// that logged on with an older password no longer does. Without that logon the server may only
 	// have been switched off, which is no finding before 90 days.
 	Registry["kad-dir-008"] = func(data *model.ScanData) model.CheckResult {
+		dcDNs := r1DCDNs(data)
 		var affected []model.AffectedObject
 		for _, c := range data.Computers {
-			if !c.IsEnabled {
+			if !c.IsEnabled || r1IsDCComputer(dcDNs, c) { // kad-dir-012 judges the DCs
 				continue
 			}
 			inactive := r1Older(data, c.LastLogon, 90, r1ReplSlack)

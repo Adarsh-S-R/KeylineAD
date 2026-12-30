@@ -22,7 +22,7 @@ func TestAgeRulesUseCollectionTime(t *testing.T) {
 				{SAMAccountName: "newhire", SID: sid + "-1106", IsEnabled: true, WhenCreated: ago(3), PasswordLastSet: ago(3)},
 			},
 			Computers: []model.Computer{{Name: "AZUREADSSOACC", IsEnabled: true, LastLogon: ago(2), PasswordLastSet: ago(10)}},
-			DCs:       []model.DomainController{{Hostname: "dc01.corp.local", LastLogon: ago(2)}},
+			DCs:       []model.DomainController{{Hostname: "dc01.corp.local", LastLogon: ago(2), PasswordLastSet: ago(20)}},
 		}
 	}
 	want := map[string]model.Outcome{

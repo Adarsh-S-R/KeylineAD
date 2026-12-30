@@ -1497,6 +1497,8 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 				ExecuteDCOM:            execDCOM,
 				ActiveSessions:         sessions,
 				AllowedToActPrincipals: actPrincipals,
+				LastLogon:              propUnixTime(c.Properties, "lastlogontimestamp"),
+				PasswordLastSet:        propUnixTime(c.Properties, "pwdlastset"),
 				Domain:                 compDomain,
 			})
 			// The certificate-mapping values ESC9, ESC10 and ESC16 depend on. A value that was
