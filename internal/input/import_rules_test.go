@@ -2,6 +2,7 @@ package input
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
@@ -213,5 +214,40 @@ func TestExportReimportKeepsPre2kWellKnownMembers(t *testing.T) {
 	}
 	if r := ruleOutcome(t, data, "kad-pam-030"); r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 2 {
 		t.Fatalf("re-imported kad-pam-030: %s %d %+v, want ANONYMOUS LOGON and Authenticated Users", r.Outcome, r.AffectedCount, r.AffectedObjects)
+	}
+}
+
+// SharpHound writes well-known principals (NETWORK SERVICE as "NT AUTHORITY@CORP.LOCAL") into
+// users.json with a name and nothing else. They are no domain accounts, so they must not make the
+// account flags count as partly read. A real account without its flags does.
+func TestImportUACCoverageCountsDomainAccountsOnly(t *testing.T) {
+	const read, unread = `,"useraccountcontrol":4096`, ``
+	rec := func(id, name, props string) string {
+		return `{"ObjectIdentifier":"` + id + `","Properties":{"name":"` + name + `","domain":"CORP.LOCAL","domainsid":"S-1-5-21-1-2-3"` + props + `}}`
+	}
+	full := rec("S-1-5-21-1-2-3-3001", "A.CORP.LOCAL", read)
+	for _, c := range []struct {
+		name string
+		recs []string
+		want bool
+	}{
+		{"every account read", []string{full}, true},
+		{"prefixed well-known principal", []string{full, rec("CORP.LOCAL-S-1-5-20", "NT AUTHORITY@CORP.LOCAL", unread)}, true},
+		{"plain well-known principal", []string{rec("S-1-5-17", "IUSR@CORP.LOCAL", unread), full}, true},
+		{"one account not read", []string{full, rec("S-1-5-21-1-2-3-3002", "B.CORP.LOCAL", unread)}, false},
+		{"account of another domain not read", []string{full, rec("S-1-5-21-7-8-9-3002", "B.OTHER.LOCAL", unread)}, false},
+		{"only the well-known principal read", []string{rec("S-1-5-20", "NT AUTHORITY@CORP.LOCAL", read)}, false},
+		{"only a well-known principal and an unread account", []string{rec("S-1-5-20", "NT AUTHORITY@CORP.LOCAL", read), rec("S-1-5-21-1-2-3-3002", "B.CORP.LOCAL", unread)}, false},
+	} {
+		body := func(kind string) []byte {
+			return []byte(`{"meta":{"type":"` + kind + `","version":6},"data":[` + strings.Join(c.recs, ",") + `]}`)
+		}
+		data, err := importZipBytes(t, map[string][]byte{"x_domains.json": []byte(stDomains), "x_users.json": body("users"), "x_computers.json": body("computers")}, ImportOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data.Coverage.UserUACFlags != c.want || data.Coverage.ComputerUAC != c.want {
+			t.Errorf("%s: users %v computers %v, want %v", c.name, data.Coverage.UserUACFlags, data.Coverage.ComputerUAC, c.want)
+		}
 	}
 }

@@ -92,6 +92,24 @@ func bhUAC(p map[string]any, flags ...string) (uac int64, read bool) {
 	return uac, read
 }
 
+// bhUACCount counts the domain accounts of one file and how many carry their userAccountControl.
+type bhUACCount struct{ accounts, read int }
+
+// add counts one record. SharpHound also lists well-known principals (NETWORK SERVICE, IUSR) with
+// a name and nothing else; those are no accounts of the domain and have no userAccountControl.
+func (c *bhUACCount) add(oid string, read bool) {
+	if bhSharedSID(oid) {
+		return
+	}
+	c.accounts++
+	if read {
+		c.read++
+	}
+}
+
+// complete reports whether every account's userAccountControl was read.
+func (c bhUACCount) complete() bool { return c.read > 0 && c.read == c.accounts }
+
 // bhEncTypes reads msDS-SupportedEncryptionTypes from the supportedencryptiontypes property
 // newer SharpHound writes: a list of names ("RC4-HMAC-MD5", "AES256-CTS-HMAC-SHA1-96", "Not
 // defined" for 0), or null when the attribute is not set. A number is taken as the mask.
@@ -1265,7 +1283,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 	}
 
 	// Users
-	uacRead := 0
+	var userUAC, compUAC bhUACCount
 	for _, u := range buckets["users"] {
 		name := propStr(u.Properties, "samaccountname", "name")
 		short := strings.Split(name, "@")[0]
@@ -1289,8 +1307,9 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		if propBool(u.Properties, "trustedtoauth") {
 			uac |= 0x1000000
 		}
-		if raw, read := bhUAC(u.Properties, "encryptedtextpwdallowed", "usedeskeyonly"); read {
-			uacRead++
+		raw, read := bhUAC(u.Properties, "encryptedtextpwdallowed", "usedeskeyonly")
+		userUAC.add(u.ObjectIdentifier, read)
+		if read {
 			// ENCRYPTED_TEXT_PWD_ALLOWED (reversible encryption), USE_DES_KEY_ONLY
 			uac |= raw & (0x80 | 0x200000)
 		}
@@ -1414,10 +1433,9 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		}
 	}
 
-	cov.UserUACFlags = uacRead > 0 && uacRead == len(buckets["users"])
+	cov.UserUACFlags = userUAC.complete()
 
 	// Computers & DCs
-	compUACRead := 0
 	compHost := map[string]string{} // computer SID -> DNS host name, for delegation SPNs
 	var unverifiedDCNames []string  // looks like a DC by name/OS, but isdc/OU DN was never set
 	for _, c := range buckets["computers"] {
@@ -1521,8 +1539,9 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		if propBool(c.Properties, "trustedtoauth") {
 			uac |= 0x1000000
 		}
-		if raw, read := bhUAC(c.Properties, "passwordnotreqd"); read {
-			compUACRead++
+		raw, read := bhUAC(c.Properties, "passwordnotreqd")
+		compUAC.add(c.ObjectIdentifier, read)
+		if read {
 			uac |= raw & 0x20 // PASSWD_NOTREQD
 		}
 		comp := model.Computer{
@@ -1568,7 +1587,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		appendACL(dn, "computer", objACL)
 		ensureDomainFallback(data, propStr(c.Properties, "domain"), propStr(c.Properties, "domainsid"))
 	}
-	cov.ComputerUAC = compUACRead > 0 && compUACRead == len(buckets["computers"])
+	cov.ComputerUAC = compUAC.complete()
 	if len(unverifiedDCNames) > 0 {
 		cov.Notes = append(cov.Notes, fmt.Sprintf(
 			"DC role unverified (no isdc/OU DN) for %d computer(s) that look like domain controllers by name/OS: %s. The DC count above may undercount them.",
