@@ -120,9 +120,9 @@
     "description": "Enabled user accounts whose password was last set more than 365 days ago, including accounts whose password never expires (those keep old passwords the longest). Old passwords are more likely to appear in breach corpora and to have been cracked or reused.",
     "hacker_insight": "Attackers use password spraying against accounts with old passwords, as these are more likely to be reused or weak.",
     "verification_cmd": "Get-ADUser -Filter 'Enabled -eq $true' -Properties PasswordLastSet,PasswordNeverExpires | Where-Object { $_.PasswordLastSet -lt (Get-Date).AddDays(-365) }",
-    "remediation_summary": "Enforce a password change for accounts with passwords older than the organization's policy.",
-    "remediation_cli": "Set-ADUser -Identity <User> -ChangePasswordAtLogon $true",
-    "remediation_gui": "1. Open ADUC. 2. Right-click user. 3. Select 'User must change password at next logon'.",
+    "remediation_summary": "Treat people and service accounts differently. For a person, turn off 'password never expires' and require a change at next logon. For a service account (an SPN, a scheduled task, an application pool), never require a change at logon: that stops the service's logons at once. Reset its password and update every place it is stored in the same change window, or better, move the service to a group managed service account (gMSA).",
+    "remediation_cli": "Set-ADUser -Identity <User> -PasswordNeverExpires $false ; Set-ADUser -Identity <User> -ChangePasswordAtLogon $true   # people only; for a service account instead: Set-ADAccountPassword -Identity <ServiceAccount> -Reset -NewPassword (Read-Host -AsSecureString 'New password'), then update the service, task or app pool that uses it",
+    "remediation_gui": "1. Open ADUC. 2. For a person: on the Account tab clear 'Password never expires' and tick 'User must change password at next logon'. 3. For a service account: right-click > Reset Password (leave 'User must change password at next logon' unticked), then enter the new password everywhere the service uses it, or replace the account with a gMSA.",
     "validation_cmd": "Get-ADUser -Identity <User> -Properties PasswordLastSet | Select-Object PasswordLastSet",
     "references": [
       "Microsoft Learn: Password Policy"
@@ -147,11 +147,11 @@
     "name": "Missing Account Lockout Threshold",
     "description": "The domain's account lockout threshold (lockoutThreshold on the domain root, the policy for every account without a PSO) is 0, so there is no lockout. Fine-grained password policies only cover their msDS-PSOAppliesTo targets and cannot make the domain safe; PSOs that themselves set a threshold of 0 are listed as well.",
     "hacker_insight": "Attackers use slow-and-low password spraying to avoid detection while eventually guessing the correct password for an account.",
-    "verification_cmd": "Get-ADDefaultDomainPasswordPolicy",
-    "remediation_summary": "Configure a domain-wide account lockout policy to mitigate brute-force attacks.",
-    "remediation_cli": "Set-ADDefaultDomainPasswordPolicy -LockoutThreshold 10 -LockoutDuration '00:30:00'",
-    "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Policy. 3. Navigate to Computer Configuration > Policies > Windows Settings > Security Settings > Account Policies > Account Lockout Policy.",
-    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy",
+    "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object LockoutThreshold,LockoutDuration,LockoutObservationWindow ; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,LockoutThreshold ; Get-GPOReport -Name 'Default Domain Policy' -ReportType Html -Path .\\ddp.html   # the report shows the lockout values the GPO sets",
+    "remediation_summary": "Set an account lockout threshold in the GPO that sets the domain's account policy, and in every PSO that sets 0. Set-ADDefaultDomainPasswordPolicy alone does not last: the domain's account policy is applied by the DCs from the domain-linked GPO with the highest link precedence that defines it (usually the Default Domain Policy, which defines it by default), so the next Group Policy refresh on the DCs writes the old value back.",
+    "remediation_cli": "gpupdate /target:computer /force ; Set-ADFineGrainedPasswordPolicy -Identity '<PSO>' -LockoutThreshold 10   # first set the threshold in the GPO (GUI steps), then run gpupdate on the PDC emulator so it applies now; the PSO command is only for a listed PSO that sets 0",
+    "remediation_gui": "1. In GPMC, edit the GPO linked at the domain root that sets account policy (usually Default Domain Policy). 2. Computer Configuration > Policies > Windows Settings > Security Settings > Account Policies > Account Lockout Policy. 3. Set 'Account lockout threshold' (for example 10 invalid attempts), and 'Account lockout duration' and 'Reset account lockout counter after' (for example 15 minutes). 4. Run gpupdate /target:computer /force on the PDC emulator. Account policy in a GPO linked to an OU does not change domain accounts.",
+    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object LockoutThreshold   # check again a day later: a value set outside the GPO is reverted by the next policy refresh",
     "references": [
       "Microsoft Learn: Account Lockout Policy"
     ]
@@ -161,11 +161,11 @@
     "name": "LDAP Signing Not Required on Domain Controllers",
     "description": "Without LDAP signing, LDAP traffic is vulnerable to man-in-the-middle attacks. Attackers can intercept and modify requests between clients and domain controllers.",
     "hacker_insight": "Attackers use tools like Responder to intercept LDAP traffic and perform relay attacks if signing is not enforced.",
-    "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity'",
-    "remediation_summary": "Enable LDAP server signing on all domain controllers via GPO.",
-    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity' -Value 2",
-    "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Controllers Policy. 3. Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options > Domain controller: LDAP server signing requirements.",
-    "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity'",
+    "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity' ; Get-GPOReport -Name 'Default Domain Controllers Policy' -ReportType Html -Path .\\ddcp.html   # 1 = None, 2 = Require signing; the report shows what the DC GPO sets",
+    "remediation_summary": "Set 'Domain controller: LDAP server signing requirements' to 'Require signing' in the GPO that wins for the DCs (usually the Default Domain Controllers Policy, which sets it to None by default). Editing LDAPServerIntegrity in the registry does not last, because that GPO writes its own value back at the next refresh. Before you require signing, find the clients that still bind without it (Directory Service events 2887 and 2889), since their LDAP binds will fail afterwards.",
+    "remediation_cli": "Get-WinEvent -LogName 'Directory Service' -FilterXPath '*[System[(EventID=2887 or EventID=2889)]]' -MaxEvents 50 ; gpupdate /target:computer /force   # on each DC: first look for unsigned binds (2889 lists clients once '16 LDAP Interface Events' logging is set to 2), then set the option in the GPO (GUI steps) and refresh",
+    "remediation_gui": "1. Open GPMC. 2. Edit the Default Domain Controllers Policy (or the GPO with higher precedence that sets this option for the DCs). 3. Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options > 'Domain controller: LDAP server signing requirements' = Require signing. 4. Run gpupdate /target:computer /force on each DC.",
+    "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity'   # 2 on every DC, and still 2 after the next policy refresh",
     "references": [
       "Microsoft Learn: LDAP Signing Requirements"
     ]
@@ -288,10 +288,10 @@
     "description": "Entra ID (Azure AD) Connect accounts exist in the domain: the MSOL_ AD DS connector account, which holds directory replication (DCSync) rights, the AZUREADSSOACC$ Seamless SSO computer account, whose key can forge Kerberos tickets to Entra ID, and Cloud Sync agent gMSAs. They are Tier-0 assets and are listed so they get Tier-0 protection; Secure means none were found.",
     "hacker_insight": "Attackers target the MSOL_ account to perform DCSync attacks or manipulate cloud-synced attributes. The blast radius includes full control over the hybrid identity bridge.",
     "verification_cmd": "Get-ADUser -LDAPFilter '(sAMAccountName=MSOL_*)' -Properties Description; Get-ADComputer -LDAPFilter '(sAMAccountName=AZUREADSSOACC$)' -Properties PasswordLastSet",
-    "remediation_summary": "Treat the sync server and these accounts as Tier 0: restrict who can log on to the Entra Connect server, rotate the AZUREADSSOACC$ key regularly (Update-AzureADSSOForest) and monitor the MSOL_ account's logons.",
-    "remediation_cli": "Import-Module \"$env:ProgramFiles\\Microsoft Azure Active Directory Connect\\AzureADSSO.psd1\"; New-AzureADSSOAuthenticationContext; Update-AzureADSSOForest -OnPremCredentials (Get-Credential)   # on the Entra Connect server",
-    "remediation_gui": "1. Open ADUC. 2. Locate the MSOL_ account. 3. Restrict permissions to the AD Connect server computer object only.",
-    "validation_cmd": "(Get-Acl 'AD:\\<MSOL account DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights",
+    "remediation_summary": "Nothing to delete: these accounts are needed while Entra Connect runs. Protect them as Tier 0: only Tier-0 admins may administer or log on to the Entra Connect server, nothing else uses the MSOL_ account, and the AZUREADSSOACC$ key is rolled over regularly (see kad-auth-022).",
+    "remediation_cli": "Get-LocalGroupMember -Group Administrators   # on the Entra Connect server named in the MSOL_ account's description: every member must be a Tier-0 admin",
+    "remediation_gui": "1. Read the MSOL_ account's Description to find its Entra Connect server. 2. Manage that server as Tier 0: Tier-0 OU and GPOs, local Administrators and logon rights limited to Tier-0 admins. 3. Use the MSOL_ account for nothing else, and roll over the AZUREADSSOACC$ key (Update-AzureADSSOForest on the Entra Connect server).",
+    "validation_cmd": "Get-ADUser -LDAPFilter '(sAMAccountName=MSOL_*)' -Properties LastLogonDate,Description | Select-Object Name,LastLogonDate,Description",
     "references": [
       "Microsoft Learn: AD Connect Security Best Practices"
     ]
@@ -514,9 +514,9 @@
     "description": "Stale DC objects in the configuration partition can lead to replication errors and security inconsistencies. They should be cleaned up after a DC is decommissioned.",
     "hacker_insight": "Attackers may use stale DC objects to inject malicious replication data. Cleaning them up reduces the attack surface.",
     "verification_cmd": "Get-ADDomainController -Filter *",
-    "remediation_summary": "Remove stale DC objects using ntdsutil.",
-    "remediation_cli": "ntdsutil \"metadata cleanup\" \"remove selected server CN=<dc>,CN=Servers,CN=<site>,CN=Sites,CN=Configuration,DC=<domain>,DC=<tld>\" quit quit",
-    "remediation_gui": "1. Open AD Sites and Services. 2. Navigate to the server. 3. Delete the server object.",
+    "remediation_summary": "Remove a DC's metadata only after confirming it is gone for good (decommissioned, never coming back). Metadata cleanup of a DC that is only offline or unreachable breaks that DC for good; it then has to be rebuilt.",
+    "remediation_cli": "ntdsutil \"metadata cleanup\" \"remove selected server CN=<dc>,CN=Servers,CN=<site>,CN=Sites,CN=Configuration,DC=<domain>,DC=<tld>\" quit quit   # only for a DC that is gone for good, never for one that is just offline",
+    "remediation_gui": "1. Confirm the DC is permanently gone. 2. In AD Users and Computers, delete its computer object from the Domain Controllers OU and confirm that it is permanently offline, which also removes its metadata. 3. In AD Sites and Services, delete the server object if it is still there.",
     "validation_cmd": "Get-ADDomainController -Filter *",
     "references": [
       "Microsoft Learn: Cleaning up Server Metadata"
@@ -781,8 +781,8 @@
     "description": "A published template lets the enrollee supply the subject (CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT), issues a logon-capable certificate (Client Authentication, Smart Card Logon, PKINIT, Any Purpose or no EKU; for schema v2+ templates the application policies decide), needs no manager approval or authorized signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA that publishes it. A CA whose policy module pends every request (RequestDisposition) is not counted.",
     "hacker_insight": "Attackers use certipy to request a certificate for a high-privileged user, then use it for Kerberos authentication (PKINIT).",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
-    "remediation_summary": "Disable Enrollee-Supplied Subject or require Manager Approval for the template.",
-    "remediation_cli": "Set-ADObject -Identity \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Replace @{'msPKI-Certificate-Name-Flag'=0x02000000}",
+    "remediation_summary": "Turn off 'Supply in the request' on the template (or require CA manager approval), then pick what the subject is built from on the Subject Name tab. Change only that flag: the other subject bits decide whether computers and web servers can still enroll.",
+    "remediation_cli": "$t = Get-ADObject \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties msPKI-Certificate-Name-Flag; Set-ADObject $t -Replace @{'msPKI-Certificate-Name-Flag' = ($t.'msPKI-Certificate-Name-Flag' -band (-bnot 0x1))}   # clears only ENROLLEE_SUPPLIES_SUBJECT; then choose what to build the subject from on the template's Subject Name tab",
     "remediation_gui": "1. Open Certificate Templates Console. 2. Right-click template > Properties. 3. Subject Name tab > Uncheck 'Supply in the request'.",
     "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "references": [
@@ -1039,10 +1039,10 @@
     "description": "The domain's minimum password length (minPwdLength on the domain root, which every account without a PSO uses) is below 14 characters, or a fine-grained password policy applied to users sets a shorter minimum. Short passwords fall quickly to spraying and offline cracking.",
     "hacker_insight": "Attackers use tools like Hashcat or John the Ripper to crack captured hashes. Shorter passwords significantly reduce the time required for successful recovery.",
     "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object MinPasswordLength; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,MinPasswordLength",
-    "remediation_summary": "Update the Default Domain Policy to enforce a minimum password length of 14 characters.",
-    "remediation_cli": "Set-ADDefaultDomainPasswordPolicy -Identity <domain> -MinPasswordLength 14",
-    "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Policy. 3. Navigate to Computer Configuration -> Policies -> Windows Settings -> Security Settings -> Account Policies -> Password Policy.",
-    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object MinPasswordLength",
+    "remediation_summary": "Set a minimum password length of 14 in the GPO that sets the domain's account policy, and in every PSO applied to users that sets less. Existing passwords stay as they are until each user changes it. Set-ADDefaultDomainPasswordPolicy alone does not last: the domain's account policy is applied by the DCs from the domain-linked GPO with the highest link precedence that defines it (usually the Default Domain Policy, which defines it by default), so the next Group Policy refresh on the DCs writes the old value back.",
+    "remediation_cli": "gpupdate /target:computer /force ; Set-ADFineGrainedPasswordPolicy -Identity '<PSO>' -MinPasswordLength 14   # first set the length in the GPO (GUI steps), then run gpupdate on the PDC emulator so it applies now; the PSO command is only for a listed PSO",
+    "remediation_gui": "1. In GPMC, edit the GPO linked at the domain root that sets account policy (usually Default Domain Policy). 2. Computer Configuration > Policies > Windows Settings > Security Settings > Account Policies > Password Policy. 3. Set 'Minimum password length' to 14. 4. Run gpupdate /target:computer /force on the PDC emulator. Account policy in a GPO linked to an OU does not change domain accounts.",
+    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object MinPasswordLength   # check again a day later: a value set outside the GPO is reverted by the next policy refresh",
     "references": [
       "Microsoft Learn: Password Policy Best Practices"
     ]
@@ -1082,8 +1082,8 @@
     "description": "Assigning sensitive user rights (e.g., SeDebugPrivilege, SeBackupPrivilege) to non-administrative users allows them to bypass security controls and access sensitive data.",
     "hacker_insight": "Attackers with SeBackupPrivilege can read the NTDS.dit file, enabling offline password cracking. SeDebugPrivilege allows process injection into high-privileged services.",
     "verification_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf",
-    "remediation_summary": "Audit and remove dangerous user rights from non-privileged accounts via GPO.",
-    "remediation_cli": "secedit /configure /db C:\\rights.sdb /cfg C:\\rights.inf /areas USER_RIGHTS   # for one host; fix the listed GPO for all",
+    "remediation_summary": "Remove the dangerous rights from non-administrative principals in the GPO that assigns them. A local change (secedit on the host) is overwritten by that GPO at the next refresh.",
+    "remediation_cli": "Get-GPO -All | Where-Object { (Get-GPOReport -Guid $_.Id -ReportType Xml) -match '<SeRightName>' } | Select-Object DisplayName   # finds the GPOs that assign the right (for example SeDebugPrivilege); remove the non-admin principals there (GUI steps), then run gpupdate /force",
     "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration -> Windows Settings -> Security Settings -> Local Policies -> User Rights Assignment. 3. Restrict sensitive rights to Administrators.",
     "validation_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf",
     "references": [
@@ -1167,11 +1167,11 @@
     "name": "Reversible Encryption Enabled in Password Policy",
     "description": "Passwords are stored with reversible encryption: the domain policy (pwdProperties 0x10 on the domain root), a fine-grained password policy applied to users, or a domain-linked GPO (ClearTextPassword = 1). Anyone who can read the directory database or replicate secrets then gets plaintext passwords.",
     "hacker_insight": "Attackers who gain access to the NTDS.dit file or memory can easily recover passwords stored with reversible encryption, bypassing the need for complex offline cracking.",
-    "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object ReversibleEncryptionEnabled; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,ReversibleEncryptionEnabled",
-    "remediation_summary": "Disable the 'Store passwords using reversible encryption' setting in the Default Domain Policy.",
-    "remediation_cli": "Set-ADDefaultDomainPasswordPolicy -Identity 'domain.com' -ReversibleEncryptionEnabled $false",
-    "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Policy. 3. Navigate to Computer Configuration > Policies > Windows Settings > Security Settings > Account Policies > Password Policy. 4. Set 'Store passwords using reversible encryption' to Disabled.",
-    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object ReversibleEncryptionEnabled",
+    "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object ReversibleEncryptionEnabled; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,ReversibleEncryptionEnabled ; Get-GPO -All | Where-Object { (Get-GPOReport -Guid $_.Id -ReportType Xml) -match 'ClearTextPassword' } | Select-Object DisplayName   # GPOs that define the option",
+    "remediation_summary": "Disable 'Store passwords using reversible encryption' in the GPO that sets the domain's account policy (and in any other domain-linked GPO that enables it), and in every PSO that enables it. Passwords already stored reversibly stay readable until each user changes the password, so have the affected users change theirs. Set-ADDefaultDomainPasswordPolicy alone does not last: the domain's account policy is applied by the DCs from the domain-linked GPO with the highest link precedence that defines it (usually the Default Domain Policy, which defines it by default), so the next Group Policy refresh on the DCs writes the old value back.",
+    "remediation_cli": "gpupdate /target:computer /force ; Set-ADFineGrainedPasswordPolicy -Identity '<PSO>' -ReversibleEncryptionEnabled $false   # first disable the setting in the GPO (GUI steps), then run gpupdate on the PDC emulator so it applies now; the PSO command is only for a listed PSO",
+    "remediation_gui": "1. In GPMC, edit the GPO linked at the domain root that sets account policy (usually Default Domain Policy), and any other domain-linked GPO that enables the option. 2. Computer Configuration > Policies > Windows Settings > Security Settings > Account Policies > Password Policy. 3. Set 'Store passwords using reversible encryption' to Disabled. 4. Run gpupdate /target:computer /force on the PDC emulator.",
+    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object ReversibleEncryptionEnabled   # check again a day later: a value set outside the GPO is reverted by the next policy refresh",
     "references": [
       "Microsoft Learn: Password Policy Best Practices"
     ]
@@ -1990,8 +1990,8 @@
     "description": "Accounts keep adminCount=1 after leaving every AdminSDHolder-protected group (including Key Admins and Enterprise Key Admins, nested groups and primary-group membership). Operator groups excluded through dSHeuristics dwAdminSDExMask no longer protect their members. These accounts are often overlooked by security audits and may retain excessive permissions or stale credentials.",
     "hacker_insight": "Attackers target these accounts because they often have legacy permissions or weak passwords while appearing as high-value targets in enumeration tools. They serve as persistent backdoors that bypass standard group-based security monitoring.",
     "verification_cmd": "Get-ADObject -LDAPFilter '(adminCount=1)' -Properties adminCount,memberOf | Select-Object Name,ObjectClass,memberOf",
-    "remediation_summary": "Check that the account is really no longer privileged, then clear adminCount, reset its permissions and turn ACL inheritance back on.",
-    "remediation_cli": "Set-ADUser -Identity <Identity> -Clear adminCount; dsacls \"<object DN>\" /resetDefaultDACL; dsacls \"<object DN>\" /P:N   # /P:N turns ACL inheritance back on",
+    "remediation_summary": "Check that the account is really no longer privileged, then clear adminCount and turn ACL inheritance back on. Review the explicit permissions on the object afterwards rather than resetting the whole DACL, which also removes legitimate delegations.",
+    "remediation_cli": "Set-ADUser -Identity <Identity> -Clear adminCount; dsacls \"<object DN>\" /P:N   # /P:N turns ACL inheritance back on; /resetDefaultDACL is not needed and would also wipe delegations made on the object",
     "remediation_gui": "1. Open ADUC. 2. Enable Advanced Features. 3. Locate the user. 4. Clear the adminCount attribute via Attribute Editor. 5. Go to Security tab, click Advanced, and click Enable Inheritance.",
     "validation_cmd": "Get-ADUser -Identity <Identity> -Properties adminCount",
     "references": [
@@ -2004,11 +2004,11 @@
     "name": "Kerberoastable Privileged Accounts",
     "description": "Privileged accounts with a ServicePrincipalName (SPN) allow any authenticated user to request a service ticket for offline cracking. This creates a direct path from a standard user to domain compromise.",
     "hacker_insight": "Attackers use tools like Rubeus or GetUserSPNs.py to request TGS tickets for these accounts and crack them offline. The blast radius is total domain compromise if the account is a Domain Admin or equivalent.",
-    "verification_cmd": "Get-ADUser -LDAPFilter '(&(adminCount=1)(servicePrincipalName=*)(!(sAMAccountName=krbtgt)))' -Properties servicePrincipalName,memberOf",
-    "remediation_summary": "Remove unnecessary SPNs or migrate the service to a gMSA to eliminate the risk of offline password cracking.",
-    "remediation_cli": "Set-ADUser -Identity <Identity> -Clear ServicePrincipalName",
-    "remediation_gui": "1. Open ADUC. 2. Enable Advanced Features. 3. Open the user properties. 4. Navigate to Attribute Editor. 5. Clear the servicePrincipalName attribute.",
-    "validation_cmd": "Get-ADUser -Identity <Identity> -Properties ServicePrincipalName",
+    "verification_cmd": "'Domain Admins','Enterprise Admins','Schema Admins','Administrators','Account Operators','Backup Operators','Server Operators','Print Operators' | ForEach-Object { try { Get-ADGroupMember -Identity $_ -Recursive } catch {} } | Where-Object objectClass -eq 'user' | Get-ADUser -Properties servicePrincipalName | Where-Object servicePrincipalName | Sort-Object SamAccountName -Unique | Select-Object SamAccountName,servicePrincipalName   # by membership: adminCount alone is no proof of privilege (see kad-pam-034)",
+    "remediation_summary": "Do not just clear the SPN: the service that uses it stops getting Kerberos tickets. Find the service, then take the account out of the Tier-0 groups if the service does not need them (it rarely does), or move the service to a gMSA. Remove an SPN only once no service uses it.",
+    "remediation_cli": "Remove-ADGroupMember -Identity '<Tier-0 group>' -Members <Identity>   # when the service needs no Tier-0 rights; otherwise move it to a gMSA (New-ADServiceAccount). Remove an SPN only once nothing uses it: Set-ADUser -Identity <Identity> -ServicePrincipalName @{Remove='<SPN>'}",
+    "remediation_gui": "1. Find the service behind each SPN (the SPN names its host and service type). 2. In ADUC, on the account's Member Of tab, remove the Tier-0 groups the service does not need, or move the service to a gMSA. 3. Only when no service uses an SPN, remove it in Attribute Editor > servicePrincipalName.",
+    "validation_cmd": "Get-ADUser -Identity <Identity> -Properties ServicePrincipalName,MemberOf",
     "references": [
       "MITRE ATT&CK T1558.003",
       "Microsoft Learn: Kerberoasting"
@@ -2035,9 +2035,9 @@
     "description": "A non-Tier-0 principal, often the default Authenticated Users group, holds CreateChild on an AD-integrated DNS zone object. Anyone in that group can add or hijack DNS records in the zone, including wildcard names and service-discovery entries used by clients to find servers.",
     "hacker_insight": "bloodyAD -u <user> -p '<pass>' -d <domain> --host <dc> add dnsRecord <zone> <name> <ip>; a rogue A record lets an attacker stand up a fake host for relay or coercion, or shadow a real service name for credential capture.",
     "verification_cmd": "dsacls 'DC=<zone>,CN=MicrosoftDNS,DC=DomainDnsZones,DC=<domain>' | findstr /i 'Authenticated Users'",
-    "remediation_summary": "Remove CreateChild from non-Tier-0 principals on the DNS zone container and restrict record creation to Domain Admins / DnsAdmins.",
-    "remediation_cli": "dsacls 'DC=<zone>,CN=MicrosoftDNS,DC=DomainDnsZones,DC=<domain>' /R 'Authenticated Users'",
-    "remediation_gui": "1. Open ADSI Edit. 2. Locate the DNS zone object under the DomainDnsZones/ForestDnsZones partition. 3. Open Security. 4. Remove CreateChild from Authenticated Users / non-admin principals.",
+    "remediation_summary": "Removing the right is not a one-step fix: with secure dynamic update, 'Create all child objects' for Authenticated Users is how domain computers register their own DNS names. Without it, new, re-imaged or renamed machines can no longer register (existing records keep updating, because each machine owns its record). Choose one: (a) have the DHCP servers register records for their clients with a dedicated DNS update account, pre-create records for static-IP hosts, grant that account the right, and only then remove Authenticated Users; or (b) keep the right, and instead pre-create the names an attacker would want (for example wpad and isatap) as records owned by Tier-0 admins, keep wpad and isatap in the DNS server's global query block list, and alert on new dnsNode objects in the zone.",
+    "remediation_cli": "Set-DhcpServerDnsCredential -ComputerName <dhcp-server> -Credential (Get-Credential) ; dsacls 'DC=<zone>,CN=MicrosoftDNS,DC=DomainDnsZones,DC=<domain>' /G '<DOMAIN>\\<dns-update-account>:CC;dnsNode' ; dsacls 'DC=<zone>,CN=MicrosoftDNS,DC=DomainDnsZones,DC=<domain>' /R 'Authenticated Users'   # option (a): run the last command only after DHCP registration and static records are in place; /R removes every explicit right Authenticated Users holds on the zone object, so read the verification output first",
+    "remediation_gui": "1. Decide between DHCP registration (a) and keeping the right with pre-created names (b), see the summary. 2. For (a): in the DHCP console, IPv4 > Properties > Advanced > Credentials, set the DNS update account, and on the DNS tab enable 'Always dynamically update DNS records'. 3. Open ADSI Edit on the DomainDnsZones (or ForestDnsZones) partition, open the zone object's Security tab, give the DNS update account 'Create dnsNode objects', and only then remove 'Create all child objects' from Authenticated Users. 4. For (b): create the wpad and isatap records yourself and check Get-DnsServerGlobalQueryBlockList on every DNS server.",
     "validation_cmd": "dsacls 'DC=<zone>,CN=MicrosoftDNS,DC=DomainDnsZones,DC=<domain>'",
     "references": [
       "MITRE ATT&CK T1557",
@@ -2537,7 +2537,7 @@
     "remediation_summary": "Set the computer owners to Domain Admins, set MachineAccountQuota to 0, and plan enforcing BlockOwnerImplicitRights by setting the 29th character of dSHeuristics to 1 after testing.",
     "remediation_cli": "Set-ADDomain -Identity <domain> -Replace @{'ms-DS-MachineAccountQuota'=0} ; $c = Get-ADComputer <name> -Properties nTSecurityDescriptor; $c.nTSecurityDescriptor.SetOwner([System.Security.Principal.NTAccount]'<DOMAIN>\\Domain Admins'); Set-ADComputer <name> -Replace @{nTSecurityDescriptor=$c.nTSecurityDescriptor}",
     "remediation_gui": "1. In ADSI Edit, open CN=Directory Service,CN=Windows NT,CN=Services in the Configuration partition. 2. Edit dSHeuristics so that character 29 is 1, keeping the existing characters (pad unused positions with 0; positions 10 and 20 must hold the check digits 1 and 2). 3. Change the owner of user-created computer accounts to Domain Admins on the Security > Advanced tab.",
-    "validation_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics.Substring(28,1)",
+    "validation_cmd": "(Get-ADObject (Get-ADDomain).DistinguishedName -Properties ms-DS-MachineAccountQuota).'ms-DS-MachineAccountQuota' ; (Get-ADComputer <name> -Properties nTSecurityDescriptor).nTSecurityDescriptor.Owner   # 0, and Domain Admins; once BlockOwnerImplicitRights is enforced, character 29 of dSHeuristics is 1",
     "references": [
       "Microsoft KB5008383: Active Directory permissions updates (CVE-2021-42291)",
       "BloodHound CE documentation: Owns and WriteOwner edges, BlockOwnerImplicitRights"
@@ -2802,12 +2802,12 @@
   {
     "id": "kad-cfg-070",
     "name": "GPOs Linked for Domain Controllers but Excluded by a WMI Filter",
-    "description": "KeylineAD works out which GPOs are linked where each domain controller would receive them (the domain root, the OUs above the DC, and the DC's AD site) and evaluates WMI filters that only test Win32_OperatingSystem.ProductType. It lists GPOs whose filter can never match a domain controller (ProductType 2). Filters that test anything else are not evaluated and never listed.",
+    "description": "KeylineAD works out which GPOs reach each domain controller (the domain root, the OUs above the DC, and the DC's AD site) and evaluates WMI filters that test Win32_OperatingSystem.ProductType, with AND, OR, NOT and parentheses. It lists GPOs aimed at DCs, meaning every link that brings them to a DC is on an OU that holds DCs and no other computer, whose filter can never match a domain controller (ProductType 2). A workstation or server baseline linked at the domain root or a site and narrowed by ProductType is normal and not listed. Filters that test anything else are not evaluated and never listed.",
     "hacker_insight": "A DC security baseline with a workstation or member-server filter copied onto it does nothing on the DCs: the settings administrators believe are enforced (LDAP signing, NTLM restrictions, auditing) are not there.",
     "verification_cmd": "Get-GPO -All | Where-Object WmiFilter | Select DisplayName,@{n='Filter';e={$_.WmiFilter.Name}} ; gpresult /h dc.html   # on a DC, look for 'Denied (WMI Filter)'",
-    "remediation_summary": "Remove the WMI filter from GPOs meant for DCs, or change it to match ProductType 2, and confirm with gpresult on a DC.",
-    "remediation_cli": "(Get-GPO -Name '<GPO>').WmiFilter = $null   # or edit the filter query in GPMC",
-    "remediation_gui": "1. In GPMC select the GPO. 2. Under Scope > WMI Filtering choose <none> or a filter that matches DCs. 3. Run gpupdate /force and gpresult on a DC.",
+    "remediation_summary": "First check whether the GPO is really meant for DCs. If it is, fix the WMI filter query so it matches ProductType 2 (or link the GPO without that filter), and confirm with gpresult on a DC. If it is not, move its link off the DC OU. Do not simply remove the filter from a workstation or server baseline: that applies it to the DCs.",
+    "remediation_cli": "Get-ADObject -SearchBase \"CN=SOM,CN=WMIPolicy,CN=System,$((Get-ADDomain).DistinguishedName)\" -LDAPFilter '(msWMI-Name=<filter name>)' -Properties msWMI-Name,msWMI-Parm2 | Select-Object msWMI-Name,msWMI-Parm2   # shows the filter's queries; edit the query in GPMC > WMI Filters only if the GPO is meant for DCs",
+    "remediation_gui": "1. In GPMC select the GPO and look at its links and its WMI filter (Scope tab). 2. If the GPO is meant for DCs, open the filter under WMI Filters and change the query so it matches ProductType 2, or choose a filter that does. 3. If it is not meant for DCs, remove its link from the DC OU. 4. Run gpupdate /force and gpresult /r on a DC.",
     "validation_cmd": "gpresult /r on a DC lists the GPO as applied ; rescan",
     "references": [
       "Microsoft Learn: Win32_OperatingSystem ProductType",

@@ -42,7 +42,7 @@ Details behind the [README](../README.md): what is collected, how rules and path
 
 - **LDAP:** signing, LDAPS channel binding and null-base RootDSE.
 - **LDAP signing:** only with `--insecure-ldap`, kad binds to every DC on plain LDAP (`389`) with the scan account's NTLM authentication (password or `--nthash` scans) and no signing; a DC that requires signing refuses it. That authentication crosses the network unencrypted and unsigned, so anyone on the path can relay it or crack it offline. When a DC refuses NTLM binds (Samba, or NTLM disabled), a password scan then tries a simple bind, which sends the password in clear. Without `--insecure-ldap` nothing is sent: kad reads `LDAPServerIntegrity` from each DC's registry (NTDS\Parameters, over remote registry), and where that is not read, from the GPOs that apply to the DC. A DC decided by none of these makes `kad-auth-012` NotEvaluable, never Secure. A `--ccache` or certificate scan never runs this probe.
-- **SMB:** signing, SMBv1, and Guest or null-session shares.
+- **SMB:** signing, SMBv1, and Guest or null-session shares. For each non-default share such a session can open, kad tests write access by creating an empty `.kad-write-probe-<number>` file at the share root and deleting it at once. Where file auditing is on, the create is logged, and the file stays behind if the delete fails, so tell the client before a `--profile full` scan.
 - **ADCS:** `/certsrv/` for `ESC8`, and the CA's own security descriptor.
 - **Remote registry (MS-RRP):** CA, KDC, Schannel, Netlogon, NTDS, Lsa and LanmanServer settings, plus OS build and UBR on DCs and CA servers.
 - **Kerberos:** the KDC's `DefaultDomainSupportedEncTypes`, `RC4DefaultDisablementPhase` and armoring policy.
@@ -52,10 +52,12 @@ Details behind the [README](../README.md): what is collected, how rules and path
 
 ### Host sweep (`--sweep-hosts`)
 
-- **Needs a domain credential:** active sessions, local Admin/RDP/WinRM/DCOM groups, and cleartext AutoLogon credentials (stored redacted unless `--reveal-secrets`).
-- **Unauthenticated probes:** SMB signing, WebClient (WebDAV), VNC, SNMP default communities, anonymous FTP, Telnet, outdated or weak SSH banners, and Redis/MongoDB without authentication.
+- **Needs a domain credential:** active sessions, local Admin/RDP/WinRM/DCOM groups, WebClient (WebDAV, read from the `DAV RPC SERVICE` pipe over an authenticated SMB session), and cleartext AutoLogon credentials (stored redacted unless `--reveal-secrets`).
+- **Unauthenticated probes:** SMB signing, VNC, SNMP default communities, anonymous FTP, Telnet, outdated or weak SSH banners, and Redis/MongoDB without authentication.
 
 `kad scan` itself still needs a domain credential to reach the sweep step.
+
+The sweep, and `--search-shares`, log on over NTLM with the scan account to every enabled computer's `dNSHostName`. Any domain user can usually create a computer object (MachineAccountQuota) and point its name at a host they control, which then receives that login and can try to crack or relay it. Run these with a low-privilege account made for the purpose, never with a Domain Admin.
 
 ### Share search (`--search-shares`)
 

@@ -89,7 +89,7 @@ cd KeylineAD
 go build ./cmd/kad
 ```
 
-Go 1.21 or newer works; it downloads the Go version this project needs by itself. `kad` lands in `$(go env GOPATH)/bin`, so add that folder to your `PATH` if the command is not found.
+Go 1.21 or newer works: with the default setting `GOTOOLCHAIN=auto`, the `go` command downloads the Go version this project's `go.mod` asks for by itself. Some repackaged Go builds, such as a Linux distribution's package, may set `GOTOOLCHAIN=local` in `$GOROOT/go.env`, and then only the installed version is used and an older one fails to build kad. Check with `go env GOTOOLCHAIN`; if it says `local`, run the command as `GOTOOLCHAIN=auto go install ...` or install Go from go.dev. `kad` lands in `$(go env GOPATH)/bin`, so add that folder to your `PATH` if the command is not found.
 
 ### 2. Scan a domain
 
