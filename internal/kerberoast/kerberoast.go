@@ -68,13 +68,16 @@ func Roast(cfg *model.ScanConfig, targets []Target) ([]Hash, []Failure) {
 	case cfg.NTHash != "":
 		return nil, []Failure{{Err: fmt.Errorf("kerberoast needs a password or --ccache: an NT hash alone can't derive the RC4 Kerberos key through this client's API")}}
 	case cfg.Password != "":
-		cl = client.NewWithPassword(cfg.Username, strings.ToUpper(cfg.Domain), cfg.Password, kconf, client.DisablePAFXFAST(true))
+		cl = client.NewWithPassword(principalName(cfg.Username, cfg.Domain), strings.ToUpper(cfg.Domain), cfg.Password, kconf, client.DisablePAFXFAST(true))
 	default:
 		return nil, []Failure{{Err: fmt.Errorf("kerberoast needs --password or --ccache")}}
 	}
 	defer cl.Destroy()
 
 	if err := cl.Login(); err != nil {
+		if strings.Contains(err.Error(), "KDC_ERR_C_PRINCIPAL_UNKNOWN") {
+			hint = fmt.Sprintf(" (the domain %s has no logon name %q; use the sAMAccountName of one of its accounts)", cfg.Domain, cl.Credentials.UserName())
+		}
 		return nil, []Failure{{Err: fmt.Errorf("kerberos AS-REQ failed: %w%s", err, hint)}}
 	}
 
@@ -97,6 +100,23 @@ func Roast(cfg *model.ScanConfig, targets []Target) ([]Hash, []Failure) {
 		hashes = append(hashes, Hash{SAMAccountName: t.Account, SPN: t.SPN, EType: tkt.EncPart.EType, Hashcat: h})
 	}
 	return hashes, fails
+}
+
+// principalName is the name to ask the KDC of domain for: the logon name alone. Kerberos knows
+// neither DOMAIN\user nor the domain part of user@domain, which the realm already says. Another
+// suffix stays: it may be one of the userPrincipalName suffixes the domain uses.
+func principalName(username, domain string) string {
+	name := strings.TrimSpace(username)
+	if _, user, ok := strings.Cut(name, `\`); ok {
+		return user
+	}
+	if user, suffix, ok := strings.Cut(name, "@"); ok {
+		// Without a dot it is the domain's NetBIOS name.
+		if suffix = strings.TrimSuffix(suffix, "."); !strings.Contains(suffix, ".") || strings.EqualFold(suffix, strings.TrimSuffix(domain, ".")) {
+			return user
+		}
+	}
+	return name
 }
 
 // aesChecksumLen is the truncated HMAC-SHA1-96 that ends an RFC 3962 (AES) ciphertext.
