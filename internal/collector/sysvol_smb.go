@@ -342,20 +342,21 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 	kind, stageSkipped = sysvolScript, &st.ScriptCapSkipped
 	for _, d := range open {
 		for _, dir := range sysvolScriptDirs {
-			fetchScripts(list, path.Join(d.remote, dir), filepath.Join(d.local, filepath.FromSlash(dir)), 0, 3, save)
+			fetchScripts(list, path.Join(d.remote, dir), filepath.Join(d.local, filepath.FromSlash(dir)), 0, 3, save, unread)
 		}
 	}
 	// 3. NETLOGON: SYSVOL\<domain>\scripts holds the logon scripts users' scriptPath points at.
 	kind, stageSkipped = sysvolNetlogon, &st.NetlogonCapSkipped
 	if _, ok, _ := list(path.Join(base, "scripts")); ok {
 		_ = mkTempDir(filepath.Join(dest, "scripts"))
-		fetchScripts(list, path.Join(base, "scripts"), filepath.Join(dest, "scripts"), 0, netlogonMaxDepth, save)
+		fetchScripts(list, path.Join(base, "scripts"), filepath.Join(dest, "scripts"), 0, netlogonMaxDepth, save, unread)
 	}
 	return st, nil
 }
 
-func fetchScripts(list func(string) ([]os.FileInfo, bool, error), rdir, ldir string, depth, maxDepth int, save func(remote, local string)) {
+func fetchScripts(list func(string) ([]os.FileInfo, bool, error), rdir, ldir string, depth, maxDepth int, save func(remote, local string), unread func(remote string, err error)) {
 	if depth > maxDepth {
+		unread(rdir, errSysvolTooDeep)
 		return
 	}
 	infos, _, _ := list(rdir)
@@ -365,7 +366,7 @@ func fetchScripts(list func(string) ([]os.FileInfo, bool, error), rdir, ldir str
 			continue
 		}
 		if fi.IsDir() {
-			fetchScripts(list, path.Join(rdir, name), filepath.Join(ldir, name), depth+1, maxDepth, save)
+			fetchScripts(list, path.Join(rdir, name), filepath.Join(ldir, name), depth+1, maxDepth, save, unread)
 			continue
 		}
 		if isScriptFile(name) {

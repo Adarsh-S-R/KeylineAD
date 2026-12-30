@@ -776,10 +776,15 @@ func decodeScript(b []byte) string {
 }
 
 // netlogonMaxDepth and netlogonMaxScripts bound the NETLOGON walk on shares that hold software
-// installers or user folders.
+// installers or user folders. What lies beyond is recorded as not read.
 const (
 	netlogonMaxDepth   = 6
 	netlogonMaxScripts = 5000
+)
+
+var (
+	errSysvolTooDeep   = errors.New("folder nested deeper than kad reads")
+	errNetlogonTooMany = fmt.Errorf("more than %d scripts", netlogonMaxScripts)
 )
 
 // walkNetlogon reads the logon scripts in SYSVOL\<domain>\scripts (shared as NETLOGON).
@@ -805,11 +810,16 @@ func walkNetlogon(sysvolRoot string, result *SysvolResult, unread func(kind sysv
 		rel, _ := filepath.Rel(dir, p)
 		if d.IsDir() {
 			if rel != "." && strings.Count(filepath.ToSlash(rel), "/") >= netlogonMaxDepth {
+				unread(sysvolNetlogon, "", p, errSysvolTooDeep)
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !isScriptFile(p) || result.NetlogonScripts >= netlogonMaxScripts {
+		if !isScriptFile(p) {
+			return nil
+		}
+		if result.NetlogonScripts >= netlogonMaxScripts {
+			unread(sysvolNetlogon, "", p, errNetlogonTooMany)
 			return nil
 		}
 		data, readErr := readFilePath(p)
