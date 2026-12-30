@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// runEdgeJS runs a script with node next to copies of the panel's command modules.
+// runEdgeJS runs a script with node next to copies of the UI's modules.
 func runEdgeJS(t *testing.T, script string) {
 	t.Helper()
 	node, err := exec.LookPath("node")
@@ -16,12 +16,16 @@ func runEdgeJS(t *testing.T, script string) {
 	}
 	dir := t.TempDir()
 	files := map[string][]byte{"package.json": []byte(`{"type":"module"}`), "run.js": []byte(script)}
-	for _, name := range []string{"edge-check.js", "edge-intel.js", "tool-options.js"} {
-		b, err := os.ReadFile(filepath.Join("assets", "js", name))
+	names, err := filepath.Glob(filepath.Join("assets", "js", "*.js"))
+	if err != nil || len(names) == 0 {
+		t.Fatalf("no UI modules found: %v", err)
+	}
+	for _, name := range names {
+		b, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		files[name] = b
+		files[filepath.Base(name)] = b
 	}
 	for name, b := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
@@ -190,12 +194,17 @@ if (/enable_xp_cmdshell;\s*xp_cmdshell/.test(rSql.linuxSteps)) fail("SQLAdmin ms
 if (!rSql.windowsSteps.includes("show advanced options")) fail("SQLAdmin Windows missing show advanced options: " + rSql.windowsSteps);
 const rSgd = getEdgeIntel({ kind: "SelfGrantDelegation", srcName: "WS01$", srcKind: "Computer", domain: "corp.local", dcHost: "dc01.corp.local" });
 if (rSgd.windowsSteps.includes("...")) fail("SelfGrantDelegation Windows still unfinished: " + rSgd.windowsSteps);
-for (const ek of ["ESC1", "ESC2", "ESC3", "ESC4"]) {
+for (const ek of ["ESC1", "ESC2", "ESC3"]) {
   const re = getEdgeIntel({ kind: ek, srcName: "UserWebAuth@CORP.LOCAL", srcKind: "CertTemplate", tgtName: "corp-DC01-CA@CORP.LOCAL", tgtKind: "EnterpriseCA", domain: "corp.local", dcHost: "dc01.corp.local" });
   if (!re.linuxSteps.includes("-template 'UserWebAuth'") || !re.linuxSteps.includes("-ca 'corp-DC01-CA'")) {
     fail(ek + " swapped template/CA names: " + re.linuxSteps);
   }
   if (!re.linuxSteps.includes("<user>@corp.local")) fail(ek + " should use <user>@corp.local: " + re.linuxSteps);
+}
+const rEsc4 = getEdgeIntel({ kind: "ESC4", srcName: "bob@CORP.LOCAL", srcKind: "User", tgtName: "corp-DC01-CA", tgtKind: "EnterpriseCA", domain: "corp.local", dcHost: "dc01.corp.local",
+  proof: "ESC4: BOB@CORP.LOCAL can modify template UserWebAuth, published on an NTAuth CA, and reconfigure it into ESC1" });
+if (!rEsc4.linuxSteps.includes("-u 'bob@corp.local'") || !rEsc4.linuxSteps.includes("-template 'UserWebAuth'") || !rEsc4.linuxSteps.includes("-ca 'corp-DC01-CA'")) {
+  fail("ESC4 mixes up the account, the template and the CA: " + rEsc4.linuxSteps);
 }
 const rGp = getEdgeIntel({ kind: "GPLink", srcName: "Default Domain Policy@CORP.LOCAL", srcKind: "GPO", tgtName: "OU=Servers", tgtKind: "OU", domain: "corp.local" });
 if (/(-u |\/)'?Default Domain Policy/.test(rGp.linuxSteps)) fail("GPLink used GPO name as login: " + rGp.linuxSteps);
@@ -318,7 +327,7 @@ for (const [kind, srcKind, tgtKind, linux, windows] of [
   ["CoerceAndRelayNTLMToSMB", "Group", "Computer", ["impacket-ntlmrelayx", "coercer coerce"], []],
   ["SpoofSIDHistory", "Domain", "Domain", ["impacket-ticketer"], ["Rubeus.exe golden"]],
   ["ESC1", "CertTemplate", "EnterpriseCA", ["certipy req", "certipy auth"], ["Certify.exe request", "Rubeus.exe asktgt"]],
-  ["ESC4", "CertTemplate", "EnterpriseCA", ["certipy template"], ["Certify.exe manage-template"]],
+  ["ESC4", "User", "EnterpriseCA", ["certipy template"], ["Certify.exe manage-template"]],
   ["GoldenCert", "Computer", "Domain", ["certipy ca", "certipy forge"], ["Certify.exe forge"]]
 ]) {
   const r = getEdgeIntel({ kind, srcName: "SRC@CORP.LOCAL", srcKind, tgtName: "TGT@CORP.LOCAL", tgtKind, domain: "corp.local", dcHost: "dc01.corp.local" });
