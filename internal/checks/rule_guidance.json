@@ -3070,5 +3070,21 @@
       "[MS-ADTS]: Domain Controller Object; Read-Only Domain Controller Object",
       "MITRE ATT&CK T1207: Rogue Domain Controller"
     ]
+  },
+  {
+    "id": "kad-pam-052",
+    "name": "Ordinary Accounts in Group Policy Creator Owners",
+    "description": "Enabled accounts outside Tier 0 that are members of Group Policy Creator Owners (RID 520), directly, through a nested group or by their primary group. By default only the built-in Administrator is a member. A member can create GPOs and keeps full control of the ones it created, also after an administrator links them. Microsoft does not consider the group safe to delegate.",
+    "hacker_insight": "Create a harmless GPO, wait until an administrator links it to servers or to the domain, then add a scheduled task or a startup script to it: it runs as SYSTEM on every computer the GPO applies to.",
+    "verification_cmd": "Get-ADGroupMember -Identity \"$((Get-ADDomain).DomainSID)-520\" -Recursive",
+    "remediation_summary": "Remove the listed accounts from the group and let Tier-0 administrators create GPOs. Check who owns the existing GPOs and give those that are linked an administrator as owner (kad reports owners and rights on GPOs in its Group Policy rules).",
+    "remediation_cli": "Remove-ADGroupMember -Identity \"$((Get-ADDomain).DomainSID)-520\" -Members <account>",
+    "remediation_gui": "1. In Active Directory Users and Computers open Users > Group Policy Creator Owners > Members. 2. Remove everyone but the administrators who create GPOs. 3. In Group Policy Management check the owner on the Details tab of the GPOs these accounts created.",
+    "validation_cmd": "Get-ADGroupMember -Identity \"$((Get-ADDomain).DomainSID)-520\" -Recursive",
+    "references": [
+      "Microsoft Learn: Active Directory security groups (Group Policy Creator Owners)",
+      "MITRE ATT&CK T1078.002: Domain Accounts",
+      "MITRE ATT&CK T1484.001: Group Policy Modification"
+    ]
   }
 ]
