@@ -574,7 +574,7 @@ func registerExtraChecks() {
 			if !applies(g) {
 				continue
 			}
-			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Services\LDAP\LDAPClientIntegrity`]; ok && strings.HasSuffix(strings.TrimSpace(v), ",0") {
+			if v, ok := g.SecurityOption(`MACHINE\System\CurrentControlSet\Services\LDAP\LDAPClientIntegrity`); ok && strings.HasSuffix(strings.TrimSpace(v), ",0") {
 				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name, DN: g.DN})
 			}
 		}

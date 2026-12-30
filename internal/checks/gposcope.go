@@ -95,7 +95,7 @@ func r2RegDWORD(key string) func(model.GPO) (uint32, bool) {
 // ("4,1" -> "1").
 func r2SecOpt(key string) func(model.GPO) (string, bool) {
 	return func(g model.GPO) (string, bool) {
-		v, ok := g.SecurityOptions[key]
+		v, ok := g.SecurityOption(key)
 		if !ok {
 			return "", false
 		}

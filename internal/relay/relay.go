@@ -122,8 +122,7 @@ func gpoValue(scope *gposcope.Scope, h host, key string) string {
 		return ""
 	}
 	v, _, set := gposcope.Winning(gpos, func(g model.GPO) (string, bool) {
-		val, ok := g.SecurityOptions[key]
-		return val, ok
+		return g.SecurityOption(key)
 	})
 	if !set {
 		return ""

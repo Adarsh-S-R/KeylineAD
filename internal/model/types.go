@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Scan config
 type ScanConfig struct {
@@ -545,6 +548,20 @@ type SysvolACL struct {
 	GPOGUID  string `json:"gpoGuid,omitempty"`
 	OwnerSID string `json:"ownerSid,omitempty"`
 	ACEs     []ACE  `json:"aces,omitempty"`
+}
+
+// SecurityOption returns a security option by its registry path in any case: the security template
+// keeps the path as whatever wrote it spelled it, and the registry does not tell cases apart.
+func (g GPO) SecurityOption(key string) (string, bool) {
+	if v, ok := g.SecurityOptions[key]; ok {
+		return v, true
+	}
+	for k, v := range g.SecurityOptions {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // GPOLocalGroup is one local-group setting of a GPO.

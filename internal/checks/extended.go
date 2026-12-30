@@ -420,13 +420,13 @@ func registerExtendedChecks() {
 			if g.SecurityOptions == nil {
 				continue
 			}
-			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\NoLmHash`]; ok {
+			if v, ok := g.SecurityOption(noLMKey); ok {
 				evaluated = true
 				if strings.HasSuffix(strings.TrimSpace(v), ",0") {
 					affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + " (NoLmHash=0)", DN: g.DN})
 				}
 			}
-			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`]; ok {
+			if v, ok := g.SecurityOption(lmCompatKey); ok {
 				evaluated = true
 				t := strings.TrimSpace(v)
 				if strings.HasSuffix(t, ",0") || strings.HasSuffix(t, ",1") || strings.HasSuffix(t, ",2") {
