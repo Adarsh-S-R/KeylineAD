@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // BuiltinQueries returns BloodHound-style preset Cypher queries ready for one-click execution.
@@ -674,7 +676,7 @@ func parseCypherPattern(raw string) (parsedMatch, error) {
 		q = strings.TrimSpace(reLimit.ReplaceAllString(q, ""))
 	}
 
-	m := reFull.FindStringSubmatch(q)
+	m := submatchOutsideQuotes(reFull, q)
 	if len(m) < 4 {
 		return pm, fmt.Errorf("invalid Cypher syntax: expected MATCH <pattern> [WHERE ...] RETURN ...")
 	}
@@ -688,6 +690,9 @@ func parseCypherPattern(raw string) (parsedMatch, error) {
 			pm.returnItems = append(pm.returnItems, t)
 		}
 	}
+
+	// Structure is looked for outside quoted values: a name can hold "-[", "]->" or "}".
+	index := func(s, sub string) int { return strings.Index(maskQuoted(s), sub) }
 
 	// Optional assignment: p = ...
 	if eqIdx := strings.Index(pattern, "="); eqIdx >= 0 && !strings.HasPrefix(pattern, "(") {
@@ -706,16 +711,15 @@ func parseCypherPattern(raw string) (parsedMatch, error) {
 	}
 
 	// Check for single node vs (left)-[rel]->(right)
-	arrowIdx := strings.Index(pattern, "-[")
+	arrowIdx := index(pattern, "-[")
 	if arrowIdx < 0 {
 		// Also support ()-->() shorthand
-		if strings.Contains(pattern, "-->") {
-			parts := strings.SplitN(pattern, "-->", 2)
-			left, err := parseNodeSpec(parts[0])
+		if i := index(pattern, "-->"); i >= 0 {
+			left, err := parseNodeSpec(pattern[:i])
 			if err != nil {
 				return pm, err
 			}
-			right, err := parseNodeSpec(parts[1])
+			right, err := parseNodeSpec(pattern[i+len("-->"):])
 			if err != nil {
 				return pm, err
 			}
@@ -732,11 +736,11 @@ func parseCypherPattern(raw string) (parsedMatch, error) {
 		return pm, nil
 	}
 
-	endRel := strings.Index(pattern[arrowIdx:], "]->")
+	endRel := index(pattern[arrowIdx:], "]->")
 	relLen := 3
 	bidirectional := false
 	if endRel < 0 {
-		endRel = strings.Index(pattern[arrowIdx:], "]-(")
+		endRel = index(pattern[arrowIdx:], "]-(")
 		if endRel >= 0 {
 			relLen = 2
 			bidirectional = true
@@ -775,7 +779,7 @@ func parseCypherPattern(raw string) (parsedMatch, error) {
 }
 
 func parseNodeSpec(raw string) (nodeSpec, error) {
-	m := reNode.FindStringSubmatch(strings.TrimSpace(raw))
+	m := submatchOutsideQuotes(reNode, strings.TrimSpace(raw))
 	if len(m) == 0 {
 		return nodeSpec{}, fmt.Errorf("invalid node pattern: %s", raw)
 	}
@@ -929,9 +933,13 @@ func valuesEqual(a, b any) bool {
 	return strings.EqualFold(strings.TrimSpace(fmt.Sprint(a)), strings.TrimSpace(fmt.Sprint(b)))
 }
 
+func isQuoted(s string) bool {
+	return len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0]
+}
+
 func parseLiteral(s string) any {
-	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
-		return s[1 : len(s)-1]
+	if isQuoted(s) {
+		return unescapeLiteral(s[1 : len(s)-1])
 	}
 	if strings.EqualFold(s, "true") {
 		return true
@@ -945,6 +953,108 @@ func parseLiteral(s string) any {
 	return s
 }
 
+// unescapeLiteral resolves the escapes of a quoted value: a backslash before a backslash or a
+// quote, and \n, \r, \t, \f and \uXXXX. The web UI writes names as JSON strings, so
+// NT AUTHORITY\Authenticated Users arrives with two backslashes. Any other backslash stays, so
+// "CORP\bob" typed with one still finds CORP\bob.
+func unescapeLiteral(s string) string {
+	if strings.IndexByte(s, '\\') < 0 {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 == len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		switch s[i] {
+		case '\\', '"', '\'':
+			b.WriteByte(s[i])
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case 'f':
+			b.WriteByte('\f')
+		case 'u':
+			r, ok := hexRune(s[i+1:])
+			if !ok {
+				b.WriteString(`\u`)
+				continue
+			}
+			i += 4
+			// A character above U+FFFF is written as two escapes.
+			if utf16.IsSurrogate(r) && strings.HasPrefix(s[i+1:], `\u`) {
+				if low, ok := hexRune(s[i+3:]); ok && utf16.DecodeRune(r, low) != utf8.RuneError {
+					r = utf16.DecodeRune(r, low)
+					i += 6
+				}
+			}
+			b.WriteRune(r)
+		default:
+			b.WriteByte('\\')
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+// hexRune reads the four hex digits at the start of s.
+func hexRune(s string) (rune, bool) {
+	if len(s) < 4 {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(s[:4], 16, 16)
+	return rune(n), err == nil
+}
+
+// maskQuoted returns s with every byte inside a quoted value replaced by "x", so its structure
+// can be searched at the same positions. A quote that is never closed is left alone.
+func maskQuoted(s string) string {
+	if !strings.ContainsAny(s, `"'`) {
+		return s
+	}
+	b := []byte(s)
+	for i := 0; i < len(s); i++ {
+		if s[i] != '"' && s[i] != '\'' {
+			continue
+		}
+		end := i + 1
+		for end < len(s) && s[end] != s[i] {
+			if s[end] == '\\' {
+				end++
+			}
+			end++
+		}
+		if end >= len(s) {
+			break
+		}
+		for j := i + 1; j < end; j++ {
+			b[j] = 'x'
+		}
+		i = end
+	}
+	return string(b)
+}
+
+// submatchOutsideQuotes is re.FindStringSubmatch on s, matched without looking into quoted values.
+func submatchOutsideQuotes(re *regexp.Regexp, s string) []string {
+	loc := re.FindStringSubmatchIndex(maskQuoted(s))
+	if loc == nil {
+		return nil
+	}
+	m := make([]string, len(loc)/2)
+	for i := range m {
+		if loc[2*i] >= 0 {
+			m[i] = s[loc[2*i]:loc[2*i+1]]
+		}
+	}
+	return m
+}
+
 func splitTopLevel(s string, sep byte) []string {
 	var out []string
 	var quote byte
@@ -952,7 +1062,9 @@ func splitTopLevel(s string, sep byte) []string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if quote != 0 {
-			if c == quote {
+			if c == '\\' && i+1 < len(s) {
+				i++
+			} else if c == quote {
 				quote = 0
 			}
 			continue

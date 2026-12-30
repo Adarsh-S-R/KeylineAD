@@ -160,6 +160,7 @@ MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p L
 ```
 
 - **Supported:** `MATCH`, `shortestPath`, variable-length `[*1..N]`, `WHERE` with `AND`/`OR`/`NOT` and `=`, `<>`, `CONTAINS`, `STARTS WITH`, `=~`, `RETURN` including `count()`, and `LIMIT`. Unsupported syntax returns an error rather than being ignored.
+- **Quoted values:** write a backslash as `\\` and a quote as `\"`, as in `{name:"NT AUTHORITY\\Authenticated Users"}`. A `=~` pattern is taken as written, so one backslash is enough there.
 - **Presets:** 15 queries covering:
   - ACLs: `GenericAll`, `WriteDacl`, `WriteOwner`, `AddMember`, `AddSelf`, `WriteAltSecurityIdentities`
   - ADCS: `ESC1`-`ESC4`, `ESC6`, `ESC7`, `ESC9`, `ESC10`, `ESC13`, `ESC16`, `GoldenCert`, and the relay edges for `ESC8` and `ESC11` (`CoerceAndRelayNTLMToADCS`, `CoerceAndRelayNTLMToADCSRPC`)

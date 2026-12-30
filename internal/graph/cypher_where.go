@@ -94,7 +94,11 @@ func parseCond(raw string, aliases map[string]bool) (whereCond, error) {
 	c.rhs = parseLiteral(rhsRaw)
 	if c.op == "=~" {
 		// Neo4j semantics: the pattern must match the whole string and is
-		// case-sensitive; prefix it with (?i) for case-insensitive matching.
+		// case-sensitive; prefix it with (?i) for case-insensitive matching. The pattern is
+		// taken as written, so "\d" and "\." need one backslash.
+		if isQuoted(rhsRaw) {
+			c.rhs = rhsRaw[1 : len(rhsRaw)-1]
+		}
 		re, err := regexp.Compile("^(?:" + fmt.Sprint(c.rhs) + ")$")
 		if err != nil {
 			return c, fmt.Errorf("invalid regular expression in %q: %v", raw, err)
