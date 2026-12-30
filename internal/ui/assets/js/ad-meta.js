@@ -38,6 +38,7 @@ const FAMILY_BY_KIND = {
   Enroll: "adcs",
   GPLink: "gpo",
   WriteGPLink: "gpo",
+  GPOAppliesTo: "gpo",
   Contains: "gpo",
   SameForestTrust: "trust",
   CrossForestTrust: "trust",
