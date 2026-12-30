@@ -128,8 +128,24 @@ func (md *multiDomain) isPriv(sid string) bool {
 // the domain in front of its SID ("CORP.LOCAL-S-1-5-32-544", as BloodHound does). Those SIDs are
 // the same in every domain, so the plain SID would merge the groups of all collected domains.
 func (md *multiDomain) groupID(g model.Group) string {
-	if strings.HasPrefix(g.SID, "S-1-5-32-") && g.Domain != "" && !strings.EqualFold(g.Domain, md.primaryFQDN) {
-		return strings.ToUpper(g.Domain) + "-" + g.SID
+	if id := md.builtinOf(g.SID, g.Domain); id != g.SID {
+		return id
 	}
 	return goGroupID(g)
+}
+
+// builtinOf returns the node ID of the BUILTIN group sid of a domain, and any other SID unchanged.
+func (md *multiDomain) builtinOf(sid, domain string) string {
+	if strings.HasPrefix(sid, "S-1-5-32-") && domain != "" && !strings.EqualFold(domain, md.primaryFQDN) {
+		return strings.ToUpper(domain) + "-" + sid
+	}
+	return sid
+}
+
+// cutBuiltinDomain splits the ID builtinOf makes into the domain ("" for a plain SID) and the SID.
+func cutBuiltinDomain(id string) (domain, sid string) {
+	if i := strings.Index(id, "-S-1-5-32-"); i > 0 {
+		return id[:i], id[i+1:]
+	}
+	return "", id
 }
