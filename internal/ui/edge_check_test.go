@@ -338,3 +338,34 @@ for (const [kind, srcKind, tgtKind, linux, windows] of [
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// A name with a space gets quotes, and those must go round the whole word: never inside a <...>
+// placeholder, and never as single quotes in Mimikatz, which only knows double ones.
+func TestEdgeQuotingOfNamesWithSpaces(t *testing.T) {
+	runEdgeJS(t, `
+import { EDGE_INTEL, getEdgeIntel } from "./edge-intel.js";
+import { splitSteps, isProse, placeholders } from "./edge-check.js";
+let bad = 0;
+const fail = (m) => { bad++; console.log(m); };
+const mimikatz = /^(privilege|token|sekurlsa|lsadump|kerberos)::/;
+for (const kind of Object.keys(EDGE_INTEL)) {
+  for (const srcKind of ["User", "Group", "Computer", "GMSA", "GPO", "Domain"]) {
+    for (const tgtKind of ["User", "Group", "Computer", "OU", "Domain", "GPO", "EnterpriseCA"]) {
+      const r = getEdgeIntel({ kind, srcName: "REMOTE DESKTOP USERS@CORP.LOCAL", srcKind, tgtName: "TGT ONE@CORP.LOCAL", tgtKind, domain: "corp.local", dcHost: "dc01.corp.local" });
+      for (const line of splitSteps(r.linuxSteps + "\n" + r.windowsSteps).steps.flatMap((s) => s.cmd.split("\n")).filter((l) => !isProse(l))) {
+        const at = kind + " " + srcKind + "->" + tgtKind + ": ";
+        const bare = line.replaceAll("<SHA1-PUKEY>", "");
+        if (placeholders(bare).some((p) => /['"]/.test(p))) fail(at + "quote inside a placeholder: " + line);
+        if (/[<>]/.test(bare.replace(/<[A-Za-z][^<>]*>/g, "").replace(/"\/c [^"]*"|'whoami > [^']*'/g, ""))) fail(at + "broken placeholder: " + line);
+        if (/<a member of/.test(line.replace(/'[^']*'|"[^"]*"/g, ""))) fail(at + "placeholder with spaces outside quotes: " + line);
+        if (mimikatz.test(line) && line.includes("'")) fail(at + "single quote for Mimikatz: " + line);
+      }
+    }
+  }
+}
+const pth = (srcName, srcKind) => getEdgeIntel({ kind: "CanRDP", srcName, srcKind, tgtName: "WS01.CORP.LOCAL", tgtKind: "Computer", domain: "corp.local" }).windowsSteps;
+if (!pth("svc web@CORP.LOCAL", "User").includes('sekurlsa::pth "/user:svc web" /domain:corp.local ')) fail("user with a space: " + pth("svc web@CORP.LOCAL", "User"));
+if (!pth("REMOTE DESKTOP USERS@CORP.LOCAL", "Group").includes('"/user:<a member of REMOTE DESKTOP USERS>"')) fail("group: " + pth("REMOTE DESKTOP USERS@CORP.LOCAL", "Group"));
+process.exit(bad ? 1 : 0);
+`)
+}
