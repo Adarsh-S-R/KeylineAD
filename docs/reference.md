@@ -37,6 +37,7 @@ Details behind the [README](../README.md): what is collected, how rules and path
 - **SCCM:** the `System Management` container, sites, management points and WDS PXE service connection points.
 - **Hybrid identity:** `mS-DS-ConsistencyGuid` presence, and the Entra Connect server named in the `MSOL_` account's description.
 - **SYSVOL permissions:** NTFS owner and DACL (`READ_CONTROL` only) of the SYSVOL root, Policies, NETLOGON scripts, GPO folders, policy files and GPO scripts.
+- **Script limits:** up to 5,000 NETLOGON scripts, 6 folder levels deep, and GPO scripts 3 levels deep. When there is more, the scan's notes name the first place that was left out, and a script password rule that found nothing in the rest is NotEvaluable.
 
 ### DC and CA probes (`--profile full`)
 
@@ -96,7 +97,7 @@ Rules have stable `kad-<area>-<nnn>` IDs, easy-win flags, and pentest and remedi
 
 - Missing data never counts as a pass: the rule reports `NotEvaluable` with the exact reason.
 - Scores round down to a whole number, stay below 100 while any rule fails, and show as N/A when no rule could be evaluated or too little was read (a scan without any users, groups or DCs, an import without any objects).
-- The score starts as the weighted share of evaluated rules that pass. It is then multiplied by `0.6` when an account, computer or group outside Tier 0 has a likely route to domain control (estimated at 50% or better, see [Path ranking](#path-ranking)), and by `0.4` when any ordinary user has one, or when it starts at an account open to AS-REP roasting. Reports and the web UI show both numbers and the reason. Scans saved by older versions keep the score they were saved with. When you compare two scans, kad scores the older one again with the newer scan's rule weights and formula, and measures the change from that. The stored score is still shown. If kad cannot tell how the newer scan was scored, it compares the two stored scores and says so.
+- The score starts as the weighted share of evaluated rules that pass. It is then multiplied by `0.6` when an account, computer or group outside Tier 0 has a likely route to domain control (estimated at 50% or better, see [Path ranking](#path-ranking)), and by `0.4` when any ordinary user has one, or when it starts at an account open to AS-REP roasting. Reports and the web UI show both numbers and the reason. Scans saved by older versions keep the score they were saved with, and an edited finding is scored the way the scan was; notes do not change the score. When you compare two scans, kad scores the older one again with the newer scan's rule weights and formula, and measures the change from that. The stored score is still shown. If kad cannot tell how the newer scan was scored, it compares the two stored scores and says so.
 
 ### How false positives are limited
 
@@ -186,7 +187,7 @@ MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p L
 
 `kad import` streams files, up to 1 GiB each (about 500,000 users), and accepts a UTF-8 byte-order mark. The web UI and the API take uploads up to 128 MB; import bigger files with `kad import`. An archive with more than 64 MiB of JSON that compresses more than 200:1 is refused as a zip bomb (`KEYLINEAD_IMPORT_MAX_RATIO=0` skips the check; real exports stay below about 130:1). A cut-off or corrupted file stops the import unless `--allow-partial` is given. A 100,000-user import peaks at about 1.8 GB of memory and takes about 34 MB on disk, because scan data and the graph are stored gzip-compressed (streamed into the compressor when built with Go 1.27 or later).
 
-> Databases written by v0.3.0 or later cannot be read by older versions. Older databases still open normally.
+> Databases written by v0.3.0 or later cannot be read by older versions. Older databases still open normally. A scan deleted with v0.5.0 or older leaves readable text in the file; the next delete with a newer version cleans it up.
 
 ## Known limitations
 
