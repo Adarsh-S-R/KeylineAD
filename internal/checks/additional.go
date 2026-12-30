@@ -408,7 +408,7 @@ var additionalGuidance = map[string]guidanceEntry{
 		Remediation:   "Restrict delegation of 'Read msFVE-RecoveryInformation' / ReadProperty on these objects to Tier-0 admin groups only; review OU-level delegation that may have granted it more broadly (e.g. Help Desk).",
 	},
 	"Group-Managed Service Account in an Operator Group With a Readable Password": {
-		Description:   "A gMSA sits in Backup/Server/Account/Print Operators (or another privileged group) while a non-Tier-0 principal is listed to retrieve its password. Reading the password is equivalent to joining that operator group directly.",
+		Description:   "A gMSA sits in Backup/Server/Account/Print Operators (or another privileged group) and a principal that is not an administrator is listed to retrieve its password; each line names the readers. For a reader outside that group, reading the password is equivalent to joining it. When the readers are already in the same privileged groups the password gives them nothing new, and the membership itself is what to remove.",
 		HackerInsight: "nxc ldap <dc> -u <reader> -p <pass> --gmsa, then nxc smb <dc> -u '<gmsa>$' -H <hash> -M backup_operator to dump SAM/NTDS without ever touching local admin.",
 		Remediation:   "Remove the gMSA from the operator group, or shrink PrincipalsAllowedToRetrievePassword to Tier-0-only principals.",
 	},

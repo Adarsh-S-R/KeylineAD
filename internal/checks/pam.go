@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 
@@ -434,7 +435,9 @@ func registerPAMChecks() {
 	// Group-Managed Service Account in an Operator Group With a Readable Password: any principal
 	// listed in PrincipalsAllowedToRetrieve that is not itself Tier-0 can read the gMSA's password,
 	// and the gMSA sitting in Backup/Server/Account/Print Operators (or another privileged group)
-	// turns that read into DC-level compromise with no need for local admin anywhere.
+	// turns that read into DC-level compromise with no need for local admin anywhere. A reader that
+	// is in the same privileged groups itself (a computer, when Domain Computers is nested in one)
+	// gains nothing by reading, and the line says so.
 	Registry["kad-pam-037"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GMSAs) == 0 {
 			return notEvaluable("no gMSAs found in domain")
@@ -461,30 +464,49 @@ func registerPAMChecks() {
 				}
 			}
 		}
+		var reaches []protectedReach
 		var affected []model.AffectedObject
 		for _, gmsa := range data.GMSAs {
 			dn := strings.ToLower(gmsa.DN)
 			if !inPriv[dn] {
 				continue
 			}
-			readableBy := false
+			if reaches == nil {
+				reaches = protectedReaches(data)
+			}
+			var gaining, others []string
 			for _, sid := range gmsa.PrincipalsAllowedToRetrieve {
-				if untrustedPrincipal(sid, priv) {
-					readableBy = true
-					break
+				if !untrustedPrincipal(sid, priv) {
+					continue
+				}
+				if gainsFrom(data, reaches, sid, dn) {
+					gaining = append(gaining, r1MemberName(data, sid))
+				} else {
+					others = append(others, r1MemberName(data, sid))
 				}
 			}
-			if !readableBy {
+			var note string
+			switch {
+			case len(gaining) > 0:
+				note = " (password readable by " + r1Join(gaining, 3) + ")"
+			case len(others) > 0:
+				note = " (password readable only by " + r1Join(others, 3) + ", already in the same privileged groups)"
+			default:
 				continue
 			}
 			gname := groupName[dn]
+			for _, r := range reaches {
+				if gname == "" && r.in[dn] { // in it by primary group only
+					gname = r.name
+				}
+			}
 			if gname == "" {
 				gname = "privileged group"
 			}
 			affected = append(affected, model.AffectedObject{
 				ID:          gmsa.DN,
 				Type:        "gmsa",
-				DisplayName: gmsa.SAMAccountName + " -> " + gname,
+				DisplayName: gmsa.SAMAccountName + " -> " + gname + note,
 				DN:          gmsa.DN,
 			})
 		}
@@ -903,6 +925,63 @@ func effectivePrivilegedPrincipals(data *model.ScanData) ([]nestedGroupLink, map
 		}
 	}
 	return nested, r1Members(data, allPrivGroupDNs)
+}
+
+// protectedReach is one protected group with the DNs (lower case) of every group and member in it,
+// directly, nested or by primary group.
+type protectedReach struct {
+	name string
+	in   map[string]bool
+}
+
+func protectedReaches(data *model.ScanData) []protectedReach {
+	var out []protectedReach
+	for _, root := range data.Groups {
+		if root.DN == "" || !acl.IsProtectedGroupSID(root.SID) {
+			continue
+		}
+		in := r1GroupClosure(data, func(g model.Group) bool { return g.DN == root.DN })
+		maps.Copy(in, r1Members(data, in))
+		out = append(out, protectedReach{root.SAMAccountName, in})
+	}
+	return out
+}
+
+// gainsFrom reports whether acting as the member with memberDN (lower case) puts the principal sid
+// in a protected group it is not in itself. When no group is known for the member it does.
+func gainsFrom(data *model.ScanData, reaches []protectedReach, sid, memberDN string) bool {
+	dn := strings.ToLower(r1PrincipalDN(data, sid))
+	shared := false
+	for _, r := range reaches {
+		if !r.in[memberDN] {
+			continue
+		}
+		if dn == "" || !r.in[dn] {
+			return true
+		}
+		shared = true
+	}
+	return !shared
+}
+
+// r1PrincipalDN returns the DN of the collected account, computer or group with this SID, or "".
+func r1PrincipalDN(data *model.ScanData, sid string) string {
+	for _, a := range data.Accounts {
+		if a.SID == sid {
+			return a.DN
+		}
+	}
+	for _, c := range data.Computers {
+		if c.SID == sid {
+			return c.DN
+		}
+	}
+	for _, g := range data.Groups {
+		if g.SID == sid {
+			return g.DN
+		}
+	}
+	return ""
 }
 
 // r1MemberObj builds an AffectedObject for a member DN (account, computer or FSP).

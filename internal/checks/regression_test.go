@@ -2,6 +2,7 @@ package checks
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/config"
@@ -380,6 +381,43 @@ func TestGMSAInOperatorGroupViaAccountMemberOf(t *testing.T) {
 	}
 	if got := Registry["kad-pam-037"](data); got.Outcome != model.OutcomeVulnerable {
 		t.Fatalf("gMSA MemberOf Backup Operators not flagged: %v", got.Outcome)
+	}
+}
+
+// Domain Computers nested in Print Operators puts every host and gMSA of the domain in that group. A
+// host that reads a gMSA's password is in it already; a user or a host outside it is not.
+func TestGMSAReaderInTheSameOperatorGroupGainsNothing(t *testing.T) {
+	const dom = "S-1-5-21-1-2-3"
+	dn := func(s string) string { return "CN=" + s + ",DC=corp,DC=local" }
+	mk := func(readers ...string) *model.ScanData {
+		return &model.ScanData{
+			GMSAs:     []model.ManagedServiceAccount{{DN: dn("svc"), SAMAccountName: "svc$", PrincipalsAllowedToRetrieve: readers}},
+			Accounts:  []model.Account{{DN: dn("svc"), SID: dom + "-1300", SAMAccountName: "svc$", PrimaryGroupID: 515}, {DN: dn("amy"), SID: dom + "-1301", SAMAccountName: "amy", PrimaryGroupID: 513}},
+			Computers: []model.Computer{{DN: dn("APP1"), SID: dom + "-1200", Name: "APP1", PrimaryGroupID: 515}},
+			Groups: []model.Group{
+				{SAMAccountName: "Print Operators", SID: "S-1-5-32-550", DN: dn("Print Operators"), IsPrivileged: true, Members: []string{dn("Domain Computers")}},
+				{SAMAccountName: "Backup Operators", SID: "S-1-5-32-551", DN: dn("Backup Operators"), IsPrivileged: true},
+				{SAMAccountName: "Domain Computers", SID: dom + "-515", DN: dn("Domain Computers")},
+			},
+		}
+	}
+	line := func(d *model.ScanData) string {
+		r := Registry["kad-pam-037"](d)
+		if r.Outcome != model.OutcomeVulnerable || len(r.AffectedObjects) != 1 {
+			t.Fatalf("a gMSA in an operator group stays a finding: %s %+v", r.Outcome, r.AffectedObjects)
+		}
+		return r.AffectedObjects[0].DisplayName
+	}
+	if got, want := line(mk(dom+"-1200")), "svc$ -> Print Operators (password readable only by APP1, already in the same privileged groups)"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got, want := line(mk(dom+"-1200", dom+"-1301")), "svc$ -> Print Operators (password readable by amy)"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	d := mk(dom + "-1200")
+	d.Groups[1].Members = []string{dn("svc")}
+	if got := line(d); !strings.Contains(got, "readable by APP1") {
+		t.Errorf("the gMSA is in Backup Operators too, the host is not: %q", got)
 	}
 }
 

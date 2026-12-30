@@ -2062,7 +2062,7 @@
   {
     "id": "kad-pam-037",
     "name": "Group-Managed Service Account in an Operator Group With a Readable Password",
-    "description": "A gMSA is a member of Backup, Server, Account, or Print Operators (or another privileged group), and a non-Tier-0 principal is listed in msDS-GroupMSAMembership and can retrieve its current password. Reading that password is equivalent to joining the operator group directly, with none of the friction of local admin access.",
+    "description": "A gMSA is a member of Backup, Server, Account, or Print Operators (or another privileged group), and a principal that is not an administrator is listed in msDS-GroupMSAMembership and can retrieve its current password; each line names the readers. For a reader outside that group, reading the password is equivalent to joining it, with none of the friction of local admin access. When the readers are already in the same privileged groups (Domain Computers nested in one, for example) the password gives them nothing new, and the membership itself is what to remove.",
     "hacker_insight": "nxc ldap <dc> -u <reader> -p '<pass>' --gmsa, then nxc smb <dc> -u '<gmsa>$' -H <nt_hash> -M backup_operator to dump SAM/SECURITY/NTDS without ever touching local admin on the box.",
     "remediation_summary": "Remove the gMSA from the operator group, or restrict PrincipalsAllowedToRetrievePassword to Tier-0-only principals.",
     "verification_cmd": "Get-ADServiceAccount -Identity <gmsa> -Properties PrincipalsAllowedToRetrieveManagedPassword, MemberOf",
