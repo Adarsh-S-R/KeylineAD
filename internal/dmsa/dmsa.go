@@ -136,11 +136,12 @@ func Analyze(data *model.ScanData) Result {
 	}
 	r.WS2025DCs, r.DCOSKnown = fdWS2025DCs(data.DCs)
 	r.KDS, r.KDSEvidence = fdKDSState(data)
-	priv := fdPrivilegedSIDs(data)
+	forestOf := acl.ForestsOf(data)
 
 	// BadSuccessor rights on OUs: CreateChild (dMSA or all classes), full control, WriteDacl,
 	// WriteOwner, or ownership.
 	for _, ou := range data.OUs {
+		priv := forestOf(ou.DN)
 		for _, a := range ou.ACEs {
 			if !a.IsAllow || !fdUntrusted(a.PrincipalSID, priv) {
 				continue
@@ -157,6 +158,7 @@ func Analyze(data *model.ScanData) Result {
 	// Existing dMSAs: anyone who can rewrite the link or state takes it over.
 	writers := map[string][]Grant{}
 	for _, d := range data.DMSAs {
+		priv := forestOf(d.DN)
 		for _, a := range d.ACEs {
 			if !a.IsAllow || !fdUntrusted(a.PrincipalSID, priv) {
 				continue
@@ -188,6 +190,7 @@ func Analyze(data *model.ScanData) Result {
 		l := Link{DMSA: d, TargetDN: d.PrecededBy, TargetName: t.name, TargetSID: t.sid,
 			Mutual:  t.backLink != "" && strings.EqualFold(t.backLink, d.DN),
 			Writers: fdDedupe(writers[strings.ToLower(d.DN)])}
+		priv := forestOf(d.DN)
 		for _, sid := range d.PrincipalsAllowedToRetrieve {
 			if fdUntrusted(sid, priv) {
 				l.Readers = append(l.Readers, sid)
@@ -200,6 +203,7 @@ func Analyze(data *model.ScanData) Result {
 
 	// KDS root key readers.
 	for _, k := range data.KDSRootKeys {
+		priv := forestOf(k.DN)
 		for _, a := range k.ACEs {
 			if !a.IsAllow || !fdUntrusted(a.PrincipalSID, priv) {
 				continue
@@ -364,40 +368,17 @@ func fdPrivilegedTargets(data *model.ScanData) map[string]fdTarget {
 	return out
 }
 
-// fdPrivilegedSIDs is the Tier-0 principal set: privileged groups (nested included),
-// privileged accounts and DCs.
-func fdPrivilegedSIDs(data *model.ScanData) map[string]bool {
-	m := map[string]bool{}
-	nested := acl.PrivilegedGroupDNs(data)
-	for _, g := range data.Groups {
-		if g.SID != "" && (g.IsPrivileged || nested[strings.ToLower(g.DN)]) {
-			m[g.SID] = true
-		}
-	}
-	for _, a := range data.Accounts {
-		if a.IsPrivileged && a.SID != "" {
-			m[a.SID] = true
-		}
-	}
-	for _, dc := range data.DCs {
-		if dc.SID != "" {
-			m[dc.SID] = true
-		}
-	}
-	return m
-}
-
-// fdUntrusted reports whether sid is a real, non-Tier-0 principal. Placeholders (SELF, CREATOR
-// OWNER, OWNER RIGHTS) and Tier-0 principals (Key Admins included) are trusted.
-func fdUntrusted(sid string, priv map[string]bool) bool {
-	if sid == "" || priv[sid] || acl.IsPrivilegedSID(sid) || acl.IsProtectedGroupSID(sid) {
+// fdUntrusted reports whether sid is a real, non-Tier-0 principal of the forest. Placeholders
+// (SELF, CREATOR OWNER, OWNER RIGHTS) and Tier-0 principals (Key Admins included) are trusted.
+func fdUntrusted(sid string, forest *acl.Forest) bool {
+	if sid == "" || forest.Privileged(sid) {
 		return false
 	}
 	switch sid {
 	case "S-1-5-10", "S-1-3-0", "S-1-3-4", "S-1-5-32-544":
 		return false
 	}
-	return !(strings.HasSuffix(sid, "-526") || strings.HasSuffix(sid, "-527"))
+	return true
 }
 
 func fdName(sid, name string) string {
