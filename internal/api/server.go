@@ -425,7 +425,7 @@ func (s *Server) handleClearScans(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDiffScans(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	otherID := r.PathValue("otherId")
-	diff, err := s.store.DiffScans(otherID, id)
+	diff, err := DiffScans(s.store, otherID, id)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return

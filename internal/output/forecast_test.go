@@ -2,12 +2,14 @@ package output
 
 import (
 	"bytes"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
 )
 
@@ -31,11 +33,34 @@ func pdfHTML(t *testing.T, change func(*graph.Graph), score func() int) string {
 	return b.String()
 }
 
+// starScore is the score v0.4.0 and older stored: weight x star rating, checks alone.
+func starScore(checks []model.CheckResult) int {
+	var secure, total float64
+	vulnerable := false
+	for _, c := range checks {
+		w := float64(c.Weight * c.StarRating)
+		switch c.Outcome {
+		case model.OutcomeSecure:
+			secure += w
+		case model.OutcomeVulnerable:
+			vulnerable = true
+		default:
+			continue
+		}
+		total += w
+	}
+	n := int(math.Floor(100 * secure / total))
+	if vulnerable && n > 99 {
+		n = 99
+	}
+	return n
+}
+
 // A scan stored before scores looked at routes keeps its score. Its forecast has to use the same
 // scale, or the report says that fixing problems lowers the score.
 func TestForecastOfOlderScan(t *testing.T) {
 	sr, _, g := exampleScan(t)
-	checksOnly, _ := scoring.Evaluate(sr.Checks)
+	checksOnly := starScore(sr.Checks)
 	now, _, _ := scoring.Posture(sr.Checks, g)
 	if checksOnly == now {
 		t.Skip("the example has no likely route")

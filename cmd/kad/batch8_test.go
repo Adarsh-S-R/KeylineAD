@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
 	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 )
 
@@ -149,6 +151,72 @@ func TestScansListCleansTerminalEscapes(t *testing.T) {
 	}
 	if !strings.Contains(out, "corp.local?[2J") {
 		t.Fatalf("domain not shown cleaned: %q", out)
+	}
+	t.Chdir(filepath.Join("..", ".."))
+}
+
+// A scan stored by an older version carries that version's weights and score formula. Diffing it
+// against a new scan of the same data must not report the formula change as drift.
+func TestScansDiffComparesLikeWithLike(t *testing.T) {
+	t.Setenv("KEYLINEAD_AI_REPORT", "")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	db := b8Analyze(t, dir, "corp.local")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metas, _ := st.ListScans()
+	newID := metas[0].ScanID
+	sr, g, _, err := st.GetScan(newID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same data as an older version stored it: 1-10 weights, scored by the checks alone.
+	old := *sr
+	old.ScanID = "KL-OLD-1"
+	old.Checks = append([]model.CheckResult(nil), sr.Checks...)
+	for i := range old.Checks {
+		old.Checks[i].Weight = map[model.Severity]int{model.SeverityCritical: 10, model.SeverityHigh: 8, model.SeverityModerate: 5}[old.Checks[i].Severity]
+		if old.Checks[i].Weight == 0 {
+			old.Checks[i].Weight = 2
+		}
+	}
+	old.Score, old.ScoreAvailable = scoring.Evaluate(old.Checks)
+	if old.Score == sr.Score {
+		t.Fatalf("test setup: old and new scores are both %d", sr.Score)
+	}
+	if err := st.SaveScan(&old, g, "analyzed", "test"); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	out, err := captureStdout(t, func() error { return b8Run(t, "scans", "diff", "KL-OLD-1", newID, "--db", db) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d map[string]any
+	if err := json.Unmarshal([]byte(out), &d); err != nil {
+		t.Fatalf("diff output: %v\n%s", err, out)
+	}
+	if d["scoreDelta"].(float64) != 0 {
+		t.Fatalf("same data, new formula: scoreDelta %v (old %v new %v)", d["scoreDelta"], d["oldScore"], d["newScore"])
+	}
+	if d["scoreMethodChanged"] != true || d["oldScoreRescored"].(float64) != float64(sr.Score) {
+		t.Fatalf("diff should say the old scan was rescored: %v %v", d["scoreMethodChanged"], d["oldScoreRescored"])
+	}
+	if d["oldScore"].(float64) != float64(old.Score) {
+		t.Fatalf("stored old score should still be shown: %v", d["oldScore"])
+	}
+	// Two scans scored the same way are not flagged.
+	out, err = captureStdout(t, func() error { return b8Run(t, "scans", "diff", newID, newID, "--db", db) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	d = nil
+	_ = json.Unmarshal([]byte(out), &d)
+	if d["scoreMethodChanged"] == true || d["scoreDelta"].(float64) != 0 {
+		t.Fatalf("same scan flagged: %v", d)
 	}
 	t.Chdir(filepath.Join("..", ".."))
 }

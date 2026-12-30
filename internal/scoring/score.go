@@ -22,6 +22,16 @@ func Calculate(checks []model.CheckResult) int {
 
 // Evaluate returns the score and whether one exists (at least one rule was Secure or Vulnerable).
 func Evaluate(checks []model.CheckResult) (score int, available bool) {
+	return evaluate(checks, false)
+}
+
+// evaluateStarWeighted is Evaluate as v0.2.0 to v0.4.2 computed it: each rule weighs its weight
+// times its star rating (how hard it is to fix). Scans those versions stored keep that score.
+func evaluateStarWeighted(checks []model.CheckResult) (score int, available bool) {
+	return evaluate(checks, true)
+}
+
+func evaluate(checks []model.CheckResult, byStars bool) (score int, available bool) {
 	var secureSum, totalSum float64
 	evaluated, vulnerable := 0, 0
 	for _, c := range checks {
@@ -32,6 +42,9 @@ func Evaluate(checks []model.CheckResult) (score int, available bool) {
 		}
 		evaluated++
 		ws := float64(c.Weight)
+		if byStars {
+			ws *= float64(c.StarRating)
+		}
 		totalSum += ws
 		if c.Outcome == model.OutcomeSecure {
 			secureSum += ws

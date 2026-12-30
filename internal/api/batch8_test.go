@@ -252,3 +252,18 @@ func TestAnalyzeRefusesBrokenScanData(t *testing.T) {
 		}
 	}
 }
+
+// The UI's diff endpoint uses the same rescoring as kad scans diff.
+func TestDiffEndpointReportsRescoredBaseline(t *testing.T) {
+	ts := apServer(t)
+	if code, _ := apDo(t, http.MethodPost, ts.URL+"/api/v1/analyze", apScan); code != http.StatusCreated {
+		t.Fatalf("analyze: %d", code)
+	}
+	code, out := apDo(t, http.MethodGet, ts.URL+"/api/v1/scans/mine-1/diff/mine-1", "")
+	if code != http.StatusOK {
+		t.Fatalf("diff: %d %v", code, out["error"])
+	}
+	if _, ok := out["oldScoreRescored"]; !ok || out["scoreMethodChanged"] != false || out["oldScanId"] != "mine-1" {
+		t.Fatalf("diff fields: %v", out)
+	}
+}

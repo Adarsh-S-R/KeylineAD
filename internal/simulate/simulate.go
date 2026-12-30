@@ -52,6 +52,10 @@ type Result struct {
 	FixedChecks  []string      `json:"fixedChecks"`
 	RemovedEdges []RemovedEdge `json:"removedEdges"`
 	Ignored      []string      `json:"ignored,omitempty"`
+	// ScoreMethodUnknown is true when the stored scan does not show how its score was worked out
+	// (no known way gives it, or several do and they score the fixed checks differently). The
+	// scores are then the current formula's, and Before can differ from the stored score.
+	ScoreMethodUnknown bool `json:"scoreMethodUnknown,omitempty"`
 }
 
 // edgeRule links a fixed check to the graph edges it generates. Scoped rules only remove edges
@@ -213,7 +217,17 @@ func Run(sr *model.ScanResult, g *graph.Graph, req Request) (*Result, error) {
 	if sr == nil {
 		return nil, fmt.Errorf("scan result is required")
 	}
-	score, _ := scoring.Method(sr, g)
+	// Both snapshots are scored the way the stored scan was, so a scan stored by an older version
+	// is not forecast on another scale.
+	known := true
+	score := func(c []model.CheckResult, cg *graph.Graph) (int, bool) {
+		n, avail, ok := scoring.ScoreLike(sr, g, c, cg)
+		if !ok {
+			known = false
+			n, avail, _ = scoring.Posture(c, cg)
+		}
+		return n, avail
+	}
 	before := snapshot(sr.Checks, g, nil, score)
 
 	byID := map[string]int{}
@@ -287,10 +301,11 @@ func Run(sr *model.ScanResult, g *graph.Graph, req Request) (*Result, error) {
 		}
 	}
 	res.After = snapshot(checks, g, removeReason, score)
+	res.ScoreMethodUnknown = !known
 	return res, nil
 }
 
-func snapshot(checks []model.CheckResult, g *graph.Graph, remove map[string]string, score func([]model.CheckResult, *graph.Graph) (int, bool)) Snapshot {
+func snapshot(checks []model.CheckResult, g *graph.Graph, remove map[string]string, score scoring.ScoreFunc) Snapshot {
 	sum := scoring.Summarize(checks)
 	s := Snapshot{Vulnerable: sum.Vulnerable, Critical: sum.Critical, High: sum.High}
 	if g != nil {

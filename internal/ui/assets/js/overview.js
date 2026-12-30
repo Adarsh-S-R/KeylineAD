@@ -486,7 +486,9 @@ export async function runDiff() {
     return;
   }
   box.innerHTML = "";
-  const oldS = scoreText(diff.oldScore, diff.oldScoreAvailable);
+  // When the baseline was scored with older weights or formula, the delta is measured from its
+  // score recomputed the current way, so show that score and say why.
+  const oldS = scoreText(diff.scoreMethodChanged ? diff.oldScoreRescored : diff.oldScore, diff.oldScoreAvailable);
   const newS = scoreText(diff.newScore, diff.newScoreAvailable);
   const scoreNA = diff.oldScoreAvailable === false || diff.newScoreAvailable === false;
   const sign = (n) => (n > 0 ? `+${n}` : String(n));
@@ -506,6 +508,7 @@ export async function runDiff() {
   });
   box.appendChild(stats);
   box.appendChild(el("div", "meta-sub diff-base", `Baseline ${diff.oldScanId}`));
+  if (diff.scoreNote) box.appendChild(el("div", "meta-sub diff-base", diff.scoreNote));
 
   const lines = [
     ["Regressions", diff.newlyVulnerable, "bad"],

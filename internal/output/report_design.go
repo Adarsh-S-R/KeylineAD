@@ -122,7 +122,7 @@ func computeRecoveryForecast(sr *model.ScanResult, g *graph.Graph, worst []repor
 	}
 
 	out.Available = (len(res.FixedChecks) > 0 || len(res.RemovedEdges) > 0) && res.Before.ScoreAvailable && res.After.ScoreAvailable &&
-		res.Before.Score == sr.Score // else the forecast would start from a number the report does not show
+		!res.ScoreMethodUnknown && res.Before.Score == sr.Score // else the forecast would mix two formulas or start from a number the report does not show
 	out.SimScore = res.After.Score
 	out.ScoreDelta = res.After.Score - res.Before.Score
 	out.FixedChecks = len(res.FixedChecks)

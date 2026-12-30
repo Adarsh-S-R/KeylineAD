@@ -754,7 +754,9 @@ func scansCmd() *cobra.Command {
 				return err
 			}
 			defer st.Close()
-			d, err := st.DiffScans(args[0], args[1])
+			// Scores the baseline the way the newer scan was scored, so a scan stored by an older
+			// version does not show the new formula as drift.
+			d, err := api.DiffScans(st, args[0], args[1])
 			if err != nil {
 				return err
 			}
