@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 )
 
@@ -253,17 +254,31 @@ func TestAnalyzeRefusesBrokenScanData(t *testing.T) {
 	}
 }
 
-// The UI's diff endpoint uses the same rescoring as kad scans diff.
+// The UI's diff endpoint uses the same rescoring as kad scans diff, with {id} as the newer scan
+// and {otherId} as the baseline.
 func TestDiffEndpointReportsRescoredBaseline(t *testing.T) {
-	ts := apServer(t)
-	if code, _ := apDo(t, http.MethodPost, ts.URL+"/api/v1/analyze", apScan); code != http.StatusCreated {
-		t.Fatalf("analyze: %d", code)
-	}
-	code, out := apDo(t, http.MethodGet, ts.URL+"/api/v1/scans/mine-1/diff/mine-1", "")
+	// The same outcomes, stored by v0.4.2 and by v0.5 (see TestDiffNewerScanFromV042).
+	v05 := &model.ScanResult{ScanID: "NEW-FORMULA", Checks: dmChecks(v05Weights), Score: 42}
+	v04 := &model.ScanResult{ScanID: "V042", Checks: dmChecks(v04Weights), Score: 30}
+	ts := httptest.NewServer(NewServer(dmStore(t, v05, v04)).Handler())
+	defer ts.Close()
+	code, out := apDo(t, http.MethodGet, ts.URL+"/api/v1/scans/V042/diff/NEW-FORMULA", "")
 	if code != http.StatusOK {
 		t.Fatalf("diff: %d %v", code, out["error"])
 	}
-	if _, ok := out["oldScoreRescored"]; !ok || out["scoreMethodChanged"] != false || out["oldScanId"] != "mine-1" {
-		t.Fatalf("diff fields: %v", out)
+	for field, want := range map[string]any{
+		"oldScanId": "NEW-FORMULA", "newScanId": "V042",
+		"oldScore": 42.0, "newScore": 30.0, "oldScoreRescored": 30.0, "scoreDelta": 0.0, "scoreMethodChanged": true,
+	} {
+		if out[field] != want {
+			t.Errorf("%s = %v, want %v", field, out[field], want)
+		}
+	}
+	if note, _ := out["scoreNote"].(string); !strings.Contains(note, "Scored the way this scan was") {
+		t.Errorf("scoreNote = %q", note)
+	}
+	// A scan next to itself is not rescored.
+	if _, out = apDo(t, http.MethodGet, ts.URL+"/api/v1/scans/V042/diff/V042", ""); out["scoreMethodChanged"] != false || out["scoreDelta"] != 0.0 {
+		t.Errorf("a scan next to itself: %v", out)
 	}
 }
