@@ -201,6 +201,10 @@ func scanCmd() *cobra.Command {
 				return err
 			}
 			cfg.TLSVerify = tlsVerify
+			// Look at the --evtx paths now: a typo should fail before the live collection, not after.
+			if err := telemetry.Check(evtxPaths); err != nil {
+				return fmt.Errorf("--evtx: %w", err)
+			}
 
 			term.Printf("[*] Connecting to %s...\n", cfg.Domain)
 			client, err := collector.Connect(cfg)
@@ -468,6 +472,16 @@ func attachEvtx(data *model.ScanData, paths []string) error {
 	}
 	data.Events = t
 	term.Printf("[+] Read %d event(s) from %d log file(s)\n", t.Events, t.Files)
+	if len(t.SkippedFiles) > 0 {
+		for _, f := range t.SkippedFiles {
+			term.Printf("[!] --evtx: skipped %s\n", f)
+		}
+		if data.Coverage != nil {
+			data.Coverage.Notes = append(data.Coverage.Notes, fmt.Sprintf(
+				"Event logs: %d .evtx file(s) could not be read and were skipped: %s.",
+				len(t.SkippedFiles), strings.Join(t.SkippedFiles, "; ")))
+		}
+	}
 	return nil
 }
 

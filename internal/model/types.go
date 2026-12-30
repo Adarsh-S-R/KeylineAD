@@ -918,6 +918,13 @@ type EventTelemetry struct {
 	// KDCEvents counts events from the Kerberos Key Distribution Center source (any ID), so the
 	// RC4 rule knows the DCs' System log was given.
 	KDCEvents int `json:"kdcEvents,omitempty"`
+	// SkippedFiles names the .evtx files that could not be read ("file name: reason"); the events
+	// of the other files are still used.
+	SkippedFiles []string `json:"skippedFiles,omitempty"`
+	// Truncated names the lists that hold only part of what the logs had, by JSON list name
+	// (legacyAuth, ntlmAudit, insecureLdapBinds, kerberosRc4), with the number of events not
+	// listed. A rule must never read a truncated list as clean.
+	Truncated map[string]int `json:"truncated,omitempty"`
 }
 
 // AuthUse is one grouped authentication observation.
