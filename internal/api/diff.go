@@ -33,11 +33,11 @@ func DiffScans(st *store.Store, oldID, newID string) (*ScanDiff, error) {
 	out := &ScanDiff{ScanDiff: d, OldScoreRescored: d.OldScore}
 	oldSR, oldG, _, err := st.GetScan(oldID)
 	if err != nil {
-		return nil, fmt.Errorf("load old scan %s: %w", oldID, err)
+		return nil, err
 	}
 	newSR, newG, _, err := st.GetScan(newID)
 	if err != nil {
-		return nil, fmt.Errorf("load new scan %s: %w", newID, err)
+		return nil, err
 	}
 
 	// A rule found in both scans weighs what it weighs in the new scan (its severity there, or a

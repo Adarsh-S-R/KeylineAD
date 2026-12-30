@@ -169,6 +169,8 @@ func (s *Store) emptyOrOurs() bool {
 // ErrScanNotFound is returned for a scan ID that is not in the database.
 var ErrScanNotFound = errors.New("scan not found")
 
+func scanNotFound(scanID string) error { return fmt.Errorf("%w: %s", ErrScanNotFound, scanID) }
+
 // migrateRuleIDs rewrites finding IDs saved by older releases to the current kad-<area>-<number> IDs.
 // It is idempotent and matches on rule name and category, so stored scans and analyst overrides survive.
 func (s *Store) migrateRuleIDs() error {
@@ -459,6 +461,9 @@ func (s *Store) getScanUncached(scanID string) (*model.ScanResult, *graph.Graph,
 		SELECT scan_id, domain, scanned_at, profile, source, score, summary_json, scan_data_json, graph_json, node_count, edge_count, path_count, notes
 		FROM scans WHERE scan_id = ?
 	`, scanID).Scan(&m.ScanID, &m.Domain, &ts, &m.Profile, &m.Source, &m.Score, &sumJSON, &dataJSON, &graphJSON, &m.NodeCount, &m.EdgeCount, &m.PathCount, &m.Notes)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, nil, scanNotFound(scanID)
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -468,7 +473,7 @@ func (s *Store) getScanUncached(scanID string) (*model.ScanResult, *graph.Graph,
 	var sd *model.ScanData // stays nil for a stored "null"
 	if len(dataJSON) > 0 {
 		if err := decodeBlob(dataJSON, &sd); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, fmt.Errorf("decode stored data for scan %s: %w", scanID, err)
 		}
 	}
 
@@ -573,7 +578,7 @@ func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanRe
 		if exists, err := s.ScanExists(scanID); err != nil {
 			return nil, err
 		} else if !exists {
-			return nil, fmt.Errorf("scan %s not found", scanID)
+			return nil, scanNotFound(scanID)
 		}
 	case err != nil:
 		return nil, err
@@ -643,6 +648,11 @@ func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanRe
 // DeleteFinding removes a custom crafted finding and recalculates the scan score.
 func (s *Store) DeleteFinding(scanID, testID string) (*model.ScanResult, error) {
 	defer s.cache.drop(scanID)
+	if ok, err := s.ScanExists(scanID); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, scanNotFound(scanID)
+	}
 	res, err := s.db.Exec(`DELETE FROM findings WHERE scan_id = ? AND test_id = ? AND is_custom = 1`, scanID, testID)
 	if err != nil {
 		return nil, err
@@ -751,11 +761,11 @@ func (s *Store) ClearAllScans() error {
 func (s *Store) DiffScans(oldID, newID string) (*ScanDiff, error) {
 	oldSR, oldG, _, err := s.GetScan(oldID)
 	if err != nil {
-		return nil, fmt.Errorf("load old scan %s: %w", oldID, err)
+		return nil, err
 	}
 	newSR, newG, _, err := s.GetScan(newID)
 	if err != nil {
-		return nil, fmt.Errorf("load new scan %s: %w", newID, err)
+		return nil, err
 	}
 
 	oldMap := map[string]model.CheckResult{}
