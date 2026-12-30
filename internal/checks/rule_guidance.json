@@ -173,15 +173,17 @@
   {
     "id": "kad-auth-013",
     "name": "LDAP Channel Binding Not Enforced",
-    "description": "LDAPS channel binding prevents man-in-the-middle attacks by binding the authentication to the TLS channel. Without it, LDAPS is still vulnerable to relaying.",
+    "description": "LDAPS channel binding prevents man-in-the-middle attacks by binding the authentication to the TLS channel. Without it, a relayed NTLM logon to LDAPS works although the connection is encrypted. Each DC is judged by its answer to an NTLM bind over LDAPS without a token (--profile full), else by the policy that wins on it: only Always (LdapEnforceChannelBinding 2) counts as enforced. Where neither is known the rule is NotEvaluable; the Windows default is Never up to Windows Server 2022 and When supported from Windows Server 2025, and neither of them enforces it.",
     "hacker_insight": "Attackers can relay authentication requests to LDAPS if channel binding is not enforced, even over encrypted connections.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LdapEnforceChannelBinding'",
-    "remediation_summary": "Enforce LDAP channel binding on all domain controllers.",
+    "remediation_summary": "Enforce LDAP channel binding on all domain controllers. Set the policy to When supported first, watch the Directory Service log for events 3039, 3040 and 3041, then set it to Always.",
     "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LdapEnforceChannelBinding' -Value 2",
-    "remediation_gui": "1. Open Registry Editor. 2. Navigate to HKLM\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters. 3. Set LdapEnforceChannelBinding to 2.",
+    "remediation_gui": "1. Open GPMC and edit the policy linked to the Domain Controllers OU. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options. 3. Set 'Domain controller: LDAP server channel binding token requirements' to Always.",
     "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LdapEnforceChannelBinding'",
     "references": [
-      "Microsoft Learn: LDAP Channel Binding"
+      "Microsoft Learn: Domain controller: LDAP server channel binding token requirements",
+      "Microsoft KB4520412",
+      "CIS Microsoft Windows Server Benchmark: 2.3.5.3"
     ]
   },
   {
@@ -2109,17 +2111,17 @@
   {
     "id": "kad-cfg-036",
     "name": "Netlogon Secure Channel Not Fully Enforced (Zerologon)",
-    "description": "A domain controller has HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters\\FullSecureChannelProtection set to 0 (or unset), the legacy opt-in flag for CVE-2020-1472 (Zerologon) secure RPC enforcement. Since the February 2021 patch (KB4598838), Windows enforces secure RPC unconditionally regardless of this value, so this is a completeness/legacy-hardening signal rather than a live RCE indicator on a fully patched, supported DC - it mainly catches DCs that were never brought current.",
-    "hacker_insight": "On an unpatched DC (pre-August 2020) this registry value being 0 is directly exploitable via CVE-2020-1472 (e.g. Impacket's zerologon_tester.py / cve-2020-1472-exploit.py) to reset the DC's machine account password to an empty hash and DCSync. On any DC patched since Feb 2021, Windows enforces secure RPC regardless of this flag, so treat a finding here as 'never fully hardened/patched' housekeeping, not an active RCE path, unless you've independently confirmed the DC's patch level predates August 2020.",
-    "verification_cmd": "kad scan -d <domain> -s <dc> -u <user> -p <pass> --profile full",
-    "remediation_summary": "Set FullSecureChannelProtection=1 and confirm the DC has the August 2020 and February 2021 cumulative updates installed; on a fully patched DC this registry value is no longer load-bearing but should still be set for defense-in-depth and consistency.",
+    "description": "Two things leave the Netlogon secure channel open to Zerologon (CVE-2020-1472). A domain controller that does not enforce secure RPC: HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters\\FullSecureChannelProtection is 0 or not set and the February 2021 update, which enforces it whatever that value says, is not installed. Or a policy that wins on the DC exempts accounts: 'Domain controller: Allow vulnerable Netlogon secure channel connections' (VulnerableChannelAllowList) stays in force on fully patched DCs. The finding names the policy and the accounts.",
+    "hacker_insight": "On an unpatched DC (before August 2020) CVE-2020-1472 resets the DC's machine account password to an empty value, and DCSync follows. On a patched DC the accounts on the allow list may still connect without secure RPC, so the protection is missing exactly for them. Microsoft calls the policy a temporary measure for third party devices, warns that it exposes domain-joined devices and the forest, and that allowing trust accounts makes the forest vulnerable to attack.",
+    "verification_cmd": "kad scan -d <domain> -s <dc> -u <user> -p <pass> --profile full; reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters /v VulnerableChannelAllowList",
+    "remediation_summary": "Install the February 2021 or a later cumulative update on every DC. Remove the allow list: set 'Domain controller: Allow vulnerable Netlogon secure channel connections' back to Not Defined after updating or replacing the devices that still need it (System events 5827 to 5831 on the DCs name them).",
     "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters' -Name FullSecureChannelProtection -Value 1 -Type DWord",
-    "remediation_gui": "1. Registry Editor > HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters. 2. Set FullSecureChannelProtection (DWORD) to 1. 3. Verify the DC's Windows Update history includes KB4598838 or later.",
+    "remediation_gui": "1. Verify in Windows Update history that every DC has the February 2021 or a later cumulative update. 2. In GPMC edit the policy named in the finding. 3. Go to Security Settings > Local Policies > Security Options. 4. Clear 'Define this policy setting' for 'Domain controller: Allow vulnerable Netlogon secure channel connections'.",
     "validation_cmd": "impacket-reg '<domain>/<user>:<pass>@<dc>' query -keyName 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters' -s",
     "references": [
       "CVE-2020-1472",
-      "MITRE ATT&CK T1649",
-      "Microsoft KB4598838"
+      "Microsoft KB4557222",
+      "CIS Microsoft Windows Server Benchmark: 2.3.5.2"
     ]
   },
   {

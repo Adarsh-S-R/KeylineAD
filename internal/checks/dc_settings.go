@@ -150,6 +150,155 @@ func checkLMOnDCs(data *model.ScanData) model.CheckResult {
 	return secure()
 }
 
+// checkChannelBinding decides each DC by what it did with an NTLM bind over LDAPS, else by the
+// policy that wins on it. Only "Always" (2) refuses a relayed bind: with "When supported" (1), the
+// default since Windows Server 2025, a client that sends no token is let in.
+func checkChannelBinding(data *model.ScanData) model.CheckResult {
+	perDC, _ := dcEffectiveGPOs(data)
+	var affected []model.AffectedObject
+	known, probed := map[string]bool{}, false
+	for i, dc := range data.DCs {
+		if dc.LDAPSChannelBinding != nil {
+			probed = true
+			if !*dc.LDAPSChannelBinding {
+				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+			}
+			continue
+		}
+		if dc.AzureADKerberos || otherOS(dc) {
+			continue
+		}
+		v, g, set := gposcope.Winning(perDC[i], policyNumber(servicesKey+`NTDS\Parameters\LdapEnforceChannelBinding`))
+		if !set {
+			continue
+		}
+		known[dc.Hostname+"|"+dc.DN] = true
+		if v < 2 {
+			mode := "never"
+			if v == 1 {
+				mode = "when supported"
+			}
+			affected = append(affected, fpDCObj(dc, fmt.Sprintf("LdapEnforceChannelBinding %d, %s, set by %s", v, mode, g.Name)))
+		}
+	}
+	if len(affected) > 0 {
+		return vulnerable(len(affected), affected...)
+	}
+	if !probed && len(known) == 0 {
+		return notProbed(data, "LDAPS channel binding", "LDAPS on port 636 gave no clear answer, and no GPO that was read sets it on the DCs", "requires probe (--profile full) or a GPO that sets it on the DCs")
+	}
+	return secureOnReadDCs(data, "LDAPS channel binding", func(dc model.DomainController) bool {
+		return dc.LDAPSChannelBinding != nil || known[dc.Hostname+"|"+dc.DN]
+	})
+}
+
+// checkNetlogonSecureChannel reports DCs that do not enforce secure RPC on the Netlogon channel, and
+// policies that exempt accounts from it. The February 2021 update enforces it whatever
+// FullSecureChannelProtection says, but the accounts that "Domain controller: Allow vulnerable
+// Netlogon secure channel connections" allows stay exempt on every patch level.
+func checkNetlogonSecureChannel(data *model.ScanData) model.CheckResult {
+	probed := false
+	var affected []model.AffectedObject
+	for _, dc := range data.DCs {
+		if dc.ZerologonEnforced == nil {
+			continue
+		}
+		probed = true
+		if !*dc.ZerologonEnforced {
+			affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+		}
+	}
+	list := func(g model.GPO) (string, bool) {
+		if v, ok := r2SecOpt(`MACHINE\` + servicesKey + `Netlogon\Parameters\VulnerableChannelAllowList`)(g); ok {
+			return v, true
+		}
+		v, ok := g.RegistrySettings[strings.ToLower(servicesKey+`Netlogon\Parameters\VulnerableChannelAllowList`)].(string)
+		return v, ok
+	}
+	where, gpos := map[string][]string{}, map[string]model.GPO{} // by GPO GUID
+	if perDC, scoped := dcEffectiveGPOs(data); scoped {
+		for i, dc := range data.DCs {
+			if dc.AzureADKerberos {
+				continue
+			}
+			if v, g, set := gposcope.Winning(perDC[i], list); set && len(sddlAllowed(data, v)) > 0 {
+				where[g.GUID], gpos[g.GUID] = append(where[g.GUID], dc.Hostname), g
+			}
+		}
+	} else {
+		for _, g := range appliedGPOs(data) {
+			if v, set := list(g); set && len(sddlAllowed(data, v)) > 0 {
+				gpos[g.GUID] = g
+			}
+		}
+	}
+	for _, guid := range sortedKeys(gpos) {
+		g := gpos[guid]
+		v, _ := list(g)
+		text := g.Name + " exempts " + r1Join(sddlAllowed(data, v), 5) + " from secure RPC"
+		if dcs := where[guid]; len(dcs) > 0 {
+			sort.Strings(dcs)
+			text += " on " + r1Join(dcs, 5)
+		}
+		affected = append(affected, model.AffectedObject{ID: g.GUID, Type: "gpo", DisplayName: text, DN: g.DN})
+	}
+	if len(affected) > 0 {
+		return vulnerable(len(affected), affected...)
+	}
+	if !probed {
+		return notProbed(data, "FullSecureChannelProtection", registryDenied, "requires DC registry probe (--profile full)")
+	}
+	if covKnown(data) && !securityOptionsRead(data) {
+		return notEvaluable("the DCs enforce secure RPC, but no GPO security settings were read, so accounts that a policy exempts are not known")
+	}
+	return secureOnReadDCs(data, "FullSecureChannelProtection", func(dc model.DomainController) bool { return dc.ZerologonEnforced != nil })
+}
+
+// sddlAliases are the SDDL names of the principals a policy editor writes by alias, not by SID.
+var sddlAliases = map[string]string{"WD": "S-1-1-0", "AN": "S-1-5-7", "AU": "S-1-5-11", "IU": "S-1-5-4", "NU": "S-1-5-2",
+	"SY": "S-1-5-18", "LS": "S-1-5-19", "NS": "S-1-5-20", "ED": "S-1-5-9", "BA": "S-1-5-32-544", "BU": "S-1-5-32-545",
+	"BG": "S-1-5-32-546", "PU": "S-1-5-32-547", "AO": "S-1-5-32-548", "SO": "S-1-5-32-549", "PO": "S-1-5-32-550",
+	"BO": "S-1-5-32-551", "RU": "S-1-5-32-554", "LA": "-500", "LG": "-501", "DA": "-512", "DU": "-513", "DG": "-514",
+	"DC": "-515", "DD": "-516", "CA": "-517", "RO": "-498", "SA": "-518", "EA": "-519", "PA": "-520"}
+
+// sddlAllowed names the principals that the DACL of a security descriptor in SDDL form allows
+// something, less those it denies.
+func sddlAllowed(data *model.ScanData, sddl string) []string {
+	i := strings.Index(sddl, "D:")
+	if i < 0 {
+		return nil
+	}
+	dacl, _, _ := strings.Cut(sddl[i:], ")S:") // the SACL follows
+	allowed, denied := map[string]bool{}, map[string]bool{}
+	for _, ace := range strings.Split(dacl, "(")[1:] {
+		ace, _, _ = strings.Cut(ace, ")")
+		f := strings.Split(ace, ";")
+		if len(f) < 6 {
+			continue
+		}
+		sid := strings.ToUpper(strings.TrimSpace(f[5]))
+		if s := sddlAliases[sid]; strings.HasPrefix(s, "S-") {
+			sid = s
+		} else if s != "" && data.Domain != nil && data.Domain.SID != "" {
+			sid = data.Domain.SID + s
+		}
+		switch f[0] {
+		case "A", "OA":
+			allowed[sid] = true
+		case "D", "OD":
+			denied[sid] = true
+		}
+	}
+	var out []string
+	for sid := range allowed {
+		if !denied[sid] {
+			out = append(out, r1MemberName(data, sid))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

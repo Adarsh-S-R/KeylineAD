@@ -361,30 +361,9 @@ func registerExtendedChecks() {
 	// LM Hash Storage or LM Authentication Enabled: NoLMHash 0 or LmCompatibilityLevel below 3.
 	Registry["kad-cfg-029"] = checkLMOnDCs
 
-	// Netlogon Secure Channel Not Fully Enforced (Zerologon, CVE-2020-1472). The Feb 2021 patch
-	// (KB4598838) makes secure RPC mandatory regardless of this registry value on any DC patched
-	// since, so this is a legacy/completeness signal rather than a live RCE indicator on a
-	// supported, patched DC; it stays useful for catching DCs that were never fully hardened.
-	Registry["kad-cfg-036"] = func(data *model.ScanData) model.CheckResult {
-		probed := false
-		var affected []model.AffectedObject
-		for _, dc := range data.DCs {
-			if dc.ZerologonEnforced == nil {
-				continue
-			}
-			probed = true
-			if !*dc.ZerologonEnforced {
-				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
-			}
-		}
-		if !probed {
-			return notProbed(data, "FullSecureChannelProtection", registryDenied, "requires DC registry probe (--profile full)")
-		}
-		if len(affected) == 0 {
-			return secureOnReadDCs(data, "FullSecureChannelProtection", func(dc model.DomainController) bool { return dc.ZerologonEnforced != nil })
-		}
-		return vulnerable(len(affected), affected...)
-	}
+	// Netlogon Secure Channel Not Fully Enforced (Zerologon, CVE-2020-1472): the DC does not
+	// enforce secure RPC, or a policy exempts accounts from it.
+	Registry["kad-cfg-036"] = checkNetlogonSecureChannel
 
 	// Anonymous SAMR / Null-Session Enumeration Allowed. RestrictAnonymous=0 is the Windows
 	// default; with RestrictAnonymousSAM=1 (also the default) anonymous SAM enumeration is already

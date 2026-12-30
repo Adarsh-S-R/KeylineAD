@@ -19,6 +19,7 @@ type settingCase struct {
 func (c settingCase) check(t *testing.T, name, rule string) {
 	t.Helper()
 	d := gpoScopeLab()
+	d.Domain.SID = "S-1-5-21-1-2-3"
 	c.dc.Hostname, c.dc.SID, c.dc.DN = d.DCs[0].Hostname, d.DCs[0].SID, d.DCs[0].DN
 	d.DCs[0] = c.dc
 	d.GPOs[4].SecurityOptions, d.GPOs[4].RegistrySettings = map[string]string{}, c.pol
