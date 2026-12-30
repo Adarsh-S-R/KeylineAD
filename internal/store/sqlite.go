@@ -82,9 +82,6 @@ func Open(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", dbPath, err)
 	}
-	if !created {
-		makePrivate(dbPath)
-	}
 	// Pragmas go in the DSN so the driver applies them to every connection it opens: a
 	// foreign_keys pragma run once with Exec only covers the connection that ran it, and a
 	// reopened connection would silently stop cascading deletes. secure_delete overwrites what
@@ -105,6 +102,9 @@ func Open(dbPath string) (*Store, error) {
 	}
 
 	s := &Store{db: db}
+	if !created && s.emptyOrOurs() {
+		makePrivate(dbPath)
+	}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -134,6 +134,15 @@ func createPrivate(path string) (bool, error) {
 		return false, err
 	}
 	return true, f.Close()
+}
+
+// emptyOrOurs reports whether the open file is a database kad made, or an empty one that it is
+// about to fill. --db can name another program's file by mistake.
+func (s *Store) emptyOrOurs() bool {
+	var tables, columns int
+	err := s.db.QueryRow(`SELECT (SELECT COUNT(1) FROM sqlite_master),
+		(SELECT COUNT(1) FROM pragma_table_info('scans') WHERE name IN ('scan_id', 'scan_data_json', 'graph_json'))`).Scan(&tables, &columns)
+	return err == nil && (tables == 0 || columns == 3)
 }
 
 // ErrScanNotFound is returned for a scan ID that is not in the database.

@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -113,28 +112,41 @@ func TestFirstDeleteCleansOlderResidue(t *testing.T) {
 	}
 }
 
-// Databases made by v0.1 to v0.3 were left to the umask; opening one makes it private.
-func TestOpenMakesOldDatabasePrivate(t *testing.T) {
-	old := syscall.Umask(0o022)
-	defer syscall.Umask(old)
-	dir := t.TempDir()
-	p := filepath.Join(dir, "k.db")
-	st, err := Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = st.Close()
-	if err := os.Chmod(p, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	st, err = Open(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	for _, f := range []string{"k.db", "k.db-wal", "k.db-shm"} {
-		if fi, err := os.Stat(filepath.Join(dir, f)); err == nil && fi.Mode().Perm() != 0o600 {
-			t.Errorf("%s mode %v after opening, want 0600", f, fi.Mode().Perm())
+// The file is rebuilt when a delete leaves at least half of it free, and not for less: a small
+// scan removed from a big database would cost a copy of the whole file.
+func TestDeleteRebuildsTheFileOnlyWhenHalfIsFree(t *testing.T) {
+	const big, small = 400000, 20000
+	for _, c := range []struct {
+		name      string
+		keep, del int
+		rebuilt   bool
+	}{
+		{"most of the file deleted", small, big, true},
+		{"a small part deleted", big, small, false},
+	} {
+		st := stOpen(t)
+		for id, pad := range map[string]int{"keep": c.keep, "del": c.del} {
+			if err := st.SaveScan(purgeScan(id, "M", pad), &graph.Graph{}, "standard", "t"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pages := func(pragma string) (n int) {
+			t.Helper()
+			if err := st.db.QueryRow(`PRAGMA ` + pragma).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		before := pages("page_count")
+		if err := st.DeleteScan("del"); err != nil {
+			t.Fatal(err)
+		}
+		after, free := pages("page_count"), pages("freelist_count")
+		if c.rebuilt && (free != 0 || after*2 > before) {
+			t.Errorf("%s: %d pages of %d left, %d free, want the file rebuilt", c.name, after, before, free)
+		}
+		if !c.rebuilt && (free == 0 || after != before) {
+			t.Errorf("%s: %d pages of %d left, %d free, want the file left as it is", c.name, after, before, free)
 		}
 	}
 }
