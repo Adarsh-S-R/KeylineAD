@@ -314,6 +314,10 @@ CREATE INDEX IF NOT EXISTS idx_edges_scan ON graph_edges(scan_id);
 	if err != nil {
 		return err
 	}
+	// Best effort, for afterDelete: a database that may only be read is still opened.
+	_, _ = s.db.Exec(`
+CREATE TABLE IF NOT EXISTS scans_deleted (id INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS scans_note_delete AFTER DELETE ON scans BEGIN INSERT INTO scans_deleted (id) VALUES (NULL); END;`)
 	// Backfill schema addition on existing keylinead.db files safely
 	_, _ = s.db.Exec(`ALTER TABLE graph_nodes ADD COLUMN is_owned INTEGER NOT NULL DEFAULT 0`)
 	return nil
@@ -815,12 +819,12 @@ func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Gr
 // DeleteScan deletes a scan and all cascading findings/graph rows.
 func (s *Store) DeleteScan(scanID string) error {
 	defer s.cache.drop(scanID)
-	res, err := s.db.Exec(`DELETE FROM scans WHERE scan_id = ?`, scanID)
+	n, err := s.deleteScans(`DELETE FROM scans WHERE scan_id = ?`, scanID)
 	if err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return ErrScanNotFound
+	if n == 0 {
+		return scanNotFound(scanID)
 	}
 	s.afterDelete()
 	return nil
@@ -829,7 +833,7 @@ func (s *Store) DeleteScan(scanID string) error {
 // ClearAllScans removes all stored scans, findings, and graph data from SQLite.
 func (s *Store) ClearAllScans() error {
 	defer s.cache.clear()
-	if _, err := s.db.Exec(`DELETE FROM scans`); err != nil {
+	if _, err := s.deleteScans(`DELETE FROM scans`); err != nil {
 		return err
 	}
 	s.afterDelete()
