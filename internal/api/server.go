@@ -765,7 +765,7 @@ func (s *Server) handleCypher(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "query is required")
 		return
 	}
-	res, err := graph.ExecuteCypher(g, q)
+	res, err := graph.ExecuteCypherContext(r.Context(), g, q)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

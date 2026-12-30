@@ -191,7 +191,6 @@ func (c whereCond) eval(nodes map[string]*Node, edges map[string]*Edge) bool {
 // findTopLevelOp returns the earliest position (outside quotes) where any of ops
 // occurs, case-insensitively. At one position, ops are tried in list order.
 func findTopLevelOp(s string, ops []string) (int, string) {
-	upper := strings.ToUpper(s)
 	var quote byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -210,7 +209,7 @@ func findTopLevelOp(s string, ops []string) (int, string) {
 			continue
 		}
 		for _, op := range ops {
-			if strings.HasPrefix(upper[i:], op) {
+			if hasPrefixFoldASCII(s[i:], op) {
 				return i, s[i : i+len(op)]
 			}
 		}
@@ -247,8 +246,6 @@ func hasTopLevel(s string, pred func(byte) bool) bool {
 // ignoring occurrences inside quoted strings.
 func splitKeywordTopLevel(s, kw string) []string {
 	var out []string
-	upper := strings.ToUpper(s)
-	kw = strings.ToUpper(kw)
 	var quote byte
 	start := 0
 	for i := 0; i < len(s); i++ {
@@ -275,7 +272,7 @@ func splitKeywordTopLevel(s, kw string) []string {
 		for j < len(s) && isSpace(s[j]) {
 			j++
 		}
-		if strings.HasPrefix(upper[j:], kw) {
+		if hasPrefixFoldASCII(s[j:], kw) {
 			k := j + len(kw)
 			if k < len(s) && isSpace(s[k]) {
 				out = append(out, s[start:i])
@@ -291,6 +288,29 @@ func splitKeywordTopLevel(s, kw string) []string {
 	}
 	out = append(out, s[start:])
 	return out
+}
+
+// hasPrefixFoldASCII reports whether s starts with the ASCII keyword kw, ignoring ASCII case.
+// It compares byte by byte instead of upper-casing s, because strings.ToUpper changes the length
+// of some strings ("ı" and "ſ" become the one-byte "I" and "S"), and offsets into the upper-cased
+// copy then no longer fit s. Non-ASCII bytes never match a keyword.
+func hasPrefixFoldASCII(s, kw string) bool {
+	if len(s) < len(kw) {
+		return false
+	}
+	for i := 0; i < len(kw); i++ {
+		a, b := s[i], kw[i]
+		if 'a' <= a && a <= 'z' {
+			a -= 'a' - 'A'
+		}
+		if 'a' <= b && b <= 'z' {
+			b -= 'a' - 'A'
+		}
+		if a != b {
+			return false
+		}
+	}
+	return true
 }
 
 func isSpace(c byte) bool {

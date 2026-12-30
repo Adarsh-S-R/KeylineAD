@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -158,6 +159,48 @@ type parsedMatch struct {
 // maxCountRows bounds how many matches a count() query will enumerate.
 const maxCountRows = 100000
 
+// cypherMaxSteps and cypherTimeout bound the work of one relationship query across all its
+// start nodes. A query that hits either returns what it found so far with View.Truncated set.
+// cypherStartSteps keeps one start from using the whole budget. They are variables so tests can
+// lower them.
+var (
+	cypherMaxSteps   = 5_000_000
+	cypherStartSteps = 15000
+	cypherTimeout    = 5 * time.Second
+)
+
+// cypherBudget counts the edges a query looks at and stops it when the total, the deadline or
+// the caller's context runs out.
+type cypherBudget struct {
+	ctx      context.Context
+	deadline time.Time
+	steps    int
+	stopped  string
+}
+
+// spend charges one step and reports whether the query must stop.
+func (b *cypherBudget) spend() bool {
+	if b.stopped != "" {
+		return true
+	}
+	b.steps++
+	if b.steps > cypherMaxSteps {
+		b.stopped = "it looked at more edges than one query may"
+		return true
+	}
+	if b.steps&1023 == 0 {
+		if err := b.ctx.Err(); err != nil {
+			b.stopped = "the request was cancelled"
+			return true
+		}
+		if time.Now().After(b.deadline) {
+			b.stopped = fmt.Sprintf("it ran longer than %s", cypherTimeout)
+			return true
+		}
+	}
+	return false
+}
+
 var (
 	reLimit       = regexp.MustCompile(`(?i)\bLIMIT\s+(\d+)\s*$`)
 	reAfterReturn = regexp.MustCompile(`(?i)\b(ORDER\s+BY|SKIP|UNION)\b`)
@@ -169,7 +212,17 @@ var (
 
 // ExecuteCypher parses and executes a BloodHound-style Cypher subset query against g.
 func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
+	return ExecuteCypherContext(context.Background(), g, query)
+}
+
+// ExecuteCypherContext is ExecuteCypher that also stops when ctx is done. A relationship query
+// stops after cypherMaxSteps edges or cypherTimeout, whichever comes first, and then returns the
+// rows found so far with View.Truncated set and Note saying why.
+func ExecuteCypherContext(ctx context.Context, g *Graph, query string) (CypherResult, error) {
 	started := time.Now()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	res := CypherResult{
 		Query:   strings.TrimSpace(query),
 		Columns: []string{},
@@ -264,16 +317,17 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 		}
 
 		res.Columns = []string{"source", "path", "target", "hops"}
+		budget := &cypherBudget{ctx: ctx, deadline: started.Add(cypherTimeout)}
 		for _, start := range starts {
-			if len(paths) >= rowCap {
+			if len(paths) >= rowCap || budget.stopped != "" {
 				break
 			}
-			bfsCypherPaths(start, pm, nodeMap, adj, reach, func(nodeSeq []string, edgeSeq []Edge) (accepted, stop bool) {
-				endNode := nodeMap[nodeSeq[len(nodeSeq)-1]]
+			bfsCypherPaths(start, pm, nodeMap, adj, reach, budget, func(prevNodes []string, prevEdges []Edge, last Edge) (accepted, stop bool) {
+				endNode := nodeMap[last.Target]
 				if pm.where != nil {
 					var relEdge *Edge
-					if len(edgeSeq) == 1 {
-						relEdge = &edgeSeq[0]
+					if len(prevEdges) == 0 {
+						relEdge = &last
 					}
 					envNodes := map[string]*Node{
 						pm.left.alias:  &start,
@@ -287,6 +341,9 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 						return false, false
 					}
 				}
+				// Copy the path only once WHERE has accepted it.
+				nodeSeq := append(append(make([]string, 0, len(prevNodes)+1), prevNodes...), last.Target)
+				edgeSeq := append(append(make([]Edge, 0, len(prevEdges)+1), prevEdges...), last)
 
 				edgeIDs := make([]string, len(edgeSeq))
 				parts := make([]string, len(edgeSeq))
@@ -318,6 +375,10 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 				})
 				return true, len(paths) >= rowCap
 			})
+		}
+		if budget.stopped != "" {
+			res.View.Truncated = true
+			res.Note = "The query stopped early because " + budget.stopped + ", so these rows are only part of the result. Add relationship types, a direction, a lower hop limit or node filters to narrow it."
 		}
 	}
 
@@ -398,16 +459,18 @@ func cypherReach(g *Graph, adj map[string][]Edge, pm parsedMatch) map[string]int
 	return dist
 }
 
-// bfsCypherPaths walks outward from start and calls onMatch for every path that fits the pattern.
-// onMatch reports whether WHERE accepted the path, and whether to stop. Only an accepted path
-// settles the shortest length: a nearer node that WHERE rejects must not end the search.
+// bfsCypherPaths walks outward from start and calls onMatch for every path that fits the pattern,
+// given as the path so far (shared, not to be kept) and its last edge. onMatch reports whether
+// WHERE accepted the path, and whether to stop. Only an accepted path settles the shortest
+// length: a nearer node that WHERE rejects must not end the search.
 func bfsCypherPaths(
 	start Node,
 	pm parsedMatch,
 	nodeMap map[string]Node,
 	adj map[string][]Edge,
 	reach map[string]int,
-	onMatch func(nodeSeq []string, edgeSeq []Edge) (accepted, stop bool),
+	budget *cypherBudget,
+	onMatch func(prevNodes []string, prevEdges []Edge, last Edge) (accepted, stop bool),
 ) {
 	type state struct {
 		nid   string
@@ -419,7 +482,7 @@ func bfsCypherPaths(
 	shortestLen := -1
 	steps := 0
 
-	for head := 0; head < len(queue) && steps < 15000; head++ {
+	for head := 0; head < len(queue) && steps < cypherStartSteps; head++ {
 		steps++
 		cur := queue[head]
 		depth := len(cur.edges)
@@ -431,6 +494,9 @@ func bfsCypherPaths(
 		}
 
 		for _, e := range adj[cur.nid] {
+			if budget.spend() {
+				return
+			}
 			if !matchRelKinds(e.Kind, pm.rel.kinds) {
 				continue
 			}
@@ -442,13 +508,11 @@ func bfsCypherPaths(
 				continue
 			}
 			nextDepth := depth + 1
-			nextNodes := append(append([]string(nil), cur.nodes...), e.Target)
-			nextEdges := append(append([]Edge(nil), cur.edges...), e)
 
 			if nextDepth >= pm.rel.minHops && matchNodeSpec(nextNode, *pm.right) {
 				if pm.shortest || pm.allShortest {
 					if shortestLen == -1 || nextDepth == shortestLen {
-						accepted, stop := onMatch(nextNodes, nextEdges)
+						accepted, stop := onMatch(cur.nodes, cur.edges, e)
 						if stop || (accepted && pm.shortest) {
 							return
 						}
@@ -457,7 +521,7 @@ func bfsCypherPaths(
 						}
 					}
 				} else {
-					if _, stop := onMatch(nextNodes, nextEdges); stop {
+					if _, stop := onMatch(cur.nodes, cur.edges, e); stop {
 						return
 					}
 				}
@@ -468,6 +532,10 @@ func bfsCypherPaths(
 			}
 			if !visited[e.Target] && nextDepth < pm.rel.maxHops {
 				visited[e.Target] = true
+				// Copy the path only for a node that is queued, not for every edge looked at: on
+				// a hub with thousands of members, copying first made most of the work.
+				nextNodes := append(append(make([]string, 0, len(cur.nodes)+1), cur.nodes...), e.Target)
+				nextEdges := append(append(make([]Edge, 0, len(cur.edges)+1), cur.edges...), e)
 				queue = append(queue, state{nid: e.Target, nodes: nextNodes, edges: nextEdges})
 			}
 		}
