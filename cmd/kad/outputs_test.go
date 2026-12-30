@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -121,12 +120,7 @@ func TestExportCannotReplaceItsOwnFiles(t *testing.T) {
 // A path that cannot be written fails before the domain is contacted, and a scan that then fails
 // leaves neither an empty database nor an empty report.
 func TestScanChecksItsDestinationsBeforeConnecting(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := l.Addr().String()
-	l.Close() // nothing answers there
+	const server = "dc01.invalid" // nothing answers there
 	dir := t.TempDir()
 	noDir := filepath.Join(dir, "missing")
 	notDB := filepath.Join(dir, "notes.txt")

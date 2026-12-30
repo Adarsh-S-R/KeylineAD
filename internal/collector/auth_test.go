@@ -210,3 +210,29 @@ func TestScannedDomain(t *testing.T) {
 		}
 	}
 }
+
+// These values ended in a failed TLS handshake that named neither flag.
+func TestTargetThatCannotBeAName(t *testing.T) {
+	for _, tc := range []struct{ domain, server, want string }{
+		{"", "dc01", "--domain"},
+		{"  ", "", "--domain"},
+		{`CORP\bob`, "", "--domain"},
+		{"corp.local", "dc01.corp.local:636", "--server"},
+		{"corp.local", "10.0.0.5:389", "--server"},
+		{"corp.local", "ldaps://dc01.corp.local", "--server"},
+		{"corp.local", "[fd00::5]:636", "--server"},
+		{"corp.local", "", ""},
+		{"corp.local.", "dc01", ""},
+		{"corp", "10.0.0.5", ""},
+		{"corp.local", "fd00::5", ""},
+		{"corp.local", "fe80::1%eth0", ""},
+	} {
+		err := validateTarget(&model.ScanConfig{Domain: tc.domain, Server: tc.server})
+		if (err == nil) != (tc.want == "") || err != nil && !strings.HasPrefix(err.Error(), tc.want) {
+			t.Errorf("-d %q -s %q: %v, want %q", tc.domain, tc.server, err, tc.want)
+		}
+	}
+	if _, err := Connect(&model.ScanConfig{}); err == nil || !strings.HasPrefix(err.Error(), "--domain") {
+		t.Errorf("Connect: %v", err)
+	}
+}

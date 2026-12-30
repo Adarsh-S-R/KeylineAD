@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -195,6 +196,22 @@ func passwordBind(conn *ldap.Conn, cfg *model.ScanConfig) error {
 		why = m + ": "
 	}
 	return fmt.Errorf("LDAP bind failed: %s%w (tried %s%s)", why, err, tried, hint)
+}
+
+// validateTarget rejects a --domain or --server that cannot be a name to connect to. Such a value
+// used to end in an error of the TLS handshake.
+func validateTarget(cfg *model.ScanConfig) error {
+	bad := func(s string) bool { return strings.ContainsAny(s, "/\\:@[] \t\r\n") }
+	if d := strings.TrimSpace(cfg.Domain); d == "" || bad(d) {
+		return fmt.Errorf("--domain needs the DNS name of the domain, such as corp.local, not %q", cfg.Domain)
+	}
+	if cfg.Server == "" || net.ParseIP(cfg.Server) != nil {
+		return nil
+	}
+	if _, err := netip.ParseAddr(cfg.Server); err != nil && bad(cfg.Server) { // an IPv6 address may name an interface
+		return fmt.Errorf("--server needs the name or the IP address of a DC alone, not %q: kad uses the standard ports", cfg.Server)
+	}
+	return nil
 }
 
 // validateAuth rejects ambiguous or unusable credential combinations up front so a flag is never silently ignored.

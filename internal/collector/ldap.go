@@ -58,6 +58,9 @@ func (c *Client) now() time.Time {
 // used as a fallback only when LDAPS itself cannot be reached (port closed/filtered), and for
 // any credential only with --insecure-ldap (see plaintextFallbackErr).
 func Connect(cfg *model.ScanConfig) (*Client, error) {
+	if err := validateTarget(cfg); err != nil {
+		return nil, err
+	}
 	if err := validateAuth(cfg); err != nil {
 		return nil, err
 	}

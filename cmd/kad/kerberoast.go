@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -35,6 +36,9 @@ func kerberoastCmd() *cobra.Command {
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
+			if strings.TrimSpace(cfg.Domain) == "" {
+				return errors.New("--domain needs the DNS name of the domain, such as corp.local")
+			}
 			var targets []kerberoast.Target
 			for _, spn := range spns {
 				targets = append(targets, kerberoast.Target{SPN: spn, Account: account})
