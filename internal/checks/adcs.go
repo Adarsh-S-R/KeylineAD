@@ -532,6 +532,9 @@ func registerADCSChecks() {
 				}
 			}
 		}
+		if why := unreadAdminACLs(data); why != "" && len(affected) == 0 {
+			return notEvaluable(why)
+		}
 		return r2Result(affected)
 	}
 
