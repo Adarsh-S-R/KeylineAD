@@ -15,7 +15,7 @@ import {
 } from "./graph.js";
 import { loadInventory, renderInventory, refreshInventory, closeInvInspector } from "./inventory.js";
 import { loadDocs, renderDocsCatalog } from "./docs.js";
-import { enhanceSelects, syncSelectUI } from "./ui-controls.js";
+import { enhanceSelects, syncSelectUI, bindDialogs } from "./ui-controls.js";
 
 function applyTheme(theme) {
   state.theme = theme === "light" ? "light" : "dark";
@@ -339,7 +339,6 @@ function bindUI() {
       : `${n} scan${n === 1 ? "" : "s"} stored in the local SQLite file kad ui was started with.`;
     syncResetBtn();
     qs("settingsModal").classList.remove("hidden");
-    resetInput.focus();
   });
   qs("closeSettingsBtn").addEventListener("click", () => qs("settingsModal").classList.add("hidden"));
   qs("resetDbBtn").addEventListener("click", () => withBusy(qs("resetDbBtn"), "Deleting...", async () => {
@@ -526,6 +525,7 @@ function bindUI() {
   });
 
   const modalIds = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal", "settingsModal"];
+  bindDialogs(modalIds.map(qs), document.querySelector(".app-shell"));
   modalIds.forEach((id) => {
     const el = qs(id);
     if (!el) return;
@@ -572,7 +572,10 @@ function bindGraphSideResize() {
   const MIN_W = 320;
   const maxW = () => Math.min(760, Math.round(layout.getBoundingClientRect().width * 0.62));
   const clamp = (w) => Math.max(MIN_W, Math.min(maxW(), Math.round(w)));
-  const apply = (w) => layout.style.setProperty("--graph-side-w", clamp(w) + "px");
+  const apply = (w) => {
+    layout.style.setProperty("--graph-side-w", clamp(w) + "px");
+    resizer.setAttribute("aria-valuenow", String(clamp(w)));
+  };
 
   const saved = Number(localStorage.getItem("kadGraphSideW"));
   // Restore the saved width directly. Do not run it through clamp() here: the graph tab is hidden at
@@ -612,10 +615,20 @@ function bindGraphSideResize() {
   window.addEventListener("touchmove", onMove, { passive: false });
   window.addEventListener("mouseup", stop);
   window.addEventListener("touchend", stop);
-  resizer.addEventListener("dblclick", () => {
+  const reset = () => {
     layout.style.setProperty("--graph-side-w", DEFAULT_W + "px");
     localStorage.removeItem("kadGraphSideW");
     scheduleDraw();
+    fitGraphToView(true);
+  };
+  resizer.addEventListener("dblclick", reset);
+  resizer.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") return reset();
+    const by = { ArrowLeft: 24, ArrowRight: -24 }[ev.key];
+    if (!by) return;
+    ev.preventDefault();
+    apply((parseInt(layout.style.getPropertyValue("--graph-side-w"), 10) || DEFAULT_W) + by);
+    localStorage.setItem("kadGraphSideW", layout.style.getPropertyValue("--graph-side-w").replace("px", "").trim());
     fitGraphToView(true);
   });
 }

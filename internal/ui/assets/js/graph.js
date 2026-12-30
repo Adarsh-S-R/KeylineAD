@@ -1,4 +1,4 @@
-import { state, qs, setNodeField, nodeQuery, el, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
+import { state, qs, setNodeField, nodeQuery, el, makeActivatable, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
 import { getEdgeIntel } from "./edge-intel.js";
 import { renderChecks, renderSteps, renderNotes } from "./edge-panel.js";
 import { EDGE_FAMILIES, EDGE_FAMILY_COLORS, NODE_COLORS, edgeFamily, isDangerEdge, shortEdgeLabel, nodeDisplayKind, propLabel, formatPropValue } from "./ad-meta.js";
@@ -151,7 +151,7 @@ export async function loadSavedQueries() {
         const item = el("div", "path-item");
         item.appendChild(el("div", "choke-title", q.name));
         item.appendChild(el("div", "choke-sub", `${q.category} · ${q.description}`));
-        item.addEventListener("click", () => {
+        makeActivatable(item, () => {
           qs("cypherInput").value = q.cypher;
           runCypher(q.cypher);
         });

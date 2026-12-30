@@ -1,6 +1,10 @@
 package ui
 
-import "testing"
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
 
 // pageStub is the little of a page that graph.js needs outside a browser: elements that keep their
 // children, text and listeners, and an element for every id that is asked for.
@@ -337,9 +341,10 @@ process.exit(bad ? 1 : 0);
 `)
 }
 
-// One click on a page loads its data once, although the click also changes the address.
-func TestPageClickLoadsOnce(t *testing.T) {
-	runEdgeJS(t, pageStub+`
+// appStub starts the whole page on the stub: its pages, its address and a server without data. asked
+// collects the requests.
+const appStub = pageStub + `
+globalThis.MutationObserver = class { constructor(f) { this.f = f; } observe(e) { (e.watchers ??= []).push(this.f); } };
 const pages = ["overview", "findings", "graph", "inventory", "docs"];
 const nav = Object.fromEntries(pages.map((p) => { const b = new El("button"); b.dataset.tab = p; return [p, b]; }));
 document.querySelectorAll = (s) => s === ".nav-item[data-tab]" ? Object.values(nav) : s === ".panel" ? pages.map((p) => document.getElementById("tab-" + p)) : [];
@@ -359,6 +364,11 @@ await heard.DOMContentLoaded[0]();
 state.activeScanId = "s1";
 const settle = () => new Promise((r) => setTimeout(r, 20));
 await settle();
+`
+
+// One click on a page loads its data once, although the click also changes the address.
+func TestPageClickLoadsOnce(t *testing.T) {
+	runEdgeJS(t, appStub+`
 for (const [page, part] of [["findings", "/findings?"], ["graph", "/graph?"], ["inventory", "/inventory"]]) {
   asked.length = 0;
   nav[page].click();
@@ -527,4 +537,67 @@ for (const [mode, paths, more, want] of [
 }
 process.exit(bad ? 1 : 0);
 `)
+}
+
+// What works with the mouse works from the keyboard, and a dialog takes the focus and gives it back.
+func TestKeyboardReachesEverything(t *testing.T) {
+	runEdgeJS(t, appStub+`
+const press = (e, key) => (e.on.keydown || []).forEach((f) => f({ key, preventDefault() {}, stopPropagation() {} }));
+const at = (id) => document.getElementById(id);
+El.prototype.focus = function () { document.activeElement = this; };
+El.prototype.contains = function (e) { return e === this || this.all().includes(e); };
+El.prototype.toggleAttribute = function (k, on) { this[k] = on; };
+
+const { loadSavedQueries } = await import("./graph.js");
+globalThis.fetch = async (path, opts) => { asked.push(path + (opts?.body || "")); return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({ queries: [{ name: "q", category: "c", description: "d", cypher: "MATCH (n) RETURN n" }], items: [{ SAMAccountName: "bob", SID: "S-1" }], total: 1 }) }; };
+await loadSavedQueries();
+const query = at("savedQueryList").kids[0];
+asked.length = 0;
+if (query.tabIndex !== 0) fail("a saved query cannot be reached with Tab");
+press(query, "Enter");
+await settle();
+if (!asked.some((p) => p.includes("RETURN n"))) fail("Enter does not run a saved query");
+
+nav.inventory.click();
+await settle();
+const head = () => at("invTableWrap").all().find((e) => e.tagName === "th");
+if (head()["aria-sort"] !== "none") fail("the header does not say that it can sort");
+head().focus(); asked.length = 0;
+press(head(), "Enter");
+document.activeElement = document.body; // the old table is gone
+await settle();
+if (!asked.some((p) => p.includes("sort=SAMAccountName"))) fail("Enter on a header does not sort: " + asked);
+if (head()["aria-sort"] !== "ascending" || document.activeElement !== head()) fail("the sorted header does not say so or lost the focus");
+
+let width = "";
+document.getElementById(".graph-layout").style = { setProperty: (k, v) => { width = v; }, getPropertyValue: () => width };
+document.getElementById(".graph-layout").getBoundingClientRect = () => ({ width: 1400 });
+press(at("graphSideResizer"), "ArrowLeft");
+if (width !== "454px") fail("the arrow keys do not change the width of the panel: " + width);
+
+const opener = new El("button"), first = new El("input"), dialog = at("craftModal"), shell = at(".app-shell");
+dialog.appendChild(first);
+dialog.querySelector = (s) => (s.includes("input") ? first : null);
+const show = (on) => { dialog.classList.toggle("hidden", !on); dialog.watchers.forEach((f) => f()); };
+["craftModal", "analyzeModal", "pushBHModal", "confirmModal", "settingsModal"].forEach((id) => at(id).classList.add("hidden"));
+show(false);
+opener.focus();
+show(true);
+if (document.activeElement !== first || !shell.inert) fail("the dialog does not take the focus, or the page behind it can still be reached");
+show(false);
+if (document.activeElement !== opener || shell.inert) fail("the focus does not go back to the button that opened the dialog");
+process.exit(bad ? 1 : 0);
+`)
+}
+
+func TestNotesBoxHasALabel(t *testing.T) {
+	page, err := RenderIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, box := range regexp.MustCompile(`(?s)<textarea[^>]*id="editNotes"[^>]*>`).FindAllString(string(page), -1) {
+		if !strings.Contains(box, "aria-label=") {
+			t.Errorf("a screen reader cannot name %s", box)
+		}
+	}
 }

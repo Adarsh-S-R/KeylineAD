@@ -78,6 +78,20 @@ export function el(tag, cls, text) {
   return node;
 }
 
+// makeActivatable lets something that is not a button work like one, from the keyboard too. A cell
+// of a table keeps its own role.
+export function makeActivatable(item, fn, role = "button") {
+  item.tabIndex = 0;
+  if (role) item.setAttribute("role", role);
+  item.addEventListener("click", fn);
+  item.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      fn();
+    }
+  });
+}
+
 export function svgEl(tag, attrs = {}, text) {
   const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
   for (const [k, v] of Object.entries(attrs)) {
