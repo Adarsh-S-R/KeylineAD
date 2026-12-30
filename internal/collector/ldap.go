@@ -466,7 +466,8 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 
 // lapsSchemaAttributes are read from the schema because legacy LAPS gets a new schemaIDGUID in
 // every forest it is installed in, so an ACE scoped to it cannot be named from a fixed table.
-var lapsSchemaAttributes = []string{"ms-Mcs-AdmPwd", "msLAPS-Password", "msLAPS-EncryptedPassword", "msLAPS-EncryptedDSRMPassword"}
+var lapsSchemaAttributes = []string{"ms-Mcs-AdmPwd", "msLAPS-Password", "msLAPS-EncryptedPassword", "msLAPS-EncryptedPasswordHistory",
+	"msLAPS-EncryptedDSRMPassword", "msLAPS-EncryptedDSRMPasswordHistory"}
 
 // CollectSchemaAttributeNames reads the schemaIDGUID of the LAPS password attributes from the
 // schema naming context: GUID (lower case) -> lDAPDisplayName. Attributes not in the schema are
