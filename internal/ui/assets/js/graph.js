@@ -1365,6 +1365,25 @@ function drawNodeGlyph(ctx, n, x, y, fg, scale = 1.18) {
   ctx.restore();
 }
 
+// emptyViewText says why a view has nothing to draw. It goes by what was asked, not by the button that
+// is still selected: an empty query result says nothing about the domain. "No path to Tier-0" is only
+// for the Tier-0 view of a scan that has objects, Tier-0 ones among them, and no path.
+function emptyViewText(view) {
+  const st = view.stats || {};
+  if (view.mode === "cypher") return ["The query matched nothing", "No object in this scan fits it. That says nothing about the attack paths in the other views."];
+  if (view.mode === "pathfind") return ["No route to draw", view.error || "The path finder found no route between these two objects."];
+  if (!st.totalNodes) return ["This scan has no objects", "No directory object was collected, so attack paths could not be worked out."];
+  if (view.mode === "tier0" && !st.tier0Nodes) return ["No Tier-0 object in this scan", "Attack paths end at Tier-0 objects such as Domain Admins. This scan holds none, so there was nothing to look for a path to."];
+  if (view.mode === "tier0" && !st.totalPaths && !st.pathCount) {
+    return ["No principal reaches Tier-0", "KeylineAD found no attack path to a Tier-0 object in this scan. Full graph shows every object and edge it collected."];
+  }
+  return {
+    owned: ["No owned footholds marked", "Switch to Full graph and right-click any principal to mark it as Owned."],
+    adcs: ["No ADCS escalation paths", "No certificate template or CA in this scan gives a non-Tier-0 principal a route to Tier-0."],
+    chokepoints: ["No choke points", "With no Tier-0 paths there is no single edge to cut."]
+  }[view.mode] || ["No nodes match this graph view", "Try Tier-0 paths or Full graph, or run a broader Cypher query."];
+}
+
 function syncGraphEmptyOverlay() {
   const overlay = qs("graphEmptyOverlay");
   if (!overlay) return;
@@ -1389,17 +1408,15 @@ function syncGraphEmptyOverlay() {
       actionLabel: "Load sample lab",
       onAction: () => qs("loadSampleBtn")?.click()
     }));
+  } else if (!state.graphView) {
+    overlay.classList.add("hidden"); // still loading
+    return;
   } else {
-    const msg = {
-      owned: ["No owned footholds marked", "Switch to Full graph and right-click any principal to mark it as Owned."],
-      tier0: ["No principal reaches Tier-0", "KeylineAD found no attack path to a Tier-0 object in this scan. Full graph shows every object and edge it collected."],
-      adcs: ["No ADCS escalation paths", "No certificate template or CA in this scan gives a non-Tier-0 principal a route to Tier-0."],
-      chokepoints: ["No choke points", "With no Tier-0 paths there is no single edge to cut."]
-    }[state.graphMode] || ["No nodes match this graph view", "Try Tier-0 paths or Full graph, or run a broader Cypher query."];
+    const msg = emptyViewText(state.graphView);
     overlay.appendChild(buildEmptyNotice({
       title: msg[0],
       copy: msg[1],
-      actionLabel: state.graphMode === "all" ? null : "Show full graph",
+      actionLabel: state.graphView.mode === "all" ? null : "Show full graph",
       onAction: () => qs("bhPresetTabs")?.querySelector('[data-gmode="all"]')?.click()
     }));
   }

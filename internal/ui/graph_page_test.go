@@ -202,3 +202,36 @@ for (const [i, account, server, never] of [
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// An empty canvas is only good news in the Tier-0 view of a scan that was really evaluated. After a
+// query or a path search it says what was asked and found nothing.
+func TestEmptyCanvasSaysWhatWasAsked(t *testing.T) {
+	runEdgeJS(t, pageStub+`
+const { loadGraph, runCypher, runPathfind, drawGraph } = await import("./graph.js");
+const none = { nodes: [], edges: [], paths: [] };
+const stats = { totalNodes: 3000, tier0Nodes: 12, totalPaths: 1343, pathCount: 250 }, clean = { ...stats, totalPaths: 0, pathCount: 0 };
+const clear = /found no attack path|No principal reaches/;
+const shown = () => { drawGraph(); return document.getElementById("graphEmptyOverlay").textContent; };
+state.graphMode = "tier0";
+document.getElementById("pfFrom").value = document.getElementById("pfTo").value = "x";
+if (clear.test(shown())) fail("all clear before the graph was loaded: " + shown());
+for (const [what, act, view, want] of [
+  ["a query", () => runCypher("MATCH (n) RETURN n"), { mode: "cypher", stats }, /The query matched nothing/],
+  ["a query on a clean scan", () => runCypher("MATCH (n) RETURN n"), { mode: "cypher", stats: clean }, /The query matched nothing/],
+  ["the path finder", () => runPathfind("shortest"), { mode: "pathfind", stats, error: "no node matches \"x\"" }, /no node matches "x"/],
+  ["a scan with no objects", loadGraph, { mode: "tier0", stats: {} }, /no objects/],
+  ["a scan with no Tier-0 object", loadGraph, { mode: "tier0", stats: { totalNodes: 5 } }, /No Tier-0 object/],
+  ["an empty Tier-0 view that has paths", loadGraph, { mode: "tier0", stats }, /No nodes match/]
+]) {
+  const res = { ...none, ...view };
+  answers = { "/cypher": { elapsedMs: 1, columns: [], rows: [], view: res }, "/pathfind": res, "/graph?": res };
+  await act();
+  const text = shown();
+  if (!want.test(text) || clear.test(text)) fail(what + ": " + text);
+}
+answers = { "/graph?": { ...none, mode: "tier0", stats: clean } };
+await loadGraph();
+if (!clear.test(shown())) fail("a clean scan's Tier-0 view: " + shown());
+process.exit(bad ? 1 : 0);
+`)
+}
