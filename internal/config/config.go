@@ -239,6 +239,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-048", "Tier-0 Users Not Restricted by an Authentication Policy or Silo", "Tier-0 and Delegation", model.SeverityLow, 1, 4, false},
 	{"kad-pam-049", "Non-Administrators Can Log On to Domain Controllers", "Tier-0 and Delegation", model.SeverityHigh, 6, 2, true},
 	{"kad-pam-050", "Constrained Delegation to Domain Controller Services", "Tier-0 and Delegation", model.SeverityHigh, 6, 3, false},
+	{"kad-pam-051", "Privileged Accounts Whose Password Never Expires", "Tier-0 and Delegation", model.SeverityModerate, 3, 2, true},
 	{"kad-pam-053", "Constrained Delegation to Hosts That Do Not Exist", "Tier-0 and Delegation", model.SeverityModerate, 3, 1, true},
 }
 

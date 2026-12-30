@@ -3035,5 +3035,20 @@
       "Microsoft Defender for Identity: Replace Enterprise or Domain Admin account for Microsoft Entra Connect AD DS Connector account",
       "Microsoft Learn: Microsoft Entra Connect: Accounts and permissions"
     ]
+  },
+  {
+    "id": "kad-pam-051",
+    "name": "Privileged Accounts Whose Password Never Expires",
+    "description": "Enabled members of Tier-0 groups (nested groups and the primary group included) and the built-in Administrator that have 'Password never expires' (userAccountControl 0x10000), whatever the domain password policy says. Managed service accounts are left out: they change their password by themselves. kad-auth-010 lists the same setting on every enabled account.",
+    "hacker_insight": "An administrator's hash from an old backup, memory dump or breach keeps working for years, and offline cracking has all the time it needs.",
+    "verification_cmd": "Get-ADGroupMember 'Domain Admins' -Recursive | Where-Object objectClass -eq 'user' | Get-ADUser -Properties PasswordNeverExpires,PasswordLastSet | Where-Object PasswordNeverExpires   # repeat for the other privileged groups",
+    "remediation_summary": "Change the password of each listed account, then clear the option. A service that runs as an administrator needs a gMSA, or an account without these rights, rather than a password that never changes.",
+    "remediation_cli": "Set-ADUser -Identity <account> -PasswordNeverExpires $false   # after changing the password; an old password expires at once",
+    "remediation_gui": "1. In Active Directory Users and Computers open the account's Properties > Account. 2. Reset its password. 3. Under Account options clear 'Password never expires'.",
+    "validation_cmd": "Get-ADUser -Identity <account> -Properties PasswordNeverExpires,PasswordLastSet",
+    "references": [
+      "ANSSI AD security checklist: vuln1_dont_expire_priv",
+      "Microsoft Learn: Password Policy"
+    ]
   }
 ]
