@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
@@ -146,5 +147,28 @@ func TestWriteFileTargets(t *testing.T) {
 	}
 	if err := CheckWritable(filepath.Join(ro, "b.json")); !errors.Is(err, os.ErrPermission) {
 		t.Errorf("new file in a read-only folder: %v", err)
+	}
+}
+
+// A file that is no saved scan gave an empty report and no error.
+func TestReportRefusesAFileThatIsNoScan(t *testing.T) {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "out.html")
+	for name, body := range map[string]string{
+		"BloodHound users": `{"data":[{"Properties":{"name":"A@CORP.LOCAL"}}],"meta":{"type":"users","count":1,"version":6}}`,
+		"raw ScanData":     `{"Domain":{"FQDN":"corp.local"},"Accounts":[{"SAMAccountName":"a"}]}`,
+		"empty object":     `{}`,
+		"null":             `null`,
+		"not JSON":         `<html>`,
+	} {
+		if err := os.WriteFile(in, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := ReRenderHTML(in, out); err == nil || !strings.Contains(err.Error(), "not a saved kad scan") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := os.Stat(out); err == nil {
+			t.Fatalf("%s: a report was written", name)
+		}
 	}
 }
