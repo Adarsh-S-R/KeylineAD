@@ -343,9 +343,14 @@ func Analyze(data *model.ScanData) Result {
 	}
 	webClientKnown := false
 	unreadTargets := map[string]bool{}
+	unprobedTargets := map[string]bool{} // the same, for hosts that were not probed for WebClient
 	for _, v := range sortedVictims(victims) {
 		if v.webClient != nil {
 			webClientKnown = true
+		} else if len(unprobedTargets) < len(ldapUnknown) {
+			for _, name := range relayTargets(ldapUnknown, v.sid) {
+				unprobedTargets[name] = true
+			}
 		}
 		if v.webClient == nil || !*v.webClient {
 			continue
@@ -413,6 +418,11 @@ func Analyze(data *model.ScanData) Result {
 				}
 			}
 		}
+	}
+	if res.Evaluated && !webClientKnown && len(unprobedTargets) > 0 {
+		// Neither half of the LDAP relay was read, so other signals alone do not rule it out.
+		res.Gaps = append(res.Gaps, "LDAP signing not read on "+strings.Join(sortedKeys(unprobedTargets), ", ")+
+			" and no host was probed for WebClient (use --sweep-hosts; the signing probe needs --insecure-ldap, otherwise the DC's LDAPServerIntegrity registry value must be readable)")
 	}
 	return res
 }

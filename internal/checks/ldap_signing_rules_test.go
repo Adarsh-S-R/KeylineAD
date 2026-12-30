@@ -98,3 +98,25 @@ func TestRelayRuleNotSecureWhenLDAPSigningUnread(t *testing.T) {
 		t.Fatalf("LDAP signing read as enforced: got %s (%s), want Secure", r.Outcome, r.NotEvaluableReason)
 	}
 }
+
+// The same when no host was probed for WebClient either: neither half of the path is known, and
+// SMB signing or channel binding read as good says nothing about it.
+func TestRelayRuleNotSecureWhenSigningAndWebClientUnread(t *testing.T) {
+	data := ldapSigningTwoDCs()
+	data.DCs = data.DCs[:1]
+	data.DCs[0].SMBSigningRequired = lsBool(true)
+	data.DCs[0].LDAPSChannelBinding = lsBool(true)
+	if r := Registry["kad-cfg-048"](data); r.Outcome != model.OutcomeSecure {
+		t.Fatalf("one DC and no other host, nothing to relay: got %s (%s), want Secure", r.Outcome, r.NotEvaluableReason)
+	}
+	data.Computers = []model.Computer{{Name: "APP01$", DNSHostName: "app01.corp.local", SID: "S-1-5-21-1-2-3-2001",
+		DN: "CN=APP01,OU=Servers,DC=corp,DC=local", IsEnabled: true, PrimaryGroupID: 515, SMBSigningRequired: lsBool(true)}}
+	r := Registry["kad-cfg-048"](data)
+	if r.Outcome != model.OutcomeNotEvaluable || !strings.Contains(r.NotEvaluableReason, "LDAP signing not read on DC01.CORP.LOCAL and no host was probed for WebClient") {
+		t.Fatalf("got %s (%s), want NotEvaluable naming both unread signals", r.Outcome, r.NotEvaluableReason)
+	}
+	data.Computers[0].WebClientRunning = lsBool(false)
+	if r := Registry["kad-cfg-048"](data); r.Outcome != model.OutcomeSecure {
+		t.Fatalf("WebClient read as stopped: got %s (%s), want Secure", r.Outcome, r.NotEvaluableReason)
+	}
+}
