@@ -2958,5 +2958,21 @@
       "MITRE ATT&CK T1552.001: Credentials In Files",
       "MITRE ATT&CK T1135: Network Share Discovery"
     ]
+  },
+  {
+    "id": "kad-cfg-074",
+    "name": "Group Policy Turns Off Safe Windows Defaults for Passwords",
+    "description": "Three security options are safe on every supported Windows version unless a policy changes them, and here a policy does. LimitBlankPasswordUse=0 lets local accounts with a blank password log on over the network and not only at the console (on a domain controller that is the DSRM administrator only). EnablePlainTextPassword=1 makes the SMB client send the user's password in clear text to a server that asks for it. RefusePasswordChange=1 makes domain controllers refuse new passwords for computer accounts, so these never change. A policy is reported when it wins on at least one domain controller or enabled computer. Values changed by hand in a computer's registry are not seen.",
+    "hacker_insight": "Attackers try blank passwords on local accounts first because it costs nothing, and a rogue or taken over SMB server that asks for plain-text authentication collects passwords without cracking. A computer account password that never changes keeps a stolen machine hash or a forged silver ticket valid for years.",
+    "verification_cmd": "Get-GPO -All | ForEach-Object { [xml]$x = Get-GPOReport -Guid $_.Id -ReportType Xml; $x.OuterXml | Select-String 'LimitBlankPasswordUse|EnablePlainTextPassword|RefusePasswordChange' }",
+    "remediation_summary": "In the policy named in the finding set the option back to its default: 'Accounts: Limit local account use of blank passwords to console logon only' Enabled, 'Microsoft network client: Send unencrypted password to third-party SMB servers' Disabled, 'Domain controller: Refuse machine account password changes' Disabled.",
+    "remediation_cli": "# security options are edited in GPMC; afterwards on the computers: gpupdate /force",
+    "remediation_gui": "1. Open GPMC and edit the policy named in the finding. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options. 3. Set the option named in the finding to its default. Do not only clear the setting: the last value can stay in the registry of the computers.",
+    "validation_cmd": "reg query HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa /v LimitBlankPasswordUse & reg query HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v EnablePlainTextPassword & reg query HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters /v RefusePasswordChange",
+    "references": [
+      "CIS Microsoft Windows Server Benchmark: 2.3.1.2, 2.3.5.5 and 2.3.8.3",
+      "Microsoft Learn: Security Options",
+      "MITRE ATT&CK T1078.003: Local Accounts"
+    ]
   }
 ]

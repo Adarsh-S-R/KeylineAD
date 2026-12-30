@@ -186,6 +186,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-cfg-071", "Member Computers on Windows at or Near End of Support", "Servers and Network", model.SeverityModerate, 3, 3, false},
 	{"kad-cfg-072", "Cleartext Credentials in NETLOGON Logon Scripts", "Servers and Network", model.SeverityHigh, 6, 1, true},
 	{"kad-cfg-073", "Passwords in Files on Network Shares", "Servers and Network", model.SeverityCritical, 12, 1, true},
+	{"kad-cfg-074", "Group Policy Turns Off Safe Windows Defaults for Passwords", "Group Policy and Passwords", model.SeverityModerate, 3, 1, true},
 	{"kad-pam-001", "Non-Privileged Control over Tier-0 Objects", "Tier-0 and Delegation", model.SeverityCritical, 12, 1, true},
 	{"kad-pam-002", "Members Present in DnsAdmins Group", "Tier-0 and Delegation", model.SeverityHigh, 6, 1, true},
 	{"kad-pam-003", "Excessive Number of Privileged Accounts", "Tier-0 and Delegation", model.SeverityModerate, 3, 3, false},
