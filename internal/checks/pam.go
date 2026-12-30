@@ -973,8 +973,11 @@ func (r *r1RepRights) merge(o *r1RepRights) {
 	r.full = r.full || o.full
 }
 
-// r1DCSyncExcluded: principals that replicate by design.
-func r1DCSyncExcluded(sid string) bool {
+// r1DCSyncExcluded: principals that replicate by design. Domain Controllers and Domain Admins
+// count only in a domain of this forest, Enterprise Admins and Enterprise RODCs unless their
+// domain is known to be outside it (acl.IsPrivilegedSIDIn): another forest's Domain Admins
+// holding replication rights here can read every hash of this domain.
+func r1DCSyncExcluded(sid string, member func(string) acl.DomainMembership) bool {
 	if r1BuiltinSID(sid, "S-1-5-9") || r1BuiltinSID(sid, "S-1-5-32-544") || r1BuiltinSID(sid, "S-1-5-18") {
 		return true
 	}
@@ -983,7 +986,7 @@ func r1DCSyncExcluded(sid string) bool {
 	}
 	for _, rid := range []string{"-516", "-512", "-519", "-498"} { // DCs, DA, EA, Enterprise RODCs
 		if strings.HasSuffix(sid, rid) {
-			return true
+			return acl.IsPrivilegedSIDIn(sid, member)
 		}
 	}
 	return false
@@ -992,6 +995,7 @@ func r1DCSyncExcluded(sid string) bool {
 func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	grants := map[string]*r1RepRights{}
 	names := map[string]string{}
+	member := acl.NewDomainScope(data).Membership
 	for _, ace := range root.ACEs {
 		if !ace.IsAllow || ace.InheritOnly || ace.PrincipalSID == "" {
 			continue
@@ -1057,7 +1061,7 @@ func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	sort.Strings(sids)
 	for _, sid := range sids {
 		r := grants[sid]
-		if r1DCSyncExcluded(sid) {
+		if r1DCSyncExcluded(sid, member) {
 			continue
 		}
 		var grp *model.Group
@@ -1108,7 +1112,7 @@ func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	dcDNs := r1DCDNs(data)
 	for _, a := range data.Accounts {
 		mr := memberRights[strings.ToLower(a.DN)]
-		if mr == nil || reported[a.SID] || r1DCSyncExcluded(a.SID) {
+		if mr == nil || reported[a.SID] || r1DCSyncExcluded(a.SID, member) {
 			continue
 		}
 		combined := *mr

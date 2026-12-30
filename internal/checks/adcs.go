@@ -693,9 +693,10 @@ func isEnrollmentRight(objectType string) bool {
 	return strings.Contains(t, "0e10c968") || strings.Contains(t, "a05b8cc2")
 }
 
-// isNonAttackerADCSSID excludes Tier-0 SIDs plus SELF and CREATOR OWNER placeholders.
-func isNonAttackerADCSSID(sid string) bool {
-	return acl.IsPrivilegedSID(sid) || sid == "S-1-5-10" || sid == "S-1-3-0"
+// isNonAttackerADCSSID excludes Tier-0 SIDs plus SELF and CREATOR OWNER placeholders. The
+// well-known admin RIDs are judged by their domain (see untrustedPrincipal).
+func isNonAttackerADCSSID(sid string, priv map[string]bool) bool {
+	return acl.IsPrivilegedSIDIn(sid, privMembership(priv)) || sid == "S-1-5-10" || sid == "S-1-3-0"
 }
 
 // r2TemplateRulePre runs the shared preconditions of the template ESC rules.

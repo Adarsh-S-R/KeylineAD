@@ -199,7 +199,7 @@ func init() {
 			if !ok {
 				sv = own
 			}
-			if !fgDefaultGPOPath(p, sv.domain, g.GUID, sv.hosts) {
+			if !fgDefaultGPOPath(p, sv.domain, fgPolicyGUID(g), sv.hosts) {
 				affected = append(affected, model.AffectedObject{ID: g.GUID, Type: "gpo", DisplayName: g.Name + ": " + p, DN: g.DN})
 			}
 		}
@@ -250,8 +250,9 @@ func fgTier0ObjectDNs(data *model.ScanData) []string {
 			out = append(out, strings.ToLower(dc.DN))
 		}
 	}
+	scope := acl.NewDomainScope(data)
 	for _, a := range data.Accounts {
-		if a.DN != "" && (a.IsPrivileged || acl.IsPrivilegedSID(a.SID)) {
+		if a.DN != "" && (a.IsPrivileged || scope.IsPrivilegedSID(a.SID)) {
 			out = append(out, strings.ToLower(a.DN))
 		}
 	}
@@ -346,6 +347,18 @@ func fgParseLinkPath(p string) (host, domain string) {
 }
 
 // fgDefaultGPOPath reports whether a gPCFileSysPath is \\<domain or DC>\SysVol\<domain>\Policies\{GUID}.
+// fgPolicyGUID is the GPO's policy GUID, the {GUID} its SYSVOL folder is named after. A
+// BloodHound import names a GPO by its objectGUID, a different value, so the cn in the DN
+// (CN={GUID},CN=Policies,...) is read first.
+func fgPolicyGUID(g model.GPO) string {
+	if rdn, _, _ := strings.Cut(g.DN, ","); len(rdn) > 3 && strings.EqualFold(rdn[:3], "cn=") {
+		if v := strings.TrimSpace(rdn[3:]); strings.HasPrefix(v, "{") && strings.HasSuffix(v, "}") {
+			return v
+		}
+	}
+	return g.GUID
+}
+
 func fgDefaultGPOPath(p, domain, guid string, hosts map[string]bool) bool {
 	s := strings.ToLower(strings.TrimRight(strings.TrimSpace(p), `\`))
 	if !strings.HasPrefix(s, `\\`) {

@@ -11,9 +11,10 @@ import (
 // permissions, its number of DCs, its settings), so they run once per domain and the results are
 // combined. Without this they would describe only the domain that happened to be read first.
 var perDomainRules = map[string]bool{
-	"kad-auth-003": true, "kad-auth-006": true, "kad-auth-011": true, "kad-auth-022": true, "kad-auth-034": true,
+	"kad-auth-003": true, "kad-auth-006": true, "kad-auth-010": true, "kad-auth-011": true, "kad-auth-022": true, "kad-auth-034": true,
 	"kad-cfg-003": true, "kad-cfg-004": true, "kad-cfg-012": true, "kad-cfg-046": true,
 	"kad-dir-001": true, "kad-dir-003": true, "kad-dir-004": true, "kad-dir-005": true, "kad-dir-010": true, "kad-dir-011": true,
+	"kad-dir-022": true,
 	"kad-pam-005": true, "kad-pam-012": true, "kad-pam-017": true, "kad-pam-026": true, "kad-pam-028": true, "kad-pam-030": true,
 }
 
@@ -77,27 +78,62 @@ func evaluate(id string, fn CheckFn, data *model.ScanData) model.CheckResult {
 	return secure()
 }
 
-// domainViews returns the data as each collected domain sees it: its own settings, DCs, root
-// permissions, computers, OUs and built-in groups. Users and other groups stay complete, because
-// membership crosses domains.
-func domainViews(data *model.ScanData) []*model.ScanData {
+// collectedDomains returns the primary domain followed by the extra domains of a merged import.
+func collectedDomains(data *model.ScanData) []*model.DomainInfo {
 	infos := make([]*model.DomainInfo, 0, 1+len(data.ExtraDomains))
 	infos = append(infos, data.Domain)
 	for i := range data.ExtraDomains {
 		infos = append(infos, &data.ExtraDomains[i])
 	}
+	return infos
+}
+
+// domainOfDN returns the collected domain a DN is in, or the primary domain when the DN names
+// none of them (as the importer files such objects).
+func domainOfDN(data *model.ScanData, dn string) *model.DomainInfo {
+	if name := dnDomain(dn); name != "" {
+		for _, info := range collectedDomains(data) {
+			if info != nil && strings.EqualFold(info.FQDN, name) {
+				return info
+			}
+		}
+	}
+	return data.Domain
+}
+
+// domainViews returns the data as each collected domain sees it: its own settings, DCs, root
+// permissions, computers, OUs, password settings objects and built-in groups. Users and other
+// groups stay complete, because membership crosses domains.
+func domainViews(data *model.ScanData) []*model.ScanData {
+	infos := collectedDomains(data)
 	views := make([]*model.ScanData, 0, len(infos))
 	for i, info := range infos {
 		v := *data
 		v.Domain, v.ExtraDomains = info, nil
 		if i > 0 {
 			v.DomainGPLinks = info.GPLinks
+			// A trust with no source domain is the primary domain's. This view has another
+			// domain as its primary, so name the holder (acl.NewDomainScope reads it).
+			if data.Domain != nil && data.Domain.SID != "" && data.Trusts != nil {
+				v.Trusts = make([]model.Trust, len(data.Trusts))
+				for j, t := range data.Trusts {
+					if t.SourceDomainSID == "" {
+						t.SourceDomainSID, t.SourceDomain = data.Domain.SID, strings.ToLower(data.Domain.FQDN)
+					}
+					v.Trusts[j] = t
+				}
+			}
 		}
 		inDomain := func(dn string) bool { return strings.EqualFold(dnDomain(dn), info.FQDN) }
 		v.DCs = keep(data.DCs, func(d model.DomainController) bool { return inDomain(d.DN) })
 		v.ACLs = keep(data.ACLs, func(a model.ObjectACL) bool { return inDomain(a.ObjectDN) })
 		v.Computers = keep(data.Computers, func(c model.Computer) bool { return inDomain(c.DN) })
 		v.OUs = keep(data.OUs, func(o model.OU) bool { return inDomain(o.DN) })
+		// A PSO sits in its own domain's Password Settings Container and applies only there; one
+		// whose DN names no domain is kept with the primary domain.
+		v.FGPPs = keep(data.FGPPs, func(f model.FineGrainedPasswordPolicy) bool {
+			return inDomain(f.DN) || (i == 0 && dnDomain(f.DN) == "")
+		})
 		v.Groups = keep(data.Groups, func(g model.Group) bool {
 			return !strings.Contains(g.SID, "S-1-5-32-") || inDomain(g.DN)
 		})

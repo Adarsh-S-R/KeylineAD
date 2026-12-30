@@ -12,22 +12,26 @@ func registerDirectoryChecks() {
 
 	// Non-Default Permissions on AdminSDHolder: a non-Tier-0 principal holds a takeover right on
 	// AdminSDHolder, which SDProp copies to every protected account and group within the hour.
+	// A merged multi-domain import holds one AdminSDHolder per domain, so every one is checked.
 	Registry["kad-dir-027"] = func(data *model.ScanData) model.CheckResult {
 		priv := privilegedSIDs(data)
+		var affected []model.AffectedObject
+		collected := false
+		seen := map[string]bool{}
 		for _, a := range data.ACLs {
 			if !strings.Contains(strings.ToLower(a.ObjectDN), "cn=adminsdholder,") {
 				continue
 			}
-			var affected []model.AffectedObject
-			seen := map[string]bool{}
+			collected = true
 			for _, ace := range a.ACEs {
-				if !ace.IsAllow || ace.InheritOnly || seen[ace.PrincipalSID] || !untrustedPrincipal(ace.PrincipalSID, priv) {
+				key := strings.ToLower(a.ObjectDN) + "|" + ace.PrincipalSID
+				if !ace.IsAllow || ace.InheritOnly || seen[key] || !untrustedPrincipal(ace.PrincipalSID, priv) {
 					continue
 				}
 				if !acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) {
 					continue
 				}
-				seen[ace.PrincipalSID] = true
+				seen[key] = true
 				name := ace.PrincipalName
 				if name == "" {
 					name = r1MemberName(data, ace.PrincipalSID)
@@ -39,12 +43,14 @@ func registerDirectoryChecks() {
 					DN:          a.ObjectDN,
 				})
 			}
-			if len(affected) > 0 {
-				return vulnerable(len(affected), affected...)
-			}
-			return secure()
 		}
-		return notEvaluable("AdminSDHolder ACL not collected")
+		if !collected {
+			return notEvaluable("AdminSDHolder ACL not collected")
+		}
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		return secure()
 	}
 
 	// SID Filtering Disabled on External Trust: an outbound (we trust them) external trust - not a

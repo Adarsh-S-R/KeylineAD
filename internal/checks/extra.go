@@ -50,14 +50,59 @@ func privilegedSIDs(data *model.ScanData) map[string]bool {
 			m[dc.SID] = true
 		}
 	}
+	markDomainScope(m, acl.NewDomainScope(data))
 	return m
+}
+
+// The privileged-SID map also carries which domains are this forest's, so that every rule that
+// asks untrustedPrincipal(sid, priv) judges a well-known RID by its domain without a second
+// argument. The keys start with a NUL byte and can never be a SID.
+const (
+	scopeKnownKey   = "\x00scope"
+	scopeForestKey  = "\x00forest:"
+	scopeForeignKey = "\x00foreign:"
+)
+
+func markDomainScope(m map[string]bool, s acl.DomainScope) {
+	if len(s.Forest) == 0 {
+		return
+	}
+	m[scopeKnownKey] = true
+	for d := range s.Forest {
+		m[scopeForestKey+d] = true
+	}
+	for d := range s.Foreign {
+		m[scopeForeignKey+d] = true
+	}
+}
+
+// privMembership reads the domain scope stored by markDomainScope. A map built by hand (as some
+// callers and tests do) has none, which keeps the RID-only answer.
+func privMembership(priv map[string]bool) func(string) acl.DomainMembership {
+	return func(dom string) acl.DomainMembership {
+		switch {
+		case !priv[scopeKnownKey]:
+			return acl.DomainNoInfo
+		case priv[scopeForestKey+dom]:
+			return acl.DomainSameForest
+		case priv[scopeForeignKey+dom]:
+			return acl.DomainForeign
+		}
+		return acl.DomainUnknown
+	}
 }
 
 // untrustedPrincipal reports whether sid is a non-privileged principal that
 // should not hold control over privileged objects. AdminSDHolder-protected groups (including
-// the operator groups, which hold some rights by default) count as trusted.
+// the operator groups, which hold some rights by default) count as trusted. A well-known admin
+// RID counts only in a domain of this forest (acl.IsPrivilegedSIDIn), so another forest's
+// Domain Admins holding rights here are reported.
 func untrustedPrincipal(sid string, priv map[string]bool) bool {
-	if sid == "" || priv[sid] || acl.IsPrivilegedSID(sid) || acl.IsProtectedGroupSID(sid) {
+	if sid == "" || priv[sid] {
+		return false
+	}
+	member := privMembership(priv)
+	if acl.IsPrivilegedSIDIn(sid, member) || acl.IsProtectedGroupSIDIn(sid, member) {
 		return false
 	}
 	switch sid {
@@ -67,20 +112,21 @@ func untrustedPrincipal(sid string, priv map[string]bool) bool {
 	if strings.HasPrefix(sid, "S-1-5-21-") && strings.HasSuffix(sid, "-502") {
 		return false // krbtgt: whoever has its key already owns the domain
 	}
-	return !(strings.HasSuffix(sid, "-526") || strings.HasSuffix(sid, "-527")) // Key Admins
+	return true // Key Admins (526/527) are judged by IsPrivilegedSIDIn above
 }
 
 // privilegedTargetDNs returns the DNs of groups/accounts that are actually privileged (default
 // admin-tier group, AdminCount>0, or a well-known privileged SID), plus every DC.
 func privilegedTargetDNs(data *model.ScanData) map[string]bool {
 	set := map[string]bool{}
+	scope := acl.NewDomainScope(data)
 	for _, g := range data.Groups {
-		if g.IsPrivileged || g.AdminCount > 0 || acl.IsPrivilegedSID(g.SID) {
+		if g.IsPrivileged || g.AdminCount > 0 || scope.IsPrivilegedSID(g.SID) {
 			set[strings.ToLower(g.DN)] = true
 		}
 	}
 	for _, a := range data.Accounts {
-		if a.IsPrivileged || a.AdminCount > 0 || acl.IsPrivilegedSID(a.SID) {
+		if a.IsPrivileged || a.AdminCount > 0 || scope.IsPrivilegedSID(a.SID) {
 			set[strings.ToLower(a.DN)] = true
 		}
 	}
@@ -152,9 +198,25 @@ func registerExtraChecks() {
 
 	// Privileged Accounts Not in Protected Users Group: enabled privileged accounts (acl.MarkPrivileged) that are
 	// not in Protected Users, directly, through a nested group or by primary group.
+	// In a merged multi-domain import each account is judged by its own domain's functional
+	// level, and a domain below 2012 R2 is named as not evaluable instead of deciding for all.
 	Registry["kad-pam-023"] = func(data *model.ScanData) model.CheckResult {
-		if data.Domain != nil && data.Domain.DomainFunctionalLevel < 6 {
-			return notEvaluable("Protected Users requires domain functional level 2012 R2 or later")
+		const tooLowMsg = "Protected Users requires domain functional level 2012 R2 or later"
+		tooLow := func(info *model.DomainInfo) bool { return info != nil && info.DomainFunctionalLevel < 6 }
+		var lowDomains []string
+		if len(data.ExtraDomains) == 0 {
+			if tooLow(data.Domain) {
+				return notEvaluable(tooLowMsg)
+			}
+		} else {
+			for _, info := range collectedDomains(data) {
+				if tooLow(info) {
+					lowDomains = append(lowDomains, info.FQDN+": "+tooLowMsg)
+				}
+			}
+			if len(lowDomains) == 1+len(data.ExtraDomains) {
+				return notEvaluable(tooLowMsg)
+			}
 		}
 		inPU, found := r2ProtectedUsersMembers(data)
 		if !found {
@@ -165,16 +227,22 @@ func registerExtraChecks() {
 			if !a.IsEnabled || !a.IsPrivileged || strings.EqualFold(a.SAMAccountName, "krbtgt") {
 				continue
 			}
+			if len(lowDomains) > 0 && tooLow(domainOfDN(data, a.DN)) {
+				continue
+			}
 			// Microsoft: never add service or computer accounts to Protected Users.
 			if a.IsProtectedUser || a.PrimaryGroupID == 525 || inPU(a) || r1IsGMSA(data, a) {
 				continue
 			}
 			affected = append(affected, accountObj(a))
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		return vulnerable(len(affected), affected...)
+		if len(lowDomains) > 0 { // a domain that could not be checked is never reported as fine
+			return notEvaluable(strings.Join(lowDomains, "; "))
+		}
+		return secure()
 	}
 
 	// Forest Has a Single Domain Controller. RODCs cannot take over writes and the Entra Kerberos
@@ -290,6 +358,9 @@ func registerExtraChecks() {
 
 	// Two-Way Domain Trust Requires Review (two-way, not intra-forest, no selective authentication)
 	Registry["kad-dir-014"] = func(data *model.ScanData) model.CheckResult {
+		if !hasTrusts(data) {
+			return notEvaluable("trusts not collected")
+		}
 		var affected []model.AffectedObject
 		for _, t := range data.Trusts {
 			if t.TrustDirection == 3 && t.TrustAttributes&0x20 == 0 && t.TrustAttributes&0x10 == 0 {

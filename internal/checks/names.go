@@ -108,14 +108,72 @@ func fdSAMOwners(data *model.ScanData) map[string][]fdPrincipal {
 	return m
 }
 
-// fdOther returns the first owner that is not the account itself.
-func fdOther(owners []fdPrincipal, dn string) (fdPrincipal, bool) {
+// fdOther returns the first owner that is not the account itself and, when domain is not nil,
+// sits in that domain.
+func fdOther(owners []fdPrincipal, dn string, domain func(string) bool) (fdPrincipal, bool) {
 	for _, o := range owners {
-		if !strings.EqualFold(o.dn, dn) {
+		if !strings.EqualFold(o.dn, dn) && (domain == nil || domain(o.dn)) {
 			return o, true
 		}
 	}
 	return fdPrincipal{}, false
+}
+
+// fdNameDomains tells which domain an object sits in, for name lookups that are per domain
+// (sAMAccountName, implicit UPN). On a single-domain scan every object is in the one domain, as
+// before. In a merged multi-domain import the domain is the one the DN names; a DN that names
+// none counts as the primary domain, as the importer files it.
+type fdNameDomains struct {
+	multi   bool
+	primary string
+	suffix  map[string]string // lower-cased FQDN or NetBIOS name -> domain key
+}
+
+func newFDNameDomains(data *model.ScanData) fdNameDomains {
+	nd := fdNameDomains{multi: len(data.ExtraDomains) > 0, suffix: map[string]string{}}
+	add := func(info *model.DomainInfo) {
+		if info == nil {
+			return
+		}
+		key := ""
+		if nd.multi {
+			key = strings.ToLower(info.FQDN)
+		}
+		for _, n := range []string{info.FQDN, info.NetBIOS} {
+			if n = strings.ToLower(n); n != "" {
+				if _, taken := nd.suffix[n]; !taken {
+					nd.suffix[n] = key
+				}
+			}
+		}
+	}
+	if data.Domain != nil {
+		nd.primary = strings.ToLower(data.Domain.FQDN)
+	}
+	add(data.Domain)
+	for i := range data.ExtraDomains {
+		add(&data.ExtraDomains[i])
+	}
+	return nd
+}
+
+// of returns the domain key of a DN ("" on a single-domain scan).
+func (nd fdNameDomains) of(dn string) string {
+	if !nd.multi {
+		return ""
+	}
+	if d := strings.ToLower(dnDomain(dn)); d != "" {
+		return d
+	}
+	return nd.primary
+}
+
+// in returns a filter for objects in the domain with the given key.
+func (nd fdNameDomains) in(key string) func(string) bool {
+	if !nd.multi {
+		return nil
+	}
+	return func(dn string) bool { return nd.of(dn) == key }
 }
 
 // fdCheckUPNCollisions: an account's userPrincipalName equals another account's
@@ -126,10 +184,9 @@ func fdCheckUPNCollisions(data *model.ScanData) model.CheckResult {
 	if len(data.Accounts) == 0 {
 		return notEvaluable("user accounts not collected")
 	}
-	fqdn, netbios := "", ""
-	if data.Domain != nil {
-		fqdn, netbios = strings.ToLower(data.Domain.FQDN), strings.ToLower(data.Domain.NetBIOS)
-	}
+	// sAMAccountNames are unique per domain, so a bare UPN is compared with the account's own
+	// domain and an implicit UPN (name@domain) with the domain its suffix names.
+	domains := newFDNameDomains(data)
 	sams := fdSAMOwners(data)
 	upns := map[string][]model.Account{}
 	for _, a := range data.Accounts {
@@ -145,14 +202,13 @@ func fdCheckUPNCollisions(data *model.ScanData) model.CheckResult {
 		}
 		me := fdPrincipal{a.SID, "account", a.SAMAccountName, a.DN}
 		local, suffix, hasAt := strings.Cut(u, "@")
-		switch {
-		case !hasAt:
-			if o, ok := fdOther(sams[u], a.DN); ok {
+		if !hasAt {
+			if o, ok := fdOther(sams[u], a.DN, domains.in(domains.of(a.DN))); ok {
 				out = append(out, me.obj(fmt.Sprintf("%s has UPN %q, the sAMAccountName of %s", a.SAMAccountName, a.UPN, o.name)))
 				continue
 			}
-		case suffix == fqdn || (netbios != "" && suffix == netbios):
-			if o, ok := fdOther(sams[local], a.DN); ok {
+		} else if key, ok := domains.suffix[suffix]; ok {
+			if o, ok := fdOther(sams[local], a.DN, domains.in(key)); ok {
 				out = append(out, me.obj(fmt.Sprintf("%s has UPN %q, the implicit UPN of %s", a.SAMAccountName, a.UPN, o.name)))
 				continue
 			}

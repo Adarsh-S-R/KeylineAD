@@ -112,3 +112,94 @@ func TestBitLockerAndWMIRulesNamePrincipals(t *testing.T) {
 		}
 	}
 }
+
+// A merged import of corp.local and partner.local, two forests joined by a forest trust. The
+// partner domain is collected too (ExtraDomains, its accounts), yet the partner's admin RIDs
+// holding rights on corp's domain root are not corp's Tier 0, so the rules report them.
+func TestPartnerForestAdminsInMergedImport(t *testing.T) {
+	const (
+		corp    = "S-1-5-21-1-2-3"
+		partner = "S-1-5-21-9-9-9"
+	)
+	root := "DC=corp,DC=local"
+	gc := "DS-Replication-Get-Changes (1131f6aa-9c07-11d1-f79f-00c04fc2dcd2)"
+	gca := "DS-Replication-Get-Changes-All (1131f6ad-9c07-11d1-f79f-00c04fc2dcd2)"
+	mk := func(principal string, partnerRecord bool) *model.ScanData {
+		d := &model.ScanData{
+			Domain:       &model.DomainInfo{FQDN: "corp.local", SID: corp},
+			ExtraDomains: []model.DomainInfo{{FQDN: "partner.local", SID: partner}},
+			Accounts:     []model.Account{{SAMAccountName: "p.user", SID: partner + "-1105", DN: "CN=p.user,CN=Users,DC=partner,DC=local"}},
+			Trusts: []model.Trust{
+				{TrustPartner: "partner.local", PartnerSID: partner, TrustType: 2, TrustDirection: 3, TrustAttributes: 0x8, IsActive: true},
+			},
+			ACLs: []model.ObjectACL{{ObjectDN: root, ObjectType: "domain", ACEs: []model.ACE{
+				{PrincipalSID: principal, IsAllow: true, AccessMask: 0x10000000},
+				{PrincipalSID: principal, IsAllow: true, AccessMask: 0x100, ObjectType: gc},
+				{PrincipalSID: principal, IsAllow: true, AccessMask: 0x100, ObjectType: gca},
+			}}},
+		}
+		if partnerRecord { // only the partner forest's own record of the trust
+			d.Trusts = []model.Trust{{TrustPartner: "corp.local", PartnerSID: corp, TrustType: 2, TrustDirection: 3,
+				TrustAttributes: 0x8, IsActive: true, SourceDomainSID: partner, SourceDomain: "partner.local"}}
+		}
+		return d
+	}
+	for _, partnerRecord := range []bool{false, true} {
+		for _, tc := range []struct {
+			label, sid string
+			want       model.Outcome
+		}{
+			{"partner Domain Admins", partner + "-512", model.OutcomeVulnerable},
+			{"partner Enterprise Admins", partner + "-519", model.OutcomeVulnerable},
+			{"partner Administrator", partner + "-500", model.OutcomeVulnerable},
+			{"our Domain Admins", corp + "-512", model.OutcomeSecure},
+		} {
+			for _, id := range []string{"kad-pam-001", "kad-pam-013", "kad-cfg-063"} {
+				want := 0
+				if tc.want == model.OutcomeVulnerable {
+					want = 1
+				}
+				r := evaluate(id, Registry[id], mk(tc.sid, partnerRecord))
+				if r.Outcome != tc.want || r.AffectedCount != want {
+					t.Errorf("partner record=%v %s %s: got %s %d, want %s %d", partnerRecord, tc.label, id, r.Outcome, r.AffectedCount, tc.want, want)
+				}
+			}
+		}
+	}
+}
+
+// The per-domain view of the partner domain: a trust with no source domain is corp's, so corp
+// is the other forest there, and corp's Domain Admins holding DCSync on the partner's root are
+// reported by kad-pam-012 even when only corp's record of the trust was collected.
+func TestPartnerViewKnowsThePrimaryTrust(t *testing.T) {
+	const (
+		corp    = "S-1-5-21-1-2-3"
+		partner = "S-1-5-21-9-9-9"
+	)
+	gc := "DS-Replication-Get-Changes (1131f6aa-9c07-11d1-f79f-00c04fc2dcd2)"
+	gca := "DS-Replication-Get-Changes-All (1131f6ad-9c07-11d1-f79f-00c04fc2dcd2)"
+	dcsync := func(sid string) []model.ACE {
+		return []model.ACE{
+			{PrincipalSID: sid, IsAllow: true, AccessMask: 0x100, ObjectType: gc},
+			{PrincipalSID: sid, IsAllow: true, AccessMask: 0x100, ObjectType: gca},
+		}
+	}
+	d := &model.ScanData{
+		Domain:       &model.DomainInfo{FQDN: "corp.local", SID: corp},
+		ExtraDomains: []model.DomainInfo{{FQDN: "partner.local", SID: partner}},
+		Trusts:       []model.Trust{{TrustPartner: "partner.local", PartnerSID: partner, TrustType: 2, TrustDirection: 3, TrustAttributes: 0x8, IsActive: true}},
+		// Users stay complete in every view, so corp's domain is a collected one there too.
+		Accounts: []model.Account{{SAMAccountName: "c.user", SID: corp + "-1105", DN: "CN=c.user,CN=Users,DC=corp,DC=local"}},
+		ACLs: []model.ObjectACL{
+			{ObjectDN: "DC=corp,DC=local", ObjectType: "domain", ACEs: dcsync(corp + "-512")},
+			{ObjectDN: "DC=partner,DC=local", ObjectType: "domain", ACEs: append(dcsync(partner+"-512"), dcsync(corp+"-512")...)},
+		},
+	}
+	r := evaluate("kad-pam-012", Registry["kad-pam-012"], d)
+	if r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 1 {
+		t.Fatalf("got %s %d %+v, want corp's Domain Admins on the partner root only", r.Outcome, r.AffectedCount, r.AffectedObjects)
+	}
+	if views := domainViews(d); views[1].Trusts[0].SourceDomainSID != corp || d.Trusts[0].SourceDomainSID != "" {
+		t.Errorf("view trusts: %+v, data trusts: %+v", views[1].Trusts, d.Trusts)
+	}
+}
