@@ -84,7 +84,7 @@ func kerberoastCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cfg.CCachePath, "ccache", "", "Kerberos .ccache path (already-authenticated TGT, no password needed)")
 	cmd.Flags().StringSliceVar(&spns, "spn", nil, "SPN to request a ticket for (repeatable)")
 	cmd.Flags().StringVar(&account, "account", "", "sAMAccountName that owns the --spn values (needed for AES tickets; --scan-id fills it in)")
-	cmd.Flags().StringVar(&dbPath, "db", "keylinead.db", "SQLite database path, with --scan-id")
+	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path, with --scan-id")
 	cmd.Flags().StringVar(&scanID, "scan-id", "", "Pull every SPN from this stored scan's kad-auth-004 finding")
 	cmd.Flags().StringVarP(&outFile, "output", "o", "", "Write hashes here (default: stdout)")
 	_ = cmd.MarkFlagRequired("domain")
@@ -94,6 +94,11 @@ func kerberoastCmd() *cobra.Command {
 // targetsFromScan pulls the affected accounts' SPNs and names straight from the stored kad-auth-004
 // (Kerberoastable Accounts) finding, so a user doesn't have to re-type what kad already found.
 func targetsFromScan(dbPath, scanID string) ([]kerberoast.Target, error) {
+	// store.Open creates a missing file, which would leave an empty database behind and hide
+	// the real problem behind "no rows in result set".
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil, fmt.Errorf("open sqlite %s: %w (set --db or KAD_DB to the database that holds scan %s)", dbPath, err, scanID)
+	}
 	st, err := store.Open(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)

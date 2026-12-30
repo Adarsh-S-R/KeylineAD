@@ -1574,11 +1574,12 @@ export function getEdgeIntel({
     srcSam = `<a member of ${rawSam}>`;
     idNote = `# ${stripDomain(srcName)} is a group. Run these as any account you control that is a member of it, and put that account where you see <a member of ${stripDomain(srcName)}>.\n`;
   } else if (srcKind === "Computer") {
-    srcSam = computerSam(safeSrc);
-    idNote = `# ${srcSam} is a computer account. Authenticate with its hash (-H <nt>) or AES key, not a password; swap -p '<pass>' for -H '<nt>' below.\n`;
+    // markName first, like a user source, so a name with a space stays one quoted word.
+    srcSam = computerSam(markName(safeSrc));
+    idNote = `# ${computerSam(safeSrc)} is a computer account. Authenticate with its hash (-H <nt>) or AES key, not a password; swap -p '<pass>' for -H '<nt>' below.\n`;
   } else if (srcKind === "GMSA") {
-    srcSam = computerSam(safeSrc);
-    idNote = `# ${srcSam} is a gMSA account. Authenticate with its NT hash (-H <nt> or -hashes :<nt>), not a password; swap -p '<pass>' for -H '<nt>' below.\n`;
+    srcSam = computerSam(markName(safeSrc));
+    idNote = `# ${computerSam(safeSrc)} is a gMSA account. Authenticate with its NT hash (-H <nt> or -hashes :<nt>), not a password; swap -p '<pass>' for -H '<nt>' below.\n`;
   }
   if (!["User", "Group", "Computer", "GMSA"].includes(srcKind)) {
     srcSam = "<user>";

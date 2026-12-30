@@ -340,14 +340,9 @@ func analyzeCmd() *cobra.Command {
 			// Accept both shapes: a raw ScanData document, and a full ScanResult - what
 			// `kad scan -f json`/`kad analyze -f json` actually write (their "ScanData" field
 			// export name notwithstanding) - by unwrapping its nested ScanData field.
-			var data model.ScanData
-			var wrapped struct {
-				ScanData *model.ScanData
-			}
-			if err := json.Unmarshal(b, &wrapped); err == nil && wrapped.ScanData != nil {
-				data = *wrapped.ScanData
-			} else if err := json.Unmarshal(b, &data); err != nil {
-				return fmt.Errorf("parse ScanData/ScanResult JSON: %w", err)
+			data, err := parseScanInput(b)
+			if err != nil {
+				return err
 			}
 			if err := attachEvtx(&data, evtxPaths); err != nil {
 				return err
@@ -363,6 +358,27 @@ func analyzeCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
 	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
 	return cmd
+}
+
+// parseScanInput reads a ScanData document or a ScanResult wrapping one. A wrapper whose
+// ScanData does not parse is an error (it used to fall through and be saved as an empty scan),
+// and so is JSON with none of the fields a collector always writes, such as a BloodHound file.
+func parseScanInput(b []byte) (model.ScanData, error) {
+	var data model.ScanData
+	var wrapped struct {
+		ScanData json.RawMessage
+	}
+	if json.Unmarshal(b, &wrapped) == nil && len(wrapped.ScanData) > 0 && strings.TrimSpace(string(wrapped.ScanData)) != "null" {
+		if err := json.Unmarshal(wrapped.ScanData, &data); err != nil {
+			return data, fmt.Errorf("parse the ScanData of this ScanResult: %w", err)
+		}
+	} else if err := json.Unmarshal(b, &data); err != nil {
+		return data, fmt.Errorf("parse ScanData/ScanResult JSON: %w", err)
+	}
+	if data.Domain == nil && len(data.Accounts) == 0 && len(data.Computers) == 0 && len(data.Groups) == 0 && len(data.DCs) == 0 {
+		return data, fmt.Errorf("the file has no ScanData fields (Domain, Accounts, Computers, Groups, DCs); use kad import for BloodHound data or kad snapshot for an AD Explorer snapshot")
+	}
+	return data, nil
 }
 
 // defaultOutput is the file an export goes to when no name is given.
@@ -718,8 +734,10 @@ func scansCmd() *cobra.Command {
 				if !m.ScoreAvailable {
 					score = "N/A"
 				}
+				// The domain comes from imported data: an escape sequence or a line break in it
+				// could redraw the terminal or forge a line of this list.
 				fmt.Printf("%-20s  %-22s  Score:%s  Vuln:%3d  Paths:%3d  %s\n",
-					m.ScanID, m.Domain, score, m.Summary.Vulnerable, m.PathCount, m.ScannedAt.Format("2006-01-02 15:04"))
+					listCell(m.ScanID), listCell(m.Domain), score, m.Summary.Vulnerable, m.PathCount, m.ScannedAt.Format("2006-01-02 15:04"))
 			}
 			return nil
 		},
@@ -823,6 +841,12 @@ func scansCmd() *cobra.Command {
 
 	cmd.AddCommand(listCmd, diffCmd, simCmd, exportCmd)
 	return cmd
+}
+
+// listCell is term.Clean for one cell of a one-line-per-item list: line breaks and tabs become
+// "?" and " " too.
+func listCell(s string) string {
+	return strings.NewReplacer("\n", "?", "\t", " ").Replace(term.Clean(s))
 }
 
 func reportCmd() *cobra.Command {

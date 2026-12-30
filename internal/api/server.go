@@ -97,23 +97,41 @@ func (s *Server) Handler() http.Handler {
 		fileServer := http.FileServer(http.FS(sub))
 		mux.Handle("GET /", fileServer)
 	}
-	return requireAllowedHost(s.hosts, rejectCrossOriginMutations(mux))
+	return securityHeaders(requireAllowedHost(s.hosts, rejectCrossOriginMutations(s.hosts, mux)))
+}
+
+// securityHeaders stops other sites from framing the UI (a framed page can be made to click
+// "Clear all scans" for the user) and stops browsers from guessing content types. Nothing embeds
+// the UI, so every response refuses framing.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // rejectCrossOriginMutations blocks a classic browser CSRF: json.Decode reads the request body
 // regardless of Content-Type, so a cross-site <form> posting a JSON-shaped text/plain body (which
 // never triggers a CORS preflight) could otherwise reach a mutating endpoint - like deleting scans
 // or pushing scan data to an attacker-chosen BloodHound CE URL - just by getting the victim's
-// browser to load the form while kad ui happens to be running. A browser always sends Origin on a
-// cross-origin state-changing request; reject one that disagrees with the request's own Host.
-// There is no Origin on same-origin requests from the embedded UI's own fetch calls, so those pass.
+// browser to load the form while kad ui happens to be running. Browsers send Origin on every
+// cross-origin state-changing request (and on same-origin POSTs too), so a write passes only when
+// its Origin names the request's own Host, or an origin the operator put on the allowed-hosts
+// list: a reverse proxy that rewrites Host to 127.0.0.1:8080 leaves the public name in Origin.
+// Scheme, name and port must all match an entry (a bare name means its default http or https
+// port), and loopback names are never matched from the list, so another web app on the same
+// machine or on another port cannot post here.
+// A request with no Origin (curl, scripts) passes.
 // This check alone does not stop DNS rebinding (Origin and Host both carry the attacker's name);
 // requireAllowedHost, which wraps this handler, covers that.
-func rejectCrossOriginMutations(next http.Handler) http.Handler {
+func rejectCrossOriginMutations(al hostAllowlist, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if origin := r.Header.Get("Origin"); origin != "" {
-				if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
+				if u, err := url.Parse(origin); err != nil || (u.Host != r.Host && !al.allowsOrigin(u)) {
 					writeErr(w, http.StatusForbidden, "cross-origin request rejected")
 					return
 				}
@@ -221,7 +239,13 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
-	_ = json.Unmarshal(raw, &payload)
+	// A wrapper whose scanData does not parse is refused with the parse error. Ignoring the error
+	// used to leave a half-filled ScanData that was saved as an empty "unknown.local" scan.
+	payloadErr := json.Unmarshal(raw, &payload)
+	if payloadErr != nil && hasScanDataKey(raw) {
+		writeErr(w, http.StatusBadRequest, "invalid scanData: "+payloadErr.Error())
+		return
+	}
 
 	data := payload.ScanData
 	if data == nil {
@@ -230,11 +254,11 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "missing or invalid scanData: "+err.Error())
 			return
 		}
-		if direct.Domain == nil && len(direct.Accounts) == 0 && len(direct.Computers) == 0 && len(direct.Groups) == 0 && len(direct.DCs) == 0 {
-			writeErr(w, http.StatusBadRequest, "JSON contains no recognizable ScanData fields (Domain, Accounts, Computers, Groups, DCs)")
-			return
-		}
 		data = &direct
+	}
+	if !hasScanFields(data) {
+		writeErr(w, http.StatusBadRequest, "JSON contains no recognizable ScanData fields (Domain, Accounts, Computers, Groups, DCs)")
+		return
 	}
 
 	acl.ResolveScanPrincipals(data)
@@ -286,6 +310,27 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 		"scan":       sr,
 		"graphStats": g.Stats,
 	})
+}
+
+// hasScanDataKey reports whether raw is a JSON object with a non-null scanData member (matched
+// without regard to case, as encoding/json does, so a ScanResult's "ScanData" counts).
+func hasScanDataKey(raw []byte) bool {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return false
+	}
+	for k, v := range obj {
+		if strings.EqualFold(k, "scanData") && strings.TrimSpace(string(v)) != "null" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasScanFields reports whether d holds any of the fields every collector writes, so a JSON file
+// of some other kind is not analyzed as an empty domain.
+func hasScanFields(d *model.ScanData) bool {
+	return d.Domain != nil || len(d.Accounts) > 0 || len(d.Computers) > 0 || len(d.Groups) > 0 || len(d.DCs) > 0
 }
 
 func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
@@ -522,8 +567,21 @@ func (s *Server) handleCraftFinding(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// maxWeight is the top of the rule weight scale (model.CheckResult.Weight).
-const maxWeight = 10
+// maxWeight is the top of the rule weight scale (model.CheckResult.Weight): Critical weighs 12.
+const maxWeight = 12
+
+// severityWeight is the catalog weight for a severity (config.go: 12, 6, 3, 1).
+func severityWeight(sev model.Severity) int {
+	switch sev {
+	case model.SeverityCritical:
+		return 12
+	case model.SeverityHigh:
+		return 6
+	case model.SeverityModerate:
+		return 3
+	}
+	return 1
+}
 
 func (s *Server) handleUpdateFinding(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -586,6 +644,11 @@ func (s *Server) handleUpdateFinding(w http.ResponseWriter, r *http.Request) {
 		if !scoring.IsSeverity(*patch.Severity) {
 			writeErr(w, http.StatusBadRequest, "severity must be critical, high, moderate or low")
 			return
+		}
+		// A new severity without a weight takes that severity's weight (12/6/3/1); keeping the old
+		// one would go on scoring a downgraded rule as Critical.
+		if *patch.Severity != existing.Severity && patch.Weight == nil {
+			existing.Weight = severityWeight(*patch.Severity)
 		}
 		existing.Severity = *patch.Severity
 	}
@@ -957,9 +1020,15 @@ func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	// Never follow a redirect: Go would re-post the whole zip, with the signature headers, to
+	// wherever Location points (another host, or http). The user is told the new URL instead.
+	client := &http.Client{
+		Timeout:       30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	base := parsed.Scheme + "://" + parsed.Host + bhceBasePath(parsed.Path)
 	doBHReq := func(method, apiPath string, contentType string, body []byte) (*http.Response, error) {
-		target := parsed.Scheme + "://" + parsed.Host + apiPath
+		target := base + apiPath
 		httpReq, err := http.NewRequest(method, target, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
@@ -981,6 +1050,10 @@ func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer startResp.Body.Close()
+	if msg := bhceRedirect(startResp); msg != "" {
+		writeErr(w, http.StatusBadGateway, msg)
+		return
+	}
 	if startResp.StatusCode < 200 || startResp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(startResp.Body, 1024))
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("BHCE start returned %d: %s", startResp.StatusCode, string(msg)))
@@ -1003,6 +1076,10 @@ func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	upResp.Body.Close()
+	if msg := bhceRedirect(upResp); msg != "" {
+		writeErr(w, http.StatusBadGateway, msg)
+		return
+	}
 	if upResp.StatusCode < 200 || upResp.StatusCode >= 300 {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("BHCE upload returned %d", upResp.StatusCode))
 		return
@@ -1014,6 +1091,10 @@ func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	endResp.Body.Close()
+	if msg := bhceRedirect(endResp); msg != "" {
+		writeErr(w, http.StatusBadGateway, msg)
+		return
+	}
 	if endResp.StatusCode < 200 || endResp.StatusCode >= 300 {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("BHCE end upload returned %d", endResp.StatusCode))
 		return
@@ -1024,6 +1105,37 @@ func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
 		"jobId":  startOut.Data.ID,
 		"bytes":  zipBuf.Len(),
 	})
+}
+
+// bhceBasePath is the path prefix a BloodHound CE served under a sub-path needs before /api/v2.
+// A pasted browser address (".../ui/explore") or API address (".../api/v2/...") is cut back to
+// the part before /ui or /api.
+func bhceBasePath(p string) string {
+	p = strings.TrimRight(p, "/")
+	for _, seg := range []string{"/ui", "/api"} {
+		if p == seg || strings.HasSuffix(p, seg) {
+			p = strings.TrimSuffix(p, seg)
+		} else if i := strings.Index(p, seg+"/"); i >= 0 {
+			p = p[:i]
+		}
+	}
+	return strings.TrimRight(p, "/")
+}
+
+// bhceRedirect returns an error message when BloodHound CE answered with a redirect, which the
+// push does not follow.
+func bhceRedirect(resp *http.Response) string {
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return ""
+	}
+	loc := resp.Header.Get("Location")
+	if u, err := resp.Request.URL.Parse(loc); err == nil && loc != "" {
+		loc = u.String()
+	}
+	if loc == "" {
+		return fmt.Sprintf("BHCE answered with redirect %d and no Location; enter the server's final URL", resp.StatusCode)
+	}
+	return fmt.Sprintf("BHCE redirected to %s; the upload was not sent there. Enter that URL if it is your BloodHound CE", loc)
 }
 
 func signBHCE(req *http.Request, tokenID, tokenKey string, body []byte) {

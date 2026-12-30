@@ -1,0 +1,173 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/store"
+)
+
+// b8ExamplePath is resolved when the package loads, before any test changes directory.
+var b8ExamplePath, _ = filepath.Abs(filepath.Join("..", "..", "examples", "corp-local.json"))
+
+func b8Example(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile(b8ExamplePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func b8Run(t *testing.T, args ...string) error {
+	t.Helper()
+	root := rootCmd()
+	root.SetArgs(args)
+	root.SilenceErrors = true
+	root.SilenceUsage = true
+	return root.Execute()
+}
+
+// kad analyze must refuse a file it cannot read as ScanData instead of saving an empty
+// "unknown.local" scan with exit 0.
+func TestAnalyzeRefusesBrokenInput(t *testing.T) {
+	t.Setenv("KEYLINEAD_AI_REPORT", "")
+	example := b8Example(t)
+	var doc map[string]any
+	if err := json.Unmarshal(example, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["Accounts"].([]any)[0].(map[string]any)["IsEnabled"] = "yes"
+	broken, _ := json.Marshal(doc)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	db := filepath.Join(dir, "scans.db")
+	for name, body := range map[string]string{
+		"wrapped ScanResult": `{"ScanID":"KL-1","ScanData":` + string(broken) + `}`,
+		"raw":                string(broken),
+		"bloodhound users":   `{"data":[{"Properties":{"name":"A@CORP.LOCAL"},"ObjectIdentifier":"S-1-5-21-1-2-3-1104"}],"meta":{"type":"users","count":1,"version":6}}`,
+		"empty object":       `{}`,
+	} {
+		in := filepath.Join(dir, strings.ReplaceAll(name, " ", "_")+".json")
+		if err := os.WriteFile(in, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := b8Run(t, "analyze", in, "--db", db); err == nil {
+			t.Errorf("%s: analyze accepted the file", name)
+		}
+	}
+	if _, err := os.Stat(db); err == nil {
+		st, err := store.Open(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scans, _ := st.ListScans()
+		_ = st.Close()
+		if len(scans) != 0 {
+			t.Fatalf("broken input saved %d scan(s)", len(scans))
+		}
+	}
+	// Good input in both shapes still works.
+	good := filepath.Join(dir, "good.json")
+	wrapped := filepath.Join(dir, "wrapped.json")
+	if err := os.WriteFile(good, example, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wrapped, []byte(`{"ScanID":"KL-1","ScanData":`+string(example)+`}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []string{good, wrapped} {
+		if err := b8Run(t, "analyze", in, "--db", db); err != nil {
+			t.Errorf("%s: %v", filepath.Base(in), err)
+		}
+	}
+	t.Chdir(filepath.Join("..", "..")) // lets Windows remove the folder
+}
+
+// captureStdout runs fn with os.Stdout sent to a pipe and returns what it printed.
+func captureStdout(t *testing.T, fn func() error) (string, error) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	done := make(chan []byte)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- b
+	}()
+	runErr := fn()
+	os.Stdout = old
+	_ = w.Close()
+	out := <-done
+	_ = r.Close()
+	return string(out), runErr
+}
+
+// b8Analyze stores the example scan with its domain name replaced, and returns the database.
+func b8Analyze(t *testing.T, dir, fqdn string) string {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(b8Example(t), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["Domain"].(map[string]any)["FQDN"] = fqdn
+	b, _ := json.Marshal(doc)
+	in := filepath.Join(dir, "in.json")
+	if err := os.WriteFile(in, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, "scans.db")
+	if err := b8Run(t, "analyze", in, "--db", db); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+// A domain name from imported data must not reach the terminal with its escape sequences: it
+// could clear the screen, set the window title or forge lines of the list.
+func TestScansListCleansTerminalEscapes(t *testing.T) {
+	t.Setenv("KEYLINEAD_AI_REPORT", "")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	db := b8Analyze(t, dir, "corp.local\x1b[2J\x1b]0;PWNED\x07\x1b[31mFAKE\nKL-FAKE  forged.local")
+	out, err := captureStdout(t, func() error { return b8Run(t, "scans", "list", "--db", db) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(out, "\x1b\x07") {
+		t.Fatalf("scans list printed raw escapes: %q", out)
+	}
+	if n := strings.Count(strings.TrimSpace(out), "\n"); n != 0 {
+		t.Fatalf("one scan printed %d lines: %q", n+1, out)
+	}
+	if !strings.Contains(out, "corp.local?[2J") {
+		t.Fatalf("domain not shown cleaned: %q", out)
+	}
+	t.Chdir(filepath.Join("..", ".."))
+}
+
+// kad kerberoast --scan-id must look in the KAD_DB database like every other command, and must
+// not leave an empty database behind when the file is missing.
+func TestKerberoastUsesKadDB(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("KAD_DB", filepath.Join(dir, "shared.db"))
+	if got := kerberoastCmd().Flags().Lookup("db").DefValue; got != filepath.Join(dir, "shared.db") {
+		t.Fatalf("--db default = %q, want KAD_DB", got)
+	}
+	missing := filepath.Join(dir, "missing.db")
+	if _, err := targetsFromScan(missing, "KL-1"); err == nil {
+		t.Fatal("a missing database gave no error")
+	}
+	if _, err := os.Stat(missing); err == nil {
+		t.Fatal("targetsFromScan created an empty database")
+	}
+	t.Chdir(filepath.Join("..", ".."))
+}
