@@ -221,6 +221,9 @@ func scanCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("collect: %w", err)
 			}
+			if err := checkRead(cfg, data); err != nil {
+				return err
+			}
 
 			if err := attachEvtx(data, evtxPaths); err != nil {
 				return err
@@ -1209,6 +1212,32 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		len(data.Accounts), len(data.Computers), len(data.Groups), len(data.GPOs), len(data.CAs))
 
 	return data, nil
+}
+
+// checkRead refuses a live scan that returned no user, group, computer or DC. Every domain has all
+// of them, so the logon was not allowed to read them and there is nothing to check. When only some
+// kinds are missing it says so in the scan's notes.
+func checkRead(cfg *model.ScanConfig, data *model.ScanData) error {
+	if data.HasDirectory() {
+		for _, k := range []struct {
+			name string
+			n    int
+		}{{"users", len(data.Accounts)}, {"groups", len(data.Groups)}, {"domain controllers", len(data.DCs)}} {
+			if k.n == 0 {
+				note := "No " + k.name + " could be read, though every domain has them; the score is left out and checks about them prove nothing."
+				term.Printf("[!] %s\n", note)
+				if data.Coverage != nil {
+					data.Coverage.Notes = append(data.Coverage.Notes, note)
+				}
+			}
+		}
+		return nil
+	}
+	hint := "check that the account may read the directory and that --domain and --server are right"
+	if cfg.Username == "" && cfg.CCachePath == "" && cfg.BoundAs == "" {
+		hint = "no credential was used and the directory does not show its objects to anonymous readers: log on with --username and --password, --nthash, --ccache or --cert"
+	}
+	return errors.New("no users, groups, computers or domain controllers could be read, so nothing was checked or saved: " + hint)
 }
 
 // colAnyTemplateACL reports whether at least one certificate template's DACL was read.

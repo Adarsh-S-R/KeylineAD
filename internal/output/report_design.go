@@ -136,6 +136,8 @@ func buildDeterministicTakeaway(sr *model.ScanResult, g *graph.Graph, vuln []rep
 	var parts []string
 	scoreText := scoring.Label(sr.Score, scoring.Available(sr))
 	switch {
+	case !scoring.Available(sr) && len(vuln) > 0:
+		parts = append(parts, fmt.Sprintf("Evaluated checks flagged %d vulnerable rule(s), but users, groups or domain controllers are missing from the data for %s, so there is no posture score.", len(vuln), sr.Domain))
 	case !scoring.Available(sr):
 		parts = append(parts, fmt.Sprintf("No rule could be evaluated for %s from the collected data, so there is no posture score; see Checks Not Assessed for what to collect.", sr.Domain))
 	case len(vuln) == 0:

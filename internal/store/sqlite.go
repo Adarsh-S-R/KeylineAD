@@ -412,7 +412,7 @@ func (s *Store) ListScans() ([]ScanMeta, error) {
 		}
 		m.ScannedAt, _ = time.Parse(time.RFC3339, ts)
 		_ = json.Unmarshal([]byte(sumJSON), &m.Summary)
-		m.ScoreAvailable = m.Summary.Secure+m.Summary.Vulnerable > 0
+		m.ScoreAvailable = m.Summary.Secure+m.Summary.Vulnerable > 0 && !m.Summary.NotGradable
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -638,12 +638,13 @@ func (s *Store) recomputeScanScore(scanID string) (*model.ScanResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, g, _, err := s.getScanUncached(scanID)
+	old, g, _, err := s.getScanUncached(scanID)
 	if err != nil {
 		return nil, err
 	}
 	score, _, _ := scoring.Posture(checks, g)
 	summary := scoring.Summarize(checks)
+	summary.NotGradable = old.Summary.NotGradable
 	sumB, _ := json.Marshal(summary)
 
 	s.cache.drop(scanID)

@@ -52,7 +52,11 @@ func summaryText(sr *model.ScanResult, g *graph.Graph) string {
 
 	section("SCORE", "")
 	if h.Grade == "" {
-		b.WriteString("    N/A  no check could be evaluated\n")
+		why := "no check could be evaluated"
+		if s.Vulnerable+s.Secure > 0 {
+			why = "too little was read for a score: users, groups or DCs are missing"
+		}
+		b.WriteString("    N/A  " + why + "\n")
 	} else {
 		st := gradeStyle[h.Grade]
 		full := sr.Score * barWidth / 100

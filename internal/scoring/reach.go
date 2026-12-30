@@ -129,8 +129,12 @@ func Methods(sr *model.ScanResult, g *graph.Graph) []ScoreFunc {
 
 // ScoreLike scores checks with g the way sr was scored (with sg). ok is false when that cannot
 // be told: no known way gives sr's stored score, or the ways that do give different scores for
-// checks. A number from a guessed method would mix two formulas.
+// checks. A number from a guessed method would mix two formulas. When sr has no score for lack of
+// data (see Available), checks have none either.
 func ScoreLike(sr *model.ScanResult, sg *graph.Graph, checks []model.CheckResult, g *graph.Graph) (score int, available, ok bool) {
+	if sr != nil && sr.Summary.NotGradable {
+		return 0, false, true
+	}
 	ms := Methods(sr, sg)
 	if len(ms) == 0 {
 		return 0, false, false
@@ -146,12 +150,19 @@ func ScoreLike(sr *model.ScanResult, sg *graph.Graph, checks []model.CheckResult
 
 // Apply sets the score of sr from its checks and g.
 func Apply(sr *model.ScanResult, g *graph.Graph) {
+	if sr.ScanData != nil && !sr.ScanData.Gradable() {
+		sr.Score, sr.ScoreAvailable, sr.Summary.NotGradable = 0, false, true
+		return
+	}
 	sr.Score, sr.ScoreAvailable, _ = Posture(sr.Checks, g)
 }
 
 // Note explains a stored score that was lowered for routes. It is empty when it was not, or when
 // the stored scan does not show which way it was scored.
 func Note(sr *model.ScanResult, g *graph.Graph) string {
+	if sr != nil && sr.Summary.NotGradable {
+		return ""
+	}
 	ms := matching(sr, g)
 	if len(ms) == 0 {
 		return ""

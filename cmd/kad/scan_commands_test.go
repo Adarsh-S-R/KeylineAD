@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
 	"github.com/Adarsh-S-R/KeylineAD/internal/store"
@@ -238,4 +239,68 @@ func TestKerberoastUsesKadDB(t *testing.T) {
 		t.Fatal("targetsFromScan created an empty database")
 	}
 	t.Chdir(filepath.Join("..", ".."))
+}
+
+// -u without a credential used to become an anonymous scan. It is refused before connecting; an
+// empty password that was asked for is not.
+func TestScanRefusesUserWithoutCredential(t *testing.T) {
+	const want = "--username needs a credential"
+	if err := b8Run(t, "scan", "-d", "corp.local", "-s", "127.0.0.1", "-u", "bob", "--db", ""); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("-u alone: %v", err)
+	}
+	if err := b8Run(t, "scan", "-d", "corp.local", "-s", "127.0.0.1", "-u", "bob", "-p", "", "--db", ""); err == nil || strings.Contains(err.Error(), want) {
+		t.Errorf("-u with -p '': %v, want a connection error", err)
+	}
+}
+
+// A scan that could read no user, group, computer or DC ended with a grade A and exit code 0.
+func TestScanThatReadNothingFails(t *testing.T) {
+	empty := func() *model.ScanData {
+		return &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local"}, Coverage: &model.Coverage{Source: "ldap"}}
+	}
+	if err := checkRead(&model.ScanConfig{}, empty()); err == nil || !strings.Contains(err.Error(), "no credential was used") {
+		t.Errorf("anonymous: %v", err)
+	}
+	if err := checkRead(&model.ScanConfig{Username: "u"}, empty()); err == nil || strings.Contains(err.Error(), "no credential was used") {
+		t.Errorf("with an account: %v", err)
+	}
+	some := empty()
+	some.Groups = []model.Group{{SAMAccountName: "Domain Users"}}
+	if err := checkRead(&model.ScanConfig{}, some); err != nil {
+		t.Errorf("anonymous scan that read a group: %v", err)
+	}
+	if n := strings.Join(some.Coverage.Notes, " "); !strings.Contains(n, "No users") || !strings.Contains(n, "No domain controllers") || strings.Contains(n, "No groups") {
+		t.Errorf("notes: %q", n)
+	}
+	some.Accounts, some.DCs, some.Coverage.Notes = []model.Account{{SAMAccountName: "u"}}, []model.DomainController{{Hostname: "dc01"}}, nil
+	if err := checkRead(&model.ScanConfig{}, some); err != nil || len(some.Coverage.Notes) != 0 {
+		t.Errorf("full read: %v, notes %v", err, some.Coverage.Notes)
+	}
+}
+
+// The terminal says why there is no grade, and still shows what was found.
+func TestAnalyzeWithoutUsersOrComputersHasNoGrade(t *testing.T) {
+	t.Setenv("KEYLINEAD_AI_REPORT", "")
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "out.json")
+	if err := os.WriteFile(in, []byte(`{"Domain":{"FQDN":"corp.local","SID":"S-1-5-21-1-2-3","PasswordPolicy":{"MinLength":4}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := b8Run(t, "analyze", in, "--db", "", "-f", "json", "-o", out); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sr model.ScanResult
+	if err := json.Unmarshal(b, &sr); err != nil {
+		t.Fatal(err)
+	}
+	if sr.ScoreAvailable || scoring.Available(&sr) || sr.Summary.Vulnerable == 0 || sr.Summary.Secure != 0 {
+		t.Errorf("result: available %v, summary %+v", sr.ScoreAvailable, sr.Summary)
+	}
+	if text := summaryText(&sr, &graph.Graph{}); strings.Contains(text, "Grade") || !strings.Contains(text, "too little was read") {
+		t.Errorf("summary: %q", text)
+	}
 }

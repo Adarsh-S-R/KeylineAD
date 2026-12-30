@@ -161,6 +161,9 @@ func validateAuth(cfg *model.ScanConfig) error {
 	if hasPasswordCred(cfg) && cfg.Username == "" {
 		return errors.New("--password requires --username")
 	}
+	if cfg.Username != "" && kinds == 0 {
+		return errors.New("--username needs a credential: --password (-p '' for an empty one), --nthash, --ccache or --cert/--pfx; leave --username out for an anonymous scan")
+	}
 	return nil
 }
 

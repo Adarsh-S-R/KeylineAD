@@ -67,9 +67,10 @@ func evaluate(checks []model.CheckResult, byStars bool) (score int, available bo
 }
 
 // Available reports whether a stored result has a score. It reads the summary, so results saved
-// before ScanResult.ScoreAvailable existed are handled too.
+// before ScanResult.ScoreAvailable existed are handled too. Data that is not gradable has none,
+// whatever its findings: most rules then pass only because nothing was read.
 func Available(sr *model.ScanResult) bool {
-	if sr == nil {
+	if sr == nil || sr.Summary.NotGradable {
 		return false
 	}
 	if sr.ScoreAvailable || sr.Summary.Secure+sr.Summary.Vulnerable > 0 {

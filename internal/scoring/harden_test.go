@@ -56,3 +56,34 @@ func TestHardenEnumValidation(t *testing.T) {
 		t.Fatal("severity")
 	}
 }
+
+// Data with no user, group, computer or DC has no score, whatever its findings; one computer is
+// enough to have one.
+func TestScoreNeedsDirectoryData(t *testing.T) {
+	checks := []model.CheckResult{scCheck(model.OutcomeSecure, 12, 1), scCheck(model.OutcomeVulnerable, 3, 1)}
+	sr := &model.ScanResult{Checks: checks, Summary: Summarize(checks), ScanData: &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local"}}}
+	Apply(sr, nil)
+	if sr.Score != 0 || sr.ScoreAvailable || Available(sr) || !sr.Summary.NotGradable || Note(sr, nil) != "" {
+		t.Errorf("no directory data: score %d, available %v, note %q", sr.Score, sr.ScoreAvailable, Note(sr, nil))
+	}
+	fixed := []model.CheckResult{scCheck(model.OutcomeSecure, 12, 1), scCheck(model.OutcomeSecure, 3, 1)}
+	if n, avail, ok := ScoreLike(sr, nil, fixed, nil); avail || !ok {
+		t.Errorf("forecast for a scan with no score: %d, available %v, known %v", n, avail, ok)
+	}
+	sr = &model.ScanResult{Checks: checks, Summary: Summarize(checks), ScanData: &model.ScanData{Computers: []model.Computer{{Name: "WS01"}}}}
+	Apply(sr, nil)
+	if sr.Score != 80 || !sr.ScoreAvailable || sr.Summary.NotGradable {
+		t.Errorf("one computer: score %d, available %v", sr.Score, sr.ScoreAvailable)
+	}
+	// A live scan that saw one user but no group and no DC was not allowed to read the rest.
+	live := &model.ScanData{Accounts: []model.Account{{SAMAccountName: "u"}}, Coverage: &model.Coverage{Source: "ldap"}}
+	sr = &model.ScanResult{Checks: checks, Summary: Summarize(checks), ScanData: live}
+	if Apply(sr, nil); sr.ScoreAvailable {
+		t.Error("live scan without groups and DCs has a score")
+	}
+	live.Groups, live.DCs = []model.Group{{SAMAccountName: "g"}}, []model.DomainController{{Hostname: "dc01"}}
+	sr = &model.ScanResult{Checks: checks, Summary: Summarize(checks), ScanData: live}
+	if Apply(sr, nil); !sr.ScoreAvailable || sr.Score != 80 {
+		t.Errorf("live scan with one of each: score %d, available %v", sr.Score, sr.ScoreAvailable)
+	}
+}

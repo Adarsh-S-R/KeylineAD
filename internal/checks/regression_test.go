@@ -456,3 +456,28 @@ func TestIdentityHardeningChecks(t *testing.T) {
 		t.Fatalf("expected 2 accounts flagged by kad-auth-026, got %s (%d)", resAttr.Outcome, resAttr.AffectedCount)
 	}
 }
+
+// A domain object alone (an anonymous logon that may read nothing else) passed 34 rules because
+// there was nothing to find. What the domain object itself shows stays a finding.
+func TestNothingIsSecureWithoutUsersGroupsOrComputers(t *testing.T) {
+	data := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3",
+		PasswordPolicy: &model.PasswordPolicy{MinLength: 4}, LockoutPolicy: &model.LockoutPolicy{}}}
+	count := func() (secure, vulnerable int) {
+		for _, r := range RunAll(data) {
+			switch r.Outcome {
+			case model.OutcomeSecure:
+				secure++
+			case model.OutcomeVulnerable:
+				vulnerable++
+			}
+		}
+		return
+	}
+	if s, v := count(); s != 0 || v == 0 {
+		t.Errorf("domain object only: %d Secure, %d Vulnerable; want none Secure and the policy findings", s, v)
+	}
+	data.Computers = []model.Computer{{Name: "WS01", SID: "S-1-5-21-1-2-3-1105", DN: "CN=WS01,DC=corp,DC=local", IsEnabled: true}}
+	if s, _ := count(); s == 0 {
+		t.Error("one computer: no rule is Secure any more")
+	}
+}

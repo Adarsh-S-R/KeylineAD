@@ -51,6 +51,7 @@ func TestValidateAuth(t *testing.T) {
 		{"anonymous", model.ScanConfig{Domain: "corp.local"}, true},
 		{"password", model.ScanConfig{Domain: "corp.local", Username: "u", Password: "p"}, true},
 		{"blank password with user", model.ScanConfig{Domain: "corp.local", Username: "Guest", PasswordSet: true}, true},
+		{"user without a credential", model.ScanConfig{Domain: "corp.local", Username: "u"}, false},
 		{"blank password no user", model.ScanConfig{Domain: "corp.local", PasswordSet: true}, false},
 		{"blank password + hash conflict", model.ScanConfig{Domain: "corp.local", Username: "u", PasswordSet: true, NTHash: nt}, false},
 		{"password no user", model.ScanConfig{Domain: "corp.local", Password: "p"}, false},

@@ -1158,6 +1158,25 @@ type ScanSummary struct {
 	Moderate     int
 	Low          int
 	EasyWins     int
+	// NotGradable is true when too little was read for a score (ScanData.Gradable). Findings may
+	// still be true.
+	NotGradable bool `json:",omitempty"`
+}
+
+// HasDirectory reports whether the data holds any user, group, computer or domain controller.
+// Every domain has all of them, so data with none comes from a read that was refused.
+func (d *ScanData) HasDirectory() bool {
+	return len(d.Accounts)+len(d.Groups)+len(d.Computers)+len(d.DCs) > 0
+}
+
+// Gradable reports whether enough was read for a score. A read of the directory itself has to
+// return users, groups and a DC, because it could see them if it was allowed to. An import may
+// cover a part of the domain on purpose: any object is enough.
+func (d *ScanData) Gradable() bool {
+	if d.Coverage != nil && (d.Coverage.Source == "ldap" || d.Coverage.Source == "adexplorer") {
+		return len(d.Accounts) > 0 && len(d.Groups) > 0 && len(d.DCs) > 0
+	}
+	return d.HasDirectory()
 }
 
 type ScanResult struct {
@@ -1168,7 +1187,8 @@ type ScanResult struct {
 	Summary   ScanSummary
 	Checks    []CheckResult
 	ScanData  *ScanData
-	// ScoreAvailable is false when no rule could be evaluated: Score is then meaningless and is
+	// ScoreAvailable is false when no rule could be evaluated or too little was read
+	// (ScanData.Gradable): Score is then meaningless and is
 	// shown as "N/A" (results saved before this field existed: see scoring.Available).
 	ScoreAvailable bool `json:"ScoreAvailable,omitempty"`
 }
