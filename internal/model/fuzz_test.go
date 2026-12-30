@@ -41,7 +41,9 @@ func FuzzScanDataUnmarshalJSON(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Add(b)
-	f.Add([]byte(`{"acls":[{"objectDN":"x","aces":[{"principalSID":"S-1-1-0"}]}],"acePool":[[]]}`))
+	// Shared permission lists: one used twice, and one that is not there.
+	f.Add([]byte(`{"ACLs":[{"ObjectDN":"x","aceSet":1},{"ObjectDN":"y","inheritableSet":1}],"aceSets":[[{"PrincipalSID":"S-1-1-0"}]]}`))
+	f.Add([]byte(`{"ACLs":[{"ObjectDN":"x","aceSet":2}],"aceSets":[[]]}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		var out ScanData
 		_ = json.Unmarshal(b, &out)
