@@ -100,3 +100,14 @@ func TestDeniedRODCGroupInChildDomain(t *testing.T) {
 		t.Errorf("%+v", r.AffectedObjects)
 	}
 }
+
+// Set-AzureADKerberosServer creates an object that looks like an RODC but is no server: nobody has
+// to manage it.
+func TestEntraKerberosObjectIsNoInsecureRODC(t *testing.T) {
+	d := rodcGroupsLab()
+	entra := model.DomainController{DN: "CN=AzureADKerberos,OU=Domain Controllers,DC=corp,DC=local", IsRODC: true}
+	d.DCs = append(d.DCs, entra)
+	r2Run(t, "kad-dir-017", d, model.OutcomeSecure, "next to a sound RODC")
+	d.DCs = []model.DomainController{entra}
+	r2Run(t, "kad-dir-017", d, model.OutcomeNotEvaluable, "no RODC at all")
+}
