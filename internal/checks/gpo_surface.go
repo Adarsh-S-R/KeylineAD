@@ -235,6 +235,9 @@ func init() {
 		if !evaluated {
 			return notEvaluable(sysvolReason)
 		}
+		if len(affected) == 0 && covKnown(data) && data.Coverage.SysvolListingCut {
+			return notEvaluable("SYSVOL could not be read well enough to match every policy folder with its GPO; no mismatch was found in the rest")
+		}
 		if len(affected) == 0 {
 			return secure()
 		}

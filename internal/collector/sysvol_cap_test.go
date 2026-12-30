@@ -61,6 +61,9 @@ func TestSysvolFetchCountsPolicyFilesCutByCap(t *testing.T) {
 	if st.Files != 1 || st.CapSkipped != 1 || st.PolicyCapSkipped != 1 {
 		t.Fatalf("stats %+v, want 1 fetched and 1 policy file skipped", st)
 	}
+	if g := st.Gaps; !g.Policy || len(g.GPOs) != 1 || g.GPOs[0] != g2 || g.Scripts || g.Netlogon || g.Unread != 0 {
+		t.Fatalf("gaps %+v, want the policy files of the second GPO", g)
+	}
 }
 
 // The three kinds of file are counted apart: different rules rest on each.
@@ -77,5 +80,8 @@ func TestSysvolFetchCountsGPOScriptsCutByCap(t *testing.T) {
 	}
 	if st.Files != 2 || st.CapSkipped != 1 || st.ScriptCapSkipped != 1 || st.PolicyCapSkipped != 0 || st.NetlogonCapSkipped != 0 {
 		t.Fatalf("stats %+v, want the GPO script skipped and the rest fetched", st)
+	}
+	if g := st.Gaps; g.Policy || !g.Scripts || g.Netlogon {
+		t.Fatalf("gaps %+v, want GPO scripts", g)
 	}
 }

@@ -67,7 +67,11 @@ type SysvolCopy struct {
 	PolicyCapSkipped   int
 	ScriptCapSkipped   int
 	NetlogonCapSkipped int
-	cleanup            func()
+	// Gaps is everything that is missing from the copy, the files above included.
+	Gaps SysvolGaps
+	// ACLsCut is true when some SYSVOL permissions could not be read.
+	ACLsCut bool
+	cleanup func()
 }
 
 // newSysvolCopy wraps a fresh temp folder. Until Cleanup runs, an interrupt (Ctrl-C), SIGTERM or
@@ -148,8 +152,8 @@ func fetchSYSVOLSession(cfg *model.ScanConfig, host string, gpos []model.GPO) (*
 	}
 	cp := newSysvolCopy(dest)
 	st, ferr := fetchSYSVOLStats(share, cfg.Domain, gpos, dest, maxSysvolTotal)
-	if ferr == nil {
-		cp.ACLs, cp.ACLsOK = collectSysvolACLs(smbShareFS{share}, cfg.Domain, gpos)
+	if ferr == nil && !st.Gaps.Lost {
+		cp.ACLs, cp.ACLsCut, cp.ACLsOK = collectSysvolACLs(smbShareFS{share}, cfg.Domain, gpos)
 	}
 	closeAll()
 	if ferr != nil {
@@ -158,8 +162,12 @@ func fetchSYSVOLSession(cfg *model.ScanConfig, host string, gpos []model.GPO) (*
 	}
 	if st.Files == 0 {
 		cp.Cleanup()
+		if st.Gaps.First != "" {
+			return nil, fmt.Errorf("SYSVOL reachable but no policy files could be read (%s)", st.Gaps.First)
+		}
 		return nil, errors.New("SYSVOL reachable but no policy files could be read")
 	}
+	cp.Gaps = st.Gaps
 	cp.CapSkipped, cp.PolicyCapSkipped = st.CapSkipped, st.PolicyCapSkipped
 	cp.ScriptCapSkipped, cp.NetlogonCapSkipped = st.ScriptCapSkipped, st.NetlogonCapSkipped
 	cp.UNCRoot = sysvolUNCRoot(cfg.Domain, st.DomainDir)
@@ -192,6 +200,7 @@ type sysvolFetchStats struct {
 	PolicyCapSkipped   int
 	ScriptCapSkipped   int
 	NetlogonCapSkipped int
+	Gaps               SysvolGaps
 }
 
 // fetchSYSVOLFrom copies the wanted files for every GPO and returns how many files were written.
@@ -202,8 +211,9 @@ func fetchSYSVOLFrom(fs remoteFS, domain string, gpos []model.GPO, dest string) 
 
 // fetchSYSVOLStats copies the wanted files, at most totalCap bytes in all. GPO policy files
 // (GptTmpl.inf, Registry.pol, GPP XML) come first, then GPO scripts, then NETLOGON scripts, so
-// large script folders cannot crowd out a Groups.xml with a cpassword. Files that the limit cuts
-// are counted, never dropped silently.
+// large script folders cannot crowd out a Groups.xml with a cpassword. What the limit cuts and
+// what cannot be read is recorded in Gaps, never dropped silently. When the connection breaks the
+// fetch ends: what was copied by then is kept, and the rest is recorded as missing.
 func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string, totalCap int) (sysvolFetchStats, error) {
 	var st sysvolFetchStats
 	base, err := findDomainDir(fs, domain)
@@ -212,93 +222,150 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 	}
 	st.DomainDir = base
 	total := 0
-	stageSkipped := &st.PolicyCapSkipped
+	// What is being read now: a gap concerns these files.
+	kind, guid, stageSkipped := sysvolFolders, "", &st.PolicyCapSkipped
+	unread := func(remote string, err error) {
+		st.Gaps.miss(kind, guid)
+		if st.Gaps.Lost {
+			return // the first failure was counted; what follows was not tried
+		}
+		st.Gaps.Lost = sysvolConnLost(err)
+		st.Gaps.unread(strings.TrimPrefix(remote, base+"/"), err)
+	}
+	// list reads a folder. ok=false: it could not be read, which is recorded, or is not there
+	// (err nil).
+	list := func(remote string) (infos []os.FileInfo, ok bool, err error) {
+		if st.Gaps.Lost {
+			unread(remote, nil)
+			return nil, false, errors.New("the connection was lost")
+		}
+		infos, err = fs.ReadDir(remote)
+		if err == nil {
+			return infos, true, nil
+		}
+		if sysvolMissing(err) {
+			return nil, false, nil
+		}
+		unread(remote, err)
+		return nil, false, err
+	}
 	save := func(remote, local string) {
-		fi, err := fs.Stat(remote)
-		if err != nil || fi.IsDir() || fi.Size() > maxSysvolFile {
+		if st.Gaps.Lost {
+			unread(remote, nil)
 			return
 		}
-		if total >= totalCap || total+int(fi.Size()) > totalCap {
+		fi, err := fs.Stat(remote)
+		if err == nil && fi.IsDir() {
+			return
+		}
+		if err == nil && fi.Size() > maxSysvolFile {
+			err = errSysvolFileSize
+		}
+		if err == nil && (total >= totalCap || total+int(fi.Size()) > totalCap) {
 			st.CapSkipped++
 			*stageSkipped++
+			st.Gaps.miss(kind, guid)
 			return
 		}
-		data, err := fs.ReadFile(remote)
+		var data []byte
+		if err == nil {
+			data, err = fs.ReadFile(remote)
+		}
 		if err != nil {
+			if !sysvolMissing(err) {
+				unread(remote, err)
+			}
 			return
 		}
-		if writeTempFile(local, data) == nil {
-			total += len(data)
-			st.Files++
+		if err := writeTempFile(local, data); err != nil {
+			unread(remote, err)
+			return
 		}
+		total += len(data)
+		st.Files++
 	}
 	// Mirror the names of {GUID} folders that belong to no GPO in AD (no files), so the walker
-	// can report them as orphaned.
-	known := map[string]bool{}
+	// can report them as orphaned. One that the account may not open is not: it is more likely
+	// the folder of a GPO that AD hides from the account too.
+	known, listed := map[string]bool{}, map[string]bool{}
 	for _, g := range gpos {
 		known[strings.ToLower(strings.Trim(g.GUID, "{}"))] = true
 	}
-	if infos, err := fs.ReadDir(path.Join(base, "Policies")); err == nil {
-		for _, fi := range infos {
-			if fi.IsDir() && guidDirRe.MatchString(fi.Name()) && !known[strings.ToLower(strings.Trim(fi.Name(), "{}"))] {
-				_ = mkTempDir(filepath.Join(dest, "Policies", fi.Name()))
-			}
+	infos, _, listErr := list(path.Join(base, "Policies"))
+	st.Gaps.Listing = listErr != nil
+	kind = sysvolPolicy
+	for _, fi := range infos {
+		if !fi.IsDir() || !guidDirRe.MatchString(fi.Name()) {
+			continue
 		}
+		listed[strings.ToLower(fi.Name())] = true
+		if known[strings.ToLower(strings.Trim(fi.Name(), "{}"))] {
+			continue
+		}
+		guid = fi.Name()
+		if _, _, err := list(path.Join(base, "Policies", guid)); err != nil {
+			st.Gaps.Listing = true
+			continue
+		}
+		_ = mkTempDir(filepath.Join(dest, "Policies", guid))
 	}
-	type gpoDir struct{ remote, local string }
+	type gpoDir struct{ guid, remote, local string }
 	var dirs []gpoDir
 	for _, g := range gpos {
 		guid := "{" + strings.Trim(g.GUID, "{}") + "}"
 		if !guidDirRe.MatchString(guid) {
 			continue
 		}
-		dirs = append(dirs, gpoDir{path.Join(base, "Policies", guid), filepath.Join(dest, "Policies", guid)})
+		dirs = append(dirs, gpoDir{guid, path.Join(base, "Policies", guid), filepath.Join(dest, "Policies", guid)})
 	}
 	// 1. GPO policy files. Record that the GPO folder exists even when it holds none of the
 	// wanted files, so the walker can tell "GPO sets nothing we parse" from "GPO folder missing".
+	var open []gpoDir
 	for _, d := range dirs {
-		if infos, err := fs.ReadDir(d.remote); err == nil && len(infos) > 0 {
+		guid = d.guid
+		infos, ok, err := list(d.remote)
+		if err != nil {
+			st.Gaps.folder(d.guid, errors.Is(err, os.ErrPermission) || listed[strings.ToLower(d.guid)])
+		}
+		if !ok {
+			continue
+		}
+		if len(infos) > 0 {
 			_ = mkTempDir(d.local)
 		}
+		open = append(open, d)
 		for _, rel := range sysvolFiles {
 			save(path.Join(d.remote, rel), filepath.Join(d.local, filepath.FromSlash(rel)))
 		}
 	}
 	// 2. GPO startup, shutdown, logon and logoff scripts.
-	stageSkipped = &st.ScriptCapSkipped
-	for _, d := range dirs {
+	kind, stageSkipped = sysvolScript, &st.ScriptCapSkipped
+	for _, d := range open {
 		for _, dir := range sysvolScriptDirs {
-			fetchScripts(fs, path.Join(d.remote, dir), filepath.Join(d.local, filepath.FromSlash(dir)), 0, save)
+			fetchScripts(list, path.Join(d.remote, dir), filepath.Join(d.local, filepath.FromSlash(dir)), 0, 3, save)
 		}
 	}
 	// 3. NETLOGON: SYSVOL\<domain>\scripts holds the logon scripts users' scriptPath points at.
-	stageSkipped = &st.NetlogonCapSkipped
-	if _, err := fs.ReadDir(path.Join(base, "scripts")); err == nil {
+	kind, stageSkipped = sysvolNetlogon, &st.NetlogonCapSkipped
+	if _, ok, _ := list(path.Join(base, "scripts")); ok {
 		_ = mkTempDir(filepath.Join(dest, "scripts"))
-		fetchScriptsDepth(fs, path.Join(base, "scripts"), filepath.Join(dest, "scripts"), 0, netlogonMaxDepth, save)
+		fetchScripts(list, path.Join(base, "scripts"), filepath.Join(dest, "scripts"), 0, netlogonMaxDepth, save)
 	}
 	return st, nil
 }
 
-func fetchScripts(fs remoteFS, rdir, ldir string, depth int, save func(remote, local string)) {
-	fetchScriptsDepth(fs, rdir, ldir, depth, 3, save)
-}
-
-func fetchScriptsDepth(fs remoteFS, rdir, ldir string, depth, maxDepth int, save func(remote, local string)) {
+func fetchScripts(list func(string) ([]os.FileInfo, bool, error), rdir, ldir string, depth, maxDepth int, save func(remote, local string)) {
 	if depth > maxDepth {
 		return
 	}
-	infos, err := fs.ReadDir(rdir)
-	if err != nil {
-		return
-	}
+	infos, _, _ := list(rdir)
 	for _, fi := range infos {
 		name := fi.Name()
 		if name == "" || name != path.Base(name) || strings.ContainsAny(name, `\/`) || name == ".." {
 			continue
 		}
 		if fi.IsDir() {
-			fetchScriptsDepth(fs, path.Join(rdir, name), filepath.Join(ldir, name), depth+1, maxDepth, save)
+			fetchScripts(list, path.Join(rdir, name), filepath.Join(ldir, name), depth+1, maxDepth, save)
 			continue
 		}
 		if isScriptFile(name) {

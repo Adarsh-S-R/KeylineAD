@@ -262,8 +262,8 @@ func registerPolicyChecks() {
 			if !data.Coverage.Sysvol {
 				return notEvaluable(sysvolReason)
 			}
-			if data.Coverage.SysvolPolicyCut || data.Coverage.SysvolScriptCut {
-				return notEvaluable(sysvolCutReason)
+			if data.Coverage.SysvolPolicyCut || data.Coverage.SysvolScriptCut || data.Coverage.SysvolListingCut {
+				return notEvaluable(sysvolCutReason(data))
 			}
 			return secure()
 		}

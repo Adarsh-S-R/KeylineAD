@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"os"
 	"path"
 	"strings"
 
@@ -34,30 +35,52 @@ var netlogonExecutable = map[string]bool{
 	".kix": true, ".exe": true, ".dll": true, ".msi": true, ".psm1": true, ".hta": true,
 }
 
+// watchedFS notes whether a listing or lookup failed for another reason than a missing file.
+type watchedFS struct {
+	remoteFS
+	cut bool
+}
+
+func (w *watchedFS) ReadDir(dir string) ([]os.FileInfo, error) {
+	infos, err := w.remoteFS.ReadDir(dir)
+	w.cut = w.cut || err != nil && !sysvolMissing(err)
+	return infos, err
+}
+
+func (w *watchedFS) Stat(name string) (os.FileInfo, error) {
+	fi, err := w.remoteFS.Stat(name)
+	w.cut = w.cut || err != nil && !sysvolMissing(err)
+	return fi, err
+}
+
 // collectSysvolACLs reads the owner and DACL of the domain's SYSVOL folder, Policies, scripts
 // (NETLOGON) and its executable files, and of each GPO's folder, Machine/User folders, the
-// policy files kad parses and the GPO's scripts. ok=false when the share cannot read security
-// descriptors or nothing could be read.
-func collectSysvolACLs(fs remoteFS, domain string, gpos []model.GPO) ([]model.SysvolACL, bool) {
-	sr, can := fs.(sdReader)
+// policy files kad parses and the GPO's scripts. cut is true when some of them could not be read.
+// ok=false when the share cannot read security descriptors or nothing could be read.
+func collectSysvolACLs(share remoteFS, domain string, gpos []model.GPO) (acls []model.SysvolACL, cut, ok bool) {
+	fs := &watchedFS{remoteFS: share}
+	sr, can := share.(sdReader)
 	if !can {
-		return nil, false
+		return nil, false, false
 	}
 	base, err := findDomainDir(fs, domain)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	var out []model.SysvolACL
 	read := func(rel, kind, guid string, isDir bool) {
 		if len(out) >= sysvolACLLimit {
+			fs.cut = true
 			return
 		}
 		raw, err := sr.ReadSD(path.Join(base, rel))
-		if err != nil || len(raw) == 0 {
+		if err != nil {
+			fs.cut = fs.cut || !sysvolMissing(err)
 			return
 		}
 		owner, aces := parseSDRaw(raw)
 		if owner == "" && aces == nil {
+			fs.cut = true
 			return
 		}
 		out = append(out, model.SysvolACL{Path: rel, IsDir: isDir, Kind: kind, GPOGUID: guid, OwnerSID: owner, ACEs: aces})
@@ -117,7 +140,7 @@ func collectSysvolACLs(fs remoteFS, domain string, gpos []model.GPO) ([]model.Sy
 			sysvolScriptACLs(fs, base, path.Join(gdir, dir), key, 0, read)
 		}
 	}
-	return out, len(out) > 0
+	return out, fs.cut, len(out) > 0
 }
 
 func sysvolScriptACLs(fs remoteFS, base, rel, guid string, depth int, read func(rel, kind, guid string, isDir bool)) {

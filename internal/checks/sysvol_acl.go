@@ -33,6 +33,10 @@ func svNotCollected(data *model.ScanData) (model.CheckResult, bool) {
 	return model.CheckResult{}, false
 }
 
+const svCutReason = "the permissions of some SYSVOL folders or files could not be read; nothing was found in the rest"
+
+func svACLsCut(data *model.ScanData) bool { return covKnown(data) && data.Coverage.SysvolACLsCut }
+
 // svRightNames turns a file access mask into the write rights it holds.
 func svRightNames(m uint32, isDir bool) string {
 	var out []string
@@ -145,6 +149,9 @@ func svCheckItems(data *model.ScanData, kinds map[string]bool) model.CheckResult
 	if !evaluated {
 		return notEvaluable("no matching SYSVOL folder or file permissions were read")
 	}
+	if svACLsCut(data) {
+		return notEvaluable(svCutReason)
+	}
 	return secure()
 }
 
@@ -189,6 +196,9 @@ func svCheckRODCWrite(data *model.ScanData) model.CheckResult {
 	}
 	if len(out) > 0 {
 		return vulnerable(len(out), out...)
+	}
+	if svACLsCut(data) {
+		return notEvaluable(svCutReason)
 	}
 	return secure()
 }

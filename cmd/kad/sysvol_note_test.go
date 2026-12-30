@@ -22,19 +22,34 @@ func TestSysvolCapNote(t *testing.T) {
 
 func TestMarkSysvolCut(t *testing.T) {
 	for _, c := range []struct {
-		name                      string
-		sv                        collector.SysvolCopy
-		policy, scripts, netlogon bool
+		name                               string
+		gaps                               collector.SysvolGaps
+		policy, scripts, listing, netlogon bool
 	}{
-		{"nothing cut", collector.SysvolCopy{}, false, false, true},
-		{"policy files", collector.SysvolCopy{CapSkipped: 1, PolicyCapSkipped: 1}, true, false, true},
-		{"GPO scripts", collector.SysvolCopy{CapSkipped: 1, ScriptCapSkipped: 1}, false, true, true},
-		{"NETLOGON scripts", collector.SysvolCopy{CapSkipped: 1, NetlogonCapSkipped: 1}, false, false, false},
+		{"nothing missing", collector.SysvolGaps{}, false, false, false, true},
+		{"policy files", collector.SysvolGaps{Policy: true, GPOs: []string{"{A}"}}, true, false, false, true},
+		{"GPO scripts", collector.SysvolGaps{Scripts: true}, false, true, false, true},
+		{"NETLOGON scripts", collector.SysvolGaps{Netlogon: true}, false, false, false, false},
+		{"folder list", collector.SysvolGaps{Listing: true}, false, false, true, true},
 	} {
 		data, cov := &model.ScanData{NetlogonScanned: true}, &model.Coverage{}
-		markSysvolCut(data, cov, &c.sv)
-		if cov.SysvolPolicyCut != c.policy || cov.SysvolScriptCut != c.scripts || data.NetlogonScanned != c.netlogon {
-			t.Errorf("%s: policy %v scripts %v NETLOGON scanned %v", c.name, cov.SysvolPolicyCut, cov.SysvolScriptCut, data.NetlogonScanned)
+		markSysvolCut(data, cov, &c.gaps)
+		if cov.SysvolPolicyCut != c.policy || cov.SysvolScriptCut != c.scripts || cov.SysvolListingCut != c.listing ||
+			data.NetlogonScanned != c.netlogon || cov.NetlogonCut == c.netlogon || len(cov.SysvolCutGPOs) != len(c.gaps.GPOs) {
+			t.Errorf("%s: %+v, NETLOGON scanned %v", c.name, cov, data.NetlogonScanned)
 		}
+	}
+}
+
+func TestSysvolUnreadNote(t *testing.T) {
+	if n := sysvolUnreadNote(&collector.SysvolGaps{Policy: true}); n != "" {
+		t.Errorf("files cut at the size limit have their own note: %q", n)
+	}
+	n := sysvolUnreadNote(&collector.SysvolGaps{Unread: 3, First: `Policies\{A}\Machine\Registry.pol: access denied`})
+	if l := sysvolUnreadNote(&collector.SysvolGaps{Unread: 1, First: "scripts: EOF", Lost: true}); !strings.Contains(l, "connection broke at scripts: EOF") {
+		t.Errorf("note: %q", l)
+	}
+	if !strings.Contains(n, "3 file(s) or folder(s)") || !strings.Contains(n, `first Policies\{A}\Machine\Registry.pol: access denied`) {
+		t.Errorf("note: %q", n)
 	}
 }

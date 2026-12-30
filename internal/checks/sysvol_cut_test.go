@@ -57,7 +57,7 @@ func changed(t *testing.T, before, after map[string]model.CheckResult) []string 
 			continue
 		}
 		ids = append(ids, id)
-		if b.Outcome != model.OutcomeSecure || a.Outcome != model.OutcomeNotEvaluable || !strings.Contains(a.NotEvaluableReason, "size limit") {
+		if b.Outcome != model.OutcomeSecure || a.Outcome != model.OutcomeNotEvaluable || !strings.Contains(a.NotEvaluableReason, "not all read") {
 			t.Errorf("%s: %s -> %s (%s)", id, b.Outcome, a.Outcome, a.NotEvaluableReason)
 		}
 	}
@@ -65,7 +65,7 @@ func changed(t *testing.T, before, after map[string]model.CheckResult) []string 
 	return ids
 }
 
-// When the SYSVOL copy left out GPO files at its size limit, a rule that rests on those files
+// When GPO files were not read, a rule that rests on those files
 // cannot say Secure. Rules that do not read them keep their answer.
 func TestRulesOnGPOFilesNeedTheWholeSYSVOLCopy(t *testing.T) {
 	fromFiles := []string{"kad-auth-012", "kad-auth-015", "kad-auth-028", "kad-cfg-001", "kad-cfg-006", "kad-cfg-007",
@@ -94,8 +94,8 @@ func TestRulesOnGPOFilesNeedTheWholeSYSVOLCopy(t *testing.T) {
 	// NETLOGON scripts left out: some were read, or none.
 	for _, read := range []int{2, 0} {
 		d = hardenedByGPO()
-		d.NetlogonScanned, d.NetlogonScripts = false, read
-		if r := outcomes(d)["kad-cfg-072"]; r.Outcome != model.OutcomeNotEvaluable || strings.Contains(r.NotEvaluableReason, "size limit") != (read > 0) {
+		d.NetlogonScanned, d.NetlogonScripts, d.Coverage.NetlogonCut = false, read, true
+		if r := outcomes(d)["kad-cfg-072"]; r.Outcome != model.OutcomeNotEvaluable || !strings.Contains(r.NotEvaluableReason, "not all of NETLOGON") {
 			t.Errorf("%d NETLOGON scripts read: %s (%s), want NotEvaluable", read, r.Outcome, r.NotEvaluableReason)
 		}
 	}
@@ -123,5 +123,123 @@ func TestRulesOnGPOFilesNeedTheWholeSYSVOLCopy(t *testing.T) {
 		if res[id].Outcome != model.OutcomeVulnerable {
 			t.Errorf("%s: %s, want Vulnerable", id, res[id].Outcome)
 		}
+	}
+}
+
+// A GPO whose files the scan account may not open counts only where it applies: linked to an OU
+// without DCs it says nothing about the DCs, and unlinked it changes no setting at all.
+func TestUnreadGPOCountsWhereItApplies(t *testing.T) {
+	const hidden = "{B}"
+	onDCs := []string{"kad-auth-012", "kad-auth-015", "kad-auth-028", "kad-cfg-007", "kad-cfg-024", "kad-cfg-029", "kad-dir-019", "kad-pam-049"}
+	anywhere := []string{"kad-cfg-006", "kad-cfg-010", "kad-cfg-013", "kad-cfg-018", "kad-cfg-019", "kad-cfg-020", "kad-cfg-021", "kad-cfg-027", "kad-cfg-030", "kad-cfg-037"}
+	all := slices.Sorted(slices.Values(append(append([]string{"kad-cfg-001"}, onDCs...), anywhere...)))
+	inAnyOU := slices.Sorted(slices.Values(append([]string{"kad-cfg-001"}, anywhere...)))
+	lab := func() *model.ScanData {
+		d := hardenedByGPO()
+		d.Computers[0].IsEnabled = true
+		return d
+	}
+	full := outcomes(lab())
+	for _, c := range []struct {
+		name string
+		link func(*model.ScanData)
+		want []string
+	}{
+		{"wins on the whole domain", func(d *model.ScanData) {
+			d.DomainGPLinks = append(d.DomainGPLinks, model.GPLink{GUID: hidden, Enforced: true, Order: 2})
+		}, all},
+		{"linked to an OU with one computer", func(d *model.ScanData) { d.OUs[0].GPLinks = []model.GPLink{{GUID: hidden, Order: 1}} }, inAnyOU},
+		{"not linked", func(*model.ScanData) {}, []string{"kad-cfg-001"}},
+		{"link disabled", func(d *model.ScanData) {
+			d.DomainGPLinks = append(d.DomainGPLinks, model.GPLink{GUID: hidden, Order: 1, Disabled: true})
+		}, []string{"kad-cfg-001"}},
+		{"links not read", func(d *model.ScanData) { d.GPLinkScopeCollected = false }, nil},
+	} {
+		for _, inAD := range []bool{true, false} { // AD may hide the GPO object from the account as well
+			d := lab()
+			d.Coverage.SysvolPolicyCut, d.Coverage.SysvolCutGPOs = true, []string{hidden}
+			if inAD {
+				d.GPOs = append(d.GPOs, model.GPO{GUID: hidden, Name: "Finance", DN: "CN={B},CN=Policies,CN=System,DC=corp,DC=local"})
+			}
+			c.link(d)
+			if c.want == nil {
+				if r := outcomes(d)["kad-cfg-010"]; r.Outcome != model.OutcomeNotEvaluable {
+					t.Errorf("%s: %s, want NotEvaluable", c.name, r.Outcome)
+				}
+				continue
+			}
+			got := outcomes(d)
+			got["kad-dir-032"] = full["kad-dir-032"] // reports GPOs that apply nowhere
+			if ids := changed(t, full, got); !slices.Equal(ids, c.want) {
+				t.Errorf("%s, in AD %v: changed %v, want %v", c.name, inAD, ids, c.want)
+			}
+			if why := got["kad-cfg-001"].NotEvaluableReason; inAD != strings.Contains(why, "Finance") {
+				t.Errorf("%s, in AD %v: %s", c.name, inAD, why)
+			}
+		}
+	}
+}
+
+// A rule whose settings worstGPO does not know must not stay Secure by mistake: the worst settings
+// everywhere have to turn every rule around that rests on GPO files.
+func TestWorstGPOTouchesEveryRuleOnGPOFiles(t *testing.T) {
+	d := hardenedByGPO()
+	full, none, worst := outcomes(d), outcomes(withoutGPOFiles(d)), outcomes(withWorstGPOs(d, nil, true))
+	n := 0
+	for id, r := range full {
+		if r.Outcome != model.OutcomeSecure || none[id].Outcome == model.OutcomeSecure || id == "kad-cfg-001" {
+			continue
+		}
+		n++
+		if worst[id].Outcome == model.OutcomeSecure {
+			t.Errorf("%s rests on GPO files, but the worst settings do not change it", id)
+		}
+	}
+	if n < 18 {
+		t.Errorf("only %d rules rest on GPO files here", n)
+	}
+}
+
+// Policy folders and permissions that could not be looked at leave these rules without an answer.
+func TestSysvolFoldersAndPermissionsNotRead(t *testing.T) {
+	d := hardenedByGPO()
+	d.SysvolACLsCollected = true
+	d.SysvolACLs = []model.SysvolACL{{Path: "Policies", IsDir: true, Kind: "policies"}, {Path: "scripts", IsDir: true, Kind: "netlogon"}}
+	rules := []string{"kad-cfg-011", "kad-cfg-015", "kad-dir-039", "kad-pam-011"}
+	full := outcomes(d)
+	for _, id := range rules {
+		if full[id].Outcome != model.OutcomeSecure {
+			t.Fatalf("%s: %s (%s)", id, full[id].Outcome, full[id].NotEvaluableReason)
+		}
+	}
+	d.Coverage.SysvolListingCut, d.Coverage.SysvolACLsCut = true, true
+	cut := outcomes(d)
+	for _, id := range rules {
+		if cut[id].Outcome != model.OutcomeNotEvaluable {
+			t.Errorf("%s: %s, want NotEvaluable", id, cut[id].Outcome)
+		}
+	}
+	missing := false
+	d.GPOs = append(d.GPOs, model.GPO{GUID: "{C}", Name: "Lost", SysvolFolderFound: &missing})
+	if r := outcomes(d)["kad-dir-039"]; r.Outcome != model.OutcomeVulnerable {
+		t.Errorf("a folder known to be missing: %s", r.Outcome)
+	}
+}
+
+// A rule on a setting that worstGPO does not set keeps the careful answer.
+func TestUnknownGPOSettingIsNotRuledOut(t *testing.T) {
+	d := hardenedByGPO()
+	d.GPOs[0].RegistrySettings["new\\setting"] = uint32(1)
+	d.Coverage.SysvolPolicyCut, d.Coverage.SysvolCutGPOs = true, []string{"{B}"}
+	rule := func(d *model.ScanData) model.CheckResult {
+		for _, g := range d.GPOs {
+			if g.RegistrySettings != nil {
+				return secure()
+			}
+		}
+		return notEvaluable("not read")
+	}
+	if !newGPOFileGaps(d).matter("test", rule) {
+		t.Error("a rule that no worst setting touches was called safe")
 	}
 }

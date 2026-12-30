@@ -34,7 +34,7 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 	beginRunCache()
 	defer endRunCache()
 	var results []model.CheckResult
-	var noGPOFiles *model.ScanData
+	var gaps *gpoFileGaps
 	for _, meta := range config.AllChecks() {
 		fn, ok := Registry[meta.TestID]
 		if !ok {
@@ -71,11 +71,11 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 				}
 			}
 			if result.Outcome == model.OutcomeSecure && covKnown(data) && data.Coverage.SysvolPolicyCut {
-				if noGPOFiles == nil {
-					noGPOFiles = withoutGPOFiles(data)
+				if gaps == nil {
+					gaps = newGPOFileGaps(data)
 				}
-				if evaluate(meta.TestID, fn, noGPOFiles).Outcome != model.OutcomeSecure {
-					result = notEvaluable(sysvolCutReason)
+				if gaps.matter(meta.TestID, fn) {
+					result = notEvaluable(sysvolCutReason(data))
 				}
 			}
 		}

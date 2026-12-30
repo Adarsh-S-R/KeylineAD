@@ -478,13 +478,27 @@ func sysvolCapNote(sv *collector.SysvolCopy) string {
 	return note + "; mount SYSVOL and use --sysvol to read all of it."
 }
 
-// markSysvolCut records which kinds of files the SYSVOL copy left out at its size limit, so the
-// rules that read them do not take what was read for all there is.
-func markSysvolCut(data *model.ScanData, cov *model.Coverage, sv *collector.SysvolCopy) {
-	cov.SysvolPolicyCut = sv.PolicyCapSkipped > 0
-	cov.SysvolScriptCut = sv.ScriptCapSkipped > 0
-	if sv.NetlogonCapSkipped > 0 {
+// sysvolUnreadNote says how many SYSVOL files and folders exist but could not be read ("" for
+// none), and names the first.
+func sysvolUnreadNote(g *collector.SysvolGaps) string {
+	if g.Unread == 0 {
+		return ""
+	}
+	if g.Lost {
+		return fmt.Sprintf("SYSVOL: the connection broke at %s. What came after it was not read, and rules that depend on it and found nothing in the rest were not evaluated.", g.First)
+	}
+	return fmt.Sprintf("SYSVOL: %d file(s) or folder(s) could not be read, first %s. Rules that depend on them and found nothing in the rest were not evaluated.", g.Unread, g.First)
+}
+
+// markSysvolCut records which kinds of files are missing from the read of SYSVOL, so the rules
+// that need them do not take what was read for all there is.
+func markSysvolCut(data *model.ScanData, cov *model.Coverage, g *collector.SysvolGaps) {
+	cov.SysvolPolicyCut, cov.SysvolCutGPOs = g.Policy, g.GPOs
+	cov.SysvolScriptCut = g.Scripts
+	cov.SysvolListingCut = g.Listing
+	if g.Netlogon {
 		data.NetlogonScanned = false
+		cov.NetlogonCut = true
 	}
 }
 
@@ -1008,6 +1022,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 				defer sv.Cleanup()
 				sysvolRoot, sysvolShown = sv.Root, sv.UNCRoot
 				data.SysvolACLs, data.SysvolACLsCollected = sv.ACLs, sv.ACLsOK
+				cov.SysvolACLsCut = sv.ACLsCut
 				if !sv.ACLsOK {
 					cov.Notes = append(cov.Notes, "SYSVOL file permissions could not be read; SYSVOL permission rules were not evaluated.")
 				}
@@ -1025,12 +1040,17 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		svCopy.Cleanup()
 		failed("SYSVOL", "SYSVOL policy files could not be read.", svErr)
 		if sv != nil {
+			if svCopy != nil {
+				sv.Gaps.Add(svCopy.Gaps)
+			}
+			if note := sysvolUnreadNote(&sv.Gaps); note != "" {
+				term.Printf("[!] %s\n", note)
+				cov.Notes = append(cov.Notes, note)
+			}
 			gpos = collector.ApplyToGPOs(gpos, sv)
 			data.SysvolOrphanFolders, data.SysvolListed = sv.OrphanFolders, sv.Listed
 			data.NetlogonScanned, data.NetlogonScripts = sv.NetlogonListed, sv.NetlogonScripts
-			if svCopy != nil {
-				markSysvolCut(data, cov, svCopy)
-			}
+			markSysvolCut(data, cov, &sv.Gaps)
 			for _, f := range sv.NetlogonCredentials {
 				data.LogonScriptCredentials = append(data.LogonScriptCredentials,
 					model.LogonScriptCredential{File: f.File, LineNum: f.LineNum, Reason: f.Reason, Line: f.Line})
@@ -1038,7 +1058,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 			cov.Sysvol = sv.GPOsFound > 0 && sv.FilesParsed > 0
 			if !cov.Sysvol {
 				cov.Notes = append(cov.Notes, "No GPO policy files were found under the SYSVOL path; GPO file settings were not read.")
-			} else if missing := len(gpos) - sv.GPOsFound; missing > 0 {
+			} else if missing := len(gpos) - sv.GPOsFound - len(sv.Gaps.Folders); missing > 0 {
 				cov.Notes = append(cov.Notes, fmt.Sprintf("%d GPO folder(s) were missing from SYSVOL.", missing))
 			}
 			for _, e := range sv.Errors {

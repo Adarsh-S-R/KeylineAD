@@ -831,7 +831,7 @@ type ScanData struct {
 	SysvolOrphanFolders []string `json:"sysvolOrphanFolders,omitempty"`
 	SysvolListed        bool     `json:"sysvolListed,omitempty"`
 	// NetlogonScanned is true when SYSVOL's scripts folder (the NETLOGON share) was listed and
-	// its logon scripts read, none left out at the size limit; NetlogonScripts counts the script
+	// its logon scripts read, none left out (see Coverage.NetlogonCut); NetlogonScripts counts the script
 	// files read. LogonScriptCredentials are the lines in those scripts that hold a literal credential.
 	NetlogonScanned        bool                    `json:"netlogonScanned,omitempty"`
 	NetlogonScripts        int                     `json:"netlogonScripts,omitempty"`
@@ -1045,11 +1045,20 @@ type Coverage struct {
 	CAProbes        bool   `json:"caProbes,omitempty"`
 	HostSweep       bool   `json:"hostSweep,omitempty"` // --sweep-hosts ran
 	TemplateACLs    bool   `json:"templateAcls,omitempty"`
-	// SysvolPolicyCut and SysvolScriptCut are true when the SYSVOL copy reached its size limit and
-	// left out GPO policy files or GPO scripts. A rule that finds nothing in the files that were
-	// read is then not Secure.
-	SysvolPolicyCut bool `json:"sysvolPolicyCut,omitempty"`
-	SysvolScriptCut bool `json:"sysvolScriptCut,omitempty"`
+	// SysvolPolicyCut and SysvolScriptCut are true when GPO policy files or GPO scripts exist that
+	// were not read: the scan account may not open them, the connection broke, or the SYSVOL copy
+	// reached its size limit. A rule that finds nothing in the files that were read is then not
+	// Secure when a missing one could change that. SysvolCutGPOs names the GPOs ({GUID}) whose
+	// policy files are missing, also ones that AD does not show to the scan account; it is empty
+	// when they are not known. NetlogonCut is the same for NETLOGON scripts.
+	SysvolPolicyCut bool     `json:"sysvolPolicyCut,omitempty"`
+	SysvolScriptCut bool     `json:"sysvolScriptCut,omitempty"`
+	SysvolCutGPOs   []string `json:"sysvolCutGpos,omitempty"`
+	NetlogonCut     bool     `json:"netlogonCut,omitempty"`
+	// SysvolListingCut is true when it is not known for every policy folder whether it exists or
+	// belongs to a GPO, SysvolACLsCut when some SYSVOL permissions could not be read.
+	SysvolListingCut bool `json:"sysvolListingCut,omitempty"`
+	SysvolACLsCut    bool `json:"sysvolAclsCut,omitempty"`
 	// UnreadACLs lists the kinds of critical objects of which some permissions could not be read:
 	// "domain" (its root), "adminsdholder", "ou" (Domain Controllers), "schema", "pki" and "admins"
 	// (groups and users with adminCount=1). A rule that finds nothing in the rest is not Secure.
