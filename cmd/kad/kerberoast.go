@@ -8,7 +8,6 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/kerberoast"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/output"
-	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 	"github.com/spf13/cobra"
 )
@@ -33,6 +32,7 @@ func kerberoastCmd() *cobra.Command {
 			"Give --spn directly, or --db/--scan-id to pull every SPN kad's own kad-auth-004\n" +
 			"(Kerberoastable Accounts) finding already flagged in a stored scan. AES tickets given by\n" +
 			"--spn also need --account, the account that owns the SPN: its name salts the AES key.",
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
 			var targets []kerberoast.Target
@@ -102,19 +102,14 @@ func kerberoastCmd() *cobra.Command {
 // targetsFromScan pulls the affected accounts' SPNs and names straight from the stored kad-auth-004
 // (Kerberoastable Accounts) finding, so a user doesn't have to re-type what kad already found.
 func targetsFromScan(dbPath, scanID string) ([]kerberoast.Target, error) {
-	// store.Open creates a missing file, which would leave an empty database behind and hide
-	// the real problem behind "no rows in result set".
-	if _, err := os.Stat(dbPath); err != nil {
-		return nil, fmt.Errorf("open sqlite %s: %w (set --db or KAD_DB to the database that holds scan %s)", dbPath, err, scanID)
-	}
-	st, err := store.Open(dbPath)
+	st, err := openStored(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)
 	}
 	defer st.Close()
 	sr, _, _, err := st.GetScan(scanID)
 	if err != nil {
-		return nil, fmt.Errorf("load scan %s: %w", scanID, err)
+		return nil, err
 	}
 	if sr.ScanData == nil {
 		return nil, fmt.Errorf("scan %s has no stored scan data", scanID)

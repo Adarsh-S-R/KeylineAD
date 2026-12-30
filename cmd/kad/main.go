@@ -5,6 +5,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -129,6 +130,12 @@ func rootCmd() *cobra.Command {
 	root.AddCommand(scansCmd())
 	root.AddCommand(reportCmd())
 	root.AddCommand(kerberoastCmd())
+	// cobra adds this command itself, and shows its help for a mistyped shell name as if nothing
+	// was wrong.
+	root.InitDefaultCompletionCmd()
+	if c, _, err := root.Find([]string{"completion"}); err == nil {
+		c.RunE = func(cmd *cobra.Command, args []string) error { return cmd.Help() }
+	}
 	return root
 }
 
@@ -174,6 +181,7 @@ func scanCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "scan",
 		Short: "Run an AD security scan",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
 			cfg.PasswordSet = cmd.Flags().Changed("password")
@@ -689,6 +697,7 @@ func uiCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ui",
 		Short: "Start local KeylineAD Web UI & Analysis REST API",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
 			if !isLoopbackListenAddr(listen) && os.Getenv("KEYLINEAD_ALLOW_REMOTE") != "1" {
@@ -732,15 +741,22 @@ func scansCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "scans",
 		Short: "Manage, diff, and export stored SQLite scans",
+		Args:  cobra.NoArgs, // a mistyped subcommand
+		RunE:  func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
 	cmd.PersistentFlags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path")
 
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List stored scans",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
-			st, err := store.Open(dbPath)
+			st, err := openStored(dbPath)
+			if errors.Is(err, os.ErrNotExist) {
+				fmt.Printf("No scans stored: %s does not exist.\n", listCell(absPath(dbPath)))
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -773,7 +789,7 @@ func scansCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
-			st, err := store.Open(dbPath)
+			st, err := openStored(dbPath)
 			if err != nil {
 				return err
 			}
@@ -798,7 +814,7 @@ func scansCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
-			st, err := store.Open(dbPath)
+			st, err := openStored(dbPath)
 			if err != nil {
 				return err
 			}
@@ -829,7 +845,7 @@ func scansCmd() *cobra.Command {
 			if err := checkFormat(expFmt, reportFormats...); err != nil {
 				return err
 			}
-			st, err := store.Open(dbPath)
+			st, err := openStored(dbPath)
 			if err != nil {
 				return err
 			}
@@ -856,6 +872,31 @@ func scansCmd() *cobra.Command {
 
 	cmd.AddCommand(listCmd, diffCmd, simCmd, exportCmd)
 	return cmd
+}
+
+// openStored opens the database a command reads scans from. store.Open would make a missing one,
+// and leave an empty file behind for a mistyped path.
+func openStored(dbPath string) (*store.Store, error) {
+	if !strings.HasPrefix(dbPath, "file:") {
+		if _, err := os.Stat(cmp.Or(dbPath, "keylinead.db")); err != nil {
+			return nil, fmt.Errorf("%w (set --db or KAD_DB to the database that holds the scans)", err)
+		}
+	}
+	return store.Open(dbPath)
+}
+
+// noArgs refuses arguments a command would ignore. A switch with a space before its value, such as
+// --tls-verify false, leaves the value as an argument and stays on.
+func noArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	cmd.SilenceUsage = true
+	hint := ""
+	if a := strings.ToLower(args[0]); a == "true" || a == "false" {
+		hint = fmt.Sprintf("; write a switch as --name=%s", a)
+	}
+	return fmt.Errorf("%s takes no argument, but was given %q%s", cmd.CommandPath(), args[0], hint)
 }
 
 // listCell is term.Clean for one cell of a one-line-per-item list: line breaks and tabs become
