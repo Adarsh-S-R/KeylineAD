@@ -722,7 +722,7 @@
   {
     "id": "kad-dir-027",
     "name": "Non-Default Permissions on AdminSDHolder",
-    "description": "The AdminSDHolder object defines the permissions for all protected groups and users in AD. Unauthorized modifications to this ACL allow attackers to maintain persistent access to all high-privileged accounts. Secure state requires strict, default-only ACLs.",
+    "description": "The AdminSDHolder object defines the permissions for all protected groups and users in AD. Unauthorized modifications to this ACL allow attackers to maintain persistent access to all high-privileged accounts. Entries for accounts and groups that are privileged already are listed too when Windows, the domain preparation or Exchange does not add them: they give no more rights today, but they survive removal from the privileged group. Secure state requires strict, default-only ACLs.",
     "hacker_insight": "Attackers add their own accounts to the AdminSDHolder ACL to ensure they retain Domain Admin rights even if their group membership is removed.",
     "verification_cmd": "(Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "remediation_summary": "Remove the entries that are not part of the default AdminSDHolder permissions. Do not use dsacls /resetDefaultDACL here: it applies the generic container defaults, not the AdminSDHolder ones.",

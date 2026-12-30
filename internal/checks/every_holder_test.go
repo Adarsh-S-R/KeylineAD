@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -77,5 +78,59 @@ func TestShadowCredentialTargetsAreAccounts(t *testing.T) {
 	}
 	if got := r.AffectedObjects[3].DisplayName; !strings.Contains(got, "AdminSDHolder") || !strings.Contains(got, "copies this right to every protected account") {
 		t.Errorf("AdminSDHolder is no account itself, the line must say why it counts: %q", got)
+	}
+}
+
+// AdminSDHolder: everyone outside the default entries is named, also a group that is privileged by
+// nesting, which keeps the control after it leaves the admin group. Default holders are not.
+func TestAdminSDHolderNamesPrivilegedNonDefaultHolders(t *testing.T) {
+	const dom = "S-1-5-21-7-8-9"
+	dn := func(s string) string { return "CN=" + s + ",CN=Users,DC=corp,DC=local" }
+	group := func(name, sid string, members ...string) model.Group {
+		return model.Group{SAMAccountName: name, SID: sid, DN: dn(name), Members: members}
+	}
+	mk := func(sids ...string) *model.ScanData {
+		var aces []model.ACE
+		for _, s := range sids {
+			aces = append(aces, model.ACE{PrincipalSID: s, IsAllow: true, AccessMask: 0xF01FF})
+		}
+		d := &model.ScanData{
+			Domain: &model.DomainInfo{FQDN: "corp.local", SID: dom},
+			Groups: []model.Group{
+				group("Administrators", "S-1-5-32-544", dn("Domain Admins"), dn("Ops Core"), dn("Organization Management")),
+				group("Domain Admins", dom+"-512", dn("boss")),
+				group("Account Operators", "S-1-5-32-548"),
+				group("Ops Core", dom+"-1600"), group("Organization Management", dom+"-1601"), group("Desk", dom+"-1602"),
+			},
+			Accounts: []model.Account{{SAMAccountName: "boss", SID: dom + "-1500", DN: dn("boss"), IsEnabled: true}},
+			ACLs:     []model.ObjectACL{{ObjectDN: "CN=AdminSDHolder,CN=System,DC=corp,DC=local", ObjectType: "adminsdholder", ACEs: aces}},
+		}
+		acl.MarkPrivileged(d)
+		return d
+	}
+	defaults := []string{"S-1-5-18", "S-1-5-32-544", dom + "-512", dom + "-519", dom + "-526", dom + "-527", "S-1-5-10", dom + "-1601"}
+	if r := Registry["kad-dir-027"](mk(defaults...)); r.Outcome != model.OutcomeSecure {
+		t.Fatalf("default holders: %s %+v", r.Outcome, r.AffectedObjects)
+	}
+	r := Registry["kad-dir-027"](mk(append(defaults, dom+"-1600", dom+"-1500", "S-1-5-32-548", dom+"-1602")...))
+	got := map[string]string{}
+	for _, o := range r.AffectedObjects {
+		got[o.ID] = o.DisplayName
+	}
+	if len(got) != 4 || r.AffectedCount != 4 {
+		t.Fatalf("want the nested group, the admin account, Account Operators and the ordinary group: %+v", r.AffectedObjects)
+	}
+	for sid, want := range map[string][2]bool{ // not a default entry, keeps it after leaving the group
+		dom + "-1600": {true, true}, dom + "-1500": {true, true}, "S-1-5-32-548": {true, false}, dom + "-1602": {false, false},
+	} {
+		if n := got[sid]; n == "" || strings.Contains(n, "not a default entry") != want[0] || strings.Contains(n, "after it leaves the group") != want[1] {
+			t.Errorf("%s: %q", sid, n)
+		}
+	}
+	// Control of an admin group by a group nested in Administrators gives it nothing new.
+	d := mk()
+	d.ACLs = append(d.ACLs, model.ObjectACL{ObjectDN: dn("Domain Admins"), ObjectType: "group", ACEs: []model.ACE{{PrincipalSID: dom + "-1600", IsAllow: true, AccessMask: 0xF01FF}}})
+	if r := Registry["kad-pam-001"](d); len(r.AffectedObjects) != 0 {
+		t.Errorf("kad-pam-001 is about principals that are not privileged: %+v", r.AffectedObjects)
 	}
 }

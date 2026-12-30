@@ -8,10 +8,35 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
+// defaultSDHolder reports whether a trusted principal holds rights on AdminSDHolder by default:
+// SYSTEM, Administrators, Domain Admins and Enterprise Admins from Windows itself, Key Admins and
+// Enterprise Key Admins from the 2016 domain preparation, and the groups Exchange setup adds. SELF,
+// CREATOR OWNER and OWNER RIGHTS stand for nobody in particular.
+func defaultSDHolder(data *model.ScanData, sid string, priv map[string]bool) bool {
+	for _, wk := range []string{"S-1-5-18", "S-1-5-32-544", "S-1-5-10", "S-1-3-0", acl.OwnerRightsSID} {
+		if r1BuiltinSID(sid, wk) {
+			return true
+		}
+	}
+	for _, rid := range []string{"-512", "-519", "-526", "-527"} {
+		if strings.HasSuffix(sid, rid) && acl.IsPrivilegedSIDIn(sid, privMembership(priv)) {
+			return true
+		}
+	}
+	for _, g := range data.Groups {
+		if g.SID == sid {
+			return exchangeAdminGroup(g.SAMAccountName)
+		}
+	}
+	return false
+}
+
 func registerDirectoryChecks() {
 
 	// Non-Default Permissions on AdminSDHolder: a non-Tier-0 principal holds a takeover right on
-	// AdminSDHolder, which SDProp copies to every protected account and group within the hour.
+	// AdminSDHolder, which SDProp copies to every protected account and group within the hour. A
+	// principal that is Tier-0 only through its groups counts too when it is not a default holder:
+	// its entry is not from Windows, and keeps the control after it leaves those groups.
 	// A merged multi-domain import holds one AdminSDHolder per domain, so every one is checked.
 	Registry["kad-dir-027"] = func(data *model.ScanData) model.CheckResult {
 		privOn := privilegedSIDsOn(data)
@@ -26,11 +51,18 @@ func registerDirectoryChecks() {
 			priv := privOn(a.ObjectDN)
 			for _, ace := range a.ACEs {
 				key := strings.ToLower(a.ObjectDN) + "|" + ace.PrincipalSID
-				if !ace.IsAllow || ace.InheritOnly || seen[key] || !untrustedPrincipal(ace.PrincipalSID, priv) {
+				if !ace.IsAllow || ace.InheritOnly || seen[key] || !acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) {
 					continue
 				}
-				if !acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) {
-					continue
+				note := ""
+				if !untrustedPrincipal(ace.PrincipalSID, priv) {
+					if defaultSDHolder(data, ace.PrincipalSID, priv) {
+						continue
+					}
+					note = "; not a default entry"
+					if member := privMembership(priv); !acl.IsPrivilegedSIDIn(ace.PrincipalSID, member) && !acl.IsProtectedGroupSIDIn(ace.PrincipalSID, member) {
+						note += ". Privileged only as a member of a privileged group, but keeps this control after it leaves the group"
+					}
 				}
 				seen[key] = true
 				name := ace.PrincipalName
@@ -40,7 +72,7 @@ func registerDirectoryChecks() {
 				affected = append(affected, model.AffectedObject{
 					ID:          ace.PrincipalSID,
 					Type:        ace.PrincipalType,
-					DisplayName: name + " (" + strings.Join(acl.AccessMaskNames(ace.AccessMask), "|") + ")",
+					DisplayName: name + " (" + strings.Join(acl.AccessMaskNames(ace.AccessMask), "|") + note + ")",
 					DN:          a.ObjectDN,
 				})
 			}

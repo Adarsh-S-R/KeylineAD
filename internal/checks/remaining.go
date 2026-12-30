@@ -22,6 +22,16 @@ func broadSID(sid string) bool {
 		strings.HasSuffix(sid, "-513") || strings.HasSuffix(sid, "-515")
 }
 
+// exchangeAdminGroup reports whether name is one of the groups that Exchange setup creates and gives
+// rights over the domain's objects.
+func exchangeAdminGroup(name string) bool {
+	switch strings.ToLower(name) {
+	case "exchange windows permissions", "exchange trusted subsystem", "organization management":
+		return true
+	}
+	return false
+}
+
 var (
 	specifierCLSID   = regexp.MustCompile(`(?i)^\s*\d+\s*,\s*\{[0-9a-f-]{36}\}\s*$`)
 	specifierBareDLL = regexp.MustCompile(`(?i)^[a-z0-9_.-]+\.dll$`)
@@ -497,8 +507,7 @@ func registerRemainingChecks() {
 	Registry["kad-cfg-004"] = func(data *model.ScanData) model.CheckResult {
 		exch := map[string]string{}
 		for _, g := range data.Groups {
-			n := strings.ToLower(g.SAMAccountName)
-			if n == "exchange windows permissions" || n == "exchange trusted subsystem" || n == "organization management" {
+			if exchangeAdminGroup(g.SAMAccountName) {
 				exch[g.SID] = g.SAMAccountName
 			}
 		}
