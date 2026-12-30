@@ -116,9 +116,13 @@ func TestPerDCRulesNameUnreadDCs(t *testing.T) {
 	read := model.DomainController{Hostname: "DC01", DN: "CN=DC01,OU=Domain Controllers,DC=corp,DC=local",
 		NoLMHash: &tr, LMCompatibilityLevel: accIntp(5), SDPropInterval: accIntp(3600), ZerologonEnforced: &tr,
 		RestrictAnonymousSAM: accIntp(1), RestrictAnonymous: accIntp(0), LDAPNullBaseAllowed: &f, NetSessionEnumOpen: &f,
-		GuestReadableShares: &[]string{}, GuestWritableShares: &[]string{}}
+		GuestReadableShares: &[]string{}, GuestWritableShares: &[]string{}, LDAPSChannelBinding: &tr, SMBSigningRequired: &tr,
+		SupportsSMB1: &f, SpoolerRunning: &f, WebClientRunning: &f, VNCOpen: &f, SNMPPublicCommunity: &f, FTPAnonymousAccess: &f,
+		TelnetOpen: &f, SSHOutdatedOrWeak: &f, RedisUnauthAccess: &f, MongoDBUnauthAccess: &f}
 	unread := model.DomainController{Hostname: "DC02", DN: "CN=DC02,OU=Domain Controllers,DC=corp,DC=local"}
-	rules := []string{"kad-cfg-029", "kad-dir-028", "kad-dir-029", "kad-cfg-025", "kad-cfg-036", "kad-cfg-037", "kad-cfg-033", "kad-cfg-035"}
+	rules := []string{"kad-cfg-029", "kad-dir-028", "kad-dir-029", "kad-cfg-025", "kad-cfg-036", "kad-cfg-037", "kad-cfg-033", "kad-cfg-035",
+		"kad-auth-013", "kad-auth-015", "kad-cfg-002", "kad-cfg-007", "kad-cfg-008", "kad-cfg-016",
+		"kad-cfg-039", "kad-cfg-040", "kad-cfg-041", "kad-cfg-042", "kad-cfg-043", "kad-cfg-044", "kad-cfg-045"}
 	for _, id := range rules {
 		d := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: tSID}, DCs: []model.DomainController{read, unread}}
 		r := Registry[id](d)
@@ -130,6 +134,51 @@ func TestPerDCRulesNameUnreadDCs(t *testing.T) {
 		if r := Registry[id](d); r.Outcome != model.OutcomeSecure {
 			t.Errorf("%s with every DC read: got %s %q, want Secure", id, r.Outcome, r.NotEvaluableReason)
 		}
+	}
+}
+
+// The host sweep leaves a closed or filtered port unset, not false. A DC that answered any of its
+// probes was swept, so a service missing there does not count as not read.
+func TestSweepClosedPortIsNotUnread(t *testing.T) {
+	f := false
+	dc := func(name string) model.DomainController {
+		return model.DomainController{Hostname: name, DN: "CN=" + name + ",OU=Domain Controllers,DC=corp,DC=local", SNMPPublicCommunity: &f}
+	}
+	first := dc("DC01")
+	first.VNCOpen, first.FTPAnonymousAccess, first.TelnetOpen, first.SSHOutdatedOrWeak, first.RedisUnauthAccess, first.MongoDBUnauthAccess = &f, &f, &f, &f, &f, &f
+	for _, id := range []string{"kad-cfg-039", "kad-cfg-040", "kad-cfg-041", "kad-cfg-042", "kad-cfg-043", "kad-cfg-044", "kad-cfg-045"} {
+		d := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: tSID}, DCs: []model.DomainController{first, dc("DC02")}}
+		if r := Registry[id](d); r.Outcome != model.OutcomeSecure {
+			t.Errorf("%s with the port closed on DC02: got %s %q, want Secure", id, r.Outcome, r.NotEvaluableReason)
+		}
+	}
+}
+
+// kad-cfg-007: a DC the SMB probe did not read is decided by the GPO that wins for it.
+func TestSMBSigningUnreadDCDecidedByGPO(t *testing.T) {
+	const key = `MACHINE\System\CurrentControlSet\Services\LanmanServer\Parameters\RequireSecuritySignature`
+	tr := true
+	lab := func(ddcp map[string]string) *model.ScanData {
+		d := gpoScopeLab()
+		d.DCs[0].SMBSigningRequired = &tr
+		d.DCs = append(d.DCs, model.DomainController{Hostname: "dc02.corp.local", DN: "CN=DC02,OU=Domain Controllers,DC=corp,DC=local"}, accEntraKerberosDC(true))
+		for i := range d.GPOs {
+			if d.GPOs[i].GUID == "{DDCP}" {
+				d.GPOs[i].SecurityOptions = ddcp
+			}
+		}
+		return d
+	}
+	if r := Registry["kad-cfg-007"](lab(map[string]string{key: "4,1"})); r.Outcome != model.OutcomeSecure {
+		t.Errorf("GPO requires signing: %s %q, want Secure", r.Outcome, r.NotEvaluableReason)
+	}
+	r := Registry["kad-cfg-007"](lab(map[string]string{key: "4,0"}))
+	if r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 1 || !strings.HasPrefix(r.AffectedObjects[0].DisplayName, "dc02.corp.local (GPO ") {
+		t.Errorf("GPO turns signing off: %s %+v, want dc02 only", r.Outcome, r.AffectedObjects)
+	}
+	r = Registry["kad-cfg-007"](lab(map[string]string{}))
+	if r.Outcome != model.OutcomeNotEvaluable || !strings.Contains(r.NotEvaluableReason, "dc02") || strings.Contains(r.NotEvaluableReason, "Azure") {
+		t.Errorf("no GPO sets it: %s %q, want NotEvaluable naming dc02", r.Outcome, r.NotEvaluableReason)
 	}
 }
 

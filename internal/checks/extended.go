@@ -587,7 +587,7 @@ func registerExtendedChecks() {
 			return notEvaluable("VNC reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "VNC reachability", sweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -618,7 +618,7 @@ func registerExtendedChecks() {
 			return notEvaluable("SNMP reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "SNMP reachability", sweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -649,7 +649,7 @@ func registerExtendedChecks() {
 			return notEvaluable("FTP reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "FTP reachability", sweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -680,7 +680,7 @@ func registerExtendedChecks() {
 			return notEvaluable("Telnet reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "Telnet reachability", sweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -711,7 +711,7 @@ func registerExtendedChecks() {
 			return notEvaluable("SSH reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "SSH reachability", sweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -742,7 +742,7 @@ func registerExtendedChecks() {
 			return notEvaluable("Redis reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "Redis reachability", sweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -773,7 +773,7 @@ func registerExtendedChecks() {
 			return notEvaluable("MongoDB reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "MongoDB reachability", sweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}

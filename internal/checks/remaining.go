@@ -143,7 +143,7 @@ func registerRemainingChecks() {
 		}
 		if probed {
 			if len(affected) == 0 {
-				return secure()
+				return secureOnReadDCs(data, "LmCompatibilityLevel", func(dc model.DomainController) bool { return dc.LMCompatibilityLevel != nil })
 			}
 			return vulnerable(len(affected), affected...)
 		}

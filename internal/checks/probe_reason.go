@@ -50,3 +50,12 @@ func secureOnReadDCs(data *model.ScanData, what string, read func(model.DomainCo
 	}
 	return secure()
 }
+
+// sweepAnswered reports whether a DC answered any of the --sweep-hosts service probes. The probes
+// leave a value nil when the port is closed or filtered (FTP, SSH, Redis and MongoDB always, VNC
+// and Telnet when the firewall drops the packet), so a nil on a DC that answered another probe
+// means the service is not reachable there. SNMP is false on every host that answered anything.
+func sweepAnswered(dc model.DomainController) bool {
+	return dc.VNCOpen != nil || dc.SNMPPublicCommunity != nil || dc.FTPAnonymousAccess != nil || dc.TelnetOpen != nil ||
+		dc.SSHOutdatedOrWeak != nil || dc.RedisUnauthAccess != nil || dc.MongoDBUnauthAccess != nil
+}

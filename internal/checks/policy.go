@@ -113,7 +113,7 @@ func registerPolicyChecks() {
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
-		return secure()
+		return secureOnReadDCs(data, "LDAPS channel binding", func(dc model.DomainController) bool { return dc.LDAPSChannelBinding != nil })
 	}
 
 	// SMB Signing Not Enforced on Domain Controllers
@@ -129,10 +129,27 @@ func registerPolicyChecks() {
 			}
 		}
 		if probed {
+			// A DC the probe did not read is decided by the GPO that wins for it, as below.
+			decided := map[string]bool{}
+			if perDC, ok := dcEffectiveGPOs(data); ok {
+				for i, dc := range data.DCs {
+					if dc.SMBSigningRequired != nil || dc.IsEntraKerberos() {
+						continue
+					}
+					on, from, set := gposcope.Winning(perDC[i], smbSigningSetting)
+					decided[dc.Hostname+"|"+dc.DN] = set
+					if set && !on {
+						affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DN: dc.DN,
+							DisplayName: dc.Hostname + " (GPO " + from.Name + " turns SMB signing off)"})
+					}
+				}
+			}
 			if len(affected) > 0 {
 				return vulnerable(len(affected), affected...)
 			}
-			return secure()
+			return secureOnReadDCs(data, "SMB signing", func(dc model.DomainController) bool {
+				return dc.SMBSigningRequired != nil || decided[dc.Hostname+"|"+dc.DN]
+			})
 		}
 		// Without a probe, the GPO that wins for each DC decides: a higher-precedence GPO that
 		// turns signing off beats a lower one (often the Default Domain Controllers Policy) that
@@ -192,7 +209,7 @@ func registerPolicyChecks() {
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
-		return secure()
+		return secureOnReadDCs(data, "SMBv1 support", func(dc model.DomainController) bool { return dc.SupportsSMB1 != nil })
 	}
 
 	// Print Spooler Running on Domain Controllers
@@ -213,7 +230,7 @@ func registerPolicyChecks() {
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
-		return secure()
+		return secureOnReadDCs(data, "Print Spooler state", func(dc model.DomainController) bool { return dc.SpoolerRunning != nil })
 	}
 
 	// WebClient (WebDAV) Service Running on Domain Controllers
@@ -234,7 +251,7 @@ func registerPolicyChecks() {
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
-		return secure()
+		return secureOnReadDCs(data, "WebClient state", func(dc model.DomainController) bool { return dc.WebClientRunning != nil })
 	}
 
 	// Group Policy Preferences Password in SYSVOL (cpassword) (GPP cpassword or SYSVOL scripts)
