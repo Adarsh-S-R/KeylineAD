@@ -586,15 +586,17 @@
   {
     "id": "kad-dir-017",
     "name": "Insecure RODC Configuration",
-    "description": "Read-Only Domain Controllers (RODCs) must have restricted Password Replication Policies (PRP) to prevent credential caching for unauthorized users. kad flags an RODC with no msDS-NeverRevealGroup deny list, no ManagedBy delegation, or an Allowed list that names a broad principal (Everyone, Authenticated Users, BUILTIN\\Users, Domain Users or Domain Computers, by SID or exact DN). It also flags a Tier-0 group or account named on the Allowed list that only the denied list keeps from being cached: deny wins, so nothing is cached while that holds, but one change to the denied list exposes it (without the denial kad-pam-024 reports it). The default Allowed RODC Password Replication Group is not broad.",
+    "description": "Read-Only Domain Controllers (RODCs) must have restricted Password Replication Policies (PRP) to prevent credential caching for unauthorized users. kad flags an RODC with no msDS-NeverRevealGroup deny list, no ManagedBy delegation, or an Allowed list that names a broad principal (Everyone, Authenticated Users, BUILTIN\\Users, Domain Users or Domain Computers, by SID or exact DN). It also flags a Tier-0 group or account named on the Allowed list that only the denied list keeps from being cached: deny wins, so nothing is cached while that holds, but one change to the denied list exposes it (without the denial kad-pam-024 reports it). The default Allowed RODC Password Replication Group (RID 571) on that list is no finding, but members in it are: Windows creates it empty, and it applies to every RODC of the domain, also to one installed later. Use a group of its own for each RODC.",
     "hacker_insight": "Attackers compromise the RODC host to extract cached credentials from the NTDS.dit file. This provides lateral movement paths into the production environment.",
     "verification_cmd": "Get-ADDomainController -Filter 'IsReadOnly -eq $true' | ForEach-Object { Get-ADDomainControllerPasswordReplicationPolicy -Identity $_ -Allowed }",
-    "remediation_summary": "Configure the Password Replication Policy to only allow necessary accounts to cache credentials.",
+    "remediation_summary": "Configure the Password Replication Policy to only allow necessary accounts to cache credentials. Move the members of the Allowed RODC Password Replication Group to a group that only the RODC of their site has on its allowed list.",
     "remediation_cli": "Remove-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -AllowedList '<broad group>'; Add-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -DeniedList 'Denied RODC Password Replication Group'",
     "remediation_gui": "1. Open AD Users and Computers. 2. Navigate to the Domain Controllers OU. 3. Right-click the RODC and select Properties. 4. Configure the Password Replication Policy tab.",
     "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Allowed",
     "references": [
-      "Microsoft Learn: RODC Password Replication Policy"
+      "Microsoft Learn: RODC Password Replication Policy",
+      "Microsoft Learn: Active Directory security groups (Allowed RODC Password Replication)",
+      "ANSSI AD security checklist: vuln3_rodc_allowed_group"
     ]
   },
   {
@@ -1823,15 +1825,17 @@
   {
     "id": "kad-pam-022",
     "name": "Incomplete RODC Password Replication Deny List",
-    "description": "Tier-0 groups (Domain/Enterprise/Schema Admins, Administrators, Account/Server/Backup Operators) must be kept off RODCs, either through the Denied RODC Password Replication Group (directly or nested) or through every RODC's msDS-NeverRevealGroup list, where Administrators and the operator groups sit by default. Domain Controllers, Read-only Domain Controllers, Key Admins, Enterprise Key Admins, Print Operators and Replicator are not required here (privileged members of any group are still covered by kad-pam-024).",
+    "description": "Tier-0 groups (Domain/Enterprise/Schema Admins, Administrators, Account/Server/Backup Operators) must be kept off RODCs, either through the Denied RODC Password Replication Group (directly or nested) or through every RODC's msDS-NeverRevealGroup list, where Administrators and the operator groups sit by default. The other default members of the Denied group must still be there as well: Domain Controllers, Read-only Domain Controllers, Cert Publishers, Group Policy Creator Owners and krbtgt. Missing default members are reported even without an RODC, because the group applies to the next one. Key Admins, Enterprise Key Admins, Print Operators and Replicator are not required here (privileged members of any group are still covered by kad-pam-024).",
     "hacker_insight": "If a RODC is compromised, credentials of users in privileged groups cached on it can be extracted.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Denied RODC Password Replication Group'",
-    "remediation_summary": "Add the listed privileged groups to the Denied RODC Password Replication Group, or to the denied list of every RODC.",
+    "remediation_summary": "Add the listed groups and accounts back to the Denied RODC Password Replication Group, or for a Tier-0 group to the denied list of every RODC.",
     "remediation_cli": "Add-ADGroupMember -Identity 'Denied RODC Password Replication Group' -Members '<PrivilegedGroup>'",
     "remediation_gui": "Open ADUC, go to the RODC computer object, Password Replication Policy tab, and add groups to Denied.",
     "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Denied",
     "references": [
-      "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/rodc-guidance"
+      "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/rodc-guidance",
+      "Microsoft Learn: Active Directory security groups (Denied RODC Password Replication)",
+      "ANSSI AD security checklist: vuln3_rodc_denied_group"
     ]
   },
   {
