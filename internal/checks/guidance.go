@@ -106,7 +106,7 @@ var checkGuidance = map[string]guidanceEntry{
 	},
 	"AD CS ESC4: Writable Certificate Template": {
 		Description:   "Non-privileged principals have GenericAll/WriteDacl/WriteOwner/WriteProperty on a certificate template and can reconfigure it into an ESC1 template.",
-		HackerInsight: "certipy template -u <user>@<domain> -p '<pass>' -template <tmpl> -save-old",
+		HackerInsight: "certipy template -u <user>@<domain> -p '<pass>' -template <tmpl> -write-default-configuration",
 		Remediation:   "Remove non-admin write ACEs from the template under CN=Certificate Templates,CN=Public Key Services.",
 	},
 	"AD CS ESC6: EDITF_ATTRIBUTESUBJECTALTNAME2 Enabled on CA": {
