@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/go-ldap/ldap/v3"
@@ -19,6 +20,9 @@ func TestDomainNetBIOS(t *testing.T) {
 		if got := domainNetBIOS(refs, base, "other"); got != want {
 			t.Errorf("%s: %q want %q", base, got, want)
 		}
+	}
+	if got := strings.Join(forestDomains(refs), " "); got != "child.corp.local corp.local" {
+		t.Errorf("domains of the forest: %q", got)
 	}
 	if got := domainNetBIOS(nil, "DC=corp,DC=local", "corp"); got != "corp" {
 		t.Errorf("no crossRef: %q", got)

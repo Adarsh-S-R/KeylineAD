@@ -137,6 +137,9 @@ func init() {
 				forest[strings.ToLower(strings.TrimSuffix(t.TrustPartner, "."))] = true
 			}
 		}
+		for _, d := range data.Domain.ForestDomains { // also those this domain has no direct trust with
+			forest[strings.ToLower(d)] = true
+		}
 		hosts := fgDomainHosts(data)
 		known := map[string]bool{}
 		for _, g := range data.GPOs {

@@ -795,6 +795,10 @@ type DomainInfo struct {
 	// computer or krbtgt_AzureAD account) exist in the domain.
 	AzureADKerberosDetected bool `json:"azureADKerberosDetected,omitempty"`
 
+	// ForestDomains are the DNS names of all domains of the forest, from their crossRef objects.
+	// Trusts show only the domain's direct neighbours.
+	ForestDomains []string `json:"forestDomains,omitempty"`
+
 	// GPLinks are the GPOs linked at this domain's root. Only ExtraDomains entries use it: the
 	// primary domain's links are ScanData.DomainGPLinks.
 	GPLinks []GPLink `json:"gpLinks,omitempty"`

@@ -237,6 +237,19 @@ func (c *Client) searchBase(dn string, attrs []string) (*ldap.Entry, error) {
 	return sr.Entries[0], nil
 }
 
+// forestDomains returns the DNS names of the domains that have a crossRef with a NetBIOS name:
+// every domain of the forest, but no application or configuration partition.
+func forestDomains(crossRefs []*ldap.Entry) []string {
+	var out []string
+	for _, e := range crossRefs {
+		if n := dnToFQDN(e.GetEqualFoldAttributeValue("nCName")); n != "" {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // domainNetBIOS returns the NetBIOS name on the crossRef whose nCName is baseDN, or fallback when
 // none can be read.
 func domainNetBIOS(crossRefs []*ldap.Entry, baseDN, fallback string) string {
@@ -307,6 +320,7 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 		NetBIOS:               domainNetBIOS(crossRefs, c.baseDN, entry.GetAttributeValue("dc")),
 		DomainFunctionalLevel: attrInt(entry, "msDS-Behavior-Version"),
 		MachineAccountQuota:   attrInt(entry, "ms-DS-MachineAccountQuota"),
+		ForestDomains:         forestDomains(crossRefs),
 	}
 
 	if forestEntry != nil {
