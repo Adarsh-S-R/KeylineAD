@@ -130,15 +130,22 @@ func TestTableSanity(t *testing.T) {
 
 func TestBuildFromOSName(t *testing.T) {
 	cases := map[string]int{
-		"Windows Server 2012 R2 Standard":   Build2012R2,
-		"Windows Server 2012 Datacenter":    Build2012,
-		"Windows Server 2016 Standard":      Build2016,
-		"Windows Server 2019 Datacenter":    Build2019,
-		"Windows Server 2022 Standard":      Build2022,
-		"Windows Server 2025 Datacenter":    Build2025,
-		"Windows Server 2008 R2 Enterprise": 7601,
-		"Windows 10 Enterprise":             0,
-		"":                                  0,
+		"Windows Server 2012 R2 Standard":             Build2012R2,
+		"Windows Server 2012 Datacenter":              Build2012,
+		"Windows Server 2016 Standard":                Build2016,
+		"Windows Server 2019 Datacenter":              Build2019,
+		"Windows Server 2022 Standard":                Build2022,
+		"Windows Server 2025 Datacenter":              Build2025,
+		"Windows Server 2008 R2 Enterprise":           7601,
+		"Windows Storage Server 2012 R2 Standard":     Build2012R2,
+		"Windows Web Server 2008 R2":                  7601,
+		"Windows Small Business Server 2011 Standard": 7601,
+		"Windows 2000 Server":                         2195,
+		"Hyper-V Server 2016":                         Build2016,
+		"Windows Server® 2008 Standard":               6003,
+		"Windows 10 Enterprise":                       0,
+		"SQL Server 2019 on Linux":                    0,
+		"":                                            0,
 	}
 	for in, want := range cases {
 		if got := BuildFromOSName(in); got != want {
@@ -160,6 +167,8 @@ func TestSupportState(t *testing.T) {
 		{Build2016, false, true, true},
 		{Build2019, false, false, false},
 		{Build2025, false, false, false},
+		{19042, true, false, true},     // version 20H2
+		{Build23H2, true, false, true}, // support ended 2026-05-12
 		{0, false, false, false},
 	}
 	for _, c := range cases {
