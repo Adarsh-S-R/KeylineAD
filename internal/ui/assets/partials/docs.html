@@ -109,7 +109,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
           <table class="docs-tbl">
             <thead><tr><th>Page</th><th>What you get</th></tr></thead>
             <tbody>
-              <tr><td>Overview</td><td>Posture score and grade, the Secure / Vulnerable / Not evaluable split, audit coverage, finding counts by severity, coverage per category, attack-graph edge counts, the top choke points, the highest-impact findings, <strong>What this scan collected</strong> (which collection steps ran, which were skipped, and the most common reasons rules were not evaluated), <strong>Preview fixes</strong> (a what-if: pick top choke points to remove and findings to treat as fixed, then see the score, Tier-0 path and ADCS path counts before and after; nothing is saved), and <strong>Scan drift comparison</strong> (pick a baseline scan and <em>Compare baseline</em> to see the score change, newly opened and resolved findings, and path changes; the baseline is scored again with the active scan's rule weights and formula, so a new version of <code>kad</code> does not show up as drift).</td></tr>
+              <tr><td>Overview</td><td>Posture score and grade, the Secure / Vulnerable / Not evaluable split, audit coverage, finding counts by severity, coverage per category, attack-graph edge counts, the top choke points, the highest-impact findings, <strong>What this scan collected</strong> (which collection steps ran, which were skipped, and the most common reasons rules were not evaluated), <strong>Preview fixes</strong> (a what-if: pick top choke points to remove and findings to treat as fixed, then see the score, Tier-0 path and ADCS path counts before and after; nothing is saved), and <strong>Scan drift comparison</strong> (pick a baseline scan and <em>Compare</em> to see the score change, newly opened and resolved findings, and path changes; the baseline is scored again with the active scan's rule weights and formula, so a new version of <code>kad</code> does not show up as drift).</td></tr>
               <tr><td>Findings</td><td>One row per rule result. Filter, open a row for details, override a result, or record notes. Details below.</td></tr>
               <tr><td>Attack graph</td><td>Interactive graph of users, gMSAs and dMSAs, groups, computers, domains, GPOs, OUs, AD sites, CAs and templates with the edges that let one take over another. The <em>Edges</em> filter shows one family at a time (ACL abuse, host access, credential reads, delegation and dMSA, ADCS, NTLM relay, GPO / OU / site, trusts, membership). When a large domain has more paths than kad keeps, the path count reads <em>250 of N</em>. Paths to Tier-0, Cypher queries, per-edge abuse commands. See <em>Attack Graph &amp; Cypher</em>.</td></tr>
               <tr><td>Inventory</td><td>Read-only tables of what was collected: Users, Computers, DCs, Groups, CAs, Templates, GPOs, Trusts, service accounts (gMSA, MSA and dMSA, with who can read their passwords), OUs, AD sites and DNS zones, with a filter box. Use it to check that collection found what you expected.</td></tr>
@@ -256,7 +256,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
             <div class="meta-label">3. Track remediation</div>
             <ol class="docs-ul docs-ol">
               <li>Re-scan after fixes with the same <code>--db</code>.</li>
-              <li>On the Overview, pick the earlier scan as <em>Baseline scan</em> and press <em>Compare baseline</em>.</li>
+              <li>On the Overview, pick the earlier scan as <em>Baseline scan</em> and press <em>Compare</em>.</li>
               <li>Or run <code>kad scans diff OLD NEW</code>. Use <code>kad scans simulate</code>, or <em>Preview fixes</em> on the Overview, to preview a fix before making it.</li>
             </ol>
           </div>
@@ -479,11 +479,17 @@ kad scans export KL-179731 --format bloodhound -o bh_export.zip</pre>
           <li><strong>Severity</strong> says how directly a finding leads to Tier-0. Critical: someone outside Tier-0 already has a direct route there, Tier-0 credentials are exposed, or data is open to anyone without a login. High: it takes one more condition, such as a relay, a cracked password or control of one other host. Moderate: it weakens a defence, or puts availability or logging at risk. Low: hygiene or something to review.</li>
           <li><strong>Weight</strong> follows severity: critical 12, high 6, moderate 3, low 1. <strong>Effort</strong> (1-5) is how much work the fix takes and does not change the score.</li>
           <li>Crafted findings and analyst overrides count like any other rule; a rule overridden to <em>Not evaluable</em> drops out of the score.</li>
+          <li>A route is <strong>likely</strong> when its estimate is 50% or better (see <em>Tier-0 Solver Scope</em>). When one lowers the score, the Overview shows what the checks alone give and why the score is lower.</li>
           <li>The score only covers rules that could be evaluated. Read it together with <em>Audit coverage</em> on the Overview.</li>
         </ul>
         <div class="code-block-wrap">
           <div class="code-block-head"><span>Posture Score Formula &amp; Grading Scale</span><button type="button" class="btn btn-sm copy-btn" data-copy-target="docCmdFormula">Copy</button></div>
-          <pre class="code-box mono" id="docCmdFormula">score = floor( 100 * sum(weight of Secure rules) / sum(weight of Secure and Vulnerable rules) )
+          <pre class="code-box mono" id="docCmdFormula">checks = floor( 100 * sum(weight of Secure rules) / sum(weight of Secure and Vulnerable rules) )
+score  = floor( checks * route )
+
+route = 1    no likely route to domain control starts outside Tier-0
+        0.6  an account, computer or group outside Tier-0 has one
+        0.4  any ordinary user has one, or it starts at an account open to AS-REP roasting
 
 Grades:  90-100 = A  |  75-89 = B  |  60-74 = C  |  40-59 = D  |  &lt; 40 = F</pre>
         </div>
