@@ -288,6 +288,7 @@ type DomainController struct {
 	// PasswordLastSet is pwdLastSet of the DC's machine account (nil when not collected).
 	PasswordLastSet *time.Time `json:"passwordLastSet,omitempty"`
 	PrimaryGroupID  int        `json:"primaryGroupID,omitempty"`
+	SPNs            []string   `json:"spns,omitempty"`
 	// Domain is the FQDN of the DC's domain in a multi-domain input (empty: primary domain).
 	Domain string `json:"domain,omitempty"`
 }

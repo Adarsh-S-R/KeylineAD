@@ -2988,5 +2988,36 @@
     "references": [
       "Microsoft Learn: Appendix D: Securing Built-In Administrator Accounts in Active Directory"
     ]
+  },
+  {
+    "id": "kad-pam-050",
+    "name": "Constrained Delegation to Domain Controller Services",
+    "description": "Enabled users, computers and managed service accounts that may delegate to a service on a domain controller (msDS-AllowedToDelegateTo). Which service is listed makes no difference: the ticket is encrypted for the DC's account and the service name in it can be changed, so a time/ or cifs/ entry also gives ldap/ and with it DCSync. With protocol transition (TRUSTED_TO_AUTH_FOR_DELEGATION) the account can name any user itself; without it, it needs that user's ticket. kad resolves each target by the account that registered the SPN, then by host name, short names, ports and DC GUID names included, and knows the DCs of the forest's other domains from the site objects. The krbtgt service counts as well.",
+    "hacker_insight": "Take over the delegating account (Kerberoasting, a local administrator on its host), ask for a ticket to the DC as an administrator who is not marked as sensitive, rename the service to ldap and replicate the krbtgt key.",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(msDS-AllowedToDelegateTo=*)' -Properties msDS-AllowedToDelegateTo,userAccountControl | Select-Object Name,userAccountControl,msDS-AllowedToDelegateTo",
+    "remediation_summary": "Remove the entries for domain controllers. If an application really needs one, treat its account and its servers as Tier 0. Mark administrators as 'Account is sensitive and cannot be delegated' or put them in Protected Users.",
+    "remediation_cli": "Set-ADObject -Identity '<account DN>' -Remove @{'msDS-AllowedToDelegateTo'='<SPN>'}; Set-ADAccountControl -Identity <account> -TrustedToAuthForDelegation $false   # the second one only if no other listed service needs protocol transition",
+    "remediation_gui": "1. In Active Directory Users and Computers open the account's Delegation tab. 2. Remove the services on domain controllers from the list. 3. Where delegation must stay, prefer 'Use Kerberos only'.",
+    "validation_cmd": "Get-ADObject -Identity '<account DN>' -Properties msDS-AllowedToDelegateTo",
+    "references": [
+      "ANSSI AD security checklist: vuln1_delegation_a2d2, vuln1_delegation_t2a4d",
+      "Microsoft Defender for Identity: Unsecure Kerberos delegation",
+      "MITRE ATT&CK T1558.003"
+    ]
+  },
+  {
+    "id": "kad-pam-053",
+    "name": "Constrained Delegation to Hosts That Do Not Exist",
+    "description": "Enabled accounts that may delegate (msDS-AllowedToDelegateTo) to a service whose host name matches no computer, no domain controller and no registered SPN that kad could see in the domain, usually a server that was removed. Targets in domains that were not read are not judged.",
+    "hacker_insight": "SPN-jacking: whoever controls the delegating account and may write the servicePrincipalName of some other computer registers the missing name there. The delegation then works against that computer, as any user who can be delegated.",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(msDS-AllowedToDelegateTo=*)' -Properties msDS-AllowedToDelegateTo | Select-Object Name,msDS-AllowedToDelegateTo; setspn -Q <listed SPN>",
+    "remediation_summary": "Check that the host is really gone, then remove the listed targets from the account. If that was the last one, turn delegation off for it.",
+    "remediation_cli": "Set-ADObject -Identity '<account DN>' -Remove @{'msDS-AllowedToDelegateTo'='<SPN>'}",
+    "remediation_gui": "1. In Active Directory Users and Computers open the account's Delegation tab. 2. Remove the services of hosts that no longer exist.",
+    "validation_cmd": "Rescan and confirm kad-pam-053 no longer lists the account",
+    "references": [
+      "Semperis: SPN-jacking: An Edge Case in WriteSPN Abuse",
+      "Microsoft Learn: Kerberos constrained delegation overview"
+    ]
   }
 ]

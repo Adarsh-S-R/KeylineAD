@@ -70,9 +70,12 @@ func collectRODC(t *testing.T, attrs map[string][]string) model.DomainController
 
 // The rules on a DC's own account need more than its name.
 func TestDCAccountAttributesAreKept(t *testing.T) {
-	dc := collectRODC(t, map[string][]string{"pwdLastSet": {"133600000000000000"}, "primaryGroupID": {"521"}})
+	dc := collectRODC(t, map[string][]string{"pwdLastSet": {"133600000000000000"}, "primaryGroupID": {"521"}, "servicePrincipalName": {"HOST/rodc01.corp.local"}})
 	if dc.PasswordLastSet == nil || dc.PasswordLastSet.Format("2006-01-02") != "2024-05-12" {
 		t.Errorf("PasswordLastSet: %v", dc.PasswordLastSet)
+	}
+	if len(dc.SPNs) != 1 || dc.SPNs[0] != "HOST/rodc01.corp.local" {
+		t.Errorf("SPNs: %q", dc.SPNs)
 	}
 	if dc.PrimaryGroupID != 521 {
 		t.Errorf("PrimaryGroupID: %d", dc.PrimaryGroupID)

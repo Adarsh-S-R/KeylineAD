@@ -102,6 +102,7 @@ var findingEdges = map[string]edgeRule{
 	"kad-pam-015":  {kinds: []string{"ReadGMSAPassword"}, scoped: true, fallbackAll: true},
 	"kad-pam-037":  {kinds: []string{"ReadGMSAPassword"}, scoped: true, fallbackAll: true},
 	"kad-cfg-034":  {kinds: []string{"ReadBitLockerRecovery"}, scoped: true, fallbackAll: true},
+	"kad-pam-050":  {kinds: []string{"AllowedToDelegate"}, scoped: true},
 	"kad-pam-036":  {kinds: []string{"AllowedToAct"}, scoped: true},
 	"kad-pam-039":  {kinds: []string{"HasSession"}, scoped: true},
 	"kad-pam-041":  {kinds: []string{"BadSuccessor"}, scoped: true, fallbackAll: true},

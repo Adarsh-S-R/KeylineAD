@@ -419,6 +419,7 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 			RevealedList:    revealedDNs(e.GetAttributeValues("msDS-RevealedList")),
 			UAC:             uac,
 			PrimaryGroupID:  attrInt(e, "primaryGroupID"),
+			SPNs:            e.GetAttributeValues("servicePrincipalName"),
 			OSBuild:         colOSBuild(e.GetAttributeValue("operatingSystemVersion")),
 		}
 		if dc.OperatingSystem != "" && !patchlevel.IsWindowsOS(dc.OperatingSystem) {
