@@ -461,7 +461,7 @@ export function renderOverview(d) {
       item.appendChild(left);
       item.appendChild(el("span", `tag sev-${f.Severity}`, f.Severity));
       makeActivatable(item, () => {
-        document.querySelector('.nav-item[data-tab="findings"]').click();
+        jumpToFindings(); // a filter left from before could hide it
         hooks.openInspector(f);
       });
       qwBox.appendChild(item);

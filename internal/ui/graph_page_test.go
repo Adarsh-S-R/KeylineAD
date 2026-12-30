@@ -30,7 +30,7 @@ class El {
 }
 const byId = {};
 globalThis.document = {
-  body: new El(), documentElement: new El(), activeElement: null, addEventListener() {},
+  body: new El(), documentElement: new El(), activeElement: null, addEventListener() {}, dispatchEvent() {},
   getElementById: (id) => (byId[id] ??= new El()), createElement: (t) => new El(t), createElementNS: (_, t) => new El(t),
   createTextNode: (t) => ({ textContent: String(t) }), querySelector: () => null, querySelectorAll: () => []
 };
@@ -433,6 +433,27 @@ escape(box);
 await answer("/nodes?q=", nodes);
 if (open()) fail("a late answer opens the list again");
 if (!escape(box)) fail("Escape with the list closed does not reach the page");
+process.exit(bad ? 1 : 0);
+`)
+}
+
+// A filter left on the Findings page must not hide the risk that was just clicked.
+func TestTopRiskOpensWhateverTheFindingsFilter(t *testing.T) {
+	runEdgeJS(t, pageStub+`
+const { hooks } = await import("./state.js");
+const { renderOverview } = await import("./overview.js");
+globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
+document.querySelector = (s) => document.getElementById(s);
+let filters, opened;
+const at = (id) => document.getElementById(id);
+at('.nav-item[data-tab="findings"]').on.click = [() => { filters = ["findSearch", "findSeverity", "findCategory"].map((id) => at(id).value).join("") + at("findEasy").checked + at("findCustom").checked + at("findOutcome").value; }];
+hooks.openInspector = (f) => { opened = f.TestID; };
+renderOverview({ domain: "corp.local", score: 10, scoreAvailable: true, summary: {}, checks: [{ TestID: "kad-1", Name: "Kerberoast", Category: "Kerberos", Severity: "high", Outcome: "Vulnerable" }], graphStats: {}, chokePoints: [] });
+at("findSearch").value = "zzzz"; at("findSeverity").value = "low"; at("findCategory").value = "ADCS"; at("findOutcome").value = "Secure";
+at("findEasy").checked = at("findCustom").checked = true;
+at("quickWinsList").kids[0].click();
+if (opened !== "kad-1") fail("the finding is not opened: " + opened);
+if (filters !== "falsefalseVulnerable") fail("the old filters are still set: " + filters);
 process.exit(bad ? 1 : 0);
 `)
 }
