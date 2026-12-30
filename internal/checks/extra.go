@@ -543,44 +543,7 @@ func registerExtraChecks() {
 	}
 
 	// Dangerous User Rights Assigned via Group Policy
-	Registry["kad-cfg-006"] = func(data *model.ScanData) model.CheckResult {
-		dangerous := map[string]bool{
-			"sedebugprivilege": true, "setcbprivilege": true, "seloaddriverprivilege": true,
-			"sebackupprivilege": true, "serestoreprivilege": true, "setakeownershipprivilege": true,
-			"seimpersonateprivilege": true, "seenabledelegationprivilege": true, "sesyncagentprivilege": true,
-			"secreatetokenprivilege": true, "seassignprimarytokenprivilege": true,
-		}
-		collected := false
-		var affected []model.AffectedObject
-		applies := gpoAppliesFn(data)
-		for _, g := range data.GPOs {
-			if g.PrivilegeRights == nil {
-				continue
-			}
-			collected = true
-			if !applies(g) {
-				continue
-			}
-			for right, members := range g.PrivilegeRights {
-				if !dangerous[strings.ToLower(right)] {
-					continue
-				}
-				for _, m := range policyPrincipals(data, members) {
-					if m == "S-1-1-0" || m == "S-1-5-11" || m == "S-1-5-32-545" || m == "S-1-5-7" ||
-						strings.HasSuffix(m, "-513") || strings.HasSuffix(m, "-515") {
-						affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + right + " -> " + r1MemberName(data, m), DN: g.DN})
-					}
-				}
-			}
-		}
-		if !collected {
-			return notEvaluable(sysvolReason)
-		}
-		if len(affected) == 0 {
-			return secure()
-		}
-		return vulnerable(len(affected), affected...)
-	}
+	Registry["kad-cfg-006"] = checkDangerousRights
 
 	// LLMNR Not Disabled: the winning GPO for every computer must set EnableMulticast=0.
 	Registry["kad-cfg-010"] = func(data *model.ScanData) model.CheckResult {

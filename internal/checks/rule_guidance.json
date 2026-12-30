@@ -1079,7 +1079,7 @@
   {
     "id": "kad-cfg-006",
     "name": "Dangerous User Rights Assigned via Group Policy",
-    "description": "Assigning sensitive user rights (e.g., SeDebugPrivilege, SeBackupPrivilege) to non-administrative users allows them to bypass security controls and access sensitive data.",
+    "description": "Assigning sensitive user rights to non-administrative users allows them to bypass security controls and access sensitive data. On domain controllers, where a user right is close to domain control, kad judges the policy that wins on each DC and names every holder outside Tier 0 of SeDebug, SeTcb, SeLoadDriver, SeBackup, SeRestore, SeTakeOwnership, SeImpersonate, SeEnableDelegation, SeSyncAgent, SeCreateToken, SeAssignPrimaryToken, SeSecurity and SeCreateSymbolicLink. The Windows default holders (Administrators, the operator groups, the built-in service accounts) are not reported, nor is the Exchange Servers group for SeSecurity, which Exchange setup adds. In policies for other computers the same rights, except the last two, are reported when everybody holds them (Everyone, Authenticated Users, Users, Domain Users, Domain Computers).",
     "hacker_insight": "Attackers with SeBackupPrivilege can read the NTDS.dit file, enabling offline password cracking. SeDebugPrivilege allows process injection into high-privileged services.",
     "verification_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf",
     "remediation_summary": "Remove the dangerous rights from non-administrative principals in the GPO that assigns them. A local change (secedit on the host) is overwritten by that GPO at the next refresh.",
