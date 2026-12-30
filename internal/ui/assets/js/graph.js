@@ -2481,6 +2481,7 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
     srcKind: srcNode?.kind || "User",
     tgtName,
     tgtKind: tgtNode?.kind || "Object",
+    tgtDN: tgtNode?.dn || "",
     domain,
     dcHost: dcNode?.name || "<dc_ip>",
     proof: edge.proof,

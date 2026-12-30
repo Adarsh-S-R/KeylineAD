@@ -198,7 +198,8 @@ for (const ek of ["ESC1", "ESC2", "ESC3", "ESC4"]) {
   if (!re.linuxSteps.includes("<user>@corp.local")) fail(ek + " should use <user>@corp.local: " + re.linuxSteps);
 }
 const rGp = getEdgeIntel({ kind: "GPLink", srcName: "Default Domain Policy@CORP.LOCAL", srcKind: "GPO", tgtName: "OU=Servers", tgtKind: "OU", domain: "corp.local" });
-if (/Default Domain Policy/.test(rGp.linuxSteps)) fail("GPLink used GPO name as login: " + rGp.linuxSteps);
+if (/(-u |\/)'?Default Domain Policy/.test(rGp.linuxSteps)) fail("GPLink used GPO name as login: " + rGp.linuxSteps);
+if (!rGp.windowsSteps.includes('--GPOName "Default Domain Policy"') || !rGp.linuxSteps.includes("-n 'Default Domain Policy'")) fail("GPLink should edit the linked GPO, not the OU: " + rGp.windowsSteps);
 const rGmsa = getEdgeIntel({ kind: "GenericAll", srcName: "gmsa_svc@CORP.LOCAL", srcKind: "GMSA", tgtName: "Admins@CORP.LOCAL", tgtKind: "Group", domain: "corp.local", dcHost: "dc01.corp.local" });
 if (!rGmsa.linuxSteps.includes("'gmsa_svc$'") || !rGmsa.notes.some((x) => /NT hash/i.test(x))) fail("GMSA source missing $ or hash note");
 const rEsc7 = getEdgeIntel({ kind: "ESC7", srcName: "bob@CORP.LOCAL", tgtName: "corp-DC01-CA@CORP.LOCAL", tgtKind: "EnterpriseCA", domain: "corp.local" });
@@ -219,6 +220,52 @@ for (const [kind, def] of Object.entries(EDGE_INTEL)) {
   for (const s of splitSteps(r.linuxSteps).steps) if (!s.title) fail(kind + " Linux step missing # title: " + s.cmd);
   for (const s of splitSteps(r.windowsSteps).steps) if (!s.title) fail(kind + " Windows step missing # title: " + s.cmd);
 }
+process.exit(bad ? 1 : 0);
+`)
+}
+
+// The steps have to fit what the target is, and a DN from the scan has to stay inside its quotes.
+func TestEdgeTargetTypes(t *testing.T) {
+	runEdgeJS(t, `
+import { getEdgeIntel } from "./edge-intel.js";
+import { splitSteps } from "./edge-check.js";
+let bad = 0;
+const fail = (m) => { bad++; console.log(m); };
+const cfg = "CN=Configuration,DC=corp,DC=local";
+const pki = "CN=Public Key Services,CN=Services," + cfg;
+const steps = (kind, tgtKind, tgtName, tgtDN) => getEdgeIntel({ kind, srcName: "bob@CORP.LOCAL", srcKind: "User", tgtName, tgtKind, tgtDN, domain: "corp.local", dcHost: "dc01.corp.local" });
+for (const [kind, tgtKind, name, dn, linux, windows, never] of [
+  ["GenericAll", "OU", "Servers", "OU=Servers,DC=corp,DC=local", /-target-dn 'OU=Servers,DC=corp,DC=local'/, /dsacls 'OU=Servers,DC=corp,DC=local'/, /shadow/],
+  ["GenericAll", "Domain", "CORP.LOCAL", "DC=corp,DC=local", /secretsdump/, /lsadump::dcsync/, /shadow|Whisker/],
+  ["GenericWrite", "Domain", "CORP.LOCAL", "DC=corp,DC=local", /links link/, /New-GPLink/, /dacledit|dcsync|secretsdump/i],
+  ["GenericWrite", "OU", "Servers", "OU=Servers,DC=corp,DC=local", /links link/, /New-GPLink/, /dacledit|genericAll/i],
+  ["GenericWrite", "User", "alice@CORP.LOCAL", "", /pywhisker/, /Whisker\.exe/, /set password|Set-DomainUserPassword/],
+  ["GenericWrite", "Computer", "WS01.CORP.LOCAL", "", /add rbcd/, /Whisker\.exe/, /--laps|Get-LapsADPassword/],
+  ["GenericWrite", "CertTemplate", "Web@CORP.LOCAL", "CN=Web,CN=Certificate Templates," + pki, /msPKI-Certificate-Name-Flag -v 1/, /manage-template/, /write-default-configuration/],
+  ["GenericWrite", "Container", "Users", "CN=Users,DC=corp,DC=local", /gives nothing by itself/, /gives nothing by itself/, /shadow|runas/],
+  ["GenericAll", "EnterpriseCA", "corp-CA", "CN=corp-CA,CN=Enrollment Services," + pki, /certificateTemplates/, /certificateTemplates/, /shadow|Whisker/],
+  ["GenericWrite", "Container", "corp-CA", "CN=corp-CA,CN=Certification Authorities," + pki, /cACertificate/, /-dspublish -f <your_ca>\.cer RootCA/, /shadow/],
+  ["GenericWrite", "Container", "NTAuthCertificates", "CN=NTAuthCertificates," + pki, /cACertificate/, /-dspublish -f <your_ca>\.cer NTAuthCA/, /shadow/],
+  ["GenericWrite", "Container", "1.2.3", "CN=1.2.3,CN=OID," + pki, /msDS-OIDToGroupLink/, /msDS-OIDToGroupLink/, /shadow/],
+  ["GenericWrite", "Container", "Default-First-Site-Name", "CN=Default-First-Site-Name,CN=Sites," + cfg, /links link/, /New-GPLink/, /OUned|shadow/],
+  ["WriteDacl", "Container", "AdminSDHolder", "CN=AdminSDHolder,CN=System,DC=corp,DC=local", /within an hour/, /within an hour/, /shadow/],
+  ["Owns", "Group", "IT@CORP.LOCAL", "", /addmem 'IT'/, /Add-DomainGroupMember/, /shadow/],
+  ["WriteOwner", "User", "alice@CORP.LOCAL", "", /pywhisker[^]*set owner 'alice' '<original_owner>'/, /Whisker[^]*<original_owner>/, /gPLink/],
+]) {
+  const r = steps(kind, tgtKind, name, dn);
+  const at = kind + " on " + tgtKind + " " + name;
+  if (!linux.test(r.linuxSteps)) fail(at + " Linux lacks " + linux + ": " + r.linuxSteps);
+  if (!windows.test(r.windowsSteps)) fail(at + " Windows lacks " + windows + ": " + r.windowsSteps);
+  if (never.test(r.linuxSteps + r.windowsSteps)) fail(at + " should not have " + never + ": " + r.linuxSteps + r.windowsSteps);
+  for (const s of [...splitSteps(r.linuxSteps).steps, ...splitSteps(r.windowsSteps).steps]) {
+    if (!s.title) fail(at + " has a step with no title: " + s.cmd);
+  }
+}
+for (const evil of ["OU=a'; id #,DC=corp,DC=local", "OU=$(id),DC=corp,DC=local", "OU=a\nid,DC=corp,DC=local", "OU=\u2019;id,DC=corp,DC=local"]) {
+  const r = steps("GenericAll", "OU", "Servers", evil);
+  if (/;\s*id|\$\(id|^id/m.test(r.linuxSteps + r.windowsSteps)) fail("a DN left its quotes: " + r.linuxSteps);
+}
+if (!steps("GenericAll", "OU", "Servers", "OU=a'b,DC=corp,DC=local").linuxSteps.includes("'<DN of Servers>'")) fail("a DN that needs escaping should stay a placeholder");
 process.exit(bad ? 1 : 0);
 `)
 }
