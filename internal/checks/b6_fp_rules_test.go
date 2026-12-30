@@ -72,6 +72,17 @@ func TestFPTier0NotFromAdminCount(t *testing.T) {
 		d.ACLs = append(d.ACLs, model.ObjectACL{ObjectDN: a.DN, ObjectType: "user", ACEs: []model.ACE{
 			{PrincipalSID: dom + "-4000", PrincipalName: "HelpDesk", IsAllow: true, AccessMask: 0x100, ObjectType: reset}}})
 	}
+	// Control over a group nested in Domain Admins is control over Tier 0; over any other it is not.
+	groups := *d
+	groups.ACLs = nil
+	groups.Groups = append(append([]model.Group(nil), d.Groups...), model.Group{SAMAccountName: "Printers", SID: dom + "-1801", DN: "CN=Printers,OU=Groups,DC=corp,DC=local"})
+	for _, dn := range []string{opsDN, "CN=Printers,OU=Groups,DC=corp,DC=local"} {
+		groups.ACLs = append(groups.ACLs, model.ObjectACL{ObjectDN: dn, ObjectType: "group", ACEs: []model.ACE{
+			{PrincipalSID: dom + "-4000", PrincipalName: "HelpDesk", IsAllow: true, AccessMask: aceGenericAll}}})
+	}
+	if r := r1tExpect(t, "nested group", "kad-pam-001", &groups, model.OutcomeVulnerable, 1); r.AffectedObjects[0].DN != opsDN {
+		t.Fatalf("want the group nested in Domain Admins, got %+v", r.AffectedObjects)
+	}
 	r = r1tExpect(t, "targets", "kad-pam-001", d, model.OutcomeVulnerable, 4)
 	for _, o := range r.AffectedObjects {
 		if strings.Contains(o.DN, "CN=orphan,") || strings.Contains(o.DN, "CN=plain,") {
@@ -110,6 +121,22 @@ func TestFPAuth029MustChangeAtNextLogon(t *testing.T) {
 	r := r1tExpect(t, "must change vs faked", "kad-auth-029", d, model.OutcomeVulnerable, 1)
 	if r.AffectedObjects[0].ID != r1tDom+"-1301" {
 		t.Fatalf("want only faked, got %+v", r.AffectedObjects)
+	}
+	// Computers alike: resetting an account sets pwdLastSet to 0 there too.
+	comp := func(name, rid string, set *time.Time) model.Computer {
+		return model.Computer{Name: name, SID: r1tDom + "-" + rid, DN: "CN=" + name + ",CN=Computers,DC=corp,DC=local", IsEnabled: true, PasswordLastSet: set}
+	}
+	compMeta := func(name, rid string) model.ReplObjectMeta {
+		m := meta(name, rid)
+		m.Kind, m.DN = "computer", "CN="+name+",CN=Computers,DC=corp,DC=local"
+		return m
+	}
+	c := r1tLab()
+	c.ReplMetadataCollected = true
+	c.Computers = []model.Computer{comp("RESET", "1400", nil), comp("FAKED", "1401", &pls)}
+	c.ReplMetadata = []model.ReplObjectMeta{compMeta("RESET", "1400"), compMeta("FAKED", "1401")}
+	if r := r1tExpect(t, "computers", "kad-auth-029", c, model.OutcomeVulnerable, 1); r.AffectedObjects[0].ID != r1tDom+"-1401" {
+		t.Fatalf("want only FAKED, got %+v", r.AffectedObjects)
 	}
 	// When no pwdLastSet value was read at all, a nil one says nothing: both stay reported.
 	for i := range d.Accounts {

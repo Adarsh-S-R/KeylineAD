@@ -34,6 +34,13 @@ func TestAdminSDHolderEveryDomain(t *testing.T) {
 		if r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 1 || r.AffectedObjects[0].ID != child+"-1105" {
 			t.Fatalf("swap=%v: %s %d %+v, want the child helpdesk ACE", swap, r.Outcome, r.AffectedCount, r.AffectedObjects)
 		}
+		// The same principal on both objects is two findings: cleaning one leaves the other.
+		for i := range d.ACLs {
+			d.ACLs[i].ACEs = []model.ACE{{PrincipalSID: child + "-1105", IsAllow: true, AccessMask: 0xF01FF}}
+		}
+		if r := runOneRule(d, "kad-dir-027"); r.AffectedCount != 2 || r.AffectedObjects[0].DN == r.AffectedObjects[1].DN {
+			t.Fatalf("swap=%v, one principal on both: %d %+v, want one line per AdminSDHolder", swap, r.AffectedCount, r.AffectedObjects)
+		}
 	}
 }
 
@@ -156,6 +163,14 @@ func TestPam023FunctionalLevelPerDomain(t *testing.T) {
 		if r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 1 || r.AffectedObjects[0].ID != child+"-1500" {
 			t.Errorf("swap=%v, both 2016: %s %d %+v, want only kidadm", swap, r.Outcome, r.AffectedCount, r.AffectedObjects)
 		}
+	}
+	// No domain is high enough: the level is the reason, not a Protected Users group that such a
+	// domain does not even have.
+	low := build(false, 3, false)
+	low.Domain.DomainFunctionalLevel = 5
+	low.Groups = nil
+	if r := runOneRule(low, "kad-pam-023"); r.Outcome != model.OutcomeNotEvaluable || r.NotEvaluableReason != "Protected Users requires domain functional level 2012 R2 or later" {
+		t.Errorf("both domains below 2012 R2: %s %q", r.Outcome, r.NotEvaluableReason)
 	}
 	// A single domain keeps today's verdicts.
 	one := build(false, 7, false)

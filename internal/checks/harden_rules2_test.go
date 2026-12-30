@@ -616,3 +616,25 @@ func TestR2PAM001CoversDCObjects(t *testing.T) {
 		{PrincipalSID: r2Dom + "-1104", IsAllow: true, AccessMask: 0x20, ObjectType: "3f78c3e5-f79a-46bd-a0b8-9d18116ddc79"}}}} // RBCD attribute
 	r2Run(t, "kad-pam-001", d, model.OutcomeVulnerable, "RBCD write on a DC")
 }
+
+// The same filter for an entry on the OU itself that is inherited down, and for one at the domain
+// root: a grant for descendant user objects reads no computer's LAPS password.
+func TestLAPSReadGrantsForUserObjectsDoNotCount(t *testing.T) {
+	grant := func(iot string) []model.ACE {
+		return []model.ACE{{PrincipalSID: r2Dom + "-1600", IsAllow: true, AccessMask: aceExtRight, Inheritable: true, InheritedObjectType: iot}}
+	}
+	for where, mk := range map[string]func([]model.ACE) *model.ScanData{
+		"on the OU": func(aces []model.ACE) *model.ScanData {
+			return &model.ScanData{OUs: []model.OU{{Name: "Servers", DN: "OU=Servers", ACEs: aces}}}
+		},
+		"at the domain root": func(aces []model.ACE) *model.ScanData {
+			return &model.ScanData{ACLs: []model.ObjectACL{{ObjectDN: "DC=corp,DC=local", ObjectType: "domain", InheritableACEs: aces}}}
+		},
+	} {
+		for iot, want := range map[string]model.Outcome{"user": model.OutcomeSecure, "computer": model.OutcomeVulnerable, "": model.OutcomeVulnerable} {
+			d := mk(grant(iot))
+			d.Computers = []model.Computer{{HasLAPS: true}}
+			r2Run(t, "kad-pam-026", d, want, where+", for "+iot)
+		}
+	}
+}

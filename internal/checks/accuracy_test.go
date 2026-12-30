@@ -56,6 +56,19 @@ func TestEntraKerberosIsNotADC(t *testing.T) {
 	}
 }
 
+// A read-only DC cannot take over from the only writable one.
+func TestSingleWritableDCNextToAnRODC(t *testing.T) {
+	d := accESC9Lab()
+	d.DCs = []model.DomainController{{Hostname: "RODC01", DN: "CN=RODC01,OU=Domain Controllers,DC=corp,DC=local", IsRODC: true}, accEnforcedDC("DC01", "20348.4648")}
+	if r := Registry["kad-dir-013"](d); r.Outcome != model.OutcomeVulnerable || r.AffectedObjects[0].DisplayName != "DC01" {
+		t.Errorf("DC01 and an RODC: got %s %+v, want DC01 as the single DC", r.Outcome, r.AffectedObjects)
+	}
+	d.DCs = d.DCs[:1]
+	if r := Registry["kad-dir-013"](d); r.Outcome != model.OutcomeVulnerable || r.AffectedObjects[0].DisplayName != "no writable DC" {
+		t.Errorf("only an RODC: got %s %+v", r.Outcome, r.AffectedObjects)
+	}
+}
+
 // KB5014754: from the February 2025 update an absent StrongCertificateBindingEnforcement means
 // Full Enforcement, and from the September 2025 update the value is ignored. Unknown and older
 // builds keep the value as read.
