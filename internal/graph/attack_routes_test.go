@@ -616,3 +616,34 @@ func TestESC8NeedsARelayVictim(t *testing.T) {
 		t.Errorf("bob paths = %v, want one relay path to the DC", p)
 	}
 }
+
+// A disabled Tier-0 user is the end of a route only for a right that can enable it again.
+func TestDisabledTierZeroUserAsTarget(t *testing.T) {
+	for kind, want := range map[string]bool{"GenericAll": true, "GenericWrite": true, "Owns": true, "WriteDacl": true, "WriteOwner": true, "Contains": true,
+		"ForceChangePassword": false, "AddKeyCredentialLink": false, "HasSession": false, "ReadGMSAPassword": false} {
+		for _, enabled := range []bool{false, true} {
+			g := &Graph{
+				Nodes: []Node{
+					{ID: "A", Kind: "User", Name: "ALICE@CORP", Enabled: true},
+					{ID: "OLD", Kind: "User", Name: "OLDADMIN@CORP", IsTier0: true, Enabled: enabled},
+				},
+				Edges: []Edge{{ID: "e-1", Source: "A", Target: "OLD", Kind: kind}},
+			}
+			Analyze(g)
+			route := want || enabled
+			if got := g.Stats.TotalPaths == 1 && len(g.Paths) == 1; got != route {
+				t.Errorf("%s, target enabled %v: route %v, want %v", kind, enabled, got, route)
+			}
+			res, err := ExecuteCypher(g, BuiltinQueries()[0].Cypher)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(res.Rows) == 1; got != route {
+				t.Errorf("%s, target enabled %v: preset finds it %v, want %v", kind, enabled, got, route)
+			}
+			if nd, _ := GetNodeDetails(g, "ALICE@CORP"); (len(nd.PathsToTier0) > 0) != route {
+				t.Errorf("%s, target enabled %v: panel lists %d paths, want a route %v", kind, enabled, len(nd.PathsToTier0), route)
+			}
+		}
+	}
+}

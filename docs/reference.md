@@ -113,7 +113,7 @@ Rules have stable `kad-<area>-<nnn>` IDs, easy-win flags, and pentest and remedi
 - **Choke points:** each candidate edge is removed and the graph solved again, measuring principals cut off, principals left with less likely routes, and the drop in exposure.
 - **Explorer:** full-screen canvas with `Tier-0 Flow`, `Organic` and `Radial` layouts, `isOwned` / `isTier0` tagging, entity drill-down, and Linux/Windows abuse commands per edge.
 
-The solver is a triage tool, not exhaustive path enumeration. A disabled account is never a start. It is a hop only when the edge into it lets the attacker enable the account again (`GenericAll`, `GenericWrite`, `Owns`, `WriteDacl` or `WriteOwner`). See [Path ranking](#path-ranking) for how likelihood works.
+The solver is a triage tool, not exhaustive path enumeration. A disabled account is never a start. It is a hop only when the edge into it lets the attacker enable the account again (`GenericAll`, `GenericWrite`, `Owns`, `WriteDacl` or `WriteOwner`). The same holds for a disabled Tier-0 user at the end of a route: resetting its password alone leads nowhere. See [Path ranking](#path-ranking) for how likelihood works.
 
 ### Computed edges
 
