@@ -894,6 +894,27 @@ func parseInt(s string) int {
 	return n
 }
 
+// auditSubcategories names the audit subcategories kad's rules read by the first part of their
+// GUID; the rest is the same for all of them (MS-GPAC 2.2.1.2).
+var auditSubcategories = map[string]string{
+	"0cce9215": "Audit Logon",
+	"0cce923b": "Audit Directory Service Access",
+	"0cce923c": "Audit Directory Service Changes",
+	"0cce923f": "Audit Credential Validation",
+}
+
+// auditSubcategory returns the English name of an audit.csv row's subcategory. The file carries the
+// name in the language of the computer the policy was edited on, so its GUID decides.
+func auditSubcategory(name, guid string) string {
+	g := strings.ToLower(strings.Trim(strings.TrimSpace(guid), "{}"))
+	if first, rest, ok := strings.Cut(g, "-"); ok && rest == "69ae-11d9-bed3-505054503030" {
+		if n := auditSubcategories[first]; n != "" {
+			return n
+		}
+	}
+	return strings.TrimSpace(name)
+}
+
 // parseAuditCSV reads Advanced Audit Policy rows: Machine Name,Policy Target,Subcategory,GUID,Inclusion,Exclusion,Setting Value.
 func parseAuditCSV(data []byte, s *GPOSettings) {
 	text := strings.ReplaceAll(string(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))), "\r", "")
@@ -902,7 +923,7 @@ func parseAuditCSV(data []byte, s *GPOSettings) {
 		if i == 0 || len(f) < 7 {
 			continue
 		}
-		s.AdvancedAudit[strings.TrimSpace(f[2])] = parseInt(strings.TrimSpace(f[6]))
+		s.AdvancedAudit[auditSubcategory(f[2], f[3])] = parseInt(strings.TrimSpace(f[6]))
 	}
 }
 
