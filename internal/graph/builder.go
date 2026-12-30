@@ -1036,11 +1036,11 @@ func Build(data *model.ScanData) *Graph {
 		emitInheritable("OU:"+strings.ToUpper(ou.DN), ou.DN, "ou", "OU", ou.Name, ou.InheritableACEs)
 	}
 	for _, o := range data.ACLs {
-		if o.ObjectType != "domain" || len(o.InheritableACEs) == 0 {
+		if o.ObjectType != "domain" && o.ObjectType != "container" || len(o.InheritableACEs) == 0 {
 			continue
 		}
-		if domID := dnToID[strings.ToLower(o.ObjectDN)]; domID != "" {
-			emitInheritable(domID, o.ObjectDN, "domain", "domain", nodeMap[domID].Name, o.InheritableACEs)
+		if id := dnToID[strings.ToLower(o.ObjectDN)]; id != "" {
+			emitInheritable(id, o.ObjectDN, o.ObjectType, o.ObjectType, nodeMap[id].Name, o.InheritableACEs)
 		}
 	}
 

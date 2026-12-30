@@ -149,7 +149,8 @@ func registerAdditionalChecks() {
 	// its child OUs) that let a non-Tier-0 principal take over the OU, link a GPO or block
 	// inheritance; unscoped grants that skip the OU itself and flow to the users, computers and
 	// groups below it; plus delegations on an OU that flow to computer objects when domain
-	// controllers sit beneath it. Grants inherited from a parent are reported on that parent.
+	// controllers sit beneath it. Grants inherited from a parent are reported on that parent. The
+	// default Users and Computers containers are judged like an OU, except that no GPO links to them.
 	Registry["kad-cfg-031"] = func(data *model.ScanData) model.CheckResult {
 		withACL := false
 		privOn := privilegedSIDsOn(data)
@@ -161,11 +162,22 @@ func registerAdditionalChecks() {
 			}
 		}
 		var affected []model.AffectedObject
-		for _, ou := range data.OUs {
+		boxes := data.OUs[:len(data.OUs):len(data.OUs)]
+		for _, o := range data.ACLs {
+			if o.ObjectType == "container" && defaultContainer(o.ObjectDN) {
+				boxes = append(boxes, model.OU{DN: o.ObjectDN, Name: fdShortDN(o.ObjectDN), ACEs: o.ACEs, InheritableACEs: o.InheritableACEs})
+			}
+		}
+		for i, ou := range boxes {
 			if len(ou.ACEs) == 0 && len(ou.InheritableACEs) == 0 {
 				continue
 			}
-			withACL = true
+			typ, control := "ou", r2OUControl
+			if i >= len(data.OUs) {
+				typ, control = "container", r2OUTakeover
+			} else {
+				withACL = true
+			}
 			priv := privOn(ou.DN)
 			ouDN := strings.ToLower(ou.DN)
 			holdsDC := false
@@ -178,10 +190,10 @@ func registerAdditionalChecks() {
 			seen := map[string]bool{} // one line per principal and OU
 			report := func(a model.ACE, what string) {
 				seen[a.PrincipalSID] = true
-				affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: r2PrincipalName(a) + " -> " + ou.Name + what, DN: ou.DN})
+				affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: typ, DisplayName: r2PrincipalName(a) + " -> " + ou.Name + what, DN: ou.DN})
 			}
 			for _, a := range ou.ACEs {
-				if !seen[a.PrincipalSID] && a.IsAllow && !a.IsInherited && untrustedPrincipal(a.PrincipalSID, priv) && r2OUControl(a) {
+				if !seen[a.PrincipalSID] && a.IsAllow && !a.IsInherited && untrustedPrincipal(a.PrincipalSID, priv) && control(a) {
 					report(a, "")
 				}
 			}
@@ -191,6 +203,12 @@ func registerAdditionalChecks() {
 				}
 				iot := strings.ToLower(a.InheritedObjectType)
 				inOU := below[ouDN]
+				if typ == "container" {
+					if iot == "" && r2OUTakeover(a) {
+						report(a, " (what is in the container, not the container itself)")
+					}
+					continue
+				}
 				if (iot == "" || iot == "organizationalunit") && r2OUControl(a) && inOU.childOUInherits(a.PrincipalSID) {
 					report(a, " (child OUs)")
 					continue

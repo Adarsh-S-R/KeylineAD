@@ -163,7 +163,7 @@ func delegatedDomain(t *testing.T) *model.ScanData {
 	return d
 }
 
-var dlgRules = []string{"kad-pam-057", "kad-pam-058", "kad-pam-059"}
+var dlgRules = []string{"kad-pam-057", "kad-pam-058", "kad-pam-059", "kad-cfg-031"}
 
 func TestDefaultPermissionsAndDocumentedDelegationsAreNoFinding(t *testing.T) {
 	for _, r := range RunAll(delegatedDomain(t)) {
@@ -230,6 +230,8 @@ func TestDelegationsThatAreFindings(t *testing.T) {
 		}, map[string]string{"kad-pam-059": "PC1: WriteDacl on 2 users (jdoe, asmith) below " + dlgStaff}},
 		{"SPN of a computer", on("CN=PC2,CN=Computers,"+dlgBase, "(OA;;WP;f3a64788-5306-11d1-a9c5-0000f80367c1;"+jdoe[2:]), map[string]string{"kad-pam-059": "jdoe: write to servicePrincipalName on computer PC2"}},
 		{"one account on the users of an OU", on(dlgStaff, "(A;CIIO;WD;;bf967aba-0de6-11d0-a285-00aa003049e2;S-1-5-21-1-2-3-1106)"), map[string]string{"kad-pam-059": "asmith: WriteDacl on users (3 there now) below OU Staff"}},
+		{"computer controls the Computers container", on("CN=Computers,"+dlgBase, "(A;CI;RPWPCRCCDCLCLORCWOWDSDDTSW;;;S-1-5-21-1-2-3-1201)"), map[string]string{"kad-cfg-031": "PC1 -> Computers"}},
+		{"what is in the Computers container", on("CN=Computers,"+dlgBase, "(A;CIIO;RPWPCRCCDCLCLORCWOWDSDDTSW;;;S-1-5-21-1-2-3-1201)"), map[string]string{"kad-cfg-031": "not the container itself"}},
 		{"permissions of a sensitive group", on(d520, "(A;;WD;;;"+sales+")"), map[string]string{"kad-pam-058": "Football can take over Richtlinien-Ersteller-Besitzer (WriteDacl; the group can create GPOs)"}},
 		{"members of a sensitive group, inherited", on("CN=DnsAdmins,CN=Users,"+dlgBase, "(OA;ID;WP;"+member+";;"+sales+")"), map[string]string{"kad-pam-058": "Football can take over DnsAdmins"}},
 		{"group with rights", on("CN=Helpdesk,"+dlgStaff, "(A;;WD;;;"+sales+")"), map[string]string{"kad-pam-058": "Football can take over Helpdesk (WriteDacl; the group has rights on OU Staff)"}},
