@@ -92,10 +92,11 @@ func r2RegDWORD(key string) func(model.GPO) (uint32, bool) {
 }
 
 // r2SecOpt reads a GptTmpl.inf [Registry Values] security option and returns its data part
-// ("4,1" -> "1").
+// ("4,1" -> "1"). Registry names have no case, and the editors that write the file do not agree on
+// one (NoLMHash, NoLmHash).
 func r2SecOpt(key string) func(model.GPO) (string, bool) {
 	return func(g model.GPO) (string, bool) {
-		v, ok := g.SecurityOptions[key]
+		v, ok := gposcope.SecurityOption(g, key)
 		if !ok {
 			return "", false
 		}

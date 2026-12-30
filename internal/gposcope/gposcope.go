@@ -27,6 +27,20 @@ const domainRootScope = "\x00domain-root"
 
 func NormGUID(g string) string { return strings.Trim(strings.ToLower(strings.TrimSpace(g)), "{}") }
 
+// SecurityOption returns the raw value ("4,1") that a GPO's GptTmpl.inf [Registry Values] section
+// gives a registry value, whatever the letter case of its name.
+func SecurityOption(g model.GPO, key string) (string, bool) {
+	if v, ok := g.SecurityOptions[key]; ok {
+		return v, true
+	}
+	for k, v := range g.SecurityOptions {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
 func ComputerEnabled(g model.GPO) bool { return g.Flags&gpoFlagComputerDisabled == 0 }
 
 // Applied returns the GPOs whose computer settings apply somewhere: an
