@@ -108,7 +108,8 @@ func wmCheckWritableFilters(data *model.ScanData) model.CheckResult {
 // the DCs silently miss it. "Aimed at DCs" means every enabled link that brings the GPO to a DC
 // is on an OU that holds DCs and no other computer. A workstation or server baseline linked at
 // the domain root or a site and narrowed with ProductType = "1" (or "3") is the normal design,
-// and a mixed OU may hold servers the filter is meant for, so those are not reported.
+// and a mixed OU may hold servers the filter is meant for, so those are not reported. The
+// built-in Domain Controllers OU always counts as DCs only, whatever else was left in it.
 func wmCheckDCGPOsExcluded(data *model.ScanData) model.CheckResult {
 	if fromBloodHound(data) {
 		return notEvaluable("WMI filters are not in BloodHound data")
@@ -154,7 +155,8 @@ func wmCheckDCGPOsExcluded(data *model.ScanData) model.CheckResult {
 	return vulnerable(len(out), out...)
 }
 
-// wmDCOnlyOUs returns a test for "this OU (lower-case DN) holds no computer that is not a DC".
+// wmDCOnlyOUs returns a test for "this OU (lower-case DN) holds no computer that is not a DC". A
+// disabled computer applies no GPO, so it does not count.
 func wmDCOnlyOUs(data *model.ScanData) func(string) bool {
 	dcDN := map[string]bool{}
 	for _, dc := range data.DCs {
@@ -162,12 +164,15 @@ func wmDCOnlyOUs(data *model.ScanData) func(string) bool {
 	}
 	var others []string
 	for _, c := range data.Computers {
-		if dn := strings.ToLower(c.DN); dn != "" && !dcDN[dn] {
+		if dn := strings.ToLower(c.DN); dn != "" && c.IsEnabled && !dcDN[dn] {
 			others = append(others, dn)
 		}
 	}
 	memo := map[string]bool{}
 	return func(ou string) bool {
+		if strings.HasPrefix(ou, "ou=domain controllers,dc=") {
+			return true
+		}
 		if v, ok := memo[ou]; ok {
 			return v
 		}

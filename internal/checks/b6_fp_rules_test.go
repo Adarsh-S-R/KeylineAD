@@ -262,10 +262,19 @@ func TestFPCfg070OnlyGPOsAimedAtDCs(t *testing.T) {
 	d.DCs[0].DN = "CN=DC01," + srvOU
 	d.OUs = []model.OU{{Name: "Servers", DN: srvOU, GPLinks: []model.GPLink{{GUID: guid, Order: 1}}}}
 	d.WMIFilters[0].Queries[0] = `SELECT * FROM Win32_OperatingSystem WHERE ProductType = "3"`
-	d.Computers = []model.Computer{{Name: "APP01", DN: "CN=APP01," + srvOU}}
+	d.Computers = []model.Computer{{Name: "APP01", DN: "CN=APP01," + srvOU, IsEnabled: true}}
 	r1tExpect(t, "mixed OU", "kad-cfg-070", d, model.OutcomeSecure, 0)
+	d.Computers[0].IsEnabled = false
+	r1tExpect(t, "OU of DCs and a disabled computer", "kad-cfg-070", d, model.OutcomeVulnerable, 1)
 	d.Computers = nil
 	r1tExpect(t, "OU of DCs only", "kad-cfg-070", d, model.OutcomeVulnerable, 1)
+
+	// A computer left behind in the built-in Domain Controllers OU does not make it a mixed OU.
+	for _, enabled := range []bool{false, true} {
+		d = wmtLab()
+		d.Computers = []model.Computer{{Name: "OLDDC", DN: "CN=OLDDC," + dcOU, IsEnabled: enabled}}
+		r1tExpect(t, "leftover computer in the DC OU", "kad-cfg-070", d, model.OutcomeVulnerable, 1)
+	}
 }
 
 // CHK2-09: without a DC probe, the GPO that wins for the DC decides SMB signing. A higher GPO
