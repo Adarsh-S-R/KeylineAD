@@ -216,11 +216,16 @@ func r2AdminSDExcluded(dsHeuristics string) map[string]bool {
 // r2AdminSDProtected returns a test for whether SDProp protects an account: a transitive member
 // (member, memberOf or primary group) of a protected group that dwAdminSDExMask does not exclude.
 func r2AdminSDProtected(data *model.ScanData) func(model.Account) bool {
+	return r2ProtectedBy(data, protectedGroup)
+}
+
+// r2ProtectedBy is r2AdminSDProtected for the protected groups that match accepts.
+func r2ProtectedBy(data *model.ScanData, match func(sid string) bool) func(model.Account) bool {
 	excluded := r2AdminSDExcluded(data.DSHeuristics)
 	var start []string
 	ridProtected := map[int]bool{}
 	for _, g := range data.Groups {
-		if !protectedGroup(g.SID) || excluded[g.SID] {
+		if !match(g.SID) || excluded[g.SID] {
 			continue
 		}
 		start = append(start, g.DN)

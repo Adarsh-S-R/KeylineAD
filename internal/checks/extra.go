@@ -119,9 +119,10 @@ func untrustedPrincipal(sid string, priv map[string]bool) bool {
 // tier0Accounts returns the test the Tier-0 account rules share: a well-known privileged SID of
 // this forest (acl.IsPrivilegedSIDIn) or the IsPrivileged flag first, so a real admin is never
 // lost, then effective membership of a protected group (nested, member/memberOf, primary group),
-// the same membership kad-pam-034 counts as protected. adminCount alone does not count: SDProp
-// never clears it, and kad-pam-034 reports exactly those accounts as orphaned. Only when no group
-// was collected at all is adminCount the best sign left.
+// the same membership kad-pam-034 counts as protected, except Read-only Domain Controllers (521):
+// SDProp protects it, but it holds no right that leads to Tier-0. adminCount alone does not count:
+// SDProp never clears it, and kad-pam-034 reports exactly those accounts as orphaned. Only when no
+// group was collected at all is adminCount the best sign left.
 func tier0Accounts(data *model.ScanData) func(model.Account) bool {
 	scope := acl.NewDomainScope(data)
 	if len(data.Groups) == 0 {
@@ -130,7 +131,7 @@ func tier0Accounts(data *model.ScanData) func(model.Account) bool {
 		}
 	}
 	member := r1PrivAccounts(data)
-	protected := r2AdminSDProtected(data)
+	protected := r2ProtectedBy(data, func(sid string) bool { return protectedGroup(sid) && !strings.HasSuffix(sid, "-521") })
 	return func(a model.Account) bool {
 		return a.IsPrivileged || scope.IsPrivilegedSID(a.SID) || member(a) || protected(a)
 	}

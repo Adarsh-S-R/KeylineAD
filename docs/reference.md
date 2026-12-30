@@ -140,7 +140,7 @@ Tier-0 follows BloodHound CE's Tier Zero selectors and their expansion, not a st
 - members of Tier-0 groups
 - OU ancestors of Tier-0 objects, and container ancestors that inherit. The other objects in such an OU are not Tier-0 for being there, not even in the Domain Controllers OU: they show with their route
 - GPOs linked to Tier-0 OUs and domain roots, and GPOs that apply to protected Tier-0 accounts (`GPOAppliesTo`)
-- enterprise CA hosts, RODCs, Cert Publishers and the other default selectors
+- enterprise CA hosts, RODCs (the computers, not the read-only DC groups, which hold no right that leads to Tier-0), Cert Publishers and the other default selectors
 
 Certificate templates stay ordinary nodes, because kad models `ESC1`, `ESC2` and `ESC3` as `Enroll` -> template -> `ESCn` -> CA. `ESC13` goes from the template to the linked group. `ESC4` goes straight from the principal that can change the template to the CA. `ESC8` and `ESC11` are relay attacks, so they show as `CoerceAndRelayNTLMToADCS` and `CoerceAndRelayNTLMToADCSRPC` edges to the computer that can be relayed. Unconstrained-delegation hosts are tagged high value and get a `CoerceToTGT` edge to their domain. A merged multi-domain export keeps every domain, with its own names, Tier-0 groups, GPO links and trusts, and rules that judge a domain as a whole (krbtgt age, DCSync rights, number of DCs and similar) run once for each domain.
 

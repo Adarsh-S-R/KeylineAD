@@ -28,6 +28,7 @@ func TestIsPrivilegedSIDIn(t *testing.T) {
 		"S-1-5-21-9-9-9-519":                 false,
 		"S-1-5-21-9-9-9-527":                 false,
 		"S-1-5-21-8-8-8-498":                 false,
+		"S-1-5-21-1-2-3-498":                 false, // Enterprise Read-only DCs only holds Get-Changes
 		"S-1-5-21-7-7-7-512":                 false, // unknown domain: only this forest's DAs count
 		"S-1-5-21-7-7-7-518":                 true,  // unknown domain: may be our forest root
 		"S-1-5-21-1-2-3-1105":                false,

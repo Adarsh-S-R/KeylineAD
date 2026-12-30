@@ -15,7 +15,7 @@ import (
 
 // enrollerIsLowPriv reports whether an enrolling principal is outside Tier 0.
 func enrollerIsLowPriv(sid string, priv map[string]bool) bool {
-	if sid == "" || priv[sid] || isNonAttackerADCSSID(sid, priv) {
+	if sid == "" || priv[sid] || isNonAttackerADCSSID(sid, priv) || adcs.ReadOnlyDCGroup(sid) {
 		return false
 	}
 	switch sid {

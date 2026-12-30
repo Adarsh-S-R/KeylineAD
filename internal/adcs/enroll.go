@@ -202,7 +202,16 @@ func ridOf(sid string) string {
 	return ""
 }
 
-func tier0(sid string) bool { return acl.IsPrivilegedSID(sid) || acl.IsProtectedGroupSID(sid) }
+// ReadOnlyDCGroup reports whether sid is Enterprise Read-only Domain Controllers (RID 498). It is not
+// a Tier-0 group, but it may enroll in the domain controller templates by default, for the read-only
+// DCs in it, so its enrollment right is no finding.
+func ReadOnlyDCGroup(sid string) bool {
+	return strings.HasPrefix(sid, "S-1-5-21-") && ridOf(sid) == "-498"
+}
+
+func tier0(sid string) bool {
+	return acl.IsPrivilegedSID(sid) || acl.IsProtectedGroupSID(sid) || ReadOnlyDCGroup(sid)
+}
 
 // grantCovers reports whether a CA enrollment grant to caSID lets some
 // principal that the template grants (templSID) enroll at that CA: the two

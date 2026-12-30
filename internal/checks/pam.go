@@ -26,7 +26,9 @@ func r1Tier0SID(sid string) bool {
 	if acl.IsProtectedGroupSID(sid) || strings.HasSuffix(sid, "-500") || r1BuiltinSID(sid, "S-1-5-9") {
 		return true
 	}
-	return strings.Contains(sid, "-21-") && strings.HasSuffix(sid, "-521") // Read-only Domain Controllers
+	// Read-only Domain Controllers and Enterprise Read-only Domain Controllers: not Tier 0, but no
+	// migration puts the SID of a DC group in sIDHistory.
+	return strings.Contains(sid, "-21-") && (strings.HasSuffix(sid, "-521") || strings.HasSuffix(sid, "-498"))
 }
 
 // r1Pre2kMembers returns the members (SIDs or DNs) of Pre-Windows 2000 Compatible Access

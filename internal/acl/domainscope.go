@@ -181,9 +181,9 @@ func (s DomainScope) IsProtectedGroupSID(sid string) bool {
 // RID in another forest is an ordinary foreign principal, whose rights here must stay visible:
 //   - Administrator (500), Domain Admins (512), Domain Controllers (516) and Key Admins (526)
 //     exist in every domain and count only for a domain of this forest.
-//   - Schema Admins (518), Enterprise Admins (519), Enterprise Read-only DCs (498) and
-//     Enterprise Key Admins (527) live in the forest root, which a single-domain scan may not
-//     see. They count unless the domain is known to be outside the forest.
+//   - Schema Admins (518), Enterprise Admins (519) and Enterprise Key Admins (527) live in the
+//     forest root, which a single-domain scan may not see. They count unless the domain is known
+//     to be outside the forest.
 //
 // member may be nil, and DomainNoInfo from it keeps the RID-only answer of IsPrivilegedSID.
 func IsPrivilegedSIDIn(sid string, member func(domainSID string) DomainMembership) bool {
@@ -203,7 +203,7 @@ func IsPrivilegedSIDIn(sid string, member func(domainSID string) DomainMembershi
 	switch rid {
 	case "500", "512", "516", "526":
 		return m == DomainSameForest
-	case "518", "519", "498", "527":
+	case "518", "519", "527":
 		return m != DomainForeign
 	}
 	return false

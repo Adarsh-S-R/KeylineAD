@@ -508,9 +508,7 @@ func (c *postCtx) tierZero() {
 	parents := map[string]bool{}
 	for _, id := range queue {
 		n := c.nodeMap[id]
-		if n == nil || strings.HasSuffix(id, "-498") {
-			// Enterprise Read-only DCs is Tier-0 in KeylineAD only; it does not pull its
-			// parents into Tier-0 the way BloodHound's own Tier Zero set would.
+		if n == nil {
 			continue
 		}
 		linked := func(x string) {

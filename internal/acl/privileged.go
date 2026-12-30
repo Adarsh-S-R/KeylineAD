@@ -19,7 +19,7 @@ var protectedBuiltinSIDs = []string{
 
 // IsProtectedGroupSID reports whether a group SID is one of the AdminSDHolder-protected
 // (Tier-0) groups: Administrators, Domain/Enterprise/Schema Admins, Domain Controllers, Key
-// Admins, Enterprise Key Admins, Enterprise Read-only DCs and the operator groups. Matching is
+// Admins, Enterprise Key Admins and the operator groups. Matching is
 // by SID suffix so BloodHound's domain-prefixed builtin SIDs match too.
 func IsProtectedGroupSID(sid string) bool {
 	if sid == "" {

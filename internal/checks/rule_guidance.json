@@ -1613,7 +1613,7 @@
   {
     "id": "kad-pam-008",
     "name": "Privileged SID in SID History",
-    "description": "Accounts carry a Tier-0 SID in sIDHistory: Domain/Enterprise/Schema Admins, Administrators, the RID-500 account, Domain Controllers, Enterprise or read-only DC groups, Key Admins or the operator groups, from this or another domain. SID history grants that SID's access at logon.",
+    "description": "Accounts carry a privileged or domain controller SID in sIDHistory: Domain/Enterprise/Schema Admins, Administrators, the RID-500 account, Domain Controllers, Enterprise or read-only DC groups, Key Admins or the operator groups, from this or another domain. SID history grants that SID's access at logon.",
     "hacker_insight": "Attackers use sIDHistory to maintain persistence or escalate privileges by injecting the SID of a Domain Admin into a compromised account's history.",
     "verification_cmd": "Get-ADObject -LDAPFilter '(sIDHistory=*)' -Properties sIDHistory | Select-Object Name,ObjectClass,sIDHistory",
     "remediation_summary": "Clear unauthorized sIDHistory entries from all accounts.",

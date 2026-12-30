@@ -1224,7 +1224,7 @@ func Build(data *model.ScanData) *Graph {
 		aces := map[string]model.ACE{}
 		for _, ace := range tmpl.ACEs {
 			sid := ace.PrincipalSID
-			if !adcs.EnrollRight(ace) || sid == "" || dcSIDs[sid] || isPriv(sid) {
+			if !adcs.EnrollRight(ace) || sid == "" || dcSIDs[sid] || isPriv(sid) || adcs.ReadOnlyDCGroup(sid) {
 				continue
 			}
 			switch sid {
@@ -1749,11 +1749,11 @@ func hasOID(list []string, oid string) bool {
 }
 
 // isPrivPrincipalSID reports whether sid is a Tier-0 principal of this domain. Domain-relative
-// RIDs (Administrator 500, Domain Admins 512, Domain Controllers 516, Enterprise Read-only DCs
-// 498, Key Admins 526) only count under this domain's SID: the same RID in a trusted domain is
-// an ordinary foreign principal whose rights here must stay visible. Forest-wide groups
-// (Schema Admins 518, Enterprise Admins 519, Enterprise Key Admins 527) live in the forest root,
-// whose SID is not collected, so they count under any domain SID.
+// RIDs (Administrator 500, Domain Admins 512, Domain Controllers 516, Key Admins 526) only count
+// under this domain's SID: the same RID in a trusted domain is an ordinary foreign principal whose
+// rights here must stay visible. Forest-wide groups (Schema Admins 518, Enterprise Admins 519,
+// Enterprise Key Admins 527) live in the forest root, whose SID is not collected, so they count
+// under any domain SID.
 func isPrivPrincipalSID(sid, domainSID string) bool {
 	if sid == "" {
 		return false
@@ -1764,7 +1764,7 @@ func isPrivPrincipalSID(sid, domainSID string) bool {
 		switch rid {
 		case "518", "519", "527":
 			return true
-		case "500", "512", "516", "498", "526":
+		case "500", "512", "516", "526":
 			return strings.EqualFold(prefix, domainSID)
 		}
 		return false
@@ -1780,7 +1780,7 @@ func isPrivPrincipalSID(sid, domainSID string) bool {
 			return true
 		}
 	}
-	for _, rid := range []string{"-498", "-526", "-527"} {
+	for _, rid := range []string{"-526", "-527"} {
 		if strings.HasSuffix(sid, rid) {
 			return true
 		}

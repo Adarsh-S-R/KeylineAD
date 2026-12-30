@@ -244,6 +244,34 @@ func TestObjectsBesideTierZeroKeepTheirRoute(t *testing.T) {
 	}
 }
 
+// Enterprise Read-only Domain Controllers holds Get-Changes on the domain and nothing else, so it is
+// no Tier-0 target, but full control of an admin group that it holds is a route for its members.
+func TestEnterpriseReadOnlyDCsIsAnOrdinaryGroup(t *testing.T) {
+	data := bpBase()
+	attacker, member := bpUser(1101, "attacker"), bpUser(1102, "member")
+	data.Accounts = []model.Account{attacker, member}
+	erodc := model.Group{SAMAccountName: "Enterprise Read-only Domain Controllers", SID: bpDom + "-498", DN: "CN=ERODC,CN=Users,DC=corp,DC=local"}
+	data.Groups = append(data.Groups, erodc)
+	const gc = "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"
+	data.ACLs = []model.ObjectACL{
+		{ObjectDN: erodc.DN, ObjectType: "group", ACEs: []model.ACE{bpACE(attacker.SID, 0xF01FF, "")}},
+		{ObjectDN: "DC=corp,DC=local", ObjectType: "domain", ACEs: []model.ACE{bpACE(erodc.SID, 0x100, gc)}},
+	}
+	g := Build(data)
+	if n := bpNode(g, erodc.SID); n == nil || n.IsTier0 {
+		t.Fatalf("not a Tier Zero group in BloodHound either: %+v", n)
+	}
+	if len(g.Paths) != 0 {
+		t.Fatalf("control of the group leads nowhere: %s", g.Paths[0].Summary)
+	}
+	data.Groups[1].Members = []string{member.DN}
+	data.ACLs = append(data.ACLs, model.ObjectACL{ObjectDN: data.Groups[0].DN, ObjectType: "group", ACEs: []model.ACE{bpACE(erodc.SID, 0xF01FF, "")}})
+	g = Build(data)
+	if bpPathFrom(g, member.SID) == nil || bpPathFrom(g, attacker.SID) == nil {
+		t.Fatal("full control of Domain Admins held by the group is a route")
+	}
+}
+
 // Containers get nodes and Contains edges, so GenericAll on CN=Users reaches the users in it,
 // but not an object that blocks inheritance.
 func TestContainersContainTheirObjects(t *testing.T) {
