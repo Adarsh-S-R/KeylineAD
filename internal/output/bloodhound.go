@@ -363,14 +363,14 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	pki := planBHPKI(data, domDN)
 	containers := planBHContainers(data, dnToPrincipal, pki)
 	// childrenOf lists the objects directly under a container DN (BloodHound's Contains edges).
-	childrenOf := func(parentDN string) []bhTypedPrincipal {
-		parentDN = strings.ToLower(parentDN)
-		var kids []bhTypedPrincipal
-		for dn, tp := range dnToPrincipal {
-			if idx := strings.Index(dn, ","); idx > 0 && dn[idx+1:] == parentDN {
-				kids = append(kids, tp)
-			}
+	kidsByParent := map[string][]bhTypedPrincipal{}
+	for dn, tp := range dnToPrincipal {
+		if p := parentDN(dn); p != "" {
+			kidsByParent[p] = append(kidsByParent[p], tp)
 		}
+	}
+	childrenOf := func(dn string) []bhTypedPrincipal {
+		kids := kidsByParent[strings.ToLower(strings.Join(splitRDNs(dn), ","))]
 		sort.Slice(kids, func(i, j int) bool { return kids[i].ObjectIdentifier < kids[j].ObjectIdentifier })
 		if kids == nil {
 			kids = []bhTypedPrincipal{}
