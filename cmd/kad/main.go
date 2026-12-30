@@ -1144,9 +1144,16 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	// changes to sensitive attributes).
 	acl.MarkPrivileged(data)
 	replMeta, replErr := c.CollectReplMetadata(collector.ReplMetadataTargets(data, c.BaseDN()))
-	failed("replication metadata", "Replication metadata (msDS-ReplAttributeMetaData) could not be read; backup age, pwdLastSet and recent-change rules were not evaluated.", replErr)
-	data.ReplMetadata, data.ReplMetadataCollected = replMeta, replErr == nil
+	replNote := "Replication metadata (msDS-ReplAttributeMetaData) could not be read; backup age, pwdLastSet and recent-change rules were not evaluated."
+	if len(replMeta) > 0 {
+		replNote = "Replication metadata (msDS-ReplAttributeMetaData) was read for some objects only; pwdLastSet and recent-change rules that found nothing there were not evaluated."
+	}
+	failed("replication metadata", replNote, replErr)
+	data.ReplMetadata, data.ReplMetadataCollected = replMeta, replErr == nil || len(replMeta) > 0
 	cov.ReplMetadata = replErr == nil
+	if c.Lost() != nil {
+		cov.Notes = append(cov.Notes, "The domain controller stopped answering during the scan. What was not read by then is missing, and rules that need it were not evaluated.")
+	}
 
 	if cfg != nil && cfg.Profile == model.ProfileFull {
 		term.Printf("[*] Running DC network probes...\n")

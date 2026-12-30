@@ -93,7 +93,7 @@ func Connect(cfg *model.ScanConfig) (*Client, error) {
 
 	root := sr.Entries[0]
 	return &Client{
-		conn:       conn,
+		conn:       &liveConn{Conn: conn, timeout: ldapTimeout, ping: ldapPing},
 		baseDN:     root.GetAttributeValue("defaultNamingContext"),
 		configDN:   root.GetAttributeValue("configurationNamingContext"),
 		schemaDN:   root.GetAttributeValue("schemaNamingContext"),

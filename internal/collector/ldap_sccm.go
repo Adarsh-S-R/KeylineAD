@@ -57,7 +57,9 @@ func (c *Client) CollectSCCM() (*model.SCCMInfo, *model.ObjectACL, error) {
 		}
 	}
 	// PXE: WDS publishes an intellimirrorSCP under the server's computer object.
-	if pxe, err := c.search(c.baseDN, "(objectClass=intellimirrorSCP)", []string{"distinguishedName"}); err == nil {
+	if pxe, err := c.search(c.baseDN, "(objectClass=intellimirrorSCP)", []string{"distinguishedName"}); err != nil {
+		info.PXENotRead = true
+	} else {
 		seen := map[string]bool{}
 		for _, e := range pxe {
 			dn := e.GetAttributeValue("distinguishedName")

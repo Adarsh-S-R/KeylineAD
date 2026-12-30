@@ -962,6 +962,8 @@ type SCCMInfo struct {
 	ManagementPoints []SCCMManagementPoint `json:"managementPoints,omitempty"`
 	// PXEHosts are computers with an IntelliMirror (WDS PXE) service connection point.
 	PXEHosts []string `json:"pxeHosts,omitempty"`
+	// PXENotRead is true when the search for them failed.
+	PXENotRead bool `json:"pxeNotRead,omitempty"`
 }
 
 // SCCMSite is an mSSMSSite object.
@@ -1083,7 +1085,8 @@ type Coverage struct {
 	LogonScripts bool `json:"logonScripts,omitempty"`
 	// CredentialRoaming is true when the credential roaming attribute search ran.
 	CredentialRoaming bool `json:"credentialRoaming,omitempty"`
-	// ReplMetadata is true when msDS-ReplAttributeMetaData was read for the sensitive objects.
+	// ReplMetadata is true when msDS-ReplAttributeMetaData was read for the sensitive objects, all of
+	// them (ScanData.ReplMetadataCollected is true for some, too).
 	ReplMetadata bool `json:"replMetadata,omitempty"`
 	// SourceFiles records what each collected source file contributed, so the report can show
 	// per-file completeness ("ous.json: 12 records") instead of only "the step ran". A file

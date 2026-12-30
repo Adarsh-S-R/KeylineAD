@@ -180,7 +180,7 @@ func scCheckPXE(data *model.ScanData) model.CheckResult {
 	if fromBloodHound(data) {
 		return notEvaluable("PXE servers are not in BloodHound data")
 	}
-	if data.SCCM == nil {
+	if data.SCCM == nil || data.SCCM.PXENotRead && len(data.SCCM.PXEHosts) == 0 {
 		return notEvaluable("PXE service connection points not collected")
 	}
 	if len(data.SCCM.PXEHosts) == 0 {

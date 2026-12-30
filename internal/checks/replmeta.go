@@ -43,6 +43,13 @@ func rmNotCollected(data *model.ScanData) (model.CheckResult, bool) {
 	return model.CheckResult{}, false
 }
 
+const rmPartialReason = "the DC stopped answering before the replication metadata of every sensitive object was read; nothing was found in the rest"
+
+// rmPartial reports whether the metadata was read for some of the wanted objects only.
+func rmPartial(data *model.ScanData) bool {
+	return covKnown(data) && data.ReplMetadataCollected && !data.Coverage.ReplMetadata
+}
+
 func rmDays(d time.Duration) int { return int(d.Hours() / 24) }
 
 // rmCheckBackupAge: dSASignature on the domain NC head is updated by every AD-aware backup, so
@@ -116,6 +123,9 @@ func rmCheckFakePasswordChange(data *model.ScanData) model.CheckResult {
 	}
 	if evaluated == 0 {
 		return notEvaluable("no account returned pwdLastSet and unicodePwd replication metadata")
+	}
+	if rmPartial(data) {
+		return notEvaluable(rmPartialReason)
 	}
 	return secure()
 }
@@ -210,6 +220,9 @@ func rmCheckRecentSensitiveChanges(data *model.ScanData) model.CheckResult {
 	}
 	if !evaluated {
 		return notEvaluable("no Tier-0 object returned replication metadata")
+	}
+	if rmPartial(data) {
+		return notEvaluable(rmPartialReason)
 	}
 	return secure()
 }

@@ -287,7 +287,7 @@ func dialAndBind(cfg *model.ScanConfig, server string, useTLS bool) (*ldap.Conn,
 			return nil, fmt.Errorf("%w: %v", errDial, err)
 		}
 	}
-	conn.SetTimeout(30 * time.Second)
+	conn.SetTimeout(ldapTimeout)
 	if err := bind(conn, cfg, server); err != nil {
 		conn.Close()
 		return nil, err

@@ -114,7 +114,8 @@ func replEntryValues(e *ldap.Entry) ([]string, int) {
 
 // CollectReplMetadata reads msDS-ReplAttributeMetaData of each target with one base search
 // (plus range follow-ups for objects with very many attributes). Objects that do not exist or
-// cannot be read are skipped; the error is returned only when no object could be read at all.
+// cannot be read are skipped; an error is returned when no object could be read at all, and with
+// what was read when the DC stopped answering before the last one.
 func (c *Client) CollectReplMetadata(targets []ReplTarget) ([]model.ReplObjectMeta, error) {
 	var out []model.ReplObjectMeta
 	var firstErr error
@@ -135,6 +136,9 @@ func (c *Client) CollectReplMetadata(targets []ReplTarget) ([]model.ReplObjectMe
 	}
 	if failures > 0 {
 		term.Printf("[!] replication metadata: %d of %d object(s) could not be read\n", failures, len(targets))
+	}
+	if err := c.Lost(); err != nil && failures > 0 {
+		return out, err
 	}
 	return out, nil
 }
