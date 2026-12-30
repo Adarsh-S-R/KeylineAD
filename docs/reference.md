@@ -179,7 +179,7 @@ MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p L
 | **Branding** | `--company`, `--client` and `--logo <png or jpeg>` put your name, the client and your logo on HTML and PDF reports (also with `kad ui`) |
 | **JSON** | Full scan result. `kad analyze` accepts this file back, or a raw `ScanData` object |
 | **CSV** | Every stored Tier-0 route, from the web UI or API |
-| **BloodHound CE** | `.zip` archive for import into BloodHound CE |
+| **BloodHound CE** | `.zip` archive for import into BloodHound CE. A merged multi-domain scan keeps one domain record per domain, and each object its own domain |
 | **REST API** | Served by `kad ui` on `127.0.0.1:8080` |
 
 ## Import limits

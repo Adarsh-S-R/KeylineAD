@@ -246,20 +246,8 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		return out
 	}
 
-	domFQDN := ""
-	domSID := ""
-	domDN := ""
-	if data.Domain != nil {
-		domFQDN = strings.ToUpper(data.Domain.FQDN)
-		domSID = data.Domain.SID
-	}
-	if domFQDN == "" {
-		domFQDN = "UNKNOWN.LOCAL"
-	}
-	domDN = strings.ToLower(fqdnDN(domFQDN))
-	// SharpHound namespaces well-known and BUILTIN SIDs by domain so BloodHound does not merge
-	// one domain's BUILTIN\Administrators with another's.
-	bhID := func(sid string) string { return bhSIDFor(sid, domFQDN) }
+	domains := newBHDomains(data)
+	primary := domains.list[0]
 
 	// gPLink names a GPO by its policy GUID, BloodHound by its objectGUID. The two default policies
 	// have the same policy GUID in every domain, so the domain of the linking object decides.
@@ -303,18 +291,18 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			gmsaReaders[strings.ToLower(g.DN)] = g.PrincipalsAllowedToRetrieve
 		}
 	}
-	objACEs := func(dn, kind string, extra []model.ACE, owner string) []bhACE {
+	objACEs := func(dom *bhDomainInfo, dn, kind string, extra []model.ACE, owner string) []bhACE {
 		o := aclByDN[strings.ToLower(dn)]
 		aces := append(append([]model.ACE(nil), extra...), o.ACEs...)
 		if owner == "" {
 			owner = o.OwnerSID
 		}
-		outACEs := toBHACEsFor(aces, kind, bhID)
+		outACEs := toBHACEsFor(aces, kind, dom.id)
 		if owner != "" {
-			outACEs = append(outACEs, bhACE{PrincipalSID: bhID(owner), PrincipalType: "Base", RightName: "Owns"})
+			outACEs = append(outACEs, bhACE{PrincipalSID: dom.id(owner), PrincipalType: "Base", RightName: "Owns"})
 		}
 		for _, r := range gmsaReaders[strings.ToLower(dn)] {
-			outACEs = append(outACEs, bhACE{PrincipalSID: bhID(r), PrincipalType: "Base", RightName: "ReadGMSAPassword"})
+			outACEs = append(outACEs, bhACE{PrincipalSID: dom.id(r), PrincipalType: "Base", RightName: "ReadGMSAPassword"})
 		}
 		return outACEs
 	}
@@ -327,15 +315,22 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			}
 		}
 	}
+	// addHost registers a host by its short name and its name in its own domain. A short name that
+	// two domains use stays with the primary one.
+	addHost := func(short string, dom *bhDomainInfo, tp bhTypedPrincipal) {
+		if _, taken := hostToPrincipal[short]; !taken || dom == primary {
+			hostToPrincipal[short] = tp
+		}
+		hostToPrincipal[short+"."+strings.ToLower(dom.fqdn)] = tp
+	}
 	for _, c := range data.Computers {
 		if c.SID != "" {
 			tp := bhTypedPrincipal{ObjectIdentifier: c.SID, ObjectType: "Computer"}
 			if c.DN != "" {
 				dnToPrincipal[strings.ToLower(c.DN)] = tp
 			}
-			short := strings.ToLower(strings.TrimSuffix(c.Name, "$"))
-			hostToPrincipal[short] = tp
-			hostToPrincipal[short+"."+strings.ToLower(domFQDN)] = tp
+			dom := domains.of(c.Domain, c.SID, c.DN)
+			addHost(strings.ToLower(strings.TrimSuffix(c.Name, "$")), dom, tp)
 		}
 	}
 	for _, dc := range data.DCs {
@@ -345,14 +340,15 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 				dnToPrincipal[strings.ToLower(dc.DN)] = tp
 			}
 			if dc.Hostname != "" {
-				hostToPrincipal[strings.ToLower(dc.Hostname)] = tp
-				hostToPrincipal[strings.Split(strings.ToLower(dc.Hostname), ".")[0]] = tp
+				host := strings.ToLower(dc.Hostname)
+				addHost(strings.Split(host, ".")[0], domains.of(dc.Domain, dc.SID, dc.DN), tp)
+				hostToPrincipal[host] = tp
 			}
 		}
 	}
 	for _, g := range data.Groups {
 		if g.DN != "" && g.SID != "" {
-			dnToPrincipal[strings.ToLower(g.DN)] = bhTypedPrincipal{ObjectIdentifier: bhID(g.SID), ObjectType: "Group"}
+			dnToPrincipal[strings.ToLower(g.DN)] = bhTypedPrincipal{ObjectIdentifier: domains.of(g.Domain, g.SID, g.DN).id(g.SID), ObjectType: "Group"}
 		}
 	}
 	for _, ou := range data.OUs {
@@ -360,7 +356,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			dnToPrincipal[strings.ToLower(ou.DN)] = bhTypedPrincipal{ObjectIdentifier: exportGUID(ou.ObjectGUID, ou.DN), ObjectType: "OU"}
 		}
 	}
-	pki := planBHPKI(data, domDN)
+	pki := planBHPKI(data, primary.dn)
 	containers := planBHContainers(data, dnToPrincipal, pki)
 	// childrenOf lists the objects directly under a container DN (BloodHound's Contains edges).
 	kidsByParent := map[string][]bhTypedPrincipal{}
@@ -378,7 +374,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		return kids
 	}
 
-	resolveSPN := func(spn string) (bhTypedPrincipal, bool) {
+	resolveSPN := func(spn string, dom *bhDomainInfo) (bhTypedPrincipal, bool) {
 		if strings.HasPrefix(spn, "S-1-") {
 			for _, tp := range hostToPrincipal {
 				if tp.ObjectIdentifier == spn {
@@ -392,18 +388,23 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			return bhTypedPrincipal{}, false
 		}
 		host := strings.ToLower(strings.Split(parts[1], ":")[0])
-		if tp, ok := hostToPrincipal[host]; ok {
-			return tp, true
-		}
 		short := strings.Split(host, ".")[0]
-		tp, ok := hostToPrincipal[short]
-		return tp, ok
+		names := []string{host, short + "." + strings.ToLower(dom.fqdn), short}
+		if host == short { // the host of that name in the account's own domain comes first
+			names = names[1:]
+		}
+		for _, n := range names {
+			if tp, ok := hostToPrincipal[n]; ok {
+				return tp, true
+			}
+		}
+		return bhTypedPrincipal{}, false
 	}
-	delegTargets := func(spns []string) []bhTypedPrincipal {
+	delegTargets := func(spns []string, dom *bhDomainInfo) []bhTypedPrincipal {
 		out := []bhTypedPrincipal{}
 		seen := map[string]bool{}
 		for _, spn := range spns {
-			if tp, ok := resolveSPN(spn); ok && !seen[tp.ObjectIdentifier] {
+			if tp, ok := resolveSPN(spn, dom); ok && !seen[tp.ObjectIdentifier] {
 				seen[tp.ObjectIdentifier] = true
 				out = append(out, tp)
 			}
@@ -412,8 +413,8 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	}
 	// primaryGroup builds PrimaryGroupSID from primaryGroupID; 0 means it was not collected,
 	// which stays empty rather than inventing Domain Users membership. DCs are always 516.
-	primaryGroup := func(id, def int) string {
-		if domSID == "" {
+	primaryGroup := func(dom *bhDomainInfo, id, def int) string {
+		if dom.sid == "" {
 			return ""
 		}
 		if id <= 0 {
@@ -422,12 +423,12 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			}
 			id = def
 		}
-		return fmt.Sprintf("%s-%d", domSID, id)
+		return fmt.Sprintf("%s-%d", dom.sid, id)
 	}
-	principals := func(sids []string) bhCollected[bhTypedPrincipal] {
+	principals := func(dom *bhDomainInfo, sids []string) bhCollected[bhTypedPrincipal] {
 		out := bhCollected[bhTypedPrincipal]{Collected: true, Results: []bhTypedPrincipal{}}
 		for _, sid := range sids {
-			out.Results = append(out.Results, bhTypedPrincipal{ObjectIdentifier: bhID(sid), ObjectType: "Base"})
+			out.Results = append(out.Results, bhTypedPrincipal{ObjectIdentifier: dom.id(sid), ObjectType: "Base"})
 		}
 		return out
 	}
@@ -460,6 +461,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		if a.SID == "" {
 			continue
 		}
+		dom := domains.of(a.Domain, a.SID, a.DN)
 		var sidHist []bhTypedPrincipal
 		for _, s := range a.SIDHistory {
 			sidHist = append(sidHist, bhTypedPrincipal{ObjectIdentifier: s, ObjectType: "Base"})
@@ -469,18 +471,18 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		}
 		users = append(users, bhUser{
 			ObjectIdentifier:  a.SID,
-			PrimaryGroupSID:   primaryGroup(a.PrimaryGroupID, 0),
+			PrimaryGroupSID:   primaryGroup(dom, a.PrimaryGroupID, 0),
 			SPNTargets:        []any{},
 			HasSIDHistory:     sidHist,
-			AllowedToDelegate: delegTargets(a.AllowedToDelegateTo),
-			Aces:              objACEs(a.DN, "user", nil, ""),
+			AllowedToDelegate: delegTargets(a.AllowedToDelegateTo, dom),
+			Aces:              objACEs(dom, a.DN, "user", nil, ""),
 			Properties: map[string]any{
-				"name":                    strings.ToUpper(a.SAMAccountName + "@" + domFQDN),
+				"name":                    strings.ToUpper(a.SAMAccountName + "@" + dom.fqdn),
 				"samaccountname":          a.SAMAccountName,
 				"displayname":             a.DisplayName,
 				"email":                   a.Email,
-				"domain":                  domFQDN,
-				"domainsid":               domSID,
+				"domain":                  dom.fqdn,
+				"domainsid":               dom.sid,
 				"distinguishedname":       a.DN,
 				"enabled":                 a.IsEnabled,
 				"admincount":              a.AdminCount > 0,
@@ -519,26 +521,27 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			continue
 		}
 		seenCompSID[dc.SID] = true
+		dom := domains.of(dc.Domain, dc.SID, dc.DN)
 		var actTargets []bhTypedPrincipal
 		for _, sid := range dc.AllowedToActPrincipals {
-			actTargets = append(actTargets, bhTypedPrincipal{ObjectIdentifier: bhID(sid), ObjectType: "Base"})
+			actTargets = append(actTargets, bhTypedPrincipal{ObjectIdentifier: dom.id(sid), ObjectType: "Base"})
 		}
 		computers = append(computers, bhComputer{
 			ObjectIdentifier:   dc.SID,
-			PrimaryGroupSID:    primaryGroup(0, 516),
+			PrimaryGroupSID:    primaryGroup(dom, 0, 516),
 			AllowedToDelegate:  []bhTypedPrincipal{},
 			AllowedToAct:       nonNilSlice(actTargets),
 			DumpSMSAPassword:   nonNilSlice(smsaOn[strings.ToLower(dc.DN)]),
-			Aces:               objACEs(dc.DN, "computer", dc.ACEs, dc.OwnerSID),
+			Aces:               objACEs(dom, dc.DN, "computer", dc.ACEs, dc.OwnerSID),
 			Sessions:           sessions(dc.SID, dc.ActiveSessions),
-			LocalAdmins:        principals(dc.LocalAdmins),
-			RemoteDesktopUsers: principals(dc.CanRDP),
-			PSRemoteUsers:      principals(dc.CanPSRemote),
-			DcomUsers:          principals(dc.ExecuteDCOM),
+			LocalAdmins:        principals(dom, dc.LocalAdmins),
+			RemoteDesktopUsers: principals(dom, dc.CanRDP),
+			PSRemoteUsers:      principals(dom, dc.CanPSRemote),
+			DcomUsers:          principals(dom, dc.ExecuteDCOM),
 			Properties: map[string]any{
 				"name":                    strings.ToUpper(dc.Hostname),
-				"domain":                  domFQDN,
-				"domainsid":               domSID,
+				"domain":                  dom.fqdn,
+				"domainsid":               dom.sid,
 				"distinguishedname":       dc.DN,
 				"enabled":                 true,
 				"operatingsystem":         dc.OperatingSystem,
@@ -553,31 +556,32 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			continue
 		}
 		seenCompSID[c.SID] = true
+		dom := domains.of(c.Domain, c.SID, c.DN)
 		var actTargets []bhTypedPrincipal
 		for _, sid := range c.AllowedToActPrincipals {
-			actTargets = append(actTargets, bhTypedPrincipal{ObjectIdentifier: bhID(sid), ObjectType: "Base"})
+			actTargets = append(actTargets, bhTypedPrincipal{ObjectIdentifier: dom.id(sid), ObjectType: "Base"})
 		}
 		host := c.DNSHostName
 		if host == "" {
-			host = c.Name + "." + domFQDN
+			host = c.Name + "." + dom.fqdn
 		}
 		computers = append(computers, bhComputer{
 			ObjectIdentifier:   c.SID,
-			PrimaryGroupSID:    primaryGroup(c.PrimaryGroupID, 0),
-			AllowedToDelegate:  delegTargets(c.AllowedToDelegateTo),
+			PrimaryGroupSID:    primaryGroup(dom, c.PrimaryGroupID, 0),
+			AllowedToDelegate:  delegTargets(c.AllowedToDelegateTo, dom),
 			AllowedToAct:       nonNilSlice(actTargets),
 			DumpSMSAPassword:   nonNilSlice(smsaOn[strings.ToLower(c.DN)]),
-			Aces:               objACEs(c.DN, "computer", nil, ""),
+			Aces:               objACEs(dom, c.DN, "computer", nil, ""),
 			Sessions:           sessions(c.SID, c.ActiveSessions),
-			LocalAdmins:        principals(c.LocalAdmins),
-			RemoteDesktopUsers: principals(c.CanRDP),
-			PSRemoteUsers:      principals(c.CanPSRemote),
-			DcomUsers:          principals(c.ExecuteDCOM),
+			LocalAdmins:        principals(dom, c.LocalAdmins),
+			RemoteDesktopUsers: principals(dom, c.CanRDP),
+			PSRemoteUsers:      principals(dom, c.CanPSRemote),
+			DcomUsers:          principals(dom, c.ExecuteDCOM),
 			Properties: map[string]any{
 				"name":                    strings.ToUpper(host),
 				"samaccountname":          strings.TrimSuffix(c.Name, "$") + "$",
-				"domain":                  domFQDN,
-				"domainsid":               domSID,
+				"domain":                  dom.fqdn,
+				"domainsid":               dom.sid,
 				"distinguishedname":       c.DN,
 				"enabled":                 c.IsEnabled,
 				"operatingsystem":         c.OperatingSystem,
@@ -599,6 +603,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		if g.SID == "" {
 			continue
 		}
+		dom := domains.of(g.Domain, g.SID, g.DN)
 		members := make([]bhTypedPrincipal, 0, len(g.Members))
 		memberSeen := map[string]bool{}
 		addMember := func(tp bhTypedPrincipal) {
@@ -609,9 +614,14 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		}
 		for _, memDN := range g.Members {
 			if tp, ok := dnToPrincipal[strings.ToLower(memDN)]; ok {
+				// A built-in or well-known member belongs to the group's own domain. Those without
+				// a directory object have the same DN in every domain of a forest import.
+				if i := strings.Index(tp.ObjectIdentifier, "-S-1-"); i > 0 {
+					tp.ObjectIdentifier = dom.id(tp.ObjectIdentifier[i+1:])
+				}
 				addMember(tp)
 			} else if strings.HasPrefix(memDN, "S-1-") {
-				addMember(bhTypedPrincipal{ObjectIdentifier: bhID(memDN), ObjectType: "Base"})
+				addMember(bhTypedPrincipal{ObjectIdentifier: dom.id(memDN), ObjectType: "Base"})
 			} else if sid := bhWellKnownMemberSID(memDN); sid != "" {
 				// Authenticated Users, ANONYMOUS LOGON and the like have no object of their own;
 				// SharpHound writes them as DOMAIN-S-1-5-11 groups.
@@ -619,27 +629,27 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 				if strings.HasPrefix(sid, "S-1-5-21-") {
 					typ = "Base" // a principal of another domain: its type is not known here
 				}
-				addMember(bhTypedPrincipal{ObjectIdentifier: bhID(sid), ObjectType: typ})
+				addMember(bhTypedPrincipal{ObjectIdentifier: dom.id(sid), ObjectType: typ})
 			}
 		}
 		// The collector resolves the Pre-Windows 2000 Compatible Access members to SIDs; use them
 		// where a member DN (a localized well-known name) could not be mapped above.
-		if strings.HasSuffix(strings.ToUpper(g.SID), "S-1-5-32-554") && data.Domain != nil && data.Domain.Pre2kCollected {
-			for _, m := range data.Domain.Pre2kMembers {
+		if strings.HasSuffix(strings.ToUpper(g.SID), "S-1-5-32-554") && dom.info != nil && dom.info.Pre2kCollected {
+			for _, m := range dom.info.Pre2kMembers {
 				if strings.HasPrefix(strings.ToUpper(m), "S-1-") {
-					addMember(bhTypedPrincipal{ObjectIdentifier: bhID(m), ObjectType: "Group"})
+					addMember(bhTypedPrincipal{ObjectIdentifier: dom.id(m), ObjectType: "Group"})
 				}
 			}
 		}
 		groups = append(groups, bhGroup{
-			ObjectIdentifier: bhID(g.SID),
+			ObjectIdentifier: dom.id(g.SID),
 			Members:          members,
-			Aces:             objACEs(g.DN, "group", nil, ""),
+			Aces:             objACEs(dom, g.DN, "group", nil, ""),
 			Properties: map[string]any{
-				"name":              strings.ToUpper(g.SAMAccountName + "@" + domFQDN),
+				"name":              strings.ToUpper(g.SAMAccountName + "@" + dom.fqdn),
 				"samaccountname":    g.SAMAccountName,
-				"domain":            domFQDN,
-				"domainsid":         domSID,
+				"domain":            dom.fqdn,
+				"domainsid":         dom.sid,
 				"distinguishedname": g.DN,
 				"admincount":        g.AdminCount > 0,
 				"highvalue":         g.IsPrivileged,
@@ -648,11 +658,23 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	}
 	out["groups.json"] = bhFile{Data: nonNilSlice(groups), Meta: bhMeta{Methods: 0x1FFFF, Type: "groups", Count: len(groups), Version: 5}}
 
-	// Domain
-	var domains []bhDomain
-	if data.Domain != nil && domSID != "" {
+	// Domains
+	var bhDoms []bhDomain
+	collected := domains.collected(data)
+	for _, dom := range domains.list {
+		if dom.info == nil || dom.sid == "" {
+			continue
+		}
 		var trusts []bhTrust
 		for _, t := range data.Trusts {
+			// A trust without a source belongs to the primary domain.
+			src := primary
+			if t.SourceDomainSID != "" || t.SourceDomain != "" {
+				src = domains.of(t.SourceDomain, t.SourceDomainSID+"-0", "")
+			}
+			if src != dom {
+				continue
+			}
 			dir := "Disabled"
 			switch t.TrustDirection {
 			case 1:
@@ -693,53 +715,54 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		var domACEs []model.ACE
 		domOwner := ""
 		for _, a := range data.ACLs {
-			if a.ObjectType == "domain" {
+			if a.ObjectType == "domain" && domains.ofDN(a.ObjectDN) == dom {
 				domACEs = append(domACEs, a.ACEs...)
 				if a.OwnerSID != "" {
 					domOwner = a.OwnerSID
 				}
 			}
 		}
-		domBHACEs := toBHACEsFor(domACEs, "domain", bhID)
+		domBHACEs := toBHACEsFor(domACEs, "domain", dom.id)
 		if domOwner != "" {
-			domBHACEs = append(domBHACEs, bhACE{PrincipalSID: bhID(domOwner), PrincipalType: "Base", RightName: "Owns"})
+			domBHACEs = append(domBHACEs, bhACE{PrincipalSID: dom.id(domOwner), PrincipalType: "Base", RightName: "Owns"})
 		}
-		links := make([]bhGPLink, 0, len(data.DomainGPLinks))
-		for _, l := range data.DomainGPLinks {
+		links := make([]bhGPLink, 0, len(dom.links))
+		for _, l := range dom.links {
 			if !l.Disabled {
-				links = append(links, bhGPLink{GUID: gpoID(l.GUID, domDN), IsEnforced: l.Enforced})
+				links = append(links, bhGPLink{GUID: gpoID(l.GUID, dom.dn), IsEnforced: l.Enforced})
 			}
 		}
-		domains = append(domains, bhDomain{
-			ObjectIdentifier: domSID,
+		bhDoms = append(bhDoms, bhDomain{
+			ObjectIdentifier: dom.sid,
 			Links:            links,
-			ChildObjects:     childrenOf(domDN),
+			ChildObjects:     childrenOf(dom.dn),
 			Trusts:           trusts,
 			Aces:             domBHACEs,
 			Properties: map[string]any{
-				"name":                domFQDN,
-				"domain":              domFQDN,
-				"domainsid":           domSID,
-				"distinguishedname":   strings.ToUpper(domDN),
-				"functionallevel":     bhFunctionalLevelName(data.Domain.DomainFunctionalLevel),
+				"name":                dom.fqdn,
+				"domain":              dom.fqdn,
+				"domainsid":           dom.sid,
+				"distinguishedname":   strings.ToUpper(dom.dn),
+				"functionallevel":     bhFunctionalLevelName(dom.info.DomainFunctionalLevel),
 				"highvalue":           true,
-				"collected":           true, // BloodHound CE skips its own analysis on a domain without it
-				"machineaccountquota": data.Domain.MachineAccountQuota,
+				"collected":           collected[dom], // BloodHound CE skips its own analysis on a domain without it
+				"machineaccountquota": dom.info.MachineAccountQuota,
 			},
 		})
 	}
-	out["domains.json"] = bhFile{Data: nonNilSlice(domains), Meta: bhMeta{Methods: 0x1FFFF, Type: "domains", Count: len(domains), Version: 5}}
+	out["domains.json"] = bhFile{Data: nonNilSlice(bhDoms), Meta: bhMeta{Methods: 0x1FFFF, Type: "domains", Count: len(bhDoms), Version: 5}}
 
 	// GPOs
 	var gpos []bhGPO
 	for _, gpo := range data.GPOs {
+		dom := domains.ofDN(gpo.DN)
 		gpos = append(gpos, bhGPO{
 			ObjectIdentifier: gpoExportID(gpo),
-			Aces:             objACEs(gpo.DN, "gpo", gpo.ACEs, gpo.OwnerSID),
+			Aces:             objACEs(dom, gpo.DN, "gpo", gpo.ACEs, gpo.OwnerSID),
 			Properties: map[string]any{
-				"name":              strings.ToUpper(gpo.Name + "@" + domFQDN),
-				"domain":            domFQDN,
-				"domainsid":         domSID,
+				"name":              strings.ToUpper(gpo.Name + "@" + dom.fqdn),
+				"domain":            dom.fqdn,
+				"domainsid":         dom.sid,
 				"distinguishedname": gpo.DN,
 				"gpcpath":           gpo.FileSysPath,
 			},
@@ -750,6 +773,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	// OUs
 	var ous []bhOU
 	for _, ou := range data.OUs {
+		dom := domains.ofDN(ou.DN)
 		enforced := map[string]bool{}
 		for _, l := range ou.GPLinks {
 			if l.Enforced {
@@ -765,11 +789,11 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			ObjectIdentifier: exportGUID(ou.ObjectGUID, ou.DN),
 			Links:            links,
 			ChildObjects:     childrenOf(ou.DN),
-			Aces:             objACEs(ou.DN, "ou", ou.ACEs, ou.OwnerSID),
+			Aces:             objACEs(dom, ou.DN, "ou", ou.ACEs, ou.OwnerSID),
 			Properties: map[string]any{
-				"name":              strings.ToUpper(ou.Name + "@" + domFQDN),
-				"domain":            domFQDN,
-				"domainsid":         domSID,
+				"name":              strings.ToUpper(ou.Name + "@" + dom.fqdn),
+				"domain":            dom.fqdn,
+				"domainsid":         dom.sid,
 				"distinguishedname": ou.DN,
 				"blocksinheritance": ou.BlocksInheritance,
 			},
@@ -781,15 +805,16 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	// keeps their ACEs and the Contains chain from the domain down to each object.
 	bhContainers := make([]bhContainer, 0, len(containers))
 	for _, c := range containers {
+		dom := domains.ofDN(c.dn)
 		bhContainers = append(bhContainers, bhContainer{
 			ObjectIdentifier: c.id,
 			ChildObjects:     childrenOf(c.dn),
-			Aces:             objACEs(c.dn, "container", nil, ""),
+			Aces:             objACEs(dom, c.dn, "container", nil, ""),
 			IsACLProtected:   c.protected,
 			Properties: map[string]any{
-				"name":              strings.ToUpper(c.name + "@" + domFQDN),
-				"domain":            domFQDN,
-				"domainsid":         domSID,
+				"name":              strings.ToUpper(c.name + "@" + dom.fqdn),
+				"domain":            dom.fqdn,
+				"domainsid":         dom.sid,
 				"distinguishedname": c.dn,
 			},
 		})
@@ -799,10 +824,11 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	// Root CAs and the NTAuth store.
 	rootCAs := make([]bhPKIObject, 0, len(pki.roots))
 	for _, r := range pki.roots {
+		dom := domains.ofDN(r.dn)
 		props := map[string]any{
-			"name":                      strings.ToUpper(r.name + "@" + domFQDN),
-			"domain":                    domFQDN,
-			"domainsid":                 domSID,
+			"name":                      strings.ToUpper(r.name + "@" + dom.fqdn),
+			"domain":                    dom.fqdn,
+			"domainsid":                 dom.sid,
 			"distinguishedname":         r.dn,
 			"hasbasicconstraints":       false,
 			"basicconstraintpathlength": 0,
@@ -811,21 +837,22 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		rootCAs = append(rootCAs, bhPKIObject{
 			ObjectIdentifier: r.id,
 			Properties:       props,
-			DomainSID:        domSID,
-			Aces:             objACEs(r.dn, "rootca", r.aces, ""),
+			DomainSID:        dom.sid,
+			Aces:             objACEs(dom, r.dn, "rootca", r.aces, ""),
 		})
 	}
 	out["rootcas.json"] = bhFile{Data: rootCAs, Meta: bhMeta{Methods: 0x1FFFF, Type: "rootcas", Count: len(rootCAs), Version: 5}}
 	var stores []bhPKIObject
 	if pki.ntauthDN != "" {
+		dom := domains.ofDN(pki.ntauthDN)
 		stores = append(stores, bhPKIObject{
 			ObjectIdentifier: pki.ntauthID,
-			DomainSID:        domSID,
-			Aces:             objACEs(pki.ntauthDN, "ntauthstore", nil, ""),
+			DomainSID:        dom.sid,
+			Aces:             objACEs(dom, pki.ntauthDN, "ntauthstore", nil, ""),
 			Properties: map[string]any{
-				"name":              strings.ToUpper("NTAuthCertificates@" + domFQDN),
-				"domain":            domFQDN,
-				"domainsid":         domSID,
+				"name":              strings.ToUpper("NTAuthCertificates@" + dom.fqdn),
+				"domain":            dom.fqdn,
+				"domainsid":         dom.sid,
 				"distinguishedname": pki.ntauthDN,
 				"certthumbprints":   nonNilStrings(data.NTAuthThumbprints),
 			},
@@ -842,14 +869,15 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	tmplRefs := map[string][]namedRef{} // lower-case template name -> one ref per forest
 	for _, t := range data.CertTemplates {
 		id := exportGUID(t.ObjectGUID, t.DN)
-		aces := toBHACEsFor(t.ACEs, "template", bhID)
+		dom := domains.ofDN(t.DN)
+		aces := toBHACEsFor(t.ACEs, "template", dom.id)
 		if t.OwnerSID != "" {
-			aces = append(aces, bhACE{PrincipalSID: bhID(t.OwnerSID), PrincipalType: "Base", RightName: "Owns"})
+			aces = append(aces, bhACE{PrincipalSID: dom.id(t.OwnerSID), PrincipalType: "Base", RightName: "Owns"})
 		}
 		certTemplates = append(certTemplates, bhCertTemplate{
 			ObjectIdentifier: id,
 			Aces:             aces,
-			Properties:       bhTemplateProperties(t, domFQDN, domSID),
+			Properties:       bhTemplateProperties(t, dom.fqdn, dom.sid),
 		})
 		ref := bhTypedPrincipal{ObjectIdentifier: id, ObjectType: "CertTemplate"}
 		tmplRefs[strings.ToLower(t.Name)] = append(tmplRefs[strings.ToLower(t.Name)], namedRef{t.DN, ref})
@@ -858,6 +886,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 
 	var enterpriseCAs []bhEnterpriseCA
 	for _, ca := range adcs.EnterpriseCAs(data) {
+		dom := domains.ofDN(ca.DN)
 		// Templates this CA publishes: its own list, else every template naming it, else (when
 		// publication was never collected) all templates.
 		var refs []bhTypedPrincipal
@@ -888,17 +917,17 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		var reg bhCARegistryData
 		if ca.CASecurityCollected {
 			reg.CASecurity.Collected = true
-			reg.CASecurity.Data = bhCASecurityACEs(ca.CASecurityACEs, bhID)
+			reg.CASecurity.Data = bhCASecurityACEs(ca.CASecurityACEs, dom.id)
 		}
 		if ca.EditFlagsCollected || ca.RegistryCollected {
 			reg.IsUserSpecifiesSanEnabled.Collected = true
 			reg.IsUserSpecifiesSanEnabled.Value = ca.ArbitrarySANAllowed
 		}
-		aces := append(objACEs(ca.DN, "ca", ca.ACEs, ""), bhCASecurityACEs(ca.CASecurityACEs, bhID)...)
+		aces := append(objACEs(dom, ca.DN, "ca", ca.ACEs, ""), bhCASecurityACEs(ca.CASecurityACEs, dom.id)...)
 		props := map[string]any{
-			"name":                               strings.ToUpper(ca.Name + "@" + domFQDN),
-			"domain":                             domFQDN,
-			"domainsid":                          domSID,
+			"name":                               strings.ToUpper(ca.Name + "@" + dom.fqdn),
+			"domain":                             dom.fqdn,
+			"domainsid":                          dom.sid,
 			"distinguishedname":                  ca.DN,
 			"dnshostname":                        ca.DNSName,
 			"caname":                             ca.Name,
