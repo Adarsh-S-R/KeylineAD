@@ -1189,6 +1189,15 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	data.DSHeuristics = dsh
 	data.DSHeuristicsCollected = dshErr == nil
 
+	if gpoErr == nil {
+		cov.HiddenGPOs, cov.UncheckedGPOs = c.CheckLinkedGPOs(data)
+		if len(cov.HiddenGPOs) > 0 {
+			note := fmt.Sprintf("%d linked GPO(s) exist but may not be read by the scan account, so their settings are not known: %s.", len(cov.HiddenGPOs), strings.Join(cov.HiddenGPOs, ", "))
+			term.Printf("[!] %s\n", note)
+			cov.Notes = append(cov.Notes, note)
+		}
+	}
+
 	dispSpecs, dsErr := c.CollectDisplaySpecifiers()
 	failed("display specifiers", "Display specifiers could not be read.", dsErr)
 	data.DisplaySpecifiers = dispSpecs
