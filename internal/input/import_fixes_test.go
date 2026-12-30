@@ -3,6 +3,7 @@ package input
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -207,8 +208,26 @@ func TestImportWarnsWithoutDomainRecord(t *testing.T) {
 	}
 }
 
-// bombZip is the review's zip bomb in small: many identical minimal group records. Real
-// SharpHound files compress 10-60:1; this one compresses several hundred to one.
+func zipOf(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, b := range files {
+		w, err := zw.Create(name)
+		if err == nil {
+			_, err = w.Write(b)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// bombZip holds many identical minimal group records, which compress several hundred to one.
 func bombZip(t *testing.T, records int) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -237,22 +256,81 @@ func bombZip(t *testing.T, records int) []byte {
 	return buf.Bytes()
 }
 
-// A small archive that inflates to a huge, highly repetitive entry is refused from its header,
-// before anything is decoded.
+// lowerLimits makes the limits for highly compressed files small enough for a test.
+func lowerLimits(t *testing.T, ratio, bytes, records int64) {
+	t.Helper()
+	r, b, n := maxBHRatio, maxDenseBytes, maxDenseRecords
+	maxBHRatio, maxDenseBytes, maxDenseRecords = ratio, bytes, records
+	t.Cleanup(func() { maxBHRatio, maxDenseBytes, maxDenseRecords = r, b, n })
+}
+
+// A small archive that inflates to huge, highly repetitive files is refused from its headers,
+// before anything is decoded, also when it is split into files that are small enough each.
 func TestImportRefusesHighCompressionRatio(t *testing.T) {
-	z := bombZip(t, 300000) // about 12 MB of JSON in a few tens of KB
-	start := time.Now()
-	_, err := ImportBloodHoundZip(bytes.NewReader(z), int64(len(z)))
-	if err == nil || !strings.Contains(err.Error(), "KEYLINEAD_IMPORT_MAX_RATIO") {
-		t.Fatalf("zip of %d bytes: err %v, want a compression-ratio refusal", len(z), err)
+	refused := func(what string, z []byte) {
+		t.Helper()
+		start := time.Now()
+		_, err := ImportBloodHoundZip(bytes.NewReader(z), int64(len(z)))
+		if err == nil || !strings.Contains(err.Error(), "KEYLINEAD_IMPORT_MAX_RATIO") {
+			t.Errorf("%s: zip of %d bytes: err %v, want a compression-ratio refusal", what, len(z), err)
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Errorf("%s: refusal took %v", what, d)
+		}
 	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Fatalf("refusal took %v", d)
-	}
+	blanks := bytes.Repeat([]byte(" "), 65<<20)
+	refused("one file", zipOf(t, map[string][]byte{"x_users.json": blanks}))
+	refused("many files", zipOf(t, map[string][]byte{"a_users.json": blanks[:33<<20], "b_users.json": blanks[:33<<20]}))
+	// Many tiny records cost far more memory than their bytes say.
+	lowerLimits(t, maxBHRatio, maxDenseBytes, 100_000)
+	z := bombZip(t, 150_000)
+	refused("tiny records", z)
 	// The check can be switched off for a real export that trips it.
 	t.Setenv("KEYLINEAD_IMPORT_MAX_RATIO", "0")
 	if _, err := ImportBloodHoundZip(bytes.NewReader(z), int64(len(z))); err != nil {
 		t.Fatalf("with the ratio check off: %v", err)
+	}
+}
+
+// regularComputers is the computers.json of a domain where every computer has the same settings
+// and the same permissions: the most compressible a real export gets.
+func regularComputers(n, aces int) []byte {
+	const dom = "S-1-5-21-1004336348-1177238915-682003330"
+	var acl strings.Builder
+	for i := range aces {
+		if i > 0 {
+			acl.WriteString(",")
+		}
+		fmt.Fprintf(&acl, `{"PrincipalSID":"%s-%d","PrincipalType":"Group","RightName":"GenericAll","IsInherited":true}`, dom, 512+i)
+	}
+	var b bytes.Buffer
+	b.WriteString(`{"data":[`)
+	for i := range n {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"ObjectIdentifier":"%s-%d","Properties":{"name":"PC%06d.CORP.LOCAL","domain":"CORP.LOCAL","domainsid":"%s","enabled":true,"samaccountname":"PC%06d$"},"Aces":[%s]}`, dom, 5000+i, i, dom, i, acl.String())
+	}
+	fmt.Fprintf(&b, `],"meta":{"type":"computers","count":%d,"version":6}}`, n)
+	return b.Bytes()
+}
+
+// A domain set up by a script repeats itself almost in full. It must not be taken for a bomb: its
+// ratio stays below the limit, and above the limit its size decides.
+func TestImportAcceptsARegularDomain(t *testing.T) {
+	raw := regularComputers(1500, 100)
+	z := zipOf(t, map[string][]byte{"x_computers.json": raw})
+	if ratio := int64(len(raw) / len(z)); ratio < 100 || ratio > maxBHRatio {
+		t.Errorf("%d MiB compress %d:1, want a very regular file below the limit of %d", len(raw)>>20, ratio, maxBHRatio)
+	}
+	lowerLimits(t, 50, maxDenseBytes, maxDenseRecords)
+	data, err := ImportBloodHoundZip(bytes.NewReader(z), int64(len(z)))
+	if err != nil || len(data.Computers) != 1500 {
+		t.Fatalf("%d MiB above the ratio limit: %v", len(raw)>>20, err)
+	}
+	lowerLimits(t, 50, 1<<20, maxDenseRecords)
+	if _, err := ImportBloodHoundZip(bytes.NewReader(z), int64(len(z))); err == nil {
+		t.Error("the size limit is not checked")
 	}
 }
 

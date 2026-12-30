@@ -39,15 +39,19 @@ var maxBHFileBytes int64 = 1 << 30
 //     SharpHound export holds about 210,000; the cap leaves room for forests about five times
 //     that, which would need tens of GB of memory anyway.
 //     KEYLINEAD_IMPORT_MAX_RECORDS overrides it (0 = no cap).
-//   - maxBHRatio refuses an entry larger than bhRatioFloor whose declared size is more than that
-//     many times its compressed size. Real SharpHound files compress about 10-60:1; repeated
-//     records compress several hundred to one. archive/zip enforces the declared size, so the
-//     check is made from the header, before anything is inflated. KEYLINEAD_IMPORT_MAX_RATIO
-//     overrides it (0 = no check).
+//   - Files that compress more than maxBHRatio to one ("dense" ones) may hold maxDenseBytes and
+//     maxDenseRecords in one archive, all together. Compression alone proves nothing: records with
+//     the same permissions repeat almost in full, and a regular domain comes close to 130:1.
+//     Deflate gets little further with data where every record has its own SID, though (a repeat of
+//     at most 258 bytes costs about 2), so a big file far above that is made to exhaust memory. At
+//     these limits the worst one takes about 2.5 GB, as much as maxBHRecords allows anyway.
+//     archive/zip enforces the declared size, so the check is made from the header, before anything
+//     is inflated. KEYLINEAD_IMPORT_MAX_RATIO overrides the ratio (0 = no check).
 var (
-	maxBHRecords int64 = 1_000_000
-	maxBHRatio   int64 = 200
-	bhRatioFloor int64 = 8 << 20
+	maxBHRecords    int64 = 1_000_000
+	maxBHRatio      int64 = 200
+	maxDenseBytes   int64 = 64 << 20
+	maxDenseRecords int64 = 250_000
 )
 
 // bhLimit reads a limit from the environment, falling back to def when unset or invalid.
@@ -61,10 +65,18 @@ func bhLimit(env string, def int64) int64 {
 }
 
 // bhRecordBudget counts the records of one import against maxBHRecords.
-type bhRecordBudget struct{ n, max int64 }
+type bhRecordBudget struct {
+	n, max int64
+	dense  bool // max is maxDenseRecords, because of how far a file compresses
+}
+
+const denseHint = "real BloodHound data compresses about 10-130:1, so this looks like a zip bomb and the import was refused. If the archive is genuine, set KEYLINEAD_IMPORT_MAX_RATIO=0 to skip this check"
 
 func (b *bhRecordBudget) take() error {
 	b.n++
+	if b.max > 0 && b.n > b.max && b.dense {
+		return &bhCapError{fmt.Sprintf("the archive holds more than %d records in files that inflate more than %d:1; %s", b.max, maxBHRatio, denseHint)}
+	}
 	if b.max > 0 && b.n > b.max {
 		return &bhCapError{fmt.Sprintf("the export holds more than %d records, refusing to import (a crafted or corrupt archive can exhaust memory this way). If this is a real export of a very large forest, raise the limit with KEYLINEAD_IMPORT_MAX_RECORDS=<records>", b.max)}
 	}
@@ -361,6 +373,7 @@ func ImportBloodHoundZipWith(r io.ReaderAt, size int64, opt ImportOptions) (*mod
 	acc := newBHAccumulator(opt)
 	maxRatio := bhLimit("KEYLINEAD_IMPORT_MAX_RATIO", maxBHRatio)
 	var totalBytes int64
+	var denseBytes uint64
 	entryCount := 0
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || !strings.HasSuffix(strings.ToLower(f.Name), ".json") || macOSResourceFork(f.Name) {
@@ -370,10 +383,15 @@ func ImportBloodHoundZipWith(r io.ReaderAt, size int64, opt ImportOptions) (*mod
 		if entryCount > maxBHEntries {
 			return nil, fmt.Errorf("archive has more than %d JSON entries, refusing to import (possible resource-exhaustion attempt)", maxBHEntries)
 		}
-		if maxRatio > 0 && f.UncompressedSize64 > uint64(bhRatioFloor) &&
-			f.UncompressedSize64 > f.CompressedSize64*uint64(maxRatio) {
-			return nil, fmt.Errorf("%s inflates %d:1 (%d MiB from %d KiB); real BloodHound data compresses about 10-60:1, so this looks like a zip bomb and the import was refused. If the file is genuine, set KEYLINEAD_IMPORT_MAX_RATIO=0 to skip this check",
-				f.Name, f.UncompressedSize64/max(f.CompressedSize64, 1), f.UncompressedSize64>>20, f.CompressedSize64>>10)
+		if maxRatio > 0 && f.UncompressedSize64/uint64(maxRatio) > f.CompressedSize64 {
+			// Added up over the files, so that a bomb split into many gets no further.
+			if denseBytes += f.UncompressedSize64; denseBytes > uint64(maxDenseBytes) || denseBytes < f.UncompressedSize64 {
+				return nil, fmt.Errorf("%s inflates %d:1 (%d MiB from %d KiB); %s",
+					f.Name, f.UncompressedSize64/max(f.CompressedSize64, 1), f.UncompressedSize64>>20, f.CompressedSize64>>10, denseHint)
+			}
+			if b := acc.budget; b.max == 0 || b.max > maxDenseRecords {
+				b.max, b.dense = maxDenseRecords, true
+			}
 		}
 		rc, err := f.Open()
 		if err != nil {

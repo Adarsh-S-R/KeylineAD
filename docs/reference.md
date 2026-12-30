@@ -184,7 +184,7 @@ MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p L
 
 ## Import limits
 
-`kad import` streams files, up to 1 GiB each (about 500,000 users), and accepts a UTF-8 byte-order mark. The web UI and the API take uploads up to 128 MB; import bigger files with `kad import`. A cut-off or corrupted file stops the import unless `--allow-partial` is given. A 100,000-user import peaks at about 1.8 GB of memory and takes about 34 MB on disk, because scan data and the graph are stored gzip-compressed (streamed into the compressor when built with Go 1.27 or later).
+`kad import` streams files, up to 1 GiB each (about 500,000 users), and accepts a UTF-8 byte-order mark. The web UI and the API take uploads up to 128 MB; import bigger files with `kad import`. An archive with more than 64 MiB of JSON that compresses more than 200:1 is refused as a zip bomb (`KEYLINEAD_IMPORT_MAX_RATIO=0` skips the check; real exports stay below about 130:1). A cut-off or corrupted file stops the import unless `--allow-partial` is given. A 100,000-user import peaks at about 1.8 GB of memory and takes about 34 MB on disk, because scan data and the graph are stored gzip-compressed (streamed into the compressor when built with Go 1.27 or later).
 
 > Databases written by v0.3.0 or later cannot be read by older versions. Older databases still open normally.
 
