@@ -235,6 +235,39 @@ func TestRefreshPoCs(t *testing.T) {
 	}
 }
 
+// A graph whose commands are safe but from an older version gets today's commands too, once. An edge
+// that is no longer made loses its command.
+func TestRefreshPoCsOfAnOlderVersion(t *testing.T) {
+	d := pocLab()
+	g := Build(d)
+	want := make([]string, len(g.Edges))
+	for i := range g.Edges {
+		want[i] = g.Edges[i].PoC
+		g.Edges[i].PoC = "certipy template -save-old"
+	}
+	g.PoCVersion = 0
+	gone := Edge{ID: "gone", Source: "a", Target: "b", Kind: "GenericAll", PoC: "bloodyAD x"}
+	g.Edges = append(g.Edges, gone)
+	want = append(want, "")
+	stats, paths := g.Stats, len(g.Paths)
+	if !RefreshPoCs(g, d) || RefreshPoCs(g, d) {
+		t.Error("an old graph is refreshed exactly once")
+	}
+	for i, e := range g.Edges {
+		if e.PoC != want[i] {
+			t.Errorf("%s: got %q, want %q", e.Kind, e.PoC, want[i])
+		}
+	}
+	if g.Stats != stats || len(g.Paths) != paths {
+		t.Error("only the commands may change")
+	}
+	g.PoCVersion = 0
+	RefreshPoCs(g, nil)
+	if g.Edges[0].PoC != want[0] {
+		t.Errorf("without scan data a safe command stays, got %q", g.Edges[0].PoC)
+	}
+}
+
 // A name with spaces must not add options or targets to the tool either. Each command is split into
 // words by a real shell; none may be the option.
 func TestPoCCannotAddOptions(t *testing.T) {

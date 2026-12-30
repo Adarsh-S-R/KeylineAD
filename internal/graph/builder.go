@@ -17,8 +17,17 @@ import (
 
 // Build constructs an in-memory AD + ADCS attack graph from ScanData and resolves Tier-0 paths.
 func Build(data *model.ScanData) *Graph {
-	g := &Graph{
-		SafePoC: true}
+	g := build(data)
+	if data != nil {
+		// Solve Tier-0 shortest paths & choke points
+		Analyze(g)
+	}
+	return g
+}
+
+// build makes the objects and edges of the graph, without the paths.
+func build(data *model.ScanData) *Graph {
+	g := &Graph{SafePoC: true, PoCVersion: pocVersion}
 	if data == nil {
 		return g
 	}
@@ -1560,9 +1569,6 @@ func Build(data *model.ScanData) *Graph {
 	}
 	g.Stats.TotalNodes = len(g.Nodes)
 	g.Stats.TotalEdges = len(g.Edges)
-
-	// Solve Tier-0 shortest paths & choke points
-	Analyze(g)
 	return g
 }
 
