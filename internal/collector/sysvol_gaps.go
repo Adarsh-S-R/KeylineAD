@@ -21,6 +21,9 @@ type SysvolGaps struct {
 	Unread int    // files and folders that could not be read; not those cut by the total limit
 	First  string // the first of them, relative to SYSVOL\<domain>, and why
 	Lost   bool   // the connection broke there, and nothing after it was tried
+	// Beyond is the first place where scripts were left out because there are too many folders
+	// inside each other, or too many scripts, and which limit that was.
+	Beyond string
 
 	Policy   bool     // policy files of a GPO are missing
 	GPOs     []string // those GPOs, by folder name ({GUID})
@@ -57,6 +60,14 @@ func (g *SysvolGaps) miss(kind sysvolKind, guid string) {
 	}
 }
 
+// beyond records scripts left out at a limit. rel is a path below SYSVOL\<domain>.
+func (g *SysvolGaps) beyond(kind sysvolKind, rel, limit string) {
+	g.miss(kind, "")
+	if g.Beyond == "" {
+		g.Beyond = fmt.Sprintf("%s (%s)", strings.ReplaceAll(rel, "/", `\`), limit)
+	}
+}
+
 // unread counts a file or folder that could not be read. rel is its path below SYSVOL\<domain>.
 func (g *SysvolGaps) unread(rel string, err error) {
 	g.Unread++
@@ -82,6 +93,9 @@ func (g *SysvolGaps) Add(o SysvolGaps) {
 		g.First = o.First
 	}
 	g.Lost = g.Lost || o.Lost
+	if g.Beyond == "" {
+		g.Beyond = o.Beyond
+	}
 	for _, guid := range o.GPOs {
 		g.miss(sysvolPolicy, guid)
 	}

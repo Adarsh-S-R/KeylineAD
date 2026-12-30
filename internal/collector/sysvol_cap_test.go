@@ -1,7 +1,11 @@
 package collector
 
 import (
+	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -83,5 +87,54 @@ func TestSysvolFetchCountsGPOScriptsCutByCap(t *testing.T) {
 	}
 	if g := st.Gaps; g.Policy || !g.Scripts || g.Netlogon {
 		t.Fatalf("gaps %+v, want GPO scripts", g)
+	}
+}
+
+// NETLOGON was read up to 6 folder levels and 5,000 scripts, and GPO scripts up to 3 levels, and
+// nothing said so when there was more.
+func TestScriptsBeyondTheLimitsAreGaps(t *testing.T) {
+	policy := map[string]string{polA + "Machine/Microsoft/Windows NT/SecEdit/GptTmpl.inf": "[Event Audit]\r\nAuditDSAccess = 3\r\n"}
+	with := func(files ...string) map[string]string {
+		m := maps.Clone(policy)
+		for _, f := range files {
+			m[f] = "echo hello"
+		}
+		return m
+	}
+	many := make([]string, netlogonMaxScripts)
+	for i := range many {
+		many[i] = fmt.Sprintf("corp.local/scripts/s%05d.bat", i)
+	}
+	for _, tc := range []struct {
+		name              string
+		files             map[string]string
+		netlogon, scripts bool
+		beyond            string
+	}{
+		{"inside the limits", with("corp.local/scripts/1/2/3/4/5/6/a.bat", polA+"Machine/Scripts/Startup/1/2/a.bat"), false, false, ""},
+		{"NETLOGON folder too deep", with("corp.local/scripts/1/2/3/4/5/6/7/a.bat"), true, false, `scripts\1\2\3\4\5\6\7 (kad reads 6 folder levels)`},
+		{"no script down there", with("corp.local/scripts/1/2/3/4/5/6/7/readme.txt"), false, false, ""},
+		{"GPO script folder too deep", with(polA + "Machine/Scripts/Startup/1/2/3/a.bat"), false, true, `Policies\` + gpoA + `\Machine\Scripts\Startup\1\2\3 (kad reads 3 folder levels)`},
+		{"exactly the most scripts", with(many...), false, false, ""},
+		{"one script more", with(append(many, "corp.local/scripts/z.bat")...), true, false, `scripts\z.bat (kad reads 5000 scripts)`},
+	} {
+		_, res, err := readShare(t, fakeFS{files: tc.files})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if g := res.Gaps; g.Netlogon != tc.netlogon || g.Scripts != tc.scripts || g.Beyond != tc.beyond || g.Unread != 0 {
+			t.Errorf("%s: %+v, want %+v", tc.name, g, tc)
+		}
+	}
+	// A copy or mount given with --sysvol has the same limits.
+	root := t.TempDir()
+	for _, f := range []string{"Policies/" + gpoA + "/GPT.INI", "scripts/1/2/3/4/5/6/7/a.bat"} {
+		p := filepath.Join(root, filepath.FromSlash(f))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte("x"), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res, err := WalkSYSVOL(root, []model.GPO{{GUID: gpoA}}); err != nil || !res.Gaps.Netlogon || !strings.Contains(res.Gaps.Beyond, "6 folder levels") {
+		t.Errorf("local copy: %v, %+v", err, res)
 	}
 }

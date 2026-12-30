@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,5 +142,47 @@ func TestScanSaysWhySysvolWasNotRead(t *testing.T) {
 		if len(tc.want) == 1 && strings.Contains(notes, "serves") {
 			t.Errorf("%s: the domain is right, but\n%s", tc.name, notes)
 		}
+	}
+}
+
+// A logon script below more folders than kad reads was skipped, and "passwords in logon scripts" said
+// Secure.
+func TestScriptBeyondTheFolderLimitLeavesRuleOpen(t *testing.T) {
+	const guid = "{AAAAAAAA-2222-3333-4444-555555555555}"
+	dir := t.TempDir()
+	snap := smallSnapshot(t, dir, guid)
+	sysvol := filepath.Join(dir, "corp.local")
+	outcome := func(script string) model.CheckResult {
+		for _, f := range []string{"Policies/" + guid + "/GPT.INI", script} {
+			p := filepath.Join(sysvol, filepath.FromSlash(f))
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte("rem x"), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out := filepath.Join(dir, "out.json")
+		if err := b8Run(t, "snapshot", snap, "--sysvol", sysvol, "--db", "", "-f", "json", "-o", out); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sr model.ScanResult
+		if err := json.Unmarshal(b, &sr); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range sr.Checks {
+			if c.TestID == "kad-cfg-072" {
+				return c
+			}
+		}
+		t.Fatal("no kad-cfg-072")
+		return model.CheckResult{}
+	}
+	if r := outcome("scripts/1/2/3/4/5/6/a.bat"); r.Outcome != model.OutcomeSecure {
+		t.Errorf("6 levels: %s (%s)", r.Outcome, r.NotEvaluableReason)
+	}
+	if r := outcome("scripts/1/2/3/4/5/6/7/b.bat"); r.Outcome != model.OutcomeNotEvaluable {
+		t.Errorf("7 levels: %s", r.Outcome)
 	}
 }

@@ -499,6 +499,14 @@ func sysvolUnreadNote(g *collector.SysvolGaps) string {
 	return fmt.Sprintf("SYSVOL: %d file(s) or folder(s) could not be read, first %s. Rules that depend on them and found nothing in the rest were not evaluated.", g.Unread, g.First)
 }
 
+// sysvolLimitNote says which scripts were left out because of a limit on their number ("" for none).
+func sysvolLimitNote(g *collector.SysvolGaps) string {
+	if g.Beyond == "" {
+		return ""
+	}
+	return fmt.Sprintf("SYSVOL: not every script was read, first left out %s. Script password rules that found nothing in the rest were not evaluated.", g.Beyond)
+}
+
 // markSysvolCut records which kinds of files are missing from the read of SYSVOL, so the rules
 // that need them do not take what was read for all there is.
 func markSysvolCut(data *model.ScanData, cov *model.Coverage, g *collector.SysvolGaps) {
@@ -1092,9 +1100,11 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 			if svCopy != nil {
 				sv.Gaps.Add(svCopy.Gaps)
 			}
-			if note := sysvolUnreadNote(&sv.Gaps); note != "" {
-				term.Printf("[!] %s\n", note)
-				cov.Notes = append(cov.Notes, note)
+			for _, note := range []string{sysvolUnreadNote(&sv.Gaps), sysvolLimitNote(&sv.Gaps)} {
+				if note != "" {
+					term.Printf("[!] %s\n", listCell(note))
+					cov.Notes = append(cov.Notes, note)
+				}
 			}
 			gpos = collector.ApplyToGPOs(gpos, sv)
 			data.SysvolOrphanFolders, data.SysvolListed = sv.OrphanFolders, sv.Listed
