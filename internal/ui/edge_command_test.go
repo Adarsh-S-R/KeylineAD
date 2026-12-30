@@ -66,3 +66,23 @@ has(steps("SameForestTrust", "Domain", "CHILD.CORP.LOCAL", "Domain", "CORP.LOCAL
 process.exit(bad ? 1 : 0);
 `)
 }
+
+func TestCertificateStepsFitTogether(t *testing.T) {
+	runEdgeJS(t, intelHelpers+`
+const pki = ",CN=Public Key Services,CN=Services,CN=Configuration,DC=corp,DC=local";
+for (const [name, dn] of [["NTAuthCertificates", "CN=NTAuthCertificates" + pki], ["corp-CA", "CN=corp-CA,CN=Certification Authorities" + pki]]) {
+  // The next step takes base64, which bloodyAD prints with --raw only.
+  const r = steps("GenericAll", "User", "bob@CORP.LOCAL", "Container", name, { tgtDN: dn });
+  has(r.linuxSteps, "bloodyAD -d corp.local -u 'bob' -p '<pass>' --host dc01.corp.local get object '" + dn + "' --attr cACertificate --raw", name);
+}
+// CA names often have spaces.
+for (const kind of Object.keys(EDGE_INTEL)) for (const tgtKind of ["CertTemplate", "Group", "EnterpriseCA"]) {
+  hasNot(steps(kind, "CertTemplate", "Web", tgtKind, "TGT").linuxSteps, / -ca <ca_name>/, kind + " on " + tgtKind);
+}
+// ForgeCert always sets a password on the PFX, so the login needs it.
+const golden = lines(steps("GoldenCert", "Computer", "CA01.CORP.LOCAL", "Domain", "CORP.LOCAL").windowsSteps);
+const forge = golden.findIndex((l) => /^ForgeCert\.exe .* --NewCertPath admin\.pfx --NewCertPassword <pfx_password>$/.test(l));
+if (forge < 0 || !/^Rubeus\.exe asktgt \/user:administrator .*\/certificate:admin\.pfx \/password:<pfx_password> /.test(golden[forge + 1] || "")) fail("the PFX of ForgeCert is not used with its password: " + golden.join("\n"));
+process.exit(bad ? 1 : 0);
+`)
+}
