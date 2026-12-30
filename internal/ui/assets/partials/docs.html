@@ -225,7 +225,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
               <tr><td>Easy win</td><td>A failing rule that is quick and low-risk to fix.</td></tr>
               <tr><td>Crafted / custom finding</td><td>A finding you added by hand with <strong>Craft finding</strong>.</td></tr>
               <tr><td>Override</td><td>A change you make to a rule's outcome or severity in one scan, with notes.</td></tr>
-              <tr><td>Tier-0</td><td>The assets whose compromise means domain compromise: domain admin-level groups, domain controllers, the domain root, AdminSDHolder and PKI objects.</td></tr>
+              <tr><td>Tier-0</td><td>The assets whose compromise means domain compromise: domain admin-level groups, domain controllers, the domain root, AdminSDHolder and PKI objects. An account or server that only sits in the same OU as one of them is not Tier-0.</td></tr>
               <tr><td>Owned</td><td>A node you mark as already compromised (right-click in the graph). Paths are then computed from your foothold.</td></tr>
               <tr><td>Attack path</td><td>A chain of edges (membership, ACL rights, delegation, ADCS escalation) from a low-privilege principal to Tier-0.</td></tr>
               <tr><td>Choke point</td><td>A single edge that, if removed, breaks the most Tier-0 paths. Fix these first.</td></tr>

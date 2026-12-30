@@ -206,6 +206,44 @@ func TestTierZeroMatchesBloodHoundSelectors(t *testing.T) {
 	}
 }
 
+// Sitting in an OU that holds a Tier-0 object makes nobody Tier-0: a group, a user or a member
+// server put in the Domain Controllers OU stays an ordinary principal and shows with its route.
+func TestObjectsBesideTierZeroKeepTheirRoute(t *testing.T) {
+	data := bpBase()
+	const dcOU = "OU=Domain Controllers,DC=corp,DC=local"
+	data.DCs = []model.DomainController{
+		{Hostname: "dc01.corp.local", SID: bpDom + "-1000", DN: "CN=DC01," + dcOU},
+		{Hostname: "rodc1.corp.local", SID: bpDom + "-1001", DN: "CN=RODC1,OU=Branches," + dcOU, IsRODC: true},
+	}
+	data.OUs = []model.OU{{DN: dcOU, Name: "Domain Controllers"}, {DN: "OU=Branches," + dcOU, Name: "Branches"}, {DN: "OU=Old," + dcOU, Name: "Old"}}
+	member, inOU, idle := bpUser(1101, "listmember"), bpUser(1102, "inou"), bpUser(1103, "idle")
+	inOU.DN, idle.DN = "CN=inou,"+dcOU, "CN=idle,"+dcOU
+	data.Accounts = []model.Account{member, inOU, idle}
+	list := model.Group{SAMAccountName: "Site List", SID: bpDom + "-2001", DN: "CN=Site List," + dcOU, Members: []string{member.DN}}
+	data.Groups = append(data.Groups, list)
+	data.Computers = []model.Computer{{Name: "APP1", SID: bpDom + "-1301", DN: "CN=APP1," + dcOU, IsEnabled: true}}
+	data.ACLs = []model.ObjectACL{{ObjectDN: data.Groups[0].DN, ObjectType: "group", ACEs: []model.ACE{
+		bpACE(list.SID, 0x40000, ""), bpACE(inOU.SID, 0x40000, "")}}}
+	g := Build(data)
+	for id, want := range map[string]bool{
+		member.SID: false, inOU.SID: false, idle.SID: false, list.SID: false, bpDom + "-1301": false,
+		"OU:OU=OLD,OU=DOMAIN CONTROLLERS,DC=CORP,DC=LOCAL": false, "OU:OU=DOMAIN CONTROLLERS,DC=CORP,DC=LOCAL": true,
+		"OU:OU=BRANCHES,OU=DOMAIN CONTROLLERS,DC=CORP,DC=LOCAL": true, bpDom + "-1000": true, bpDom + "-1001": true,
+	} {
+		if n := bpNode(g, id); n == nil || n.IsTier0 != want {
+			t.Errorf("%s: want Tier-0 = %v, got %+v", id, want, n)
+		}
+	}
+	for _, id := range []string{member.SID, inOU.SID, list.SID} {
+		if bpPathFrom(g, id) == nil {
+			t.Errorf("%s can rewrite the ACL of Domain Admins and should show with its route", id)
+		}
+	}
+	if p := bpPathFrom(g, idle.SID); p != nil {
+		t.Errorf("a user with no right has no route: %s", p.Summary)
+	}
+}
+
 // Containers get nodes and Contains edges, so GenericAll on CN=Users reaches the users in it,
 // but not an object that blocks inheritance.
 func TestContainersContainTheirObjects(t *testing.T) {

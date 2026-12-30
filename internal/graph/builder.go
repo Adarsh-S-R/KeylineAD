@@ -384,7 +384,8 @@ func Build(data *model.ScanData) *Graph {
 	}
 	for _, ou := range data.OUs {
 		id := "OU:" + strings.ToUpper(ou.DN)
-		isDCs := strings.Contains(strings.ToLower(ou.DN), "ou=domain controllers,")
+		// Where every new DC lands. An OU below it is Tier-0 when a DC is in it (see tierZero).
+		isDCs := strings.HasPrefix(strings.ToLower(ou.DN), "ou=domain controllers,dc=")
 		addNode(Node{
 			ID:      id,
 			Kind:    "OU",

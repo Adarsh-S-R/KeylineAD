@@ -475,7 +475,9 @@ func (c *postCtx) tierZero() {
 			appliesUp[e.Target] = append(appliesUp[e.Target], e.Source)
 		}
 	}
-	// Children: members of Tier-0 groups (transitively) and objects inside Tier-0 OUs/containers.
+	// Children: members of Tier-0 groups (transitively) and what a Tier-0 container holds. An OU is
+	// Tier-0 because of what it holds, so it passes nothing on: a group or a server that somebody
+	// put in the Domain Controllers OU is not Tier-0 for it. It keeps its routes instead.
 	queue := make([]string, 0, len(t0))
 	for id := range t0 {
 		queue = append(queue, id)
@@ -491,7 +493,7 @@ func (c *postCtx) tierZero() {
 		switch n.Kind {
 		case "Group":
 			kids = down[cur]
-		case "OU", "Container":
+		case "Container":
 			kids = containsDown[cur]
 		}
 		for _, k := range kids {

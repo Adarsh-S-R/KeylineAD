@@ -138,7 +138,7 @@ Host access edges come from Restricted Groups and GPP local groups (scoped to th
 Tier-0 follows BloodHound CE's Tier Zero selectors and their expansion, not a stale `adminCount`:
 
 - members of Tier-0 groups
-- OU ancestors of Tier-0 objects, and container ancestors that inherit
+- OU ancestors of Tier-0 objects, and container ancestors that inherit. The other objects in such an OU are not Tier-0 for being there, not even in the Domain Controllers OU: they show with their route
 - GPOs linked to Tier-0 OUs and domain roots, and GPOs that apply to protected Tier-0 accounts (`GPOAppliesTo`)
 - enterprise CA hosts, RODCs, Cert Publishers and the other default selectors
 
