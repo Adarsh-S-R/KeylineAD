@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"slices"
 	"strconv"
@@ -309,6 +310,12 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 		MachineAccountQuota:   attrInt(entry, "ms-DS-MachineAccountQuota"),
 	}
 
+	if v, err := strconv.ParseInt(entry.GetAttributeValue("forceLogoff"), 10, 64); err == nil {
+		off := v == math.MinInt64 // "never", else the grace period in negative 100 ns
+		info.ForceLogoffOff = &off
+	}
+	info.SysvolReplication = c.sysvolReplication()
+
 	if forestEntry != nil {
 		info.ForestFunctionalLevel = attrInt(forestEntry, "msDS-Behavior-Version")
 		info.ForestFunctionalLevelCollected = true
@@ -381,6 +388,46 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 	}
 
 	return info, nil
+}
+
+// sysvolReplication reads which replication service SYSVOL is set up for. DFSR keeps its groups under
+// CN=DFSR-GlobalSettings and FRS its replica sets under CN=File Replication Service; other shares can
+// have theirs there too, so only those of the SYSVOL type count (MS-FRS2 and the AD schema).
+func (c *Client) sysvolReplication() *model.SysvolReplication {
+	entries, err := c.search("CN=System,"+c.baseDN,
+		"(|(objectClass=msDFSR-GlobalSettings)(objectClass=msDFSR-ReplicationGroup)(objectClass=nTFRSReplicaSet))",
+		[]string{"objectClass", "msDFSR-Flags", "msDFSR-ReplicationGroupType", "fRSReplicaSetType"})
+	if err != nil {
+		term.Printf("[!] SYSVOL replication settings not read, leaving NotEvaluable: %v\n", err)
+		return nil
+	}
+	r := &model.SysvolReplication{}
+	for _, e := range entries {
+		for _, class := range e.GetAttributeValues("objectClass") {
+			switch strings.ToLower(class) {
+			case "msdfsr-globalsettings":
+				if n, err := strconv.Atoi(e.GetAttributeValue("msDFSR-Flags")); err == nil {
+					r.MigrationState = &n
+				}
+			case "msdfsr-replicationgroup":
+				r.DFSR = r.DFSR || attrInt(e, "msDFSR-ReplicationGroupType") == 1
+			case "ntfrsreplicaset":
+				r.FRS = r.FRS || attrInt(e, "fRSReplicaSetType") == 2
+			}
+		}
+	}
+	return r
+}
+
+// logonHoursRestrict reports whether a logonHours value (one bit per hour of the week) closes any
+// hour. No value means no restriction.
+func logonHoursRestrict(v []byte) bool {
+	for _, b := range v {
+		if b != 0xff {
+			return true
+		}
+	}
+	return false
 }
 
 // Domain Controllers
@@ -531,7 +578,7 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			// Entra Connect source anchor (presence only: the account is synchronized).
 			"mS-DS-ConsistencyGuid",
 			"objectClass", "msDS-HostServiceAccountBL",
-			"msDS-AssignedAuthNPolicy", "msDS-AssignedAuthNPolicySilo",
+			"msDS-AssignedAuthNPolicy", "msDS-AssignedAuthNPolicySilo", "logonHours",
 		},
 	)
 	if err != nil {
@@ -572,6 +619,7 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			AuthNPolicy:                  e.GetAttributeValue("msDS-AssignedAuthNPolicy"),
 			AuthNPolicySilo:              e.GetAttributeValue("msDS-AssignedAuthNPolicySilo"),
 		}
+		acc.LogonHoursSet = logonHoursRestrict(e.GetRawAttributeValue("logonHours"))
 		if acc.ManagedType == "smsa" {
 			acc.InstalledOn = e.GetAttributeValues("msDS-HostServiceAccountBL")
 		}

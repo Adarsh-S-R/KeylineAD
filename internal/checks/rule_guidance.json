@@ -2991,6 +2991,22 @@
     ]
   },
   {
+    "id": "kad-cfg-076",
+    "name": "SYSVOL Still Replicated with FRS",
+    "description": "SYSVOL, the share with the domain's policies and logon scripts, is replicated by the File Replication Service (FRS), or its migration to DFS Replication was begun and not finished, so FRS still runs. Microsoft deprecated FRS with Windows Server 2008 R2, and Windows Server 2019 and later domain controllers cannot join a domain that uses it. kad reads the migration state (msDFSR-Flags of CN=DFSR-GlobalSettings: 0 start, 16 prepared, 32 redirected, 48 eliminated) and the replica sets of the SYSVOL type under CN=System. Whether replication works right now is another question (kad-dir-026). Domains without a Windows domain controller are not judged.",
+    "hacker_insight": "FRS loses files and stops on journal errors without telling anybody, so a hardening policy can be missing on some domain controllers while the console shows it. It also keeps the domain on old Windows Server versions, whose known holes an attacker looks for first.",
+    "verification_cmd": "dfsrmig /getglobalstate & dfsrmig /getmigrationstate",
+    "remediation_summary": "Raise the domain functional level to Windows Server 2008 or later, check that replication is healthy and that there is a backup, then migrate SYSVOL to DFS Replication state by state: Prepared, Redirected, Eliminated. Wait until every domain controller has reached a state before going to the next; Eliminated cannot be undone.",
+    "remediation_cli": "dfsrmig /setglobalstate 1 ; dfsrmig /getmigrationstate   # repeat until all DCs are consistent, then /setglobalstate 2, then 3",
+    "remediation_gui": "There is no GUI; run dfsrmig on the domain controller that holds the PDC emulator role.",
+    "validation_cmd": "dfsrmig /getglobalstate   # expect: Eliminated",
+    "references": [
+      "ANSSI: Active Directory checklist, vuln2_sysvol_ntfrs",
+      "Microsoft Learn: Migrate SYSVOL replication to DFS Replication",
+      "MS-FRS1 and MS-FRS2: replica set and replication group objects"
+    ]
+  },
+  {
     "id": "kad-cfg-077",
     "name": "TGT Delegation Allowed Across an Inbound Trust",
     "description": "Another domain trusts this one, and this side of the trust allows ticket-granting tickets to be delegated across it (TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION, 0x800 in trustAttributes). When an account of this domain signs in to a server with unconstrained delegation in the other domain, that server receives the account's TGT and can act as the account here. The flag is off by default since the July 2019 updates, so somebody turned it on. Trusts inside the forest, quarantined trusts and trusts that also carry the flag that forbids delegation (0x200) are not reported.",
@@ -3005,6 +3021,21 @@
       "Microsoft KB4490425: Updates to TGT delegation across incoming trusts in Windows Server",
       "MS-KILE 3.3.5.7.5: Cross-Domain Trust and Referrals",
       "MITRE ATT&CK T1558: Steal or Forge Kerberos Tickets"
+    ]
+  },
+  {
+    "id": "kad-cfg-078",
+    "name": "Sessions Outlast Logon Hours (Force Logoff Not Enabled)",
+    "description": "Some enabled accounts may log on only at certain hours (logonHours), but the domain does not end their sessions when the hours are over: 'Network security: Force logoff when logon hours expire' is disabled (forceLogoff on the domain object is never). SMB sessions that are open then go on. The setting is disabled in every new domain and changes nothing while no account has logon hours, so kad reports it only when at least one enabled account has them. Microsoft recommends enabling it.",
+    "hacker_insight": "Logon hours are often set on accounts that should be watched, such as contractors or shift workers. An attacker with such an account opens a session during the day and keeps reading files through the night, when nobody expects the account to be active.",
+    "verification_cmd": "net accounts /domain   # 'Force user logoff how long after time expires?: Never' ; Get-ADObject (Get-ADDomain).DistinguishedName -Properties forceLogoff",
+    "remediation_summary": "Enable 'Network security: Force logoff when logon hours expire' in the Default Domain Policy. Like the password policy it takes effect only from a GPO linked to the domain.",
+    "remediation_cli": "net accounts /forcelogoff:0 /domain",
+    "remediation_gui": "1. Open GPMC and edit the Default Domain Policy. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options. 3. Enable 'Network security: Force logoff when logon hours expire'.",
+    "validation_cmd": "net accounts /domain   # 'Force user logoff how long after time expires?' is 0",
+    "references": [
+      "Microsoft Learn: Network security: Force logoff when logon hours expire",
+      "CIS Microsoft Windows Server Benchmark: 2.3.11.6"
     ]
   },
   {

@@ -110,6 +110,8 @@ type Account struct {
 	// guards the attribute together with pwdLastSet, and in a hardened domain ordinary users may read
 	// neither.
 	UACHidden bool `json:"uacHidden,omitempty"`
+	// LogonHoursSet is true when logonHours keeps the account from logging on at some hours.
+	LogonHoursSet bool `json:"logonHoursSet,omitempty"`
 
 	// Domain is the FQDN of the domain the account lives in, when the input covers more than one
 	// domain (a merged BloodHound forest export). Empty means the scan's primary domain.
@@ -788,9 +790,25 @@ type DomainInfo struct {
 	// computer or krbtgt_AzureAD account) exist in the domain.
 	AzureADKerberosDetected bool `json:"azureADKerberosDetected,omitempty"`
 
+	// SysvolReplication is what the directory says about how SYSVOL is replicated; nil when it was not read.
+	SysvolReplication *SysvolReplication `json:"sysvolReplication,omitempty"`
+	// ForceLogoffOff is the domain's forceLogoff attribute ("Network security: Force logoff when
+	// logon hours expire"): true when sessions may go on after the logon hours of a user end. nil =
+	// not read.
+	ForceLogoffOff *bool `json:"forceLogoffOff,omitempty"`
+
 	// GPLinks are the GPOs linked at this domain's root. Only ExtraDomains entries use it: the
 	// primary domain's links are ScanData.DomainGPLinks.
 	GPLinks []GPLink `json:"gpLinks,omitempty"`
+}
+
+// SysvolReplication holds the objects under CN=System that set up SYSVOL replication.
+type SysvolReplication struct {
+	// MigrationState is msDFSR-Flags of CN=DFSR-GlobalSettings, the state of the migration from FRS
+	// to DFSR: 0 start, 16 prepared, 32 redirected, 48 eliminated. nil = not set.
+	MigrationState *int `json:"migrationState,omitempty"`
+	DFSR           bool `json:"dfsr,omitempty"` // a DFSR replication group for SYSVOL exists
+	FRS            bool `json:"frs,omitempty"`  // an FRS replica set for SYSVOL exists
 }
 
 // DisplaySpecifier holds the extension entries of one displaySpecifier object.
