@@ -1113,8 +1113,9 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	failed("display specifiers", "Display specifiers could not be read.", dsErr)
 	data.DisplaySpecifiers = dispSpecs
 
-	acls, aclErr := c.CollectCriticalACLs()
-	failed("ACLs", "Permissions on critical directory objects could not be read.", aclErr)
+	acls, unreadACLs, aclErr := c.CollectCriticalACLs()
+	cov.UnreadACLs = unreadACLs
+	failed("ACLs", "Permissions on some critical directory objects could not be read ("+checks.ACLKindNames(unreadACLs)+"); rules that found nothing in the rest were not evaluated.", aclErr)
 	data.ACLs = acls
 	if cfg != nil && cfg.AllACLs {
 		term.Printf("[*] Collecting DACLs for all users, groups and computers...\n")

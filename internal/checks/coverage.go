@@ -1,6 +1,11 @@
 package checks
 
-import "github.com/Adarsh-S-R/KeylineAD/internal/model"
+import (
+	"slices"
+	"strings"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+)
 
 // Coverage helpers. Each returns false only when the scan says the step did not run; data
 // without a Coverage record (older JSON, hand-built fixtures) is treated as collected so old
@@ -55,4 +60,51 @@ func withoutGPOFiles(data *model.ScanData) *model.ScanData {
 			Flags: g.Flags, OwnerSID: g.OwnerSID, ACEs: g.ACEs, SysvolFolderFound: g.SysvolFolderFound, WMIFilter: g.WMIFilter}
 	}
 	return &d
+}
+
+// aclKindNames names the kinds of model.Coverage.UnreadACLs.
+var aclKindNames = map[string]string{"domain": "the domain root", "adminsdholder": "AdminSDHolder",
+	"ou": "the Domain Controllers OU", "schema": "the schema", "pki": "certificate services objects",
+	"admins": "privileged groups and users"}
+
+// ACLKindNames lists kinds in plain words.
+func ACLKindNames(kinds []string) string {
+	names := make([]string, len(kinds))
+	for i, k := range kinds {
+		names[i] = aclKindNames[k]
+	}
+	return strings.Join(names, ", ")
+}
+
+// aclRules are the rules that look for bad permissions on critical objects, with the kinds of
+// objects each rests on.
+var aclRules = map[string][]string{
+	"kad-pam-001":    {"domain", "adminsdholder", "admins"},
+	"kad-pam-007":    {"domain", "adminsdholder", "admins"},
+	"kad-pam-013":    {"domain", "adminsdholder", "admins"},
+	"kad-pam-012":    {"domain"},
+	"kad-pam-026":    {"domain"},
+	"kad-cfg-004":    {"domain"},
+	"kad-cfg-063":    {"domain"},
+	"kad-dir-027":    {"adminsdholder"},
+	"kad-adcs-esc5":  {"pki"},
+	"kad-adcs-esc14": {"admins"},
+}
+
+// unreadACLs says why a rule that found nothing cannot be Secure: permissions it rests on could
+// not be read. It is empty when they all were.
+func unreadACLs(id string, data *model.ScanData) string {
+	if !covKnown(data) {
+		return ""
+	}
+	var kinds []string
+	for _, k := range aclRules[id] {
+		if slices.Contains(data.Coverage.UnreadACLs, k) {
+			kinds = append(kinds, k)
+		}
+	}
+	if len(kinds) == 0 {
+		return ""
+	}
+	return "the permissions of " + ACLKindNames(kinds) + " could not all be read; nothing was found in the rest"
 }

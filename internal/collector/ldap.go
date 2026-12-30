@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1028,8 +1029,21 @@ func (c *Client) CollectFGPPs() ([]model.FineGrainedPasswordPolicy, error) {
 	return fgpps, nil
 }
 
-// ACLs on critical objects
-func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
+// CollectCriticalACLs reads the permissions of the domain root, AdminSDHolder, the DC OU, the
+// schema, the PKI objects and every group and user with adminCount=1. unread lists the kinds
+// (model.Coverage.UnreadACLs) of which some could not be read, and err is the first failure. PKI
+// objects need not exist; the others always do.
+func (c *Client) CollectCriticalACLs() (acls []model.ObjectACL, unread []string, err error) {
+	failed := func(kind string, why error) {
+		if !slices.Contains(unread, kind) {
+			unread = append(unread, kind)
+		}
+		if err == nil {
+			err = why
+		}
+	}
+	errNoSD := errors.New("the account may not read the permissions")
+
 	// Targets: domain root, AdminSDHolder, DC OU, Schema, PKI Containers
 	pkiBase := "CN=Public Key Services,CN=Services," + c.configDN
 	targets := []struct {
@@ -1046,9 +1060,8 @@ func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 		{"CN=NTAuthCertificates," + pkiBase, "pki"},
 	}
 
-	var acls []model.ObjectACL
 	for _, t := range targets {
-		entry, err := c.conn.Search(&ldap.SearchRequest{
+		entry, searchErr := c.conn.Search(&ldap.SearchRequest{
 			BaseDN:     t.dn,
 			Scope:      ldap.ScopeBaseObject,
 			Filter:     "(objectClass=*)",
@@ -1058,10 +1071,19 @@ func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 				ldap.NewControlString("1.2.840.113556.1.4.801", false, "\x30\x03\x02\x01\x07"),
 			},
 		})
-		if err != nil || len(entry.Entries) == 0 {
+		if searchErr != nil || len(entry.Entries) == 0 {
+			if searchErr == nil {
+				searchErr = errors.New("not visible to the account")
+			}
+			if t.objType != "pki" || !colIsNoSuchObject(searchErr) {
+				failed(t.objType, fmt.Errorf("%s: %w", t.dn, searchErr))
+			}
 			continue
 		}
 		ownerSID, aces, inheritable := parseSDRawFull(entry.Entries[0].GetRawAttributeValue("nTSecurityDescriptor"))
+		if ownerSID == "" && aces == nil {
+			failed(t.objType, fmt.Errorf("%s: %w", t.dn, errNoSD))
+		}
 		acls = append(acls, model.ObjectACL{
 			ObjectGUID:      objectGUID(entry.Entries[0]),
 			ObjectDN:        t.dn,
@@ -1079,45 +1101,55 @@ func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 	for _, a := range acls {
 		have[strings.ToLower(a.ObjectDN)] = true
 	}
-	if entries, err := c.searchWithSDFlags(pkiBase,
+	entries, pkiErr := c.searchWithSDFlags(pkiBase,
 		"(|(objectClass=container)(objectClass=certificationAuthority)(objectClass=cRLDistributionPoint)(objectClass=msPKI-Enterprise-Oid))",
-		[]string{"distinguishedName", "nTSecurityDescriptor"}); err == nil {
-		for _, e := range entries {
-			dn := e.GetAttributeValue("distinguishedName")
-			if dn == "" || have[strings.ToLower(dn)] {
-				continue
-			}
-			owner, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-			acls = append(acls, model.ObjectACL{ObjectDN: dn, ObjectType: "pkiother", OwnerSID: owner, OwnerName: acl.WellKnownSIDName(owner), ACEs: aces})
+		[]string{"distinguishedName", "nTSecurityDescriptor"})
+	if pkiErr != nil && !colIsNoSuchObject(pkiErr) {
+		failed("pki", pkiErr)
+	}
+	for _, e := range entries {
+		dn := e.GetAttributeValue("distinguishedName")
+		if dn == "" || have[strings.ToLower(dn)] {
+			continue
 		}
+		owner, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+		if owner == "" && aces == nil {
+			failed("pki", fmt.Errorf("%s: %w", dn, errNoSD))
+		}
+		acls = append(acls, model.ObjectACL{ObjectDN: dn, ObjectType: "pkiother", OwnerSID: owner, OwnerName: acl.WellKnownSIDName(owner), ACEs: aces})
 	}
 
 	// Privileged groups & users (adminCount=1) ACLs for graph + PAM checks
-	privEntries, err := c.searchWithSDFlags(
+	privEntries, privErr := c.searchWithSDFlags(
 		c.baseDN,
 		"(&(adminCount=1)(|(objectClass=group)(objectCategory=person)))",
 		[]string{"distinguishedName", "objectClass", "nTSecurityDescriptor"},
 	)
-	if err == nil {
-		for _, e := range privEntries {
-			objType := "user"
-			for _, oc := range e.GetAttributeValues("objectClass") {
-				if strings.EqualFold(oc, "group") {
-					objType = "group"
-					break
-				}
-			}
-			ownerSID, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-			acls = append(acls, model.ObjectACL{
-				ObjectDN:   e.GetAttributeValue("distinguishedName"),
-				ObjectType: objType,
-				OwnerSID:   ownerSID,
-				OwnerName:  acl.WellKnownSIDName(ownerSID),
-				ACEs:       aces,
-			})
-		}
+	if privErr != nil {
+		failed("admins", privErr)
 	}
-	return acls, nil
+	for _, e := range privEntries {
+		objType := "user"
+		for _, oc := range e.GetAttributeValues("objectClass") {
+			if strings.EqualFold(oc, "group") {
+				objType = "group"
+				break
+			}
+		}
+		dn := e.GetAttributeValue("distinguishedName")
+		ownerSID, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+		if ownerSID == "" && aces == nil {
+			failed("admins", fmt.Errorf("%s: %w", dn, errNoSD))
+		}
+		acls = append(acls, model.ObjectACL{
+			ObjectDN:   dn,
+			ObjectType: objType,
+			OwnerSID:   ownerSID,
+			OwnerName:  acl.WellKnownSIDName(ownerSID),
+			ACEs:       aces,
+		})
+	}
+	return acls, unread, err
 }
 
 // gMSAs

@@ -1048,6 +1048,10 @@ type Coverage struct {
 	// read is then not Secure.
 	SysvolPolicyCut bool `json:"sysvolPolicyCut,omitempty"`
 	SysvolScriptCut bool `json:"sysvolScriptCut,omitempty"`
+	// UnreadACLs lists the kinds of critical objects of which some permissions could not be read:
+	// "domain" (its root), "adminsdholder", "ou" (Domain Controllers), "schema", "pki" and "admins"
+	// (groups and users with adminCount=1). A rule that finds nothing in the rest is not Secure.
+	UnreadACLs []string `json:"unreadAcls,omitempty"`
 	// DNSZones is true when the AD-integrated DNS zone searches succeeded (zones may be empty).
 	DNSZones bool `json:"dnsZones,omitempty"`
 	// GroupMembers is false when some large group's member list could not be fully read.
