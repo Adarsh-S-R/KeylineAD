@@ -90,6 +90,23 @@ func Open(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", dbPath, err)
 	}
+	// SQLite does not wait for a lock when a new file is switched to WAL, so another kad that
+	// opens the same new database at that moment makes this fail at once: try again.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		s, err := open(dbPath, created)
+		if err == nil || !isBusy(err) || time.Now().After(deadline) {
+			return s, err
+		}
+	}
+}
+
+func isBusy(err error) bool {
+	var se *sqlite.Error
+	return errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY
+}
+
+// open is one try of Open. created: the file is a new one that Open made.
+func open(dbPath string, created bool) (*Store, error) {
 	// Pragmas go in the DSN so the driver applies them to every connection it opens: a
 	// foreign_keys pragma run once with Exec only covers the connection that ran it, and a
 	// reopened connection would silently stop cascading deletes. secure_delete overwrites what
@@ -122,7 +139,10 @@ func Open(dbPath string) (*Store, error) {
 		return nil, err
 	}
 	if created {
-		_ = s.markClean()
+		if err := s.markClean(); isBusy(err) {
+			_ = db.Close()
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -138,8 +158,7 @@ func CheckWritable(dbPath string) error {
 	// A write that changes nothing fails on a read-only file or folder all the same. Another kad
 	// that is saving right now is no reason to stop.
 	_, err = s.db.Exec("UPDATE scans SET scan_id = scan_id WHERE 0")
-	var se *sqlite.Error
-	if errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY {
+	if isBusy(err) {
 		return nil
 	}
 	return err
