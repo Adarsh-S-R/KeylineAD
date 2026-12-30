@@ -50,3 +50,19 @@ if (!web.includes("sc.exe \\\\<host> query webclient")) fail("sc.exe needs a ser
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// A trust edge starts in the partner domain, so its krbtgt key and its accounts are what the steps use.
+func TestTrustStepsUseThePartnerDomain(t *testing.T) {
+	runEdgeJS(t, intelHelpers+`
+for (const kind of ["SpoofSIDHistory", "CrossForestTrust"]) {
+  const r = steps(kind, "Domain", "PARTNER.LOCAL", "Domain", "CORP.LOCAL");
+  const tool = lines(r.linuxSteps);
+  if (!tool.some((l) => l.startsWith("impacket-ticketer -domain partner.local -domain-sid <src_domain_sid> "))) fail(kind + ": the ticket is not forged in the partner domain: " + r.linuxSteps);
+  if (!tool.some((l) => l.endsWith(" 'partner.local/<user>@<target_host_fqdn>'"))) fail(kind + ": the ticket is used as an account of the wrong domain: " + r.linuxSteps);
+  if (/<trust_or_krbtgt>/.test(r.windowsSteps) || !/ \/krbtgt:<src_krbtgt> /.test(r.windowsSteps)) fail(kind + ": /krbtgt takes the krbtgt key only: " + r.windowsSteps);
+  if (!/ \/dc:<src_dc_fqdn> /.test(r.windowsSteps)) fail(kind + ": Rubeus golden needs the DC's FQDN: " + r.windowsSteps);
+}
+has(steps("SameForestTrust", "Domain", "CHILD.CORP.LOCAL", "Domain", "CORP.LOCAL").linuxSteps, "raiseChild.py 'child.corp.local/Administrator:<pass>'", "SameForestTrust");
+process.exit(bad ? 1 : 0);
+`)
+}
