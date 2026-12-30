@@ -92,9 +92,17 @@ func rootCmd() *cobra.Command {
 				return err
 			}
 			if logPath != "" {
-				f, err := openLog(cmd, args, logPath)
-				if err != nil {
+				if err := checkLog(cmd, args, logPath); err != nil {
 					return err
+				}
+			}
+			if err := checkOutputs(cmd, args); err != nil {
+				return err
+			}
+			if logPath != "" {
+				f, err := output.CreatePrivate(logPath)
+				if err != nil {
+					return fmt.Errorf("--log: %w", err)
 				}
 				term.LogTo(f) // open until kad exits
 			}
@@ -124,9 +132,9 @@ func rootCmd() *cobra.Command {
 	return root
 }
 
-// openLog creates the --log file. It refuses a file the command also reads or writes, such as the
-// scan database, because creating the log would empty it.
-func openLog(cmd *cobra.Command, args []string, path string) (*os.File, error) {
+// checkLog refuses a --log file the command also reads or writes, such as the scan database,
+// because creating the log would empty it.
+func checkLog(cmd *cobra.Command, args []string, path string) error {
 	used := append([]string{}, args...)
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
 		if f.Name == "log" {
@@ -141,33 +149,15 @@ func openLog(cmd *cobra.Command, args []string, path string) (*os.File, error) {
 	if f := cmd.Flags().Lookup("format"); f != nil { // the names used when -o is not given
 		used = append(used, defaultOutput(f.Value.String()), analysisOutput(f.Value.String()))
 	}
-	info, statErr := os.Stat(path)
 	for _, u := range used {
-		if u == "" {
-			continue
-		}
-		same := absPath(u) == absPath(path)
-		if other, err := os.Stat(u); !same && statErr == nil && err == nil {
-			same = os.SameFile(info, other)
-		}
-		if same {
-			return nil, fmt.Errorf("--log: %s is already used by this command; choose another file", path)
+		if u != "" && sameFile(u, path) {
+			return fmt.Errorf("--log: %s is already used by this command; choose another file", path)
 		}
 	}
-	if head := make([]byte, 15); statErr == nil && info.Mode().IsRegular() {
-		if f, err := os.Open(path); err == nil {
-			_, _ = io.ReadFull(f, head)
-			_ = f.Close()
-		}
-		if string(head) == "SQLite format 3" {
-			return nil, fmt.Errorf("--log: %s is a database; choose another file", path)
-		}
+	if isDatabase(path) {
+		return fmt.Errorf("--log: %s is a database; choose another file", path)
 	}
-	f, err := output.CreatePrivate(path)
-	if err != nil {
-		return nil, fmt.Errorf("--log: %w", err)
-	}
-	return f, nil
+	return nil
 }
 
 func scanCmd() *cobra.Command {
@@ -841,26 +831,15 @@ func scansCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			expOut = exportPath(cmd, args)
 			switch strings.ToLower(expFmt) {
 			case "bloodhound", "bh":
-				if expOut == "" {
-					expOut = args[0] + "-bloodhound.zip"
-				}
 				return output.WriteBloodHound(sr.ScanData, expOut)
 			case "json":
-				if expOut == "" {
-					expOut = args[0] + ".json"
-				}
 				return output.WriteJSON(sr, expOut)
 			case "pdf":
-				if expOut == "" {
-					expOut = args[0] + ".pdf"
-				}
 				return output.WritePDF(sr, sr.ScanData, g, expOut)
 			default:
-				if expOut == "" {
-					expOut = args[0] + ".html"
-				}
 				return output.WriteHTML(sr, sr.ScanData, g, expOut)
 			}
 		},
