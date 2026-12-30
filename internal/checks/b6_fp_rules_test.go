@@ -145,6 +145,88 @@ func TestFPPam012Tier0Holders(t *testing.T) {
 	r1tExpect(t, "ordinary group", "kad-pam-012", mk(r1tDom+"-4002"), model.OutcomeVulnerable, 1)
 }
 
+// Only Administrators, Domain Admins, Enterprise Admins and those in them, the built-in
+// Administrator and the DCs replicate by design. The other protected groups, their members,
+// krbtgt and the RODCs do not: DCSync rights they were given are reported.
+func TestPam012ReportsProtectedGroupsWithoutDefaultRights(t *testing.T) {
+	gc := "DS-Replication-Get-Changes (1131f6aa-9c07-11d1-f79f-00c04fc2dcd2)"
+	gca := "DS-Replication-Get-Changes-All (1131f6ad-9c07-11d1-f79f-00c04fc2dcd2)"
+	dn := func(cn string) string { return "CN=" + cn + ",CN=Users,DC=corp,DC=local" }
+	mk := func(aces ...model.ACE) *model.ScanData {
+		d := r1tLab()
+		d.Groups = []model.Group{
+			{SAMAccountName: "Administrators", SID: "S-1-5-32-544", DN: dn("Administrators"), Members: []string{dn("badmin")}},
+			{SAMAccountName: "Print Operators", SID: "S-1-5-32-550", DN: dn("Print Operators"), Members: []string{dn("j.doe")}},
+			{SAMAccountName: "Backup Operators", SID: "S-1-5-32-551", DN: dn("Backup Operators"), Members: []string{dn("Backup Team")}},
+			{SAMAccountName: "Backup Team", SID: r1tDom + "-4100", DN: dn("Backup Team")},
+			{SAMAccountName: "Repl Readers", SID: r1tDom + "-4101", DN: dn("Repl Readers"), Members: []string{dn("badmin"), dn("j.doe"), "CN=APP01,CN=Computers,DC=corp,DC=local", "CN=T0PAW,CN=Computers,DC=corp,DC=local"}},
+			{SAMAccountName: "Domain Admins", SID: r1tDom + "-512", DN: dn("Domain Admins"), Members: []string{"CN=T0PAW,CN=Computers,DC=corp,DC=local"}},
+		}
+		d.Accounts = []model.Account{
+			{SAMAccountName: "badmin", SID: r1tDom + "-1501", DN: dn("badmin"), IsEnabled: true},
+			{SAMAccountName: "j.doe", SID: r1tDom + "-1502", DN: dn("j.doe"), IsEnabled: true},
+			{SAMAccountName: "pgadmin", SID: r1tDom + "-1503", DN: dn("pgadmin"), IsEnabled: true, PrimaryGroupID: 512},
+			{SAMAccountName: "krbtgt", SID: r1tDom + "-502", DN: dn("krbtgt")},
+		}
+		d.Computers = []model.Computer{
+			{Name: "APP01", SID: r1tDom + "-2001", DN: "CN=APP01,CN=Computers,DC=corp,DC=local"},
+			{Name: "T0PAW", SID: r1tDom + "-2002", DN: "CN=T0PAW,CN=Computers,DC=corp,DC=local"},
+		}
+		d.DCs = []model.DomainController{
+			{Hostname: "DC01", SID: r1tDom + "-1000", DN: "CN=DC01,OU=Domain Controllers,DC=corp,DC=local"},
+			{Hostname: "RODC01", SID: r1tDom + "-1001", DN: "CN=RODC01,OU=Domain Controllers,DC=corp,DC=local", IsRODC: true},
+		}
+		acl.MarkPrivileged(d) // as the import and the scan do
+		d.ACLs = []model.ObjectACL{{ObjectDN: "DC=corp,DC=local", ObjectType: "domain", ACEs: aces}}
+		return d
+	}
+	right := func(sid, ot string) model.ACE {
+		return model.ACE{PrincipalSID: sid, IsAllow: true, AccessMask: aceExtRight, ObjectType: ot}
+	}
+	full := func(sid string) model.ACE { return model.ACE{PrincipalSID: sid, IsAllow: true, AccessMask: 0xF01FF} }
+	for _, c := range []struct {
+		label, sid string
+		want       int
+	}{
+		{"Print Operators", "S-1-5-32-550", 1},
+		{"Backup Operators", "S-1-5-32-551", 1},
+		{"Replicator", "S-1-5-32-552", 1},
+		{"group nested in Backup Operators", r1tDom + "-4100", 1},
+		{"member of Print Operators", r1tDom + "-1502", 1},
+		{"krbtgt", r1tDom + "-502", 1},
+		{"Schema Admins", r1tDom + "-518", 1},
+		{"Key Admins", r1tDom + "-526", 1},
+		{"Enterprise Key Admins", r1tDom + "-527", 1},
+		{"Enterprise RODCs", r1tDom + "-498", 1},
+		{"a read-only DC", r1tDom + "-1001", 1},
+		{"Administrators", "S-1-5-32-544", 0},
+		{"Domain Admins", r1tDom + "-512", 0},
+		{"Enterprise Admins", r1tDom + "-519", 0},
+		{"Domain Controllers", r1tDom + "-516", 0},
+		{"Enterprise Domain Controllers", "S-1-5-9", 0},
+		{"SYSTEM", "S-1-5-18", 0},
+		{"built-in Administrator", r1tDom + "-500", 0},
+		{"member of Administrators", r1tDom + "-1501", 0},
+		{"Domain Admins by primary group", r1tDom + "-1503", 0},
+		{"a writable DC", r1tDom + "-1000", 0},
+	} {
+		want := model.OutcomeSecure
+		if c.want > 0 {
+			want = model.OutcomeVulnerable
+		}
+		r1tExpect(t, c.label+", both rights", "kad-pam-012", mk(right(c.sid, gc), right(c.sid, gca)), want, c.want)
+		r1tExpect(t, c.label+", full control", "kad-pam-012", mk(full(c.sid)), want, c.want)
+	}
+
+	// One right through an ordinary group and the other one directly: the admins among the
+	// members are still not a finding.
+	r := r1tExpect(t, "combined grants", "kad-pam-012", mk(right(r1tDom+"-4101", gc),
+		right(r1tDom+"-1501", gca), right(r1tDom+"-1502", gca), right(r1tDom+"-2001", gca), right(r1tDom+"-2002", gca)), model.OutcomeVulnerable, 2)
+	if got := b6Names(r); got != "APP01 (combined via Repl Readers),j.doe (combined via Repl Readers, a direct grant)" {
+		t.Fatalf("combined grants: %s", got)
+	}
+}
+
 // CHK2-03: a workstation or server baseline linked at the domain root or a site and narrowed by
 // ProductType is the normal design. Only GPOs aimed at DCs (linked on OUs that hold only DCs) are
 // reported when their filter never matches a DC.

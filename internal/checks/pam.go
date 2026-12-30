@@ -294,8 +294,9 @@ func registerPAMChecks() {
 	// both DS-Replication-Get-Changes and DS-Replication-Get-Changes-All (or -In-Filtered-Set),
 	// or full control / all extended rights, which include both. Rights are combined per
 	// principal across the groups it belongs to. DCs, Enterprise DCs, Administrators, Domain
-	// Admins and Enterprise Admins hold this by design and are skipped, as is every other Tier-0
-	// principal (a group nested in Domain Admins, an admin account).
+	// Admins and Enterprise Admins hold this by design and are skipped, with every group nested in
+	// one of the admin groups and their members. The other protected groups (Print Operators, Key
+	// Admins and so on) do not hold it by default and are reported.
 	Registry["kad-pam-012"] = func(data *model.ScanData) model.CheckResult {
 		root := r1DomainRootACL(data)
 		if root == nil {
@@ -975,34 +976,68 @@ func (r *r1RepRights) merge(o *r1RepRights) {
 }
 
 // r1DCSyncExcluded: principals that replicate by design. Domain Controllers and Domain Admins
-// count only in a domain of this forest, Enterprise Admins and Enterprise RODCs unless their
-// domain is known to be outside it (acl.IsPrivilegedSIDIn): another forest's Domain Admins
-// holding replication rights here can read every hash of this domain.
+// count only in a domain of this forest, Enterprise Admins unless their domain is known to be
+// outside it (acl.IsPrivilegedSIDIn): another forest's Domain Admins holding replication rights
+// here can read every hash of this domain.
 func r1DCSyncExcluded(sid string, member func(string) acl.DomainMembership) bool {
-	if r1BuiltinSID(sid, "S-1-5-9") || r1BuiltinSID(sid, "S-1-5-32-544") || r1BuiltinSID(sid, "S-1-5-18") {
+	if r1BuiltinSID(sid, "S-1-5-9") || r1BuiltinSID(sid, "S-1-5-18") || r1DCSyncAdmins(sid, member) {
 		return true
 	}
-	if !strings.Contains(sid, "-21-") {
-		return false
-	}
-	for _, rid := range []string{"-516", "-512", "-519", "-498"} { // DCs, DA, EA, Enterprise RODCs
-		if strings.HasSuffix(sid, rid) {
+	for _, rid := range []string{"-516", "-500"} { // Domain Controllers, built-in Administrator
+		if strings.Contains(sid, "-21-") && strings.HasSuffix(sid, rid) {
 			return acl.IsPrivilegedSIDIn(sid, member)
 		}
 	}
-	return false
+	// CREATOR OWNER and SELF are placeholders in an ACL, never somebody who can log on.
+	return r1BuiltinSID(sid, "S-1-3-0") || r1BuiltinSID(sid, "S-1-5-10")
+}
+
+// r1DCSyncAdmins: the admin groups that hold replication rights by default, and whose members
+// therefore gain nothing from a grant of their own: Administrators, Domain Admins and Enterprise
+// Admins.
+func r1DCSyncAdmins(sid string, member func(string) acl.DomainMembership) bool {
+	if r1BuiltinSID(sid, "S-1-5-32-544") {
+		return true
+	}
+	return strings.Contains(sid, "-21-") && (strings.HasSuffix(sid, "-512") || strings.HasSuffix(sid, "-519")) &&
+		acl.IsPrivilegedSIDIn(sid, member)
+}
+
+// r1DCSyncTrusted returns the test for principals whose replication rights are not a finding:
+// those of r1DCSyncExcluded, the writable DCs, and every group and member (nested, or by primary
+// group) of the groups in r1DCSyncAdmins.
+func r1DCSyncTrusted(data *model.ScanData) func(sid string) bool {
+	member := acl.NewDomainScope(data).Membership
+	sids := map[string]bool{}
+	admins := r1GroupClosure(data, func(g model.Group) bool { return r1DCSyncAdmins(g.SID, member) })
+	for _, g := range data.Groups {
+		if admins[strings.ToLower(g.DN)] {
+			sids[g.SID] = true
+		}
+	}
+	members := r1Members(data, admins)
+	for _, a := range data.Accounts {
+		if members[strings.ToLower(a.DN)] {
+			sids[a.SID] = true
+		}
+	}
+	for _, c := range data.Computers {
+		if members[strings.ToLower(c.DN)] {
+			sids[c.SID] = true
+		}
+	}
+	for _, dc := range data.DCs {
+		if !dc.IsRODC {
+			sids[dc.SID] = true
+		}
+	}
+	return func(sid string) bool { return sid != "" && (sids[sid] || r1DCSyncExcluded(sid, member)) }
 }
 
 func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	grants := map[string]*r1RepRights{}
 	names := map[string]string{}
-	member := acl.NewDomainScope(data).Membership
-	// Tier-0 principals (a group nested in Domain Admins, an admin account) already control the
-	// domain: replication rights give them nothing new, so they are not reported.
-	priv := privilegedSIDs(data)
-	trusted := func(sid string) bool {
-		return sid != "" && (r1DCSyncExcluded(sid, member) || !untrustedPrincipal(sid, priv))
-	}
+	trusted := r1DCSyncTrusted(data)
 	for _, ace := range root.ACEs {
 		if !ace.IsAllow || ace.InheritOnly || ace.PrincipalSID == "" {
 			continue
