@@ -2958,6 +2958,37 @@
     ]
   },
   {
+    "id": "kad-pam-055",
+    "name": "Schema Can Be Changed by Non-Tier-0 Principals",
+    "description": "A principal outside Tier 0 can change the schema: full control, generic write, WriteDacl, WriteOwner, a property write, object creation or ownership on the schema container, or on one of the schema objects kad reads (the classes user, inetOrgPerson, computer, group, organizationalUnit, container, groupPolicyContainer, managed service accounts, certificate templates and enrollment services, and the LAPS password and KDS key attributes). By default only Schema Admins change the schema. Accounts that no longer exist are not listed. Schema objects other than these are not read.",
+    "hacker_insight": "The defaultSecurityDescriptor of a class is stamped on every new object of that class. Whoever can edit it for users, groups or GPOs gets control of everything created from then on, and existing objects take it over when an administrator restores the default permissions. Clearing the confidential bit in searchFlags makes a LAPS password readable to anyone with ordinary read access. Schema changes replicate to the whole forest and additions cannot be deleted.",
+    "verification_cmd": "$s = (Get-ADRootDSE).schemaNamingContext; (Get-Acl \"AD:$s\").Access; Get-ADObject -SearchBase $s -LDAPFilter '(|(lDAPDisplayName=user)(lDAPDisplayName=group)(lDAPDisplayName=computer)(lDAPDisplayName=groupPolicyContainer))' | % { (Get-Acl \"AD:$($_.DistinguishedName)\").Access | ? { -not $_.IsInherited } }",
+    "remediation_summary": "Remove the entry and set the owner back to Schema Admins. Then compare defaultSecurityDescriptor of the listed classes with the values in Microsoft's AD schema reference, because an earlier change stays after the permission is gone.",
+    "remediation_cli": "dsacls \"CN=Schema,CN=Configuration,DC=<forest root>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. Open ADSI Edit and connect to the Schema naming context. 2. Open Properties > Security > Advanced on the schema container, or on the class that is named. 3. Remove the entry and check the owner. 4. Check defaultSecurityDescriptor of the class.",
+    "validation_cmd": "Rescan and confirm kad-pam-055 is Secure",
+    "references": [
+      "ANSSI AD security checklist: vuln1_permissions_schema, vuln2_permissions_schema",
+      "Microsoft Learn: Default Security Descriptor",
+      "Microsoft Learn: Active Directory Security Groups (Schema Admins)"
+    ]
+  },
+  {
+    "id": "kad-pam-056",
+    "name": "DFSR Settings of SYSVOL Can Be Changed by Non-Tier-0 Principals",
+    "description": "A principal outside Tier 0 can change the DFSR settings that replicate SYSVOL: full control, generic write, WriteDacl, WriteOwner, a property write, object creation or ownership on CN=DFSR-GlobalSettings,CN=System, on its Domain System Volume replication group, or on the DFSR-LocalSettings of a DC. By default these objects give full control to Domain Admins, SYSTEM and the DC or administrator that created them, and read to Authenticated Users. Replication groups of file servers are not judged, and accounts that no longer exist are not listed. The rule is Not evaluable when SYSVOL is not replicated by DFSR.",
+    "hacker_insight": "SYSVOL holds the GPO files and logon scripts that every domain member runs. Whoever controls its replication group can add a member of their own or point a DC at another folder, and so replicate changed GPO files to every DC.",
+    "verification_cmd": "Get-ADObject -SearchBase \"CN=DFSR-GlobalSettings,CN=System,$((Get-ADDomain).DistinguishedName)\" -Filter * | % { (Get-Acl \"AD:$($_.DistinguishedName)\").Access }",
+    "remediation_summary": "Remove the entry, set the owner to Domain Admins, and check the members of the Domain System Volume group: only DCs belong there.",
+    "remediation_cli": "dsacls \"CN=DFSR-GlobalSettings,CN=System,<domain DN>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. Open ADSI Edit > Default naming context > CN=System > CN=DFSR-GlobalSettings. 2. Open Properties > Security > Advanced on the object that is named. 3. Remove the entry and check the owner. 4. Compare CN=Topology below CN=Domain System Volume with the list of DCs.",
+    "validation_cmd": "Rescan and confirm kad-pam-056 is Secure",
+    "references": [
+      "ANSSI AD security checklist: vuln1_permissions_dfsr_sysvol, vuln2_permissions_dfsr_sysvol",
+      "Microsoft AD schema: ms-DFSR-GlobalSettings and ms-DFSR-LocalSettings classes (default security descriptor)"
+    ]
+  },
+  {
     "id": "kad-pam-057",
     "name": "Everyone Can Take Over Users, Computers or Groups",
     "description": "A group that every user or every computer is in (Everyone, Authenticated Users, Domain Users, Domain Computers, Domain Guests, Pre-Windows 2000 Compatible Access, or an ordinary group with one of these as a member) holds a right that takes over users, computers or groups outside Tier 0: full control, generic write, WriteDacl, WriteOwner, a password reset, all extended rights, or a write to the group members, key credentials, servicePrincipalName, altSecurityIdentities, scriptPath or RBCD attribute. There is one line per holder and right with the number of objects and the place they are in, for grants on the domain root, OUs and the Users and Computers containers as well as on the objects themselves. Windows gives none of these rights by default.",

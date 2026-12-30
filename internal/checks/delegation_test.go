@@ -163,7 +163,7 @@ func delegatedDomain(t *testing.T) *model.ScanData {
 	return d
 }
 
-var dlgRules = []string{"kad-pam-043", "kad-pam-057", "kad-pam-058", "kad-pam-059", "kad-cfg-031"}
+var dlgRules = []string{"kad-pam-043", "kad-pam-055", "kad-pam-056", "kad-pam-057", "kad-pam-058", "kad-pam-059", "kad-cfg-031"}
 
 func TestDefaultPermissionsAndDocumentedDelegationsAreNoFinding(t *testing.T) {
 	for _, r := range RunAll(delegatedDomain(t)) {
@@ -211,15 +211,23 @@ func TestDelegationsThatAreFindings(t *testing.T) {
 			}
 		}
 	}
-	kds := "CN=Group Key Distribution Service,CN=Services," + dlgConfig
+	kds, dfsr := "CN=Group Key Distribution Service,CN=Services,"+dlgConfig, "CN=DFSR-GlobalSettings,CN=System,"+dlgBase
 	for _, c := range []struct {
 		name string
 		edit func(*testing.T, *model.ScanData)
 		want map[string]string // rule -> part of its one line
 	}{
+		{"schema container", on("CN=Schema,"+dlgConfig, "(A;;WD;;;"+sales+")"), map[string]string{"kad-pam-055": "Football: WriteDacl on Schema"}},
+		{"schema objects below, inherit only", on("CN=Schema,"+dlgConfig, "(A;CIIO;WP;;;"+sales+")"), map[string]string{"kad-pam-055": "Football: GenericWrite on Schema"}},
+		{"one class", on("CN=User,CN=Schema,"+dlgConfig, "(OA;;WP;807a6d30-1669-11d0-a064-00aa006c33ed;"+jdoe[2:]), map[string]string{"kad-pam-055": "jdoe: WriteProperty on User"}},
+		{"owner of a class", owner("CN=User,CN=Schema,"+dlgConfig, dlgSID(1105)), map[string]string{"kad-pam-055": "jdoe: owner of User"}},
 		{"KDS key container", on("CN=Master Root Keys,"+kds, full+jdoe), map[string]string{"kad-pam-043": "jdoe: GenericAll on the container of the KDS root keys, Master Root Keys"}},
 		{"own KDS key", on("CN=Master Root Keys,"+kds, "(OA;;CC;aa02fd41-17e0-4f18-8687-b2239649736b;;"+sales+")"), map[string]string{"kad-pam-043": "Football: CreateChild"}},
 		{"read of all KDS keys below", on(kds, "(A;CIIO;RP;;;"+sales+")"), map[string]string{"kad-pam-043": "Football: ReadProperty (all attributes), inherited by the keys"}},
+		{"DFSR settings", on(dfsr, "(A;CI;RPWPCRCCDCLCLORCWOWDSDDTSW;;;"+sales+")"), map[string]string{"kad-pam-056": "Football: GenericAll on DFSR-GlobalSettings"}},
+		{"SYSVOL replication group", on("CN=Domain System Volume,"+dfsr, "(A;;CC"+jdoe), map[string]string{"kad-pam-056": "jdoe: CreateChild on Domain System Volume"}},
+		{"DFSR settings of a DC", on("CN=DFSR-LocalSettings,"+dcaDN, "(A;;WO"+jdoe), map[string]string{"kad-pam-056": "jdoe: WriteOwner on DFSR-LocalSettings"}},
+		{"inherited from the DC's own object, which kad-pam-001 judges", on("CN=DFSR-LocalSettings,"+dcaDN, "(A;ID;WD"+jdoe), nil},
 		{"computers may write all workstations", on(dlgPCs, "(A;CIIO;RPWP;;"+pcs+";S-1-5-21-1-2-3-515)"),
 			map[string]string{"kad-pam-057": "Domänencomputer: GenericWrite on computers (3 there now) below OU Workstations"}},
 		{"everyone on one user", on("CN=asmith,"+dlgStaff, "(OA;;CR;00299570-246d-11d0-a768-00aa006e0529;;WD)"), map[string]string{"kad-pam-057": "Everyone: password reset on user asmith"}},
@@ -285,6 +293,8 @@ func TestDelegationRulesNeedThePermissions(t *testing.T) {
 	}
 	for id, edit := range map[string]func(*model.ScanData){
 		"kad-pam-043": func(d *model.ScanData) { d.KDSRootKeys = nil },
+		"kad-pam-055": func(d *model.ScanData) { without(d, "schemaobject") },
+		"kad-pam-056": func(d *model.ScanData) { without(d, "dfsr") },
 		"kad-pam-057": func(d *model.ScanData) { d.Coverage.AllACLs = false },
 		"kad-pam-059": func(d *model.ScanData) { d.Coverage.AllACLs = false },
 		"kad-pam-058": func(d *model.ScanData) { d.Coverage.AllACLs = false; without(d, "group") },
@@ -338,7 +348,7 @@ func TestTakeoverRightsAcrossForests(t *testing.T) {
 			d.ACLs[i].ACEs = append(d.ACLs[i].ACEs, model.ACE{PrincipalSID: "S-1-5-21-7-7-7-512", IsAllow: true, AccessMask: aceWriteDacl})
 		}
 	}
-	for id, want := range map[string]int{"kad-pam-057": 1, "kad-pam-059": 0} {
+	for id, want := range map[string]int{"kad-pam-055": 1, "kad-pam-057": 1, "kad-pam-059": 0} {
 		if r := Registry[id](d); r.AffectedCount != want {
 			t.Errorf("%s: %d %+v, want %d", id, r.AffectedCount, r.AffectedObjects, want)
 		}

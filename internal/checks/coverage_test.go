@@ -61,11 +61,11 @@ func TestRulesOnCriticalPermissionsNeedAllOfThem(t *testing.T) {
 		"admins":        {"kad-adcs-esc14", "kad-pam-001", "kad-pam-007", "kad-pam-013"},
 		"pki":           {"kad-adcs-esc5"},
 		"ou":            nil,
-		"schema":        nil,
-		"schemaobjects": nil,
+		"schema":        {"kad-pam-055"},
+		"schemaobjects": {"kad-pam-055"},
 		"containers":    {"kad-cfg-031", "kad-pam-057", "kad-pam-059"},
 		"kds":           {"kad-pam-043"},
-		"dfsr":          nil,
+		"dfsr":          {"kad-pam-056"},
 	} {
 		var got []string
 		for id, r := range run([]string{kind}, nil) {

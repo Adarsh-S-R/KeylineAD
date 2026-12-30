@@ -88,6 +88,8 @@ var aclRules = map[string][]string{
 	"kad-cfg-063":    {"domain"},
 	"kad-cfg-031":    {"containers"},
 	"kad-pam-043":    {"kds"},
+	"kad-pam-055":    {"schema", "schemaobjects"},
+	"kad-pam-056":    {"dfsr"},
 	"kad-pam-057":    {"domain", "containers"},
 	"kad-pam-059":    {"domain", "containers"},
 	"kad-dir-027":    {"adminsdholder"},
