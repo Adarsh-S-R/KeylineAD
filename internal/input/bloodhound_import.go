@@ -454,8 +454,8 @@ func (a *bhAccumulator) finish() (*model.ScanData, error) {
 // the sessions) cannot replace the full record. The merged record takes the place of the first
 // copy. Records without an ObjectIdentifier (sessions) are kept as they are. A SID outside the
 // domain SID space (BUILTIN S-1-5-32-..., well-known SIDs) is the same in every domain, so the
-// record's domain is part of its key and a merged forest export keeps each domain's copy. It
-// returns the number of records merged away.
+// record's domain (bhSharedSIDDomain) is part of its key and a merged forest export keeps each
+// domain's copy. It returns the number of records merged away.
 func dedupeBHBuckets(buckets map[string][]bhRawNode) int {
 	dropped := 0
 	for kind, items := range buckets {
@@ -464,12 +464,8 @@ func dedupeBHBuckets(buckets map[string][]bhRawNode) int {
 			if oid == "" {
 				return ""
 			}
-			if sid := bhNormSID(oid); strings.HasPrefix(sid, "S-1-") && !strings.HasPrefix(sid, "S-1-5-21-") {
-				dom := propStr(n.Properties, "domain")
-				if dom == "" {
-					dom = propStr(n.Properties, "distinguishedname")
-				}
-				oid += "|" + strings.ToUpper(dom)
+			if bhSharedSID(oid) {
+				return bhNormSID(oid) + "|" + bhSharedSIDDomain(oid, n.Properties)
 			}
 			return oid
 		}
@@ -511,12 +507,36 @@ func dedupeBHBuckets(buckets map[string][]bhRawNode) int {
 	return dropped
 }
 
+// bhSharedSID reports an ObjectIdentifier outside the domain SID space (BUILTIN S-1-5-32-...,
+// well-known SIDs), with or without the "DOMAIN.FQDN-" prefix.
+func bhSharedSID(oid string) bool {
+	sid := bhNormSID(oid)
+	return strings.HasPrefix(sid, "S-1-") && !strings.HasPrefix(sid, "S-1-5-21-")
+}
+
+// bhSharedSIDDomain names the domain a record with a shared SID belongs to, in upper case: the
+// prefix of its id, else its domain property, its DN or the domain part of its name. Empty when
+// the record names none.
+func bhSharedSIDDomain(oid string, props map[string]any) string {
+	dom := strings.TrimSuffix(strings.TrimSuffix(oid, bhNormSID(oid)), "-")
+	if dom == "" {
+		dom = propStr(props, "domain")
+	}
+	if dom == "" {
+		dom = dnToFQDN(propStr(props, "distinguishedname"))
+	}
+	if dom == "" {
+		_, dom, _ = strings.Cut(propStr(props, "name"), "@")
+	}
+	return strings.ToUpper(dom)
+}
+
 // mergeBHNodes merges the copies of one object into one record. The richest copy (the most
 // non-empty properties and ACEs; the later one on a tie) is the base, and its values win when two
 // copies disagree. The other copies fill in what the base lacks: missing or empty properties, empty
-// lists (ACEs, members, links, trusts, delegation), host collections it did not collect or holds
-// fewer results for, and registry values it did not read. Sessions are observations, so every
-// copy's sessions are kept.
+// lists (ACEs with their inheritance flag, members, links, trusts, delegation), host collections it
+// did not collect or holds fewer results for, and registry values it did not read. Sessions are
+// observations, so every copy's sessions are kept.
 func mergeBHNodes(copies []bhRawNode) bhRawNode {
 	base := 0
 	for i := range copies {
@@ -546,8 +566,13 @@ func mergeBHNodes(copies []bhRawNode) bhRawNode {
 		fillStr(&m.PrimaryGroupSID, o.PrimaryGroupSID)
 		fillStr(&m.ComputerSID, o.ComputerSID)
 		fillStr(&m.UserSID, o.UserSID)
-		if len(m.Aces) == 0 {
-			m.Aces = o.Aces
+		if len(m.Aces) == 0 && len(o.Aces) > 0 {
+			// Whether the object inherits its container's ACEs belongs to the read of its ACL: a
+			// run that did not collect ACLs writes false, not null.
+			m.Aces, m.IsACLProtected = o.Aces, o.IsACLProtected
+			if v, ok := o.Properties["isaclprotected"]; ok {
+				m.Properties["isaclprotected"] = v
+			}
 		}
 		if len(m.Members) == 0 {
 			m.Members = o.Members
@@ -2177,14 +2202,8 @@ func inferBHTypeFromName(name string) string {
 // that, its DN; the primary domain when neither names a collected domain.
 func domainInfoFor(data *model.ScanData, domainName, dn string) *model.DomainInfo {
 	name := strings.ToLower(strings.TrimSpace(domainName))
-	if name == "" && dn != "" {
-		var labels []string
-		for _, part := range strings.Split(dn, ",") {
-			if p := strings.TrimSpace(part); len(p) > 3 && strings.EqualFold(p[:3], "DC=") {
-				labels = append(labels, p[3:])
-			}
-		}
-		name = strings.ToLower(strings.Join(labels, "."))
+	if name == "" {
+		name = strings.ToLower(dnToFQDN(dn))
 	}
 	if name != "" {
 		if data.Domain != nil && strings.EqualFold(data.Domain.FQDN, name) {
@@ -2203,6 +2222,17 @@ func ensureDomainFallback(data *model.ScanData, domainName, domainSID string) {
 	if data.Domain == nil && domainName != "" {
 		data.Domain = &model.DomainInfo{FQDN: strings.ToLower(domainName), SID: domainSID}
 	}
+}
+
+// dnToFQDN joins the DC parts of a DN ("CN=x,DC=corp,DC=local" -> "corp.local").
+func dnToFQDN(dn string) string {
+	var labels []string
+	for _, part := range strings.Split(dn, ",") {
+		if p := strings.TrimSpace(part); len(p) > 3 && strings.EqualFold(p[:3], "DC=") {
+			labels = append(labels, p[3:])
+		}
+	}
+	return strings.Join(labels, ".")
 }
 
 func fqdnToDN(fqdn string) string {
