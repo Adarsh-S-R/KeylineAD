@@ -217,6 +217,8 @@ func TestTier0SearchKeepsAChosenStart(t *testing.T) {
 		`MATCH p = shortestPath((s {name:"BOB@CORP.LOCAL"})-[*1..]->(t {isTier0:true})) RETURN p`:          "",
 		`MATCH p = shortestPath((s)-[*1..]->(t {isTier0:true})) WHERE t.name = "DA1@CORP.LOCAL" RETURN p`:  "",
 		`MATCH p = shortestPath((s)-[*1..]->(t {isTier0:true})) WHERE s.isTier0 = false RETURN p LIMIT 10`: "",
+		`MATCH (s)-->(t {highvalue:true}) RETURN s,t`:                                                      "",
+		`MATCH (s)-[r]-(t:EnterpriseCA {isTier0:true}) RETURN s,r,t`:                                       "WEAKCERT", // undirected: taken as written
 		BuiltinQueries()[0].Cypher: "",
 		BuiltinQueries()[1].Cypher: "", // the owned preset: an owned OU is no owned principal
 	} {
@@ -406,6 +408,107 @@ func TestGPOAppliesToScope(t *testing.T) {
 	}
 	if p := b3PathsFrom(g, b3D+"-1101"); len(p) != 0 {
 		t.Errorf("helpdesk paths = %v, want none when the only admin in scope is disabled", p)
+	}
+}
+
+// A Deny on Apply Group Policy, a disabled link and a WMI filter that matches no computer each
+// keep the GPO off the admin. A domain controller gets no edge: it keeps its Contains edge.
+func TestGPOAppliesToExceptions(t *testing.T) {
+	applies := func(d *model.ScanData) bool {
+		return b3HasEdge(Build(d), b3GPO, "GPOAppliesTo", b3D+"-1100")
+	}
+	const applyGUID = "edacfd8f-ffb3-11d1-b41d-00a0c968f939"
+
+	denied := b3AdminOUGPO()
+	denied.GPOs[0].ACEs = append(denied.GPOs[0].ACEs, model.ACE{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: 0x100, ObjectType: applyGUID})
+	if !applies(denied) {
+		t.Fatal("the GPO should apply to da1 through Authenticated Users")
+	}
+	denied.GPOs[0].ACEs = append(denied.GPOs[0].ACEs, model.ACE{PrincipalSID: b3D + "-512", AccessMask: 0x100, ObjectType: applyGUID})
+	if applies(denied) {
+		t.Error("Deny Apply Group Policy for Domain Admins should win")
+	}
+
+	link := b3AdminOUGPO()
+	link.GPLinkScopeCollected = true
+	link.OUs[0].GPLinks = []model.GPLink{{GUID: link.GPOs[0].GUID, Order: 1, Disabled: true}}
+	if applies(link) {
+		t.Error("a disabled link should not apply the GPO")
+	}
+	link.OUs[0].GPLinks[0].Disabled = false
+	if !applies(link) {
+		t.Error("the same link enabled should apply the GPO")
+	}
+
+	wmi := b3AdminOUGPO()
+	wmi.WMIFiltersCollected = true
+	wmi.GPOs[0].WMIFilter = "f1"
+	for productType, want := range map[string]bool{
+		"9": false, // no computer reports it
+		"1": true,  // workstations
+		"2": true,  // domain controllers: the admin logs on there too
+	} {
+		wmi.WMIFilters = []model.WMIFilter{{ID: "f1", Name: "Scope", Queries: []string{"SELECT * FROM Win32_OperatingSystem WHERE ProductType = " + productType}}}
+		if got := applies(wmi); got != want {
+			t.Errorf("WMI filter on ProductType %s: applies = %v, want %v", productType, got, want)
+		}
+	}
+
+	// SRV01 and the DC are both protected and both in OU=Admins. The DC is also listed as a
+	// computer under its DN from before it was moved, as in two collections merged into one.
+	hosts := b3AdminOUGPO()
+	hosts.DCs[0].DN = "CN=DC01,OU=Admins,DC=corp,DC=local"
+	hosts.Computers = []model.Computer{
+		{Name: "SRV01", SID: b3D + "-2001", DN: "CN=SRV01,OU=Admins,DC=corp,DC=local", IsEnabled: true, ACLProtected: true},
+		{Name: "DC01", SID: b3D + "-1000", DN: "CN=DC01,CN=Computers,DC=corp,DC=local", IsEnabled: true, ACLProtected: true},
+	}
+	g := Build(hosts)
+	if !b3HasEdge(g, b3GPO, "GPOAppliesTo", b3D+"-2001") {
+		t.Error("no GPOAppliesTo edge to the protected server")
+	}
+	if b3HasEdge(g, b3GPO, "GPOAppliesTo", b3D+"-1000") {
+		t.Error("GPOAppliesTo edge to a domain controller")
+	}
+}
+
+// Every right that can rewrite userAccountControl makes a disabled account a hop; other edges
+// into it do not, and the ranked route never goes through one, however likely it looks.
+func TestDisabledHopByEdgeKind(t *testing.T) {
+	for kind, want := range map[string]string{
+		"GenericAll": "OLD", "GenericWrite": "OLD", "Owns": "OLD", "WriteDacl": "OLD", "WriteOwner": "OLD",
+		"ForceChangePassword": "SRV", "AddKeyCredentialLink": "SRV", "MemberOf": "SRV",
+	} {
+		// Alice reaches DA over the disabled OLD, or over SRV on a much less likely route.
+		g := &Graph{
+			Nodes: []Node{
+				{ID: "A", Kind: "User", Name: "ALICE", Enabled: true},
+				{ID: "OLD", Kind: "User", Name: "OLDADM"},
+				{ID: "SRV", Kind: "Computer", Name: "SRV01", Enabled: true},
+				{ID: "DA", Kind: "Group", Name: "DOMAIN ADMINS", Enabled: true, IsTier0: true},
+			},
+			Edges: []Edge{
+				{ID: "e-1", Source: "A", Target: "OLD", Kind: kind},
+				{ID: "e-2", Source: "OLD", Target: "DA", Kind: "AddMember"},
+				{ID: "e-3", Source: "A", Target: "SRV", Kind: "ReadBitLockerRecovery"},
+				{ID: "e-4", Source: "SRV", Target: "DA", Kind: "AddMember"},
+			},
+		}
+		Analyze(g)
+		var best AttackPath
+		for _, p := range g.Paths {
+			if p.StartID == "A" {
+				best = p
+			}
+		}
+		if len(best.NodeIDs) != 3 {
+			t.Fatalf("%s: alice has no two-hop path: %+v", kind, g.Paths)
+		}
+		if got := best.NodeIDs[1]; got != want {
+			t.Errorf("%s into the disabled account: best route goes through %s, want %s", kind, got, want)
+		}
+		if want == "SRV" && len(best.Alternatives) != 0 {
+			t.Errorf("%s: an alternative passes through the disabled account: %+v", kind, best.Alternatives)
+		}
 	}
 }
 
