@@ -238,7 +238,7 @@ func registerDirectoryChecks() {
 	// account). Detected by those objects, not by DC SPNs: the E3514235-... SPN is the DRS
 	// replication SPN every writable DC carries.
 	Registry["kad-dir-010"] = func(data *model.ScanData) model.CheckResult {
-		if data.Domain == nil || !data.Domain.EntraIDSyncDetected {
+		if data.Domain == nil || !data.Domain.EntraIDSyncDetected && !hySyncRole(data) {
 			return notEvaluable("no Entra ID sync detected")
 		}
 		for _, dc := range data.DCs {

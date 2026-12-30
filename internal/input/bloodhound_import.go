@@ -1422,12 +1422,14 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 				info.EntraIDSyncDetected = true
 				info.EntraIDSSOAccount = short
 				data.Domain.EntraIDSyncDetected = true
-			} else if strings.HasPrefix(strings.ToUpper(short), "MSOL_") || strings.HasPrefix(strings.ToUpper(short), "AAD_") {
+			} else if role := model.HybridAccountRole(short); role != "" && role != "Entra Kerberos object" {
 				info.EntraIDSyncDetected = true
-				info.MSOnlineAccount = short
 				data.Domain.EntraIDSyncDetected = true
-				if data.Domain.MSOnlineAccount == "" {
-					data.Domain.MSOnlineAccount = short
+				if strings.HasPrefix(strings.ToUpper(short), "MSOL_") {
+					info.MSOnlineAccount = short
+					if data.Domain.MSOnlineAccount == "" {
+						data.Domain.MSOnlineAccount = short
+					}
 				}
 			}
 		}

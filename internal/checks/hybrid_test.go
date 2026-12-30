@@ -45,6 +45,23 @@ func TestSyncJacking(t *testing.T) {
 	r1tExpect(t, "no synced accounts", "kad-auth-030", d, model.OutcomeNotEvaluable, 0)
 }
 
+// Cloud Sync has no MSOL_ account: its agent's gMSA is the connector and shows that the domain is
+// synchronized. An ordinary account with a similar name is neither.
+func TestCloudSyncAgentIsAConnector(t *testing.T) {
+	d := r1tLab()
+	d.Coverage = &model.Coverage{Source: "ldap", AllACLs: true}
+	dn := "CN=provAgentgMSA,CN=Managed Service Accounts,DC=corp,DC=local"
+	d.Accounts = []model.Account{{SAMAccountName: "provAgentgMSA$", SID: r1tDom + "-1600", DN: dn, IsEnabled: true}}
+	d.ACLs = []model.ObjectACL{{ObjectDN: dn, ObjectType: "user", ACEs: []model.ACE{{PrincipalSID: r1tDom + "-3002", IsAllow: true, AccessMask: aceGenericAll, Rights: []string{"GenericAll"}}}}}
+	r1tExpect(t, "agent gMSA controlled", "kad-auth-031", d, model.OutcomeVulnerable, 1)
+	r1tExpect(t, "synchronized without Entra Kerberos", "kad-dir-010", d, model.OutcomeVulnerable, 1)
+	d.Accounts[0].SAMAccountName = "sync_backup"
+	for _, id := range []string{"kad-auth-031", "kad-dir-010"} {
+		r1tExpect(t, "ordinary account", id, d, model.OutcomeNotEvaluable, 0)
+	}
+	r1tExpect(t, "ordinary account", "kad-auth-021", d, model.OutcomeSecure, 0)
+}
+
 func TestEntraConnectControl(t *testing.T) {
 	d := hytLab()
 	r1tExpect(t, "no ACLs", "kad-auth-031", d, model.OutcomeNotEvaluable, 0)
@@ -63,4 +80,14 @@ func TestEntraConnectControl(t *testing.T) {
 	r1tExpect(t, "local admin on server", "kad-auth-031", d, model.OutcomeVulnerable, 1)
 	d.Computers[0].LocalAdmins = []string{}
 	r1tExpect(t, "clean", "kad-auth-031", d, model.OutcomeSecure, 0)
+
+	// The server is a domain controller: its permissions and administrators count the same.
+	d.Computers = nil
+	d.DCs = []model.DomainController{{Hostname: "aadc01.corp.local", DN: "CN=AADC01,OU=Domain Controllers,DC=corp,DC=local", ACEs: []model.ACE{
+		{PrincipalSID: r1tDom + "-512", IsAllow: true, AccessMask: aceGenericAll, Rights: []string{"GenericAll"}}}}}
+	r1tExpect(t, "server is a DC, clean", "kad-auth-031", d, model.OutcomeSecure, 0)
+	d.DCs[0].ACEs = append(d.DCs[0].ACEs, model.ACE{PrincipalSID: r1tDom + "-3002", IsAllow: true, AccessMask: aceGenericAll, Rights: []string{"GenericAll"}})
+	r1tExpect(t, "server is a DC, controlled", "kad-auth-031", d, model.OutcomeVulnerable, 1)
+	d.DCs[0].LocalAdmins = []string{r1tDom + "-3003"}
+	r1tExpect(t, "server is a DC, local admin", "kad-auth-031", d, model.OutcomeVulnerable, 2)
 }

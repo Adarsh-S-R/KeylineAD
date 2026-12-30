@@ -1155,7 +1155,7 @@ func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	}
 
 	msol := func(sam string) bool {
-		return strings.HasPrefix(strings.ToUpper(sam), "MSOL_") ||
+		return model.IsEntraConnectorAccount(sam) ||
 			(sam != "" && data.Domain != nil && strings.EqualFold(sam, data.Domain.MSOnlineAccount))
 	}
 	accBySID := map[string]model.Account{}

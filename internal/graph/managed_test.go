@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -33,5 +34,24 @@ func TestShadowPrincipalAndStandaloneMSAEdges(t *testing.T) {
 	}
 	if !found {
 		t.Error("no Tier-0 path from the host that stores the sMSA password")
+	}
+}
+
+// The connector accounts of Entra Connect and Cloud Sync are Tier-0, an ordinary account whose name
+// only starts like one is not.
+func TestEntraConnectorAccountsAreTierZero(t *testing.T) {
+	const dom = "S-1-5-21-1-2-3"
+	want := map[string]bool{"MSOL_0b1c2d3e4f5a": true, "provAgentgMSA$": true, "sync_backup": false, "aad_reports": false}
+	d := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: dom}}
+	id := map[string]string{}
+	for sam := range want {
+		id[sam] = fmt.Sprintf("%s-%d", dom, 2000+len(id))
+		d.Accounts = append(d.Accounts, model.Account{SAMAccountName: sam, SID: id[sam], DN: "CN=" + sam + ",CN=Users,DC=corp,DC=local", IsEnabled: true})
+	}
+	g := Build(d)
+	for sam, tier0 := range want {
+		if n := bpNode(g, id[sam]); n == nil || n.IsTier0 != tier0 {
+			t.Errorf("%s: %+v, want Tier-0 %v", sam, n, tier0)
+		}
 	}
 }

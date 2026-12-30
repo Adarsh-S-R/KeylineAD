@@ -5,19 +5,27 @@ import (
 	"strings"
 )
 
+// Setup names these accounts itself: AAD_ and a part of the installation identifier, in hex, and
+// Sync_<server>_<hex> for the account that signs in to Entra ID. Without the hex part the prefix is
+// an ordinary name (aad_reports, sync_backup).
+var (
+	aadServiceRe = regexp.MustCompile(`^AAD_[0-9A-F]{6,}$`)
+	dirSyncRe    = regexp.MustCompile(`^SYNC_.+_[0-9A-F]{6,}$`)
+)
+
 // HybridAccountRole names the hybrid-identity role of an account by its sAMAccountName: Entra
 // Connect's AD DS connector account (MSOL_), the older DirSync and Azure AD Connect service
-// accounts (Sync_, AAD_), the Entra Connect sync service gMSA (ADSyncMSA), the Seamless SSO
-// computer (AZUREADSSOACC$), the Entra Kerberos objects and the Cloud Sync agent gMSA. Empty
-// when it is none of these.
+// accounts (Sync_, AAD_), the Entra Connect sync service account on a domain controller
+// (ADSyncMSA_), the Seamless SSO computer (AZUREADSSOACC$), the Entra Kerberos objects and the
+// Cloud Sync agent gMSA (provAgentgMSA$). Empty when it is none of these.
 func HybridAccountRole(sam string) string {
 	u := strings.ToUpper(strings.TrimSpace(sam))
 	switch {
 	case strings.HasPrefix(u, "MSOL_"):
 		return "Entra Connect AD DS connector account"
-	case strings.HasPrefix(u, "SYNC_") && len(u) > 5:
+	case dirSyncRe.MatchString(u):
 		return "Entra Connect (DirSync) service account"
-	case strings.HasPrefix(u, "AAD_") && len(u) > 4:
+	case aadServiceRe.MatchString(u):
 		return "Entra Connect sync service account"
 	case strings.HasPrefix(u, "ADSYNCMSA"):
 		return "Entra Connect sync service gMSA"
@@ -32,10 +40,11 @@ func HybridAccountRole(sam string) string {
 }
 
 // IsEntraConnectorAccount reports the account roles that hold directory replication (DCSync)
-// rights by design: the MSOL_ connector and the older Sync_ account.
+// rights by design: the MSOL_ connector, the older Sync_ account, and the Cloud Sync agent's gMSA,
+// which gets them for password hash sync when the agent's setup creates it.
 func IsEntraConnectorAccount(sam string) bool {
 	u := strings.ToUpper(strings.TrimSpace(sam))
-	return strings.HasPrefix(u, "MSOL_") || (strings.HasPrefix(u, "SYNC_") && len(u) > 5)
+	return strings.HasPrefix(u, "MSOL_") || strings.HasPrefix(u, "PROVAGENTGMSA") || dirSyncRe.MatchString(u)
 }
 
 var (
