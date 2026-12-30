@@ -195,6 +195,25 @@ func TestBloodHoundExportCarriesADCSChain(t *testing.T) {
 	}
 }
 
+// BloodHound CE computes DCSync, trust and well-known group edges only for domains marked as
+// collected. The scanned domain is marked; a trust partner known by name only is not.
+func TestBloodHoundExportMarksTheScannedDomainCollected(t *testing.T) {
+	d := adcsScan()
+	d.Trusts = []model.Trust{{TrustPartner: "partner.local", PartnerSID: "S-1-5-21-7-8-9", TrustDirection: 3, TrustAttributes: 8}}
+	files := adcsExport(t, d)
+	doms := adcsRecords(t, files, "domains.json")
+	if len(doms) != 1 || doms[0]["ObjectIdentifier"] != "S-1-5-21-1-2-3" {
+		t.Fatalf("domains.json: %v, want the scanned domain only", doms)
+	}
+	if got := doms[0]["Properties"].(map[string]any)["collected"]; got != true {
+		t.Errorf("collected = %v, want true", got)
+	}
+	trust := doms[0]["Trusts"].([]any)[0].(map[string]any)
+	if _, ok := trust["collected"]; ok || trust["TargetDomainName"] != "PARTNER.LOCAL" {
+		t.Errorf("trust partner: %v", trust)
+	}
+}
+
 // kad's own import of its export keeps the template flags, the containers and their ACEs, and
 // every rule's verdict.
 func TestBloodHoundExportRoundTripKeepsADCSAndContainers(t *testing.T) {

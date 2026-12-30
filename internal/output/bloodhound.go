@@ -723,6 +723,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 				"distinguishedname":   strings.ToUpper(domDN),
 				"functionallevel":     bhFunctionalLevelName(data.Domain.DomainFunctionalLevel),
 				"highvalue":           true,
+				"collected":           true, // BloodHound CE skips its own analysis on a domain without it
 				"machineaccountquota": data.Domain.MachineAccountQuota,
 			},
 		})
