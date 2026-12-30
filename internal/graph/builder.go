@@ -991,9 +991,10 @@ func Build(data *model.ScanData) *Graph {
 			scope := strings.TrimSpace(ace.InheritedObjectType)
 			// An inherit-only ACE on the domain root grants nothing on the domain object itself, so it
 			// becomes control of the top-level objects instead (OUs carry it further down through
-			// Contains), never an edge to the Tier-0 domain node.
+			// Contains), never an edge to the Tier-0 domain node. The same goes for the Domain
+			// Controllers OU, Tier-0 whatever is in it: only a DC that inherits makes it a route.
 			topOnly := false
-			if scope == "" && boxKind == "domain" && ace.InheritOnly && goGenericControlKind(ace) != "" {
+			if scope == "" && nodeMap[boxID].IsTier0 && ace.InheritOnly && goGenericControlKind(ace) != "" {
 				topOnly = true
 			} else if scope == "" {
 				if kind := goGenericControlKind(ace); kind != "" {

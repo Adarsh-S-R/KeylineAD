@@ -78,3 +78,30 @@ func TestDomainRootInheritOnlyGenericAllIsNotControlOfTheDomain(t *testing.T) {
 		t.Errorf("want bob and OU Staff (ann through the OU), got %v", targets)
 	}
 }
+
+// The Domain Controllers OU is Tier-0 whatever is in it, but an inherit-only GenericAll on it gives
+// only what inherits it: a DC does, an account AdminSDHolder protects does not.
+func TestInheritOnlyGenericAllOnTheDomainControllersOU(t *testing.T) {
+	const dom, ou = "S-1-5-21-1-1-1", "OU=Domain Controllers,DC=corp,DC=lab"
+	for name, tc := range map[string]struct {
+		dc, inheritOnly, route bool
+	}{"only a protected account": {false, true, false}, "a DC": {true, true, true}, "on the OU itself": {false, false, true}} {
+		d := &model.ScanData{
+			Domain: &model.DomainInfo{FQDN: "corp.lab", SID: dom},
+			Accounts: []model.Account{
+				{SAMAccountName: "eve", SID: dom + "-1100", DN: "CN=eve,CN=Users,DC=corp,DC=lab", IsEnabled: true},
+				{SAMAccountName: "chef", SID: dom + "-500", DN: "CN=chef," + ou, IsEnabled: true, AdminCount: 1, IsPrivileged: true},
+			},
+			OUs: []model.OU{{DN: ou, Name: "Domain Controllers", InheritableACEs: []model.ACE{
+				{PrincipalSID: dom + "-1100", IsAllow: true, AccessMask: 0xF01FF, Rights: []string{"GenericAll"}, InheritOnly: tc.inheritOnly, Inheritable: true}}}},
+		}
+		if tc.dc {
+			d.DCs = []model.DomainController{{Hostname: "dc1.corp.lab", SID: dom + "-1000", DN: "CN=DC1," + ou}}
+		}
+		g := Build(d)
+		Analyze(g)
+		if got := len(g.Paths) == 1 && g.Paths[0].StartID == dom+"-1100"; got != tc.route {
+			t.Errorf("%s: route %v, want %v (%+v)", name, got, tc.route, g.Paths)
+		}
+	}
+}
