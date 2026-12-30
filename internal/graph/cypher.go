@@ -158,6 +158,9 @@ type parsedMatch struct {
 	// it follows the solver's rules (see tier0Search), so it lists the same routes the path
 	// count does.
 	attackOnly bool
+	// anyStart is set when the query itself says what to start from (see startChosen); an
+	// attackOnly search then starts from every matching node, not only the solver's starts.
+	anyStart bool
 }
 
 // maxCountRows bounds how many matches a count() query will enumerate.
@@ -315,7 +318,7 @@ func ExecuteCypherContext(ctx context.Context, g *Graph, query string) (CypherRe
 			if _, ok := reach[n.ID]; !ok {
 				continue
 			}
-			if pm.attackOnly && (!goStartKind(n.Kind) || !goTraversable(n)) {
+			if pm.attackOnly && !pm.anyStart && (!goStartKind(n.Kind) || !goTraversable(n)) {
 				continue // the solver starts only from enabled users, computers, groups and gMSAs
 			}
 			if matchNodeSpec(n, pm.left) && (pm.left.alias == pm.right.alias || pm.where.couldMatch(pm.left.alias, &n)) {
@@ -577,6 +580,7 @@ func parseCypher(raw string) (parsedMatch, error) {
 	}
 	pm.where = where
 	pm.attackOnly = tier0Search(pm)
+	pm.anyStart = startChosen(pm)
 	if pm.pathVar != "" {
 		aliases[pm.pathVar] = true
 	}
@@ -608,8 +612,9 @@ func parseCypher(raw string) (parsedMatch, error) {
 // tier0Search reports whether a pattern asks for attack paths to Tier-0: a directed relationship
 // with no types listed, ending on a node that must be Tier-0 ({isTier0:true} or
 // {highvalue:true}). Such a search follows what the attack-path solver follows: no
-// informational edge (GetChanges or CreateChild alone), no disabled account as a hop, and starts
-// only from the principals the solver starts from (enabled users, computers, groups and gMSAs).
+// informational edge (GetChanges or CreateChild alone) and no disabled account as a hop. Unless
+// the query says what to start from (see startChosen), it also starts only from the principals
+// the solver starts from (enabled users, computers, groups and gMSAs).
 // Without that, the Tier-0 presets listed routes that the path count and the report leave out.
 // A query that lists its relationship types, or is undirected, is taken as written.
 func tier0Search(pm parsedMatch) bool {
@@ -619,6 +624,38 @@ func tier0Search(pm parsedMatch) bool {
 	for k, v := range pm.right.props {
 		if (strings.EqualFold(k, "isTier0") || strings.EqualFold(k, "highvalue")) && valuesEqual(v, true) {
 			return true
+		}
+	}
+	return false
+}
+
+// startChosen reports whether the query names its start: by a label, or by a property in the
+// pattern or in WHERE (name, objectid, kind and so on). isTier0, highvalue and isOwned do not
+// count, because the Tier-0 presets use them to say which principals they are about.
+func startChosen(pm parsedMatch) bool {
+	flag := func(prop string) bool {
+		switch strings.ToLower(strings.TrimSpace(prop)) {
+		case "istier0", "highvalue", "isowned", "owned":
+			return true
+		}
+		return false
+	}
+	if pm.left.label != "" {
+		return true
+	}
+	for k := range pm.left.props {
+		if !flag(k) {
+			return true
+		}
+	}
+	if pm.where == nil || pm.left.alias == "" {
+		return false
+	}
+	for _, group := range pm.where.orGroups {
+		for _, c := range group {
+			if alias, prop, ok := strings.Cut(c.lhs, "."); ok && strings.TrimSpace(alias) == pm.left.alias && !flag(prop) {
+				return true
+			}
 		}
 	}
 	return false

@@ -186,6 +186,54 @@ func TestTier0PresetStartsFromPrincipals(t *testing.T) {
 	}
 }
 
+// A Tier-0 search that says what to start from (a label, a name, WHERE on the start) begins there
+// even when the solver starts no path from that object. The presets still start from principals
+// only, and an informational edge is no route for either.
+func TestTier0SearchKeepsAChosenStart(t *testing.T) {
+	g := &Graph{
+		Nodes: []Node{
+			{ID: "OU", Kind: "OU", Name: "STAFF", Enabled: true, IsOwned: true},
+			{ID: "TMPL", Kind: "CertTemplate", Name: "WEAKCERT", Enabled: true},
+			{ID: "OLD", Kind: "User", Name: "OLDSVC@CORP.LOCAL"},
+			{ID: "BOB", Kind: "User", Name: "BOB@CORP.LOCAL", Enabled: true},
+			{ID: "DA", Kind: "User", Name: "DA1@CORP.LOCAL", Enabled: true, IsTier0: true},
+			{ID: "CA", Kind: "EnterpriseCA", Name: "CORP-CA", Enabled: true, IsTier0: true},
+		},
+		Edges: []Edge{
+			{ID: "e-1", Source: "OU", Target: "DA", Kind: "Contains"},
+			{ID: "e-2", Source: "TMPL", Target: "CA", Kind: "ESC1"},
+			{ID: "e-3", Source: "OLD", Target: "DA", Kind: "GenericAll"},
+			{ID: "e-4", Source: "BOB", Target: "DA", Kind: "GetChanges"},
+		},
+	}
+	Analyze(g)
+	for q, want := range map[string]string{
+		`MATCH (s:OU)-[r]->(t {isTier0:true}) RETURN s,r,t`:                                                "STAFF",
+		`MATCH (s:CertTemplate)-->(t {highvalue:true}) RETURN s,t`:                                         "WEAKCERT",
+		`MATCH p = shortestPath((s {name:"WEAKCERT"})-[*1..]->(t {isTier0:true})) RETURN p`:                "WEAKCERT",
+		`MATCH p = shortestPath((s {objectid:"OU"})-[*1..]->(t {isTier0:true})) RETURN p`:                  "STAFF",
+		`MATCH p = shortestPath((s {name:"OLDSVC@CORP.LOCAL"})-[*1..]->(t {isTier0:true})) RETURN p`:       "OLDSVC@CORP.LOCAL",
+		`MATCH p = shortestPath((s)-[*1..]->(t {isTier0:true})) WHERE s.name CONTAINS "weak" RETURN p`:     "WEAKCERT",
+		`MATCH p = shortestPath((s {name:"BOB@CORP.LOCAL"})-[*1..]->(t {isTier0:true})) RETURN p`:          "",
+		`MATCH p = shortestPath((s)-[*1..]->(t {isTier0:true})) WHERE t.name = "DA1@CORP.LOCAL" RETURN p`:  "",
+		`MATCH p = shortestPath((s)-[*1..]->(t {isTier0:true})) WHERE s.isTier0 = false RETURN p LIMIT 10`: "",
+		BuiltinQueries()[0].Cypher: "",
+		BuiltinQueries()[1].Cypher: "", // the owned preset: an owned OU is no owned principal
+	} {
+		res, err := ExecuteCypher(g, q)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		var got []string
+		for _, r := range res.Rows {
+			got = append(got, r["source"].(string))
+		}
+		if strings.Join(got, ",") != want {
+			t.Errorf("%s\n  starts %v, want %q", q, got, want)
+		}
+	}
+}
+
 // A disabled account is no start and no hop for the Tier-0 preset, as for the solver.
 func TestTier0PresetSkipsDisabledAccounts(t *testing.T) {
 	d := b3Base()
