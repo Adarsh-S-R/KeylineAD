@@ -171,6 +171,16 @@ export async function loadSavedQueries() {
   } catch (_) {}
 }
 
+// loadDCs fetches the scan's domain controllers once. The view on screen may hold none of them.
+async function loadDCs() {
+  const scanId = state.activeScanId;
+  if (state.graphDCs.scanId === scanId) return;
+  try {
+    const res = await api(`/api/v1/scans/${encodeURIComponent(scanId)}/nodes?kind=dc&limit=250`);
+    if (state.activeScanId === scanId) state.graphDCs = { scanId, nodes: res.nodes || [] };
+  } catch (_) {}
+}
+
 export async function loadGraphSummary() {
   if (!state.activeScanId) return;
   try {
@@ -199,7 +209,8 @@ export async function loadGraph() {
     if (focus) params.set("node", focus);
     const [view] = await Promise.all([
       api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/graph?${params}`),
-      loadGraphSummary()
+      loadGraphSummary(),
+      loadDCs()
     ]);
     if (state.activeScanId !== scanAtStart) return; // a newer scan was selected meanwhile
     if (view.error) showToast(view.error, true);
@@ -2479,7 +2490,23 @@ function peerNode(rel) {
   const name = rel.peerName || id;
   let dn = /^(?:OU|ACL|SITE):(\w+=.+)$/i.exec(id)?.[1] || "";
   if (rel.peerKind === "Domain" && name.includes(".")) dn = name.toLowerCase().split(".").map((p) => `DC=${p}`).join(",");
-  return { id, name, kind: rel.peerKind, dn, isTier0: rel.peerTier0, isOwned: rel.peerOwned };
+  return { id, name, kind: rel.peerKind, dn, domain: rel.peerDomain, isTier0: rel.peerTier0, isOwned: rel.peerOwned };
+}
+
+// nodeDomain is the domain an object belongs to. GPOs, OUs and certificate objects of a multi-domain
+// scan all carry the first domain's name, but their DN tells.
+function nodeDomain(n) {
+  if (!n) return "";
+  const account = ["User", "Group", "Computer", "GMSA", "Domain"].includes(n.kind);
+  const dcs = account ? [] : [...String(n.dn || "").matchAll(/(?:^|,)\s*DC=([^,]+)/gi)].map((m) => m[1]);
+  return (dcs.join(".") || n.domain || "").toLowerCase();
+}
+
+// dcOf names a domain controller of a domain that a tool can write to, or "" if the scan has none.
+function dcOf(domain) {
+  const known = state.graphDCs.scanId === state.activeScanId ? state.graphDCs.nodes : [];
+  const dc = [...known, ...state.graphLayout].find((n) => n.props?.isDC && !n.props.rodc && n.name !== n.id && nodeDomain(n) === domain);
+  return dc?.name || "";
 }
 
 function showEdgeAbuseDrawer(edge, returnNodeDetails = null, rel = null) {
@@ -2494,17 +2521,21 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null, rel = null) {
   const tgtNode = nodeAt(edge.target);
   const srcName = srcNode?.name || edge.source;
   const tgtName = tgtNode?.name || edge.target;
-  const domain = state.scanDetail?.domain || srcNode?.domain || tgtNode?.domain || "corp.local";
-  const dcNode = state.graphLayout.find((n) => n.kind === "Computer" && n.isTier0);
+  const scanDomain = (state.scanDetail?.domain || "").toLowerCase();
+  const tgtDomain = nodeDomain(tgtNode) || nodeDomain(srcNode) || scanDomain || "corp.local";
+  // Everyone, Authenticated Users and the BUILTIN groups are in every domain.
+  const domain = (/^S-1-(?!5-21-)/.test(edge.source) ? "" : nodeDomain(srcNode)) || tgtDomain;
+  // The account signs in to its own domain; the steps change or read the target in the target's.
+  const where = { domain, tgtDomain, dcHost: dcOf(tgtDomain), srcDcHost: dcOf(domain) };
   const intel = getEdgeIntel({
+    ...where,
+    srcID: edge.source,
     kind: edge.kind,
     srcName,
     srcKind: srcNode?.kind || "User",
     tgtName,
     tgtKind: tgtNode?.kind || "Object",
     tgtDN: tgtNode?.dn || "",
-    domain,
-    dcHost: dcNode?.name || "<dc_ip>",
     proof: edge.proof,
     poc: edge.poc,
     remediation: edge.remediation
@@ -2559,9 +2590,9 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null, rel = null) {
   // each hold that platform's commands, a sentence before each one.
   const checkArgs = {
     kind: edge.kind, srcName, srcKind: srcNode?.kind || "User", tgtName, tgtKind: tgtNode?.kind || "Object",
-    tgtDN: tgtNode?.dn || "", domain, dcHost: dcNode?.name || ""
+    tgtDN: tgtNode?.dn || "", ...where
   };
-  const names = [shortSrc, shortTgt, domain, dcNode?.name || ""];
+  const names = [shortSrc, shortTgt, domain, tgtDomain, where.dcHost, where.srcDcHost];
   const docs = { url: intel.bhEdgeURL, label: intel.bhEdgeHasPage ? `${edge.kind} on BloodHound` : "BloodHound edge docs" };
   const checksCard = () => renderChecks(checkArgs, names);
   const linuxGuide = () => renderSteps(intel.linuxSteps, names, docs);

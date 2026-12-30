@@ -1011,6 +1011,7 @@ func collectAttackNeighborhood(g *Graph, focus string, depth, nodeCap int, keepN
 }
 
 // SearchNodes searches graph entities by Name, ID, or DN and sorts owned/Tier-0/exact matches first.
+// kind keeps one node kind; "dc" keeps the domain controllers.
 func SearchNodes(g *Graph, query, kind string, limit int) []Node {
 	if g == nil {
 		return nil
@@ -1019,7 +1020,11 @@ func SearchNodes(g *Graph, query, kind string, limit int) []Node {
 	k := strings.ToLower(strings.TrimSpace(kind))
 	var out []Node
 	for _, n := range g.Nodes {
-		if k != "" && strings.ToLower(n.Kind) != k {
+		if k == "dc" {
+			if n.Props["isDC"] != true {
+				continue
+			}
+		} else if k != "" && strings.ToLower(n.Kind) != k {
 			continue
 		}
 		if q != "" {
@@ -1105,12 +1110,13 @@ func GetNodeDetails(g *Graph, nodeQuery string) (NodeDetails, bool) {
 	for _, e := range revAdj[target.ID] {
 		peer := nodeMap[e.Source]
 		details.Inbound = append(details.Inbound, RelatedEdge{
-			Edge:      e,
-			PeerID:    peer.ID,
-			PeerKind:  peer.Kind,
-			PeerName:  peer.Name,
-			PeerTier0: peer.IsTier0,
-			PeerOwned: peer.IsOwned,
+			Edge:       e,
+			PeerID:     peer.ID,
+			PeerKind:   peer.Kind,
+			PeerName:   peer.Name,
+			PeerTier0:  peer.IsTier0,
+			PeerOwned:  peer.IsOwned,
+			PeerDomain: nodeDomain(&peer),
 		})
 		details.InboundCounts[e.Kind]++
 	}
@@ -1126,12 +1132,13 @@ func GetNodeDetails(g *Graph, nodeQuery string) (NodeDetails, bool) {
 	for _, e := range adj[target.ID] {
 		peer := nodeMap[e.Target]
 		details.Outbound = append(details.Outbound, RelatedEdge{
-			Edge:      e,
-			PeerID:    peer.ID,
-			PeerKind:  peer.Kind,
-			PeerName:  peer.Name,
-			PeerTier0: peer.IsTier0,
-			PeerOwned: peer.IsOwned,
+			Edge:       e,
+			PeerID:     peer.ID,
+			PeerKind:   peer.Kind,
+			PeerName:   peer.Name,
+			PeerTier0:  peer.IsTier0,
+			PeerOwned:  peer.IsOwned,
+			PeerDomain: nodeDomain(&peer),
 		})
 		details.OutboundCounts[e.Kind]++
 	}

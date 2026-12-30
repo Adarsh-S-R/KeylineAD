@@ -19,6 +19,9 @@ const LOCAL_GROUPS = {
   AdminTo: "Administrators", CanRDP: "Remote Desktop Users",
   CanPSRemote: "Remote Management Users", ExecuteDCOM: "Distributed COM Users"
 };
+// These read the source object; every other check reads the target. It matters when the two are in
+// different domains of one scan.
+const ON_SOURCE = new Set(["MemberOf", "HasSIDHistory", "AllowedToDelegate", "UnconstrainedDelegation", "CoerceToTGT"]);
 // These have a sAMAccountName, so tools can look them up by name. Everything else needs its DN.
 const NAMED = new Set(["User", "Group", "Computer", "GMSA"]);
 
@@ -33,10 +36,12 @@ const account = (name, kind) => {
   return s.split(".")[0].replace(/\$$/, "") + "$";
 };
 
-function checksFor({ kind, srcName, srcKind, tgtName, tgtKind, tgtDN = "", domain, dcHost }) {
-  const dom = commandSafe(domain).replace(/\s/g, "").toLowerCase();
-  const known = dcHost && dcHost !== "<dc_ip>";
-  const dc = known ? commandSafe(dcHost).replace(/\s/g, "").toLowerCase() : "<dc address>";
+function checksFor({ kind, srcName, srcKind, tgtName, tgtKind, tgtDN = "", domain, tgtDomain = domain, dcHost, srcDcHost = dcHost }) {
+  const onSource = ON_SOURCE.has(kind);
+  const dom = commandSafe(onSource ? domain : tgtDomain).replace(/\s/g, "").toLowerCase();
+  const host = onSource ? srcDcHost : dcHost;
+  const known = host && !host.startsWith("<");
+  const dc = known ? commandSafe(host).replace(/\s/g, "").toLowerCase() : "<dc address>";
   const domDN = dom.split(".").map((p) => `DC=${p}`).join(",");
   const src = account(srcName, srcKind);
   const tgt = account(tgtName, tgtKind);

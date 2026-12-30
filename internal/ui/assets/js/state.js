@@ -12,6 +12,7 @@ export const state = {
   edgeLayer: "all",
   graphView: null,
   graphSummary: null,
+  graphDCs: { scanId: null, nodes: [] },
   graphLayout: [],
   graphColumns: [],
   graphEdges: [],

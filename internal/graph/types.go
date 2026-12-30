@@ -176,6 +176,8 @@ type RelatedEdge struct {
 	PeerName  string `json:"peerName"`
 	PeerTier0 bool   `json:"peerTier0"`
 	PeerOwned bool   `json:"peerOwned"`
+	// PeerDomain is the lower-case domain the peer belongs to.
+	PeerDomain string `json:"peerDomain,omitempty"`
 }
 
 // NodeMetrics summarizes BloodHound-style direct and transitive control reachability.

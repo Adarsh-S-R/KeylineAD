@@ -164,3 +164,41 @@ await sent("the same names in another scan", "/pathfind?from=BOB@CORP.LOCAL&", (
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// The server named in a command must be a domain controller of the right domain, not the first
+// Tier-0 computer on the canvas, which can be a CA server.
+func TestPanelNamesADomainControllerOfTheRightDomain(t *testing.T) {
+	runEdgeJS(t, pageStub+`
+const eu = "S-1-5-21-2-2-2", corp = "S-1-5-21-1-1-1";
+const computer = (id, name, domain, props) => ({ id, name, domain, kind: "Computer", isTier0: true, props });
+const rel = (kind, peerId, peerName, peerKind, peerDomain) => ({ peerId, peerName, peerKind, peerDomain, edge: { id: kind + peerId, kind, source: eu + "-1105", target: peerId } });
+answers = {
+  "/details": { node: { id: eu + "-1105", name: "BOB@EU.CORP.LOCAL", kind: "User", domain: "EU.CORP.LOCAL", enabled: true }, metrics: {}, inbound: [], outbound: [
+    rel("GenericAll", eu + "-1200", "ALICE@EU.CORP.LOCAL", "User", "eu.corp.local"), rel("GenericAll", corp + "-1200", "CAROL@CORP.LOCAL", "User", "corp.local"),
+    rel("GenericAll", "GPO:1", "EU BASELINE", "GPO", "eu.corp.local"), rel("GenericAll", "S-1-5-21-3-3-3-1200", "DAVE@PARTNER.LOCAL", "User", "partner.local")] },
+  "kind=dc": { nodes: [computer(corp + "-1000", "DC01.CORP.LOCAL", "CORP.LOCAL", { isDC: true }), computer(eu + "-1000", "EU-RODC.EU.CORP.LOCAL", "EU.CORP.LOCAL", { isDC: true, rodc: true }), computer(eu + "-1001", "EU-DC01.EU.CORP.LOCAL", "EU.CORP.LOCAL", { isDC: true })] },
+  "/graph?": { nodes: [], edges: [], paths: [] }
+};
+answers["/nodes?q="] = { nodes: [answers["/details"].node] };
+state.graphLayout = [computer(corp + "-1500", "CORP-CA01.CORP.LOCAL", "CORP.LOCAL", {})];
+const { setupCanvasEvents, loadGraph } = await import("./graph.js");
+setupCanvasEvents();
+await loadGraph();
+const box = document.getElementById("graphSelectionInfo");
+for (const [i, account, server, never] of [
+  [0, "-d eu.corp.local -u 'BOB'", "--host eu-dc01.eu.corp.local", /ca01|rodc|DC01\.CORP/],
+  [1, "-d eu.corp.local -u 'BOB'", "--host dc01.corp.local", /ca01/],
+  [2, "'eu.corp.local/BOB:<pass>'", "--dc eu-dc01.eu.corp.local", /ca01|corp\.local\/BOB:<pass>'@corp/],
+  [3, "-d eu.corp.local -u 'BOB'", "--host <dc> ", /ca01|--host (eu-)?dc01/]
+]) {
+  for (const f of document.getElementById("bhNodeSearch").on.focus) await f();
+  document.getElementById("bhSearchResults").kids[0].click();
+  await new Promise((r) => setTimeout(r, 5));
+  box.all().filter((e) => e.className === "bh-rel-row")[i].click();
+  box.all().find((e) => e.tagName === "button" && e.textContent === "Linux").click();
+  const text = box.textContent;
+  if (!text.includes(account) || !text.includes(server) || never.test(text)) fail("relation " + i + " should have " + account + " and " + server + ": " + text.slice(0, 900));
+}
+process.exit(bad ? 1 : 0);
+`)
+}
