@@ -429,6 +429,9 @@ func registerAuthChecks() {
 
 	// Reversible password encryption on enabled user accounts (UAC 0x80)
 	Registry["kad-auth-018"] = func(data *model.ScanData) model.CheckResult {
+		if fromBloodHound(data) && !data.Coverage.UserUACFlags {
+			return notEvaluable("this BloodHound data does not carry the users' userAccountControl flags (useraccountcontrol / encryptedtextpwdallowed, written by newer SharpHound CE)")
+		}
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if a.IsEnabled && a.UAC&0x80 != 0 {
@@ -444,6 +447,9 @@ func registerAuthChecks() {
 	// Enabled accounts with DES encryption only (USE_DES_KEY_ONLY, or DES bits only in
 	// msDS-SupportedEncryptionTypes)
 	Registry["kad-auth-020"] = func(data *model.ScanData) model.CheckResult {
+		if fromBloodHound(data) && (!data.Coverage.UserUACFlags || !r1EncTypesCollected(data)) {
+			return notEvaluable("this BloodHound data does not carry USE_DES_KEY_ONLY and msDS-SupportedEncryptionTypes (useraccountcontrol / usedeskeyonly and supportedencryptiontypes, written by newer SharpHound CE)")
+		}
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if a.IsEnabled && r1DESOnly(a) {

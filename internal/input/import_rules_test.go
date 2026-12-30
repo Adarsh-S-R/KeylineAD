@@ -38,3 +38,150 @@ func TestImportCfg065UsesPolicyGUID(t *testing.T) {
 		t.Fatalf("kad-cfg-065: %s with %d affected %+v, want only the redirected GPO", r.Outcome, r.AffectedCount, r.AffectedObjects)
 	}
 }
+
+// kad's own export writes isuserspecifiessanenabledcollected:false when the CA registry was not
+// read. ESC6 must then be unknown, not Secure.
+func TestImportESC6HonoursSANCollectedFlag(t *testing.T) {
+	ca := func(collected string) []byte {
+		return []byte(`{"meta":{"type":"enterprisecas","count":1,"version":6},"data":[{"ObjectIdentifier":"9A1B2C3D-0000-0000-0000-000000000001",
+		"Properties":{"name":"CORP-CA@CORP.LOCAL","caname":"CORP-CA","domain":"CORP.LOCAL","dnshostname":"ca.corp.local",
+		 "distinguishedname":"CN=CORP-CA,CN=ENROLLMENT SERVICES,CN=PUBLIC KEY SERVICES,CN=SERVICES,CN=CONFIGURATION,DC=CORP,DC=LOCAL",
+		 "isuserspecifiessanenabled":false` + collected + `}}]}`)
+	}
+	for _, c := range []struct {
+		name, prop string
+		want       bool
+	}{
+		{"not read", `,"isuserspecifiessanenabledcollected":false`, false},
+		{"read", `,"isuserspecifiessanenabledcollected":true`, true},
+		{"older data", ``, true},
+	} {
+		data, err := importZipBytes(t, map[string][]byte{"x_domains.json": []byte(stDomains), "x_enterprisecas.json": ca(c.prop)}, ImportOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(data.CAs) != 1 || data.CAs[0].EditFlagsCollected != c.want || data.CAs[0].RegistryCollected != c.want {
+			t.Fatalf("%s: CAs %+v, want EditFlagsCollected %v", c.name, data.CAs, c.want)
+		}
+		r := ruleOutcome(t, data, "kad-adcs-esc6")
+		if (r.Outcome == model.OutcomeNotEvaluable) == c.want {
+			t.Fatalf("%s: kad-adcs-esc6 %s (%s)", c.name, r.Outcome, r.NotEvaluableReason)
+		}
+	}
+}
+
+// A right on a DC (here AddKeyCredentialLink, shadow credentials) must reach the Tier-0 rules,
+// which read the scan's ACL list, not only the graph.
+func TestImportKeepsDCACEsForRules(t *testing.T) {
+	comps := []byte(`{"meta":{"type":"computers","count":1,"version":6},"data":[{"ObjectIdentifier":"S-1-5-21-1-2-3-1000",
+	"Properties":{"name":"DC01.CORP.LOCAL","domain":"CORP.LOCAL","distinguishedname":"CN=DC01,OU=DOMAIN CONTROLLERS,DC=CORP,DC=LOCAL","enabled":true,"isdc":true},
+	"Aces":[{"PrincipalSID":"S-1-5-21-1-2-3-1105","PrincipalType":"User","RightName":"AddKeyCredentialLink","IsInherited":false}]}]}`)
+	data, err := importZipBytes(t, map[string][]byte{"x_domains.json": []byte(stDomains), "x_users.json": []byte(bhOneUser), "x_computers.json": comps}, ImportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"kad-pam-001", "kad-pam-013"} {
+		r := ruleOutcome(t, data, id)
+		if r.Outcome != model.OutcomeVulnerable {
+			t.Fatalf("%s: %s %+v, want eve's AddKeyCredentialLink on DC01", id, r.Outcome, r.AffectedObjects)
+		}
+	}
+}
+
+// usersWith writes one enabled user whose extra properties are given raw.
+func usersWith(props string) []byte {
+	return []byte(`{"meta":{"type":"users","count":1,"version":6},"data":[{"ObjectIdentifier":"S-1-5-21-1-2-3-1105",
+	"Properties":{"name":"EVE@CORP.LOCAL","domain":"CORP.LOCAL","samaccountname":"eve","distinguishedname":"CN=eve,CN=Users,DC=CORP,DC=LOCAL","enabled":true` + props + `}}]}`)
+}
+
+// Reversible encryption is in userAccountControl, which only newer SharpHound writes. Without
+// it kad-auth-018 cannot say Secure.
+func TestImportAuth018NeedsUACFlags(t *testing.T) {
+	for _, c := range []struct {
+		name, props string
+		want        model.Outcome
+	}{
+		{"not carried", ``, model.OutcomeNotEvaluable},
+		{"flag set", `,"encryptedtextpwdallowed":true`, model.OutcomeVulnerable},
+		{"raw uac", `,"useraccountcontrol":640`, model.OutcomeVulnerable},
+		{"flag clear", `,"encryptedtextpwdallowed":false,"useraccountcontrol":512`, model.OutcomeSecure},
+	} {
+		data, err := importZipBytes(t, map[string][]byte{"x_domains.json": []byte(stDomains), "x_users.json": usersWith(c.props)}, ImportOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := ruleOutcome(t, data, "kad-auth-018"); r.Outcome != c.want {
+			t.Fatalf("%s: kad-auth-018 %s (%s), want %s", c.name, r.Outcome, r.NotEvaluableReason, c.want)
+		}
+	}
+}
+
+// DES-only is USE_DES_KEY_ONLY or msDS-SupportedEncryptionTypes with DES bits only. Without both
+// in the export kad-auth-020 cannot say Secure.
+func TestImportAuth020NeedsUACAndEncTypes(t *testing.T) {
+	for _, c := range []struct {
+		name, props string
+		want        model.Outcome
+	}{
+		{"not carried", ``, model.OutcomeNotEvaluable},
+		{"uac only", `,"usedeskeyonly":false,"encryptedtextpwdallowed":false`, model.OutcomeNotEvaluable},
+		{"enc types only", `,"supportedencryptiontypes":["AES256-CTS-HMAC-SHA1-96"]`, model.OutcomeNotEvaluable},
+		{"des key only", `,"usedeskeyonly":true,"supportedencryptiontypes":["RC4-HMAC-MD5"]`, model.OutcomeVulnerable},
+		{"des enc types", `,"usedeskeyonly":false,"supportedencryptiontypes":["DES-CBC-CRC","DES-CBC-MD5"]`, model.OutcomeVulnerable},
+		{"aes", `,"usedeskeyonly":false,"useraccountcontrol":512,"supportedencryptiontypes":["AES256-CTS-HMAC-SHA1-96"]`, model.OutcomeSecure},
+	} {
+		data, err := importZipBytes(t, map[string][]byte{"x_domains.json": []byte(stDomains), "x_users.json": usersWith(c.props)}, ImportOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := ruleOutcome(t, data, "kad-auth-020"); r.Outcome != c.want {
+			t.Fatalf("%s: kad-auth-020 %s (%s), want %s", c.name, r.Outcome, r.NotEvaluableReason, c.want)
+		}
+	}
+}
+
+func TestBHEncTypes(t *testing.T) {
+	for _, c := range []struct {
+		v    any
+		mask int
+		set  bool
+	}{
+		{nil, 0, false},
+		{[]any{"Not defined"}, 0, true},
+		{[]any{"RC4-HMAC-MD5", "AES128-CTS-HMAC-SHA1-96", "AES256-CTS-HMAC-SHA1-96"}, 0x1c, true},
+		{[]any{"DES-CBC-CRC", "Something-New"}, 0, false},
+		{float64(24), 24, true},
+	} {
+		m, s := bhEncTypes(map[string]any{"supportedencryptiontypes": c.v})
+		if m != c.mask || s != c.set {
+			t.Fatalf("%v: got %#x %v, want %#x %v", c.v, m, s, c.mask, c.set)
+		}
+	}
+}
+
+// A pre-created computer has PASSWD_NOTREQD, which only newer SharpHound carries (in
+// useraccountcontrol). Without it kad-auth-025 cannot say Secure.
+func TestImportAuth025NeedsComputerUAC(t *testing.T) {
+	comps := func(props string) []byte {
+		return []byte(`{"meta":{"type":"computers","count":1,"version":6},"data":[{"ObjectIdentifier":"S-1-5-21-1-2-3-3001",
+		"Properties":{"name":"WKS-PRECREATED.CORP.LOCAL","domain":"CORP.LOCAL","distinguishedname":"CN=WKS-PRECREATED,CN=Computers,DC=CORP,DC=LOCAL","enabled":true,"lastlogontimestamp":-1` + props + `}}]}`)
+	}
+	for _, c := range []struct {
+		name, props string
+		want        model.Outcome
+	}{
+		{"not carried", ``, model.OutcomeNotEvaluable},
+		{"unread uac", `,"useraccountcontrol":0`, model.OutcomeNotEvaluable},
+		{"passwd notreqd", `,"useraccountcontrol":4128`, model.OutcomeVulnerable},
+		{"normal", `,"useraccountcontrol":4096`, model.OutcomeSecure},
+	} {
+		data, err := importZipBytes(t, map[string][]byte{"x_domains.json": []byte(stDomains), "x_computers.json": comps(c.props),
+			"x_users.json": usersWith(`,"lastlogontimestamp":1700000000`)}, ImportOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := ruleOutcome(t, data, "kad-auth-025"); r.Outcome != c.want {
+			t.Fatalf("%s: kad-auth-025 %s (%s), want %s", c.name, r.Outcome, r.NotEvaluableReason, c.want)
+		}
+	}
+}

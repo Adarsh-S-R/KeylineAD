@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +30,91 @@ const (
 // maxBHFileBytes is the uncompressed cap per archive entry (1 GiB). A variable so tests can
 // lower it.
 var maxBHFileBytes int64 = 1 << 30
+
+// The byte caps above do not bound memory: every record is held as a raw node, then copied into
+// the scan data, the graph and the checks, so a few MB of zip holding millions of tiny records
+// can use many GB. Two more limits close that:
+//
+//   - maxBHRecords caps the records of one import (all files together). A 100,000-user
+//     SharpHound export holds about 210,000; the cap leaves room for forests about five times
+//     that, which would need tens of GB of memory anyway.
+//     KEYLINEAD_IMPORT_MAX_RECORDS overrides it (0 = no cap).
+//   - maxBHRatio refuses an entry larger than bhRatioFloor whose declared size is more than that
+//     many times its compressed size. Real SharpHound files compress about 10-60:1; repeated
+//     records compress several hundred to one. archive/zip enforces the declared size, so the
+//     check is made from the header, before anything is inflated. KEYLINEAD_IMPORT_MAX_RATIO
+//     overrides it (0 = no check).
+var (
+	maxBHRecords int64 = 1_000_000
+	maxBHRatio   int64 = 200
+	bhRatioFloor int64 = 8 << 20
+)
+
+// bhLimit reads a limit from the environment, falling back to def when unset or invalid.
+func bhLimit(env string, def int64) int64 {
+	if v, ok := os.LookupEnv(env); ok {
+		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return def
+}
+
+// bhRecordBudget counts the records of one import against maxBHRecords.
+type bhRecordBudget struct{ n, max int64 }
+
+func (b *bhRecordBudget) take() error {
+	b.n++
+	if b.max > 0 && b.n > b.max {
+		return &bhCapError{fmt.Sprintf("the export holds more than %d records, refusing to import (a crafted or corrupt archive can exhaust memory this way). If this is a real export of a very large forest, raise the limit with KEYLINEAD_IMPORT_MAX_RECORDS=<records>", b.max)}
+	}
+	return nil
+}
+
+// bhUAC returns the userAccountControl bits an object's properties carry: the raw
+// useraccountcontrol value newer SharpHound writes, plus the flag properties named in flags
+// (encryptedtextpwdallowed 0x80, usedeskeyonly 0x200000, passwordnotreqd 0x20) when they are true. read is false when
+// the record carries none of them, as older SharpHound, bloodhound.py and kad's own export do; a
+// useraccountcontrol of 0 is not a read (SharpHound writes 0 for a computer it could not read).
+func bhUAC(p map[string]any, flags ...string) (uac int64, read bool) {
+	if n := propInt(p, "useraccountcontrol"); n > 0 {
+		uac, read = int64(n), true
+	}
+	bits := map[string]int64{"encryptedtextpwdallowed": 0x80, "usedeskeyonly": 0x200000, "passwordnotreqd": 0x20}
+	for _, f := range flags {
+		if v, ok := p[f].(bool); ok {
+			read = true
+			if v {
+				uac |= bits[f]
+			}
+		}
+	}
+	return uac, read
+}
+
+// bhEncTypes reads msDS-SupportedEncryptionTypes from the supportedencryptiontypes property
+// newer SharpHound writes: a list of names ("RC4-HMAC-MD5", "AES256-CTS-HMAC-SHA1-96", "Not
+// defined" for 0), or null when the attribute is not set. A number is taken as the mask.
+func bhEncTypes(p map[string]any) (mask int, set bool) {
+	switch v := p["supportedencryptiontypes"].(type) {
+	case float64:
+		return int(v), true
+	case []any:
+		bits := map[string]int{"DES-CBC-CRC": 0x1, "DES-CBC-MD5": 0x2, "RC4-HMAC-MD5": 0x4,
+			"AES128-CTS-HMAC-SHA1-96": 0x8, "AES256-CTS-HMAC-SHA1-96": 0x10}
+		for _, item := range v {
+			s, _ := item.(string)
+			s = strings.ToUpper(strings.TrimSpace(s))
+			if b, ok := bits[s]; ok {
+				mask |= b
+			} else if s != "NOT DEFINED" {
+				return 0, false // a name this table does not know: do not guess the mask
+			}
+		}
+		return mask, true
+	}
+	return 0, false
+}
 
 // bhRegValue is one registry value SharpHound read on a host.
 type bhRegValue struct {
@@ -76,6 +164,8 @@ type bhSessionRef struct {
 // or a legacy flat `[...]` JSON array.
 type bhList[T any] struct {
 	Items []T
+	// Collected is the wrapper's Collected flag; a legacy flat array counts as collected.
+	Collected bool
 }
 
 func (l *bhList[T]) UnmarshalJSON(data []byte) error {
@@ -84,15 +174,18 @@ func (l *bhList[T]) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	if strings.HasPrefix(trimmed, "[") {
+		l.Collected = true
 		return json.Unmarshal(data, &l.Items)
 	}
 	var wrapped struct {
-		Results []T `json:"Results"`
+		Results   []T  `json:"Results"`
+		Collected bool `json:"Collected"`
 	}
 	if err := json.Unmarshal(data, &wrapped); err != nil {
 		return err
 	}
 	l.Items = wrapped.Results
+	l.Collected = wrapped.Collected
 	return nil
 }
 
@@ -124,6 +217,33 @@ func (l *bhSIDRefList) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// bhEnumText holds a field that one collector writes as a name and another as the enum's number
+// (TrustDirection, TrustType). A number is kept as its decimal text, so one record of the other
+// form never fails to decode and drop the record it sits in.
+type bhEnumText string
+
+func (e *bhEnumText) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*e = ""
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*e = bhEnumText(s)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(data, &n); err != nil {
+		return err
+	}
+	*e = bhEnumText(n.String())
+	return nil
+}
+
 type bhRawNode struct {
 	ObjectIdentifier string           `json:"ObjectIdentifier"`
 	Properties       map[string]any   `json:"Properties"`
@@ -140,9 +260,11 @@ type bhRawNode struct {
 		SidFilteringEnabled bool   `json:"SidFilteringEnabled"`
 		// TGTDelegationEnabled (SharpHound CE v6+) is TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_
 		// TGT_DELEGATION (0x800) on our side of a cross-forest or external trust.
-		TGTDelegationEnabled bool   `json:"TGTDelegationEnabled"`
-		TrustDirection       string `json:"TrustDirection"`
-		TrustType            string `json:"TrustType"`
+		TGTDelegationEnabled bool `json:"TGTDelegationEnabled"`
+		// SharpHound and bloodhound.py's CE branch write these as names ("Bidirectional",
+		// "External"); legacy bloodhound.py writes the enum numbers.
+		TrustDirection bhEnumText `json:"TrustDirection"`
+		TrustType      bhEnumText `json:"TrustType"`
 	} `json:"Trusts"`
 	AllowedToDelegate    []bhPrincipalRef       `json:"AllowedToDelegate"`
 	AllowedToAct         []bhPrincipalRef       `json:"AllowedToAct"`
@@ -173,22 +295,28 @@ type bhRawNode struct {
 	IsACLProtected *bool         `json:"IsACLProtected"`
 	// DCRegistryData is SharpHound's read of a DC's certificate-mapping registry values (Value
 	// -1 means the value is not set).
-	DCRegistryData *struct {
-		CertificateMappingMethods *bhRegValue `json:"CertificateMappingMethods"`
-		StrongCertBinding         *bhRegValue `json:"StrongCertificateBindingEnforcement"`
-	} `json:"DCRegistryData"`
+	DCRegistryData *bhDCRegistryData `json:"DCRegistryData"`
 	// CARegistryData is SharpHound's read of the CA's registry: its own security descriptor
 	// (ManageCA / ManageCertificates / Enroll) and the EDITF_ATTRIBUTESUBJECTALTNAME2 flag.
-	CARegistryData *struct {
-		CASecurity struct {
-			Data      []bhRawACE `json:"Data"`
-			Collected bool       `json:"Collected"`
-		} `json:"CASecurity"`
-		IsUserSpecifiesSanEnabled struct {
-			Value     bool `json:"Value"`
-			Collected bool `json:"Collected"`
-		} `json:"IsUserSpecifiesSanEnabled"`
-	} `json:"CARegistryData"`
+	CARegistryData *bhCARegistryData `json:"CARegistryData"`
+}
+
+// bhDCRegistryData is SharpHound's read of a DC's certificate-mapping registry values.
+type bhDCRegistryData struct {
+	CertificateMappingMethods *bhRegValue `json:"CertificateMappingMethods"`
+	StrongCertBinding         *bhRegValue `json:"StrongCertificateBindingEnforcement"`
+}
+
+// bhCARegistryData is SharpHound's read of a CA's registry.
+type bhCARegistryData struct {
+	CASecurity struct {
+		Data      []bhRawACE `json:"Data"`
+		Collected bool       `json:"Collected"`
+	} `json:"CASecurity"`
+	IsUserSpecifiesSanEnabled struct {
+		Value     bool `json:"Value"`
+		Collected bool `json:"Collected"`
+	} `json:"IsUserSpecifiesSanEnabled"`
 }
 
 // ImportOptions tunes how strict an import is.
@@ -213,15 +341,21 @@ func ImportBloodHoundZipWith(r io.ReaderAt, size int64, opt ImportOptions) (*mod
 	}
 
 	acc := newBHAccumulator(opt)
+	maxRatio := bhLimit("KEYLINEAD_IMPORT_MAX_RATIO", maxBHRatio)
 	var totalBytes int64
 	entryCount := 0
 	for _, f := range zr.File {
-		if f.FileInfo().IsDir() || !strings.HasSuffix(strings.ToLower(f.Name), ".json") {
+		if f.FileInfo().IsDir() || !strings.HasSuffix(strings.ToLower(f.Name), ".json") || macOSResourceFork(f.Name) {
 			continue
 		}
 		entryCount++
 		if entryCount > maxBHEntries {
 			return nil, fmt.Errorf("archive has more than %d JSON entries, refusing to import (possible resource-exhaustion attempt)", maxBHEntries)
+		}
+		if maxRatio > 0 && f.UncompressedSize64 > uint64(bhRatioFloor) &&
+			f.UncompressedSize64 > f.CompressedSize64*uint64(maxRatio) {
+			return nil, fmt.Errorf("%s inflates %d:1 (%d MiB from %d KiB); real BloodHound data compresses about 10-60:1, so this looks like a zip bomb and the import was refused. If the file is genuine, set KEYLINEAD_IMPORT_MAX_RATIO=0 to skip this check",
+				f.Name, f.UncompressedSize64/max(f.CompressedSize64, 1), f.UncompressedSize64>>20, f.CompressedSize64>>10)
 		}
 		rc, err := f.Open()
 		if err != nil {
@@ -237,6 +371,18 @@ func ImportBloodHoundZipWith(r io.ReaderAt, size int64, opt ImportOptions) (*mod
 		}
 	}
 	return acc.finish()
+}
+
+// macOSResourceFork reports the AppleDouble files macOS adds when it zips a folder
+// (__MACOSX/... and ._name): binary resource forks, never BloodHound data.
+func macOSResourceFork(name string) bool {
+	name = strings.ReplaceAll(name, "\\", "/")
+	for _, part := range strings.Split(name, "/") {
+		if part == "__MACOSX" {
+			return true
+		}
+	}
+	return strings.HasPrefix(path.Base(name), "._")
 }
 
 // sortSourceFiles keeps the recorded per-file stats in a stable order so two imports of the
@@ -275,13 +421,23 @@ type bhAccumulator struct {
 	warnings    []string
 	sourceFiles []model.SourceFile
 	sawEnvelope bool
+	budget      *bhRecordBudget
+	// domainSkipped is set when a domain record was dropped (and already warned about).
+	domainSkipped bool
 }
 
 func newBHAccumulator(opt ImportOptions) *bhAccumulator {
-	return &bhAccumulator{opt: opt, buckets: map[string][]bhRawNode{}}
+	return &bhAccumulator{opt: opt, buckets: map[string][]bhRawNode{},
+		budget: &bhRecordBudget{max: bhLimit("KEYLINEAD_IMPORT_MAX_RECORDS", maxBHRecords)}}
 }
 
 func (a *bhAccumulator) finish() (*model.ScanData, error) {
+	if len(a.buckets["domains"]) == 0 && !a.domainSkipped {
+		a.warnings = append(a.warnings, "no domain object in the export (domains.json missing or empty): the domain ACL (DCSync rights), trusts, MachineAccountQuota and functional level were not collected, so findings that depend on them are missing")
+	}
+	if n := dedupeBHBuckets(a.buckets); n > 0 {
+		a.warnings = append(a.warnings, fmt.Sprintf("%d duplicate object(s) merged: the same object appeared more than once in the export (for example a session collection zipped with the main one); the copies of each were merged into one record", n))
+	}
 	data, err := hydrateScanData(a.buckets)
 	if err == nil && data != nil && data.Coverage != nil {
 		data.Coverage.Notes = append(data.Coverage.Notes, a.warnings...)
@@ -291,6 +447,302 @@ func (a *bhAccumulator) finish() (*model.ScanData, error) {
 		data.Coverage.SourceFiles = a.sourceFiles
 	}
 	return data, err
+}
+
+// dedupeBHBuckets keeps one record per object (one ObjectIdentifier in each bucket), merging the
+// copies with mergeBHNodes so a poorer copy (a session-loop computers.json holds only a name and
+// the sessions) cannot replace the full record. The merged record takes the place of the first
+// copy. Records without an ObjectIdentifier (sessions) are kept as they are. A SID outside the
+// domain SID space (BUILTIN S-1-5-32-..., well-known SIDs) is the same in every domain, so the
+// record's domain is part of its key and a merged forest export keeps each domain's copy. It
+// returns the number of records merged away.
+func dedupeBHBuckets(buckets map[string][]bhRawNode) int {
+	dropped := 0
+	for kind, items := range buckets {
+		key := func(n bhRawNode) string {
+			oid := strings.ToUpper(strings.TrimSpace(n.ObjectIdentifier))
+			if oid == "" {
+				return ""
+			}
+			if sid := bhNormSID(oid); strings.HasPrefix(sid, "S-1-") && !strings.HasPrefix(sid, "S-1-5-21-") {
+				dom := propStr(n.Properties, "domain")
+				if dom == "" {
+					dom = propStr(n.Properties, "distinguishedname")
+				}
+				oid += "|" + strings.ToUpper(dom)
+			}
+			return oid
+		}
+		copies := make(map[string][]int, len(items))
+		repeated := false
+		for i, n := range items {
+			if k := key(n); k != "" {
+				copies[k] = append(copies[k], i)
+				repeated = repeated || len(copies[k]) > 1
+			}
+		}
+		if !repeated {
+			continue
+		}
+		kept := items[:0]
+		for i, n := range items {
+			k := key(n)
+			if k == "" {
+				kept = append(kept, n)
+				continue
+			}
+			idx := copies[k]
+			if idx[0] != i {
+				dropped++
+				continue
+			}
+			if len(idx) > 1 {
+				group := make([]bhRawNode, len(idx))
+				for j, at := range idx {
+					group[j] = items[at]
+				}
+				n = mergeBHNodes(group)
+			}
+			kept = append(kept, n)
+		}
+		clear(items[len(kept):]) // let the dropped records be collected
+		buckets[kind] = kept
+	}
+	return dropped
+}
+
+// mergeBHNodes merges the copies of one object into one record. The richest copy (the most
+// non-empty properties and ACEs; the later one on a tie) is the base, and its values win when two
+// copies disagree. The other copies fill in what the base lacks: missing or empty properties, empty
+// lists (ACEs, members, links, trusts, delegation), host collections it did not collect or holds
+// fewer results for, and registry values it did not read. Sessions are observations, so every
+// copy's sessions are kept.
+func mergeBHNodes(copies []bhRawNode) bhRawNode {
+	base := 0
+	for i := range copies {
+		if bhRichness(copies[i]) >= bhRichness(copies[base]) {
+			base = i
+		}
+	}
+	m := copies[base]
+	m.Properties = make(map[string]any, len(copies[base].Properties))
+	for k, v := range copies[base].Properties {
+		m.Properties[k] = v
+	}
+	for i, o := range copies {
+		if i == base {
+			continue
+		}
+		for k, v := range o.Properties {
+			if cur, ok := m.Properties[k]; !ok || bhEmptyValue(cur) {
+				m.Properties[k] = v
+			}
+		}
+		fillStr := func(dst *string, src string) {
+			if *dst == "" {
+				*dst = src
+			}
+		}
+		fillStr(&m.PrimaryGroupSID, o.PrimaryGroupSID)
+		fillStr(&m.ComputerSID, o.ComputerSID)
+		fillStr(&m.UserSID, o.UserSID)
+		if len(m.Aces) == 0 {
+			m.Aces = o.Aces
+		}
+		if len(m.Members) == 0 {
+			m.Members = o.Members
+		}
+		if len(m.Links) == 0 {
+			m.Links = o.Links
+		}
+		if len(m.Trusts) == 0 {
+			m.Trusts = o.Trusts
+		}
+		if len(m.AllowedToDelegate) == 0 {
+			m.AllowedToDelegate = o.AllowedToDelegate
+		}
+		if len(m.AllowedToAct) == 0 {
+			m.AllowedToAct = o.AllowedToAct
+		}
+		if len(m.HasSIDHistory) == 0 {
+			m.HasSIDHistory = o.HasSIDHistory
+		}
+		if len(m.DumpSMSAPassword) == 0 {
+			m.DumpSMSAPassword = o.DumpSMSAPassword
+		}
+		if m.EnabledCertTemplates == nil {
+			m.EnabledCertTemplates = o.EnabledCertTemplates
+		}
+		if m.GPOChanges == nil {
+			m.GPOChanges = o.GPOChanges
+		}
+		if m.GroupLink == nil {
+			m.GroupLink = o.GroupLink
+		}
+		if m.IsACLProtected == nil {
+			m.IsACLProtected = o.IsACLProtected
+		}
+		m.Sessions = bhUnionSessions(m.Sessions, o.Sessions)
+		m.PrivilegedSessions = bhUnionSessions(m.PrivilegedSessions, o.PrivilegedSessions)
+		m.RegistrySessions = bhUnionSessions(m.RegistrySessions, o.RegistrySessions)
+		m.LocalAdmins = bhBetterList(m.LocalAdmins, o.LocalAdmins)
+		m.RemoteDesktopUsers = bhBetterList(m.RemoteDesktopUsers, o.RemoteDesktopUsers)
+		m.PSRemoteUsers = bhBetterList(m.PSRemoteUsers, o.PSRemoteUsers)
+		m.DcomUsers = bhBetterList(m.DcomUsers, o.DcomUsers)
+		m.LocalGroups = bhMergeLocalGroups(m.LocalGroups, o.LocalGroups)
+		m.UserRights = bhMergeUserRights(m.UserRights, o.UserRights)
+		m.DCRegistryData = bhMergeDCRegistry(m.DCRegistryData, o.DCRegistryData)
+		m.CARegistryData = bhMergeCARegistry(m.CARegistryData, o.CARegistryData)
+	}
+	return m
+}
+
+// bhRichness scores how much a copy of an object holds: its non-empty properties and its ACEs.
+func bhRichness(n bhRawNode) int {
+	score := len(n.Aces)
+	for _, v := range n.Properties {
+		if !bhEmptyValue(v) {
+			score++
+		}
+	}
+	return score
+}
+
+// bhEmptyValue reports a property value that says nothing: null, "", [] or {}.
+func bhEmptyValue(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(x) == ""
+	case []any:
+		return len(x) == 0
+	case map[string]any:
+		return len(x) == 0
+	}
+	return false
+}
+
+// bhBetterList picks the host collection to keep: a collected one over one that was not, then
+// the one with more results.
+func bhBetterList(a, b bhList[bhPrincipalRef]) bhList[bhPrincipalRef] {
+	if b.Collected != a.Collected {
+		if b.Collected {
+			return b
+		}
+		return a
+	}
+	if len(b.Items) > len(a.Items) {
+		return b
+	}
+	return a
+}
+
+// bhUnionSessions keeps the sessions of both copies, each user and computer pair once.
+func bhUnionSessions(a, b bhList[bhSessionRef]) bhList[bhSessionRef] {
+	if len(b.Items) == 0 {
+		a.Collected = a.Collected || b.Collected
+		return a
+	}
+	seen := make(map[bhSessionRef]bool, len(a.Items)+len(b.Items))
+	out := bhList[bhSessionRef]{Collected: a.Collected || b.Collected, Items: make([]bhSessionRef, 0, len(a.Items)+len(b.Items))}
+	for _, list := range [][]bhSessionRef{a.Items, b.Items} {
+		for _, s := range list {
+			k := bhSessionRef{UserSID: strings.ToUpper(s.UserSID), ComputerSID: strings.ToUpper(s.ComputerSID)}
+			if !seen[k] {
+				seen[k] = true
+				out.Items = append(out.Items, s)
+			}
+		}
+	}
+	return out
+}
+
+// bhMergeLocalGroups keeps each local group once, preferring a collected copy with more members.
+func bhMergeLocalGroups(a, b []bhLocalGroup) []bhLocalGroup {
+	if len(b) == 0 {
+		return a
+	}
+	out := append([]bhLocalGroup(nil), a...)
+	at := map[string]int{}
+	for i, g := range out {
+		at[strings.ToUpper(g.ObjectIdentifier)] = i
+	}
+	for _, g := range b {
+		i, ok := at[strings.ToUpper(g.ObjectIdentifier)]
+		if !ok {
+			at[strings.ToUpper(g.ObjectIdentifier)] = len(out)
+			out = append(out, g)
+			continue
+		}
+		cur := out[i]
+		if (g.Collected && !cur.Collected) || (g.Collected == cur.Collected && len(g.Results) > len(cur.Results)) {
+			out[i] = g
+		}
+	}
+	return out
+}
+
+// bhMergeUserRights keeps each privilege once, preferring a collected copy with more holders.
+func bhMergeUserRights(a, b []bhUserRight) []bhUserRight {
+	if len(b) == 0 {
+		return a
+	}
+	out := append([]bhUserRight(nil), a...)
+	at := map[string]int{}
+	for i, r := range out {
+		at[strings.ToLower(r.Privilege)] = i
+	}
+	for _, r := range b {
+		i, ok := at[strings.ToLower(r.Privilege)]
+		if !ok {
+			at[strings.ToLower(r.Privilege)] = len(out)
+			out = append(out, r)
+			continue
+		}
+		cur := out[i]
+		if (r.Collected && !cur.Collected) || (r.Collected == cur.Collected && len(r.Results) > len(cur.Results)) {
+			out[i] = r
+		}
+	}
+	return out
+}
+
+func bhMergeRegValue(a, b *bhRegValue) *bhRegValue {
+	if a == nil || (!a.Collected && b != nil && b.Collected) {
+		return b
+	}
+	return a
+}
+
+func bhMergeDCRegistry(a, b *bhDCRegistryData) *bhDCRegistryData {
+	if a == nil || b == nil {
+		if a == nil {
+			return b
+		}
+		return a
+	}
+	out := *a
+	out.CertificateMappingMethods = bhMergeRegValue(a.CertificateMappingMethods, b.CertificateMappingMethods)
+	out.StrongCertBinding = bhMergeRegValue(a.StrongCertBinding, b.StrongCertBinding)
+	return &out
+}
+
+func bhMergeCARegistry(a, b *bhCARegistryData) *bhCARegistryData {
+	if a == nil || b == nil {
+		if a == nil {
+			return b
+		}
+		return a
+	}
+	out := *a
+	if !out.CASecurity.Collected && b.CASecurity.Collected {
+		out.CASecurity = b.CASecurity
+	}
+	if !out.IsUserSpecifiesSanEnabled.Collected && b.IsUserSpecifiesSanEnabled.Collected {
+		out.IsUserSpecifiesSanEnabled = b.IsUserSpecifiesSanEnabled
+	}
+	return &out
 }
 
 // bhEnvelope is one {meta, data} object: a SharpHound file, or one member of KeylineAD's
@@ -360,14 +812,14 @@ func (a *bhAccumulator) addStream(r io.Reader, name string) error {
 			}
 		case "data":
 			top.hasData = true
-			if err := decodeBHArray(dec, top); err != nil {
+			if err := decodeBHArray(dec, top, a.budget); err != nil {
 				return a.broken(label, dec, err, a.envelopes(top, subs))
 			}
 		default:
 			// KeylineAD's map format nests {"users.json": {meta, data}, ...}; anything else is
 			// skipped without being kept in memory.
 			sub := &bhEnvelope{name: key}
-			isEnv, err := decodeBHNested(dec, sub)
+			isEnv, err := decodeBHNested(dec, sub, a.budget)
 			if err != nil {
 				return a.broken(label, dec, err, a.envelopes(top, append(subs, sub)))
 			}
@@ -430,14 +882,22 @@ func (a *bhAccumulator) addEnvelope(file string, e *bhEnvelope) {
 	a.buckets[kind] = append(a.buckets[kind], e.items...)
 	a.sourceFiles = append(a.sourceFiles, model.SourceFile{Name: src, Type: kind, Records: len(e.items), Skipped: e.skipped})
 	if e.skipped > 0 {
-		a.parseIssues = append(a.parseIssues, fmt.Sprintf("%s: %d of %d record(s) did not match the expected schema and were skipped", src, e.skipped, e.skipped+len(e.items)))
+		msg := fmt.Sprintf("%s: %d of %d record(s) did not match the expected schema and were skipped", src, e.skipped, e.skipped+len(e.items))
+		if kind == "domains" {
+			a.domainSkipped = true
+			// A lost domain record takes the domain ACL (DCSync), trusts, MachineAccountQuota,
+			// functional level and the root's GPO links with it: never a quiet note.
+			a.warnings = append(a.warnings, msg+"; the domain ACL, trusts, MachineAccountQuota and functional level of the skipped domain(s) are missing")
+		} else {
+			a.parseIssues = append(a.parseIssues, msg)
+		}
 	}
 	// SharpHound and bloodhound.py write the record count in meta; fewer than that means records
 	// went missing between the collector and here.
 	if held := len(e.items) + e.skipped; e.hasMeta && e.meta.Count > 0 && e.meta.Count != held && e.brokenAt == "" {
 		note := "the collection may be incomplete"
 		if held > e.meta.Count {
-			note = "records were added after collection; all of them were imported"
+			note = "records were added after collection; all of them were read"
 		}
 		a.warnings = append(a.warnings, fmt.Sprintf("%s: meta.count says %d record(s) but the file holds %d; %s", src, e.meta.Count, held, note))
 	}
@@ -485,8 +945,8 @@ func displayName(name string) string {
 	return name
 }
 
-// decodeBHArray reads the "data" array one record at a time.
-func decodeBHArray(dec *json.Decoder, e *bhEnvelope) error {
+// decodeBHArray reads the "data" array one record at a time, each one counted against budget.
+func decodeBHArray(dec *json.Decoder, e *bhEnvelope, budget *bhRecordBudget) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return err
@@ -499,6 +959,9 @@ func decodeBHArray(dec *json.Decoder, e *bhEnvelope) error {
 		return nil
 	}
 	for dec.More() {
+		if err := budget.take(); err != nil {
+			return err
+		}
 		var n bhRawNode
 		if err := dec.Decode(&n); err != nil {
 			if bhFatal(err) {
@@ -515,7 +978,7 @@ func decodeBHArray(dec *json.Decoder, e *bhEnvelope) error {
 
 // decodeBHNested reads the value of a top-level key that is not meta or data. It returns true
 // when the value is a {meta, data} envelope (KeylineAD's multi-file map format).
-func decodeBHNested(dec *json.Decoder, e *bhEnvelope) (bool, error) {
+func decodeBHNested(dec *json.Decoder, e *bhEnvelope, budget *bhRecordBudget) (bool, error) {
 	tok, err := dec.Token()
 	if err != nil {
 		return false, err
@@ -543,7 +1006,7 @@ func decodeBHNested(dec *json.Decoder, e *bhEnvelope) (bool, error) {
 			}
 		case "data":
 			e.hasData = true
-			if err := decodeBHArray(dec, e); err != nil {
+			if err := decodeBHArray(dec, e, budget); err != nil {
 				return false, err
 			}
 		default:
@@ -728,7 +1191,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		cov.Trusts = true
 		for _, t := range d.Trusts {
 			dir := 0
-			switch strings.ToLower(t.TrustDirection) {
+			switch strings.ToLower(strings.TrimSpace(string(t.TrustDirection))) {
 			case "inbound", "1":
 				dir = 1
 			case "outbound", "2":
@@ -737,10 +1200,12 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 				dir = 3
 			}
 			attrs := 0
-			switch strings.ToLower(t.TrustType) {
-			case "parentchild", "crosslink", "treeroot", "shortcut":
+			// The numbers are SharpHound's and bloodhound.py's TrustType enum: ParentChild 0,
+			// CrossLink 1, Forest 2, External 3, Unknown 4.
+			switch strings.ToLower(strings.TrimSpace(string(t.TrustType))) {
+			case "parentchild", "crosslink", "treeroot", "shortcut", "0", "1":
 				attrs |= 0x20 // WITHIN_FOREST
-			case "forest":
+			case "forest", "2":
 				attrs |= 0x8 // FOREST_TRANSITIVE
 				if !t.SidFilteringEnabled {
 					attrs |= 0x40 // TREAT_AS_EXTERNAL: SID history crosses the trust
@@ -775,6 +1240,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 	}
 
 	// Users
+	uacRead := 0
 	for _, u := range buckets["users"] {
 		name := propStr(u.Properties, "samaccountname", "name")
 		short := strings.Split(name, "@")[0]
@@ -797,6 +1263,11 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		}
 		if propBool(u.Properties, "trustedtoauth") {
 			uac |= 0x1000000
+		}
+		if raw, read := bhUAC(u.Properties, "encryptedtextpwdallowed", "usedeskeyonly"); read {
+			uacRead++
+			// ENCRYPTED_TEXT_PWD_ALLOWED (reversible encryption), USE_DES_KEY_ONLY
+			uac |= raw & (0x80 | 0x200000)
 		}
 		spns := propStrings(u.Properties, "serviceprincipalnames")
 		// SharpHound lists constrained-delegation targets as SPNs in the "allowedtodelegate"
@@ -838,6 +1309,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			Domain:               strings.ToLower(propStr(u.Properties, "domain")),
 			ACLProtected:         bhACLProtected(u),
 		}
+		acc.SupportedEncTypes, acc.EncTypesSet = bhEncTypes(u.Properties)
 		if _, ok := u.Properties["lastlogontimestamp"]; ok {
 			cov.LogonTimestamps = true
 			if ll := propUnixTime(u.Properties, "lastlogontimestamp"); ll != nil {
@@ -917,7 +1389,10 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		}
 	}
 
+	cov.UserUACFlags = uacRead > 0 && uacRead == len(buckets["users"])
+
 	// Computers & DCs
+	compUACRead := 0
 	compHost := map[string]string{} // computer SID -> DNS host name, for delegation SPNs
 	var unverifiedDCNames []string  // looks like a DC by name/OS, but isdc/OU DN was never set
 	for _, c := range buckets["computers"] {
@@ -948,6 +1423,16 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			cov.HostSweep = true
 		}
 		compDomain := strings.ToLower(propStr(c.Properties, "domain"))
+		// The Seamless SSO account is a computer object, so SharpHound lists it with the
+		// computers (AZUREADSSOACC.CORP.LOCAL). Recorded on its own domain and the primary, as
+		// the users branch does for hand-built data.
+		if strings.EqualFold(short, "AZUREADSSOACC") {
+			if info := domainInfoFor(data, compDomain, dn); info != nil {
+				info.EntraIDSyncDetected = true
+				info.EntraIDSSOAccount = "AZUREADSSOACC$"
+				data.Domain.EntraIDSyncDetected = true
+			}
+		}
 		sessions := extractBHSessions(c.Sessions.Items, c.PrivilegedSessions.Items, c.RegistrySessions.Items)
 		if len(localAdmins)+len(canRDP)+len(canPSRemote)+len(execDCOM)+len(sessions) > 0 {
 			cov.HostSweep = true
@@ -1011,6 +1496,10 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		if propBool(c.Properties, "trustedtoauth") {
 			uac |= 0x1000000
 		}
+		if raw, read := bhUAC(c.Properties, "passwordnotreqd"); read {
+			compUACRead++
+			uac |= raw & 0x20 // PASSWD_NOTREQD
+		}
 		comp := model.Computer{
 			Name:                   short,
 			DNSHostName:            name,
@@ -1042,20 +1531,19 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			}
 		}
 		comp.PasswordLastSet = propUnixTime(c.Properties, "pwdlastset")
+		comp.SupportedEncTypes, comp.EncTypesSet = bhEncTypes(c.Properties)
 		data.Computers = append(data.Computers, comp)
 		if c.ObjectIdentifier != "" {
 			sidToDN[c.ObjectIdentifier] = dn
 			sidToName[c.ObjectIdentifier] = short
 			compHost[c.ObjectIdentifier] = strings.ToLower(name)
 		}
-		if isDC {
-			// DC ACEs live on the DomainController; keep only the owner as an ObjectACL.
-			appendACL(dn, "computer", bhACL{OwnerSID: objACL.OwnerSID})
-		} else {
-			appendACL(dn, "computer", objACL)
-		}
+		// A DC's ACEs are kept as an ObjectACL too, as a live scan keeps them: the rules on
+		// Tier-0 objects read data.ACLs, the graph reads the DomainController's copy.
+		appendACL(dn, "computer", objACL)
 		ensureDomainFallback(data, propStr(c.Properties, "domain"), propStr(c.Properties, "domainsid"))
 	}
+	cov.ComputerUAC = compUACRead > 0 && compUACRead == len(buckets["computers"])
 	if len(unverifiedDCNames) > 0 {
 		cov.Notes = append(cov.Notes, fmt.Sprintf(
 			"DC role unverified (no isdc/OU DN) for %d computer(s) that look like domain controllers by name/OS: %s. The DC count above may undercount them.",
@@ -1268,7 +1756,15 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 	publishedOn := map[string][]publisher{} // template name -> CAs
 	for _, ca := range buckets["enterprisecas"] {
 		name := strings.Split(propStr(ca.Properties, "caname", "name"), "@")[0]
-		_, hasSANProp := ca.Properties["isuserspecifiessanenabled"]
+		// The SAN flag counts as read when the export says so (isuserspecifiessanenabledcollected,
+		// or CARegistryData below). Older data with neither counts the property's presence.
+		_, sanRead := ca.Properties["isuserspecifiessanenabled"]
+		if v, ok := ca.Properties["isuserspecifiessanenabledcollected"]; ok {
+			b, isBool := v.(bool)
+			sanRead = isBool && b
+		} else if ca.CARegistryData != nil {
+			sanRead = false
+		}
 		objACL := fromBHACL(ca.Aces)
 		entry := model.CertificateAuthority{
 			ObjectGUID:          strings.ToUpper(ca.ObjectIdentifier),
@@ -1276,11 +1772,11 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 			DN:                  propStr(ca.Properties, "distinguishedname"),
 			DNSName:             propStr(ca.Properties, "dnshostname"),
 			ArbitrarySANAllowed: propBool(ca.Properties, "isuserspecifiessanenabled"),
-			RegistryCollected:   hasSANProp,
-			EditFlagsCollected:  hasSANProp,
+			RegistryCollected:   sanRead,
+			EditFlagsCollected:  sanRead,
 			ACEs:                objACL.ACEs,
 			CASecurityACEs:      objACL.CASecurity,
-			CASecurityCollected: len(objACL.CASecurity) > 0,
+			CASecurityCollected: bhCASecurityRead(ca.Properties, ca.CARegistryData != nil, objACL.CASecurity),
 		}
 		if rd := ca.CARegistryData; rd != nil {
 			if rd.CASecurity.Collected {
@@ -1415,6 +1911,27 @@ func fromBHACL(raw []bhRawACE) bhACL {
 		}
 	}
 	return out
+}
+
+// bhCASecurityRead reports whether SharpHound read the CA's own security descriptor (the
+// ManageCA / ManageCertificates rights ESC7 needs). An Enroll ACE alone proves nothing: the CA's
+// AD object grants Enroll too. SharpHound says so in CARegistryData.CASecurity.Collected (handled
+// by the caller) or the casecuritycollected property; older data with neither counts as read
+// only when it carries a ManageCA or ManageCertificates right.
+func bhCASecurityRead(props map[string]any, hasRegistryData bool, caSec []model.ACE) bool {
+	if v, ok := props["casecuritycollected"]; ok {
+		b, isBool := v.(bool)
+		return isBool && b
+	}
+	if hasRegistryData {
+		return false
+	}
+	for _, a := range caSec {
+		if a.AccessMask&0x3 != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // applyBHHostExtras adds the host access that lives outside the computer objects: GPO-set

@@ -28,3 +28,12 @@ func TestDir014NotEvaluableWithoutTrusts(t *testing.T) {
 		t.Fatalf("kad-dir-014 with a two-way forest trust: %s, want Vulnerable", got)
 	}
 }
+
+// The import-only coverage flags must not touch a live scan's verdicts.
+func TestImportOnlyFlagsKeepLiveVerdicts(t *testing.T) {
+	data := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3"}, Coverage: &model.Coverage{Source: "ldap"},
+		Accounts: []model.Account{{SAMAccountName: "eve", SID: "S-1-5-21-1-2-3-1105", IsEnabled: true, UAC: 0x200 | 0x80}}}
+	if got := Registry["kad-auth-018"](data).Outcome; got != model.OutcomeVulnerable {
+		t.Fatalf("live kad-auth-018: %s, want Vulnerable", got)
+	}
+}

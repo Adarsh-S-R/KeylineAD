@@ -1037,6 +1037,13 @@ type Coverage struct {
 	// userpassword/unixpassword properties (SharpHound collects them), so the credential-hint
 	// rule can run on imported data.
 	Descriptions bool `json:"descriptions,omitempty"`
+	// UserUACFlags is true when a BloodHound import carried every user's userAccountControl
+	// flags (the useraccountcontrol or encryptedtextpwdallowed property newer SharpHound
+	// writes), so the reversible-encryption and DES-only rules can run on imported data.
+	UserUACFlags bool `json:"userUacFlags,omitempty"`
+	// ComputerUAC is true when a BloodHound import carried every computer's userAccountControl
+	// (useraccountcontrol or passwordnotreqd), so PASSWD_NOTREQD on computers is known.
+	ComputerUAC bool `json:"computerUac,omitempty"`
 	// TemplateFlags is true when a BloodHound import carried the certificate templates'
 	// enrollment flags (nosecurityextension / enrollmentflag), so ESC9 can run on imported data.
 	TemplateFlags bool `json:"templateFlags,omitempty"`

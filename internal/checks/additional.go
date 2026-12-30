@@ -211,6 +211,9 @@ func registerAdditionalChecks() {
 		// "Never authenticated" needs logon times: without lastLogonTimestamp every
 		// PASSWD_NOTREQD computer would look never used.
 		logons := r1HasLastLogon(data)
+		if fromBloodHound(data) && !data.Coverage.ComputerUAC {
+			return notEvaluable("this BloodHound data does not carry the computers' userAccountControl (useraccountcontrol, written by newer SharpHound CE), so PASSWD_NOTREQD is unknown")
+		}
 		var affected []model.AffectedObject
 		for _, c := range data.Computers {
 			// WORKSTATION_TRUST_ACCOUNT + PASSWD_NOTREQD and never authenticated: matches pre-staged "pre-Windows 2000" accounts

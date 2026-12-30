@@ -851,15 +851,21 @@ func (s *Server) handleNodeTag(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// maxImportUpload caps a BloodHound upload from the UI or the API. A 100,000-user SharpHound
+// zip is a few tens of MB, and each MB accepted can cost far more memory once decoded, so the
+// cap stays well under the 256 MB that other endpoints allow. Bigger exports import from the
+// command line (kad import).
+const maxImportUpload = 128 << 20
+
 func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 256<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, maxImportUpload)
 	defer r.Body.Close()
 
 	var raw []byte
 	var err error
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.Contains(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(256 << 20); err != nil {
+		if err := r.ParseMultipartForm(maxImportUpload); err != nil {
 			writeErr(w, http.StatusBadRequest, "multipart parse failed: "+err.Error())
 			return
 		}
@@ -869,7 +875,7 @@ func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		defer f.Close()
-		raw, err = io.ReadAll(io.LimitReader(f, 256<<20))
+		raw, err = io.ReadAll(io.LimitReader(f, maxImportUpload))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
