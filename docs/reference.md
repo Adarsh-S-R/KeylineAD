@@ -85,7 +85,7 @@ Rules have stable `kad-<area>-<nnn>` IDs, easy-win flags, and pentest and remedi
 | :--- | :--- |
 | **Authentication and Kerberos** | Roastable accounts, RC4 defaults (KB5073381), Kerberos armoring, SPN/UPN hygiene (UPN collisions, invisible-Unicode names, possible ghost SPNs), credential roaming |
 | **ADCS** | `ESC1`-`ESC11` and `ESC13`-`ESC17`, certificate mapping (`StrongCertificateBindingEnforcement`, `CertificateMappingMethods`, `altSecurityIdentities`), Certighost, CA audit settings |
-| **Privileged access** | Delegation, PAM, owner implicit rights, dMSA abuse (BadSuccessor, migrated dMSAs, KDS root key readers), takeover rights of everyone, of single accounts and over groups that hold rights, PAM shadow principals, authentication policy and silo coverage of Tier-0 users |
+| **Privileged access** | Delegation, PAM, owner implicit rights, dMSA abuse (BadSuccessor, migrated dMSAs, KDS root key readers and key containers), takeover rights of everyone, of single accounts and over groups that hold rights, PAM shadow principals, authentication policy and silo coverage of Tier-0 users |
 | **Group Policy and SYSVOL** | Link and path tampering, GPOs that apply nowhere, WMI filters, NTFS permissions on GPO files and scripts, RODC write access, off-SYSVOL logon scripts, cleartext credentials in NETLOGON scripts |
 | **NTLM and network** | Coercion, coerce-and-relay, DNS zone transfers, exposed FTP/Telnet/SSH/Redis/MongoDB |
 | **Patching and lifecycle** | DC and CA builds against a reviewed table of AD-relevant CVEs (`internal/patchlevel`); end-of-support DCs, CA servers and member computers |

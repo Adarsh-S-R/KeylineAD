@@ -2249,17 +2249,19 @@
   {
     "id": "kad-pam-043",
     "name": "Non-Tier-0 Principals Can Read KDS Root Keys (Golden gMSA / Golden dMSA)",
-    "description": "A KDS root key object (msKds-ProvRootKey under CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services in the configuration partition) grants a non-Tier-0 principal read access to its attributes, full control, WriteDacl, WriteOwner or ownership. The default DACL gives access only to Domain Admins and Enterprise Admins of the forest root and SYSTEM. kad reads only the object's DACL, never the key data. Non-admin scans usually cannot see these objects at all, so the rule is Not evaluable unless a key is visible.",
+    "description": "A KDS root key object (msKds-ProvRootKey under CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services in the configuration partition) grants a non-Tier-0 principal read access to its attributes, full control, WriteDacl, WriteOwner or ownership. The default DACL gives access only to Domain Admins and Enterprise Admins of the forest root and SYSTEM. The containers of the keys count too: whoever can change their permissions can give themselves read access to every key, and whoever can create a key there can have the DCs use one they know. By default only Enterprise Admins and SYSTEM can change them, and every user can read their permissions. kad reads only DACLs, never the key data. Non-admin scans usually cannot see the keys, so without a finding on the containers the rule is then Not evaluable.",
     "hacker_insight": "With msKds-RootKeyData an attacker computes the password of every gMSA and dMSA in the forest offline (Golden gMSA, Golden dMSA; the dMSA password ID has only 1,024 possible values), at any time and without touching the accounts. Microsoft does not treat it as a vulnerability, so the only control is who can read the key.",
     "verification_cmd": "Get-ADObject -SearchBase \"CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Filter * | % { (Get-Acl \"AD:$($_.DistinguishedName)\").Access }",
-    "remediation_summary": "Restore the default DACL on every KDS root key (Domain Admins and Enterprise Admins of the forest root and SYSTEM only) and add a SACL auditing reads so access raises event 4662.",
+    "remediation_summary": "Restore the default DACL on every KDS root key (Domain Admins and Enterprise Admins of the forest root and SYSTEM only) and on its containers (Enterprise Admins and SYSTEM), and add a SACL auditing reads so access raises event 4662.",
     "remediation_cli": "dsacls \"CN=<key-guid>,CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services,CN=Configuration,DC=<forest>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Open ADSI Edit, connect to the Configuration naming context. 2. Go to CN=Services > CN=Group Key Distribution Service > CN=Master Root Keys. 3. For each key, Properties > Security > Advanced: remove non-Tier-0 entries and fix the owner. 4. Add an auditing entry for read access.",
     "validation_cmd": "Rescan as a forest-root Domain Admin and confirm kad-pam-043 is Secure",
     "references": [
       "Semperis: Golden dMSA, authentication bypass for delegated managed service accounts",
       "Semperis: Golden gMSA attack",
-      "Microsoft [MS-ADSC] msKds-ProvRootKey class (default security descriptor)"
+      "Microsoft [MS-ADSC] msKds-ProvRootKey class (default security descriptor)",
+      "ANSSI AD security checklist: vuln1_permissions_gmsa_keys, vuln2_permissions_gmsa_keys",
+      "Microsoft Learn: Forest-Wide Updates (operations 95 and 96, default permissions of the containers)"
     ]
   },
   {

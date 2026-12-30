@@ -64,7 +64,7 @@ func TestRulesOnCriticalPermissionsNeedAllOfThem(t *testing.T) {
 		"schema":        nil,
 		"schemaobjects": nil,
 		"containers":    {"kad-cfg-031", "kad-pam-057", "kad-pam-059"},
-		"kds":           nil,
+		"kds":           {"kad-pam-043"},
 		"dfsr":          nil,
 	} {
 		var got []string

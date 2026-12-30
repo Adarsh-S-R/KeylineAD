@@ -163,7 +163,7 @@ func delegatedDomain(t *testing.T) *model.ScanData {
 	return d
 }
 
-var dlgRules = []string{"kad-pam-057", "kad-pam-058", "kad-pam-059", "kad-cfg-031"}
+var dlgRules = []string{"kad-pam-043", "kad-pam-057", "kad-pam-058", "kad-pam-059", "kad-cfg-031"}
 
 func TestDefaultPermissionsAndDocumentedDelegationsAreNoFinding(t *testing.T) {
 	for _, r := range RunAll(delegatedDomain(t)) {
@@ -211,11 +211,15 @@ func TestDelegationsThatAreFindings(t *testing.T) {
 			}
 		}
 	}
+	kds := "CN=Group Key Distribution Service,CN=Services," + dlgConfig
 	for _, c := range []struct {
 		name string
 		edit func(*testing.T, *model.ScanData)
 		want map[string]string // rule -> part of its one line
 	}{
+		{"KDS key container", on("CN=Master Root Keys,"+kds, full+jdoe), map[string]string{"kad-pam-043": "jdoe: GenericAll on the container of the KDS root keys, Master Root Keys"}},
+		{"own KDS key", on("CN=Master Root Keys,"+kds, "(OA;;CC;aa02fd41-17e0-4f18-8687-b2239649736b;;"+sales+")"), map[string]string{"kad-pam-043": "Football: CreateChild"}},
+		{"read of all KDS keys below", on(kds, "(A;CIIO;RP;;;"+sales+")"), map[string]string{"kad-pam-043": "Football: ReadProperty (all attributes), inherited by the keys"}},
 		{"computers may write all workstations", on(dlgPCs, "(A;CIIO;RPWP;;"+pcs+";S-1-5-21-1-2-3-515)"),
 			map[string]string{"kad-pam-057": "Domänencomputer: GenericWrite on computers (3 there now) below OU Workstations"}},
 		{"everyone on one user", on("CN=asmith,"+dlgStaff, "(OA;;CR;00299570-246d-11d0-a768-00aa006e0529;;WD)"), map[string]string{"kad-pam-057": "Everyone: password reset on user asmith"}},
@@ -280,6 +284,7 @@ func TestDelegationRulesNeedThePermissions(t *testing.T) {
 		})
 	}
 	for id, edit := range map[string]func(*model.ScanData){
+		"kad-pam-043": func(d *model.ScanData) { d.KDSRootKeys = nil },
 		"kad-pam-057": func(d *model.ScanData) { d.Coverage.AllACLs = false },
 		"kad-pam-059": func(d *model.ScanData) { d.Coverage.AllACLs = false },
 		"kad-pam-058": func(d *model.ScanData) { d.Coverage.AllACLs = false; without(d, "group") },
