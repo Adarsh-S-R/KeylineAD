@@ -519,7 +519,7 @@ func attachEvtx(data *model.ScanData, paths []string) error {
 	}
 	if len(t.SkippedFiles) > 0 {
 		for _, f := range t.SkippedFiles {
-			term.Printf("[!] --evtx: skipped %s\n", f)
+			term.Printf("[!] --evtx: skipped %s\n", listCell(f))
 		}
 		if data.Coverage != nil {
 			data.Coverage.Notes = append(data.Coverage.Notes, fmt.Sprintf(
@@ -554,7 +554,7 @@ func snapshotCmd() *cobra.Command {
 				return err
 			}
 			term.Printf("[*] Snapshot of %s taken %s: %d objects, %d attribute definitions\n",
-				snap.Header.Server, snap.Header.Taken.Format(time.RFC3339), len(snap.Entries), len(snap.Properties))
+				listCell(snap.Header.Server), snap.Header.Taken.Format(time.RFC3339), len(snap.Entries), len(snap.Properties))
 			c, err := collector.NewSnapshotClient(snap)
 			if err != nil {
 				return err
@@ -635,7 +635,7 @@ func importCmd() *cobra.Command {
 			}
 			if data.Coverage != nil {
 				for _, w := range data.Coverage.ImportWarnings {
-					term.Println("[!] " + w)
+					term.Println("[!] " + listCell(w)) // names from the file
 				}
 			}
 
@@ -1097,7 +1097,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 				cov.Notes = append(cov.Notes, fmt.Sprintf("%d GPO folder(s) were missing from SYSVOL.", missing))
 			}
 			for _, e := range sv.Errors {
-				logWarn("SYSVOL file", errors.New(e))
+				logWarn("SYSVOL file", errors.New(listCell(e)))
 			}
 			if len(sv.Errors) > 0 {
 				cov.Notes = append(cov.Notes, fmt.Sprintf("%d SYSVOL policy file(s) could not be parsed.", len(sv.Errors)))

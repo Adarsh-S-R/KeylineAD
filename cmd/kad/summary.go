@@ -46,7 +46,7 @@ func summaryText(sr *model.ScanResult, g *graph.Graph) string {
 		b.WriteString("\n")
 	}
 
-	domain := term.Clean(sr.Domain)
+	domain := listCell(sr.Domain) // a line break in it could forge lines of the summary
 	fill := max(summaryWidth-utf8.RuneCountInString(domain)-4, 3)
 	fmt.Fprintf(&b, "\n  %s %s %s\n", term.Paint(term.Brand, "━━"), term.Paint(term.Bold, domain), term.Paint(term.Brand, strings.Repeat("━", fill)))
 
@@ -124,12 +124,12 @@ func routeText(r output.Route) string {
 	case r.Likelihood >= 50:
 		st = term.Yellow
 	}
-	parts := []string{term.Paint(term.Bold, term.Clean(r.Start))}
+	parts := []string{term.Paint(term.Bold, listCell(r.Start))}
 	widths := []int{utf8.RuneCountInString(r.Start)}
 	for _, s := range r.Steps {
-		parts, widths = append(parts, term.Clean(s)), append(widths, utf8.RuneCountInString(s))
+		parts, widths = append(parts, listCell(s)), append(widths, utf8.RuneCountInString(s))
 	}
-	parts, widths = append(parts, term.Paint(term.Bold, term.Clean(r.End))), append(widths, utf8.RuneCountInString(r.End))
+	parts, widths = append(parts, term.Paint(term.Bold, listCell(r.End))), append(widths, utf8.RuneCountInString(r.End))
 
 	arrow := term.Paint(term.Brand, "→")
 	var b strings.Builder
