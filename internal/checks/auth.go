@@ -372,6 +372,9 @@ func registerAuthChecks() {
 		if !decided {
 			return notEvaluable("domain lockout policy not collected")
 		}
+		if why := psosUnread(data); why != "" {
+			return notEvaluable("the domain policy sets a lockout threshold, but " + why)
+		}
 		return secure()
 	}
 

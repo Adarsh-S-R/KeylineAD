@@ -499,6 +499,9 @@ func registerExtraChecks() {
 
 	// Fine-Grained Password Policy Without Assigned Targets
 	Registry["kad-cfg-023"] = func(data *model.ScanData) model.CheckResult {
+		if why := psosUnread(data); why != "" {
+			return notEvaluable(why)
+		}
 		if len(data.FGPPs) == 0 {
 			return notEvaluable("no fine-grained password policies defined")
 		}

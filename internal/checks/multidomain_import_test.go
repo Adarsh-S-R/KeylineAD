@@ -120,6 +120,11 @@ func TestDir022EveryDomain(t *testing.T) {
 	for _, swap := range []bool{false, true} {
 		d := twoDomains(swap, model.DomainInfo{}, model.DomainInfo{})
 		d.FGPPsCollected = true
+		for _, dc := range []string{"DC=corp,DC=local", "DC=child,DC=corp,DC=local"} {
+			d.Groups = append(d.Groups, model.Group{SAMAccountName: "Administrators", SID: "S-1-5-32-544", DN: "CN=Administrators,CN=Builtin," + dc,
+				Members: []string{"CN=scan account,OU=Tools,DC=corp,DC=local"}})
+		}
+		scannedAs(d, "")
 		d.FGPPs = []model.FineGrainedPasswordPolicy{{Name: "admins", DN: "CN=admins,CN=Password Settings Container,CN=System,DC=corp,DC=local"}}
 		r := runOneRule(d, "kad-dir-022")
 		if r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 1 || r.AffectedObjects[0].ID != "S-1-5-21-7-7-7" {

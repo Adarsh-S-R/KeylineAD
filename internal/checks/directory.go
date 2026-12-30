@@ -349,8 +349,8 @@ func registerDirectoryChecks() {
 	// Fine-Grained Password Policies Not Defined
 	Registry["kad-dir-022"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.FGPPs) == 0 {
-			if !data.FGPPsCollected {
-				return notEvaluable("the Password Settings Container query failed or was not reached")
+			if why := psosUnread(data); why != "" {
+				return notEvaluable(why)
 			}
 			obj := r1DomainObj(data)
 			obj.DisplayName += " (no password settings objects)"

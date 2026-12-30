@@ -340,7 +340,7 @@ func TestExtendedChecksCoverage(t *testing.T) {
 	if got := Registry["kad-dir-022"](&model.ScanData{}); got.Outcome != model.OutcomeNotEvaluable {
 		t.Fatalf("kad-dir-022 FGPPs not collected: want NotEvaluable, got %s", got.Outcome)
 	}
-	if got := Registry["kad-dir-022"](&model.ScanData{FGPPsCollected: true}); got.Outcome != model.OutcomeVulnerable {
+	if got := Registry["kad-dir-022"](scannedAs(&model.ScanData{FGPPsCollected: true}, srDom+"-512")); got.Outcome != model.OutcomeVulnerable {
 		t.Fatalf("kad-dir-022 collected and empty: want Vulnerable, got %s", got.Outcome)
 	}
 	if got := Registry["kad-dir-022"](&model.ScanData{

@@ -80,13 +80,13 @@ func TestLockoutCheck(t *testing.T) {
 	}{
 		{"nothing collected", &model.ScanData{Domain: &model.DomainInfo{}}, model.OutcomeNotEvaluable},
 		{"domain threshold 0", &model.ScanData{Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{}}}, model.OutcomeVulnerable},
-		{"domain threshold 5", &model.ScanData{Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{Threshold: 5}}}, model.OutcomeSecure},
+		{"domain threshold 5", scannedAs(&model.ScanData{Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{Threshold: 5}}, FGPPsCollected: true}, srDom+"-512"), model.OutcomeSecure},
 		// A PSO only covers its targets; the domain policy (threshold 0) still applies to everyone else.
 		{"fgpp threshold only", &model.ScanData{
 			Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{}},
 			FGPPs:  []model.FineGrainedPasswordPolicy{{LockoutPolicy: model.LockoutPolicy{Threshold: 3}}},
 		}, model.OutcomeVulnerable},
-		{"gpo fallback secure", &model.ScanData{GPOs: []model.GPO{{LockoutPolicy: &model.LockoutPolicy{Threshold: 10}}}}, model.OutcomeSecure},
+		{"gpo fallback secure", scannedAs(&model.ScanData{GPOs: []model.GPO{{LockoutPolicy: &model.LockoutPolicy{Threshold: 10}}}, FGPPsCollected: true}, srDom+"-512"), model.OutcomeSecure},
 	}
 	for _, c := range cases {
 		if got := fn(c.data).Outcome; got != c.want {

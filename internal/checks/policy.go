@@ -342,6 +342,9 @@ func registerPolicyChecks() {
 		if !decided {
 			return notEvaluable("domain password policy not collected")
 		}
+		if why := psosUnread(data); why != "" {
+			return notEvaluable("the domain policy requires at least 14 characters, but " + why)
+		}
 		return secure()
 	}
 
@@ -380,6 +383,9 @@ func registerPolicyChecks() {
 		}
 		if !decided {
 			return notEvaluable("domain password policy not collected")
+		}
+		if why := psosUnread(data); why != "" {
+			return notEvaluable("the domain policy does not store reversible passwords, but " + why)
 		}
 		return secure()
 	}
