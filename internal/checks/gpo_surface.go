@@ -346,7 +346,6 @@ func fgParseLinkPath(p string) (host, domain string) {
 	return host, strings.Join(labels, ".")
 }
 
-// fgDefaultGPOPath reports whether a gPCFileSysPath is \\<domain or DC>\SysVol\<domain>\Policies\{GUID}.
 // fgPolicyGUID is the GPO's policy GUID, the {GUID} its SYSVOL folder is named after. A
 // BloodHound import names a GPO by its objectGUID, a different value, so the cn in the DN
 // (CN={GUID},CN=Policies,...) is read first.
@@ -359,6 +358,7 @@ func fgPolicyGUID(g model.GPO) string {
 	return g.GUID
 }
 
+// fgDefaultGPOPath reports whether a gPCFileSysPath is \\<domain or DC>\SysVol\<domain>\Policies\{GUID}.
 func fgDefaultGPOPath(p, domain, guid string, hosts map[string]bool) bool {
 	s := strings.ToLower(strings.TrimRight(strings.TrimSpace(p), `\`))
 	if !strings.HasPrefix(s, `\\`) {
