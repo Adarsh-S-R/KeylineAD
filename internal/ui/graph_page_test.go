@@ -374,3 +374,33 @@ if (asked.filter((p) => p.includes("/findings?")).length !== 1) fail("going back
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// Only the plain keys are the graph's. With Ctrl or Cmd held they are the browser's find and zoom,
+// and behind an open dialog they do nothing.
+func TestGraphKeysLeaveTheBrowsersAlone(t *testing.T) {
+	runEdgeJS(t, pageStub+`
+const heard = [];
+document.addEventListener = (t, f) => { if (t === "keydown") heard.push(f); };
+document.getElementById("tab-graph").classList.add("active");
+const dialogs = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal", "settingsModal"];
+dialogs.forEach((id) => document.getElementById(id).classList.add("hidden"));
+const { setupCanvasEvents } = await import("./graph.js");
+setupCanvasEvents();
+const press = (key, more) => {
+  let taken = false;
+  heard.forEach((f) => f({ key, preventDefault() { taken = true; }, ...more }));
+  document.body.classList.remove("graph-fullscreen");
+  return taken;
+};
+for (const key of ["f", "g", "i", "0", "+", "=", "-"]) {
+  if (!press(key)) fail(key + " does nothing on the graph page");
+  for (const mod of ["ctrlKey", "metaKey", "altKey"]) if (press(key, { [mod]: true })) fail(key + " is taken from the browser with " + mod);
+}
+for (const id of dialogs) {
+  document.getElementById(id).classList.remove("hidden");
+  if (press("g")) fail("G works behind " + id);
+  document.getElementById(id).classList.add("hidden");
+}
+process.exit(bad ? 1 : 0);
+`)
+}

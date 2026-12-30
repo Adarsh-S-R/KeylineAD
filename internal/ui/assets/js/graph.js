@@ -1870,6 +1870,11 @@ function showContextMenu(n, clientX, clientY) {
   menu.classList.remove("hidden");
 }
 
+const modalOpen = () => ["craftModal", "analyzeModal", "pushBHModal", "confirmModal", "settingsModal"].some((id) => {
+  const m = qs(id);
+  return m && !m.classList.contains("hidden");
+});
+
 export function setupCanvasEvents() {
   const c = qs("graphCanvas");
   c.addEventListener("contextmenu", (ev) => {
@@ -2114,16 +2119,13 @@ export function setupCanvasEvents() {
         hideContextMenu();
         return;
       }
-      const modalOpen = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal", "settingsModal"].some((id) => {
-        const m = qs(id);
-        return m && !m.classList.contains("hidden");
-      });
-      if (!modalOpen && isGraphFullscreen()) {
+      if (!modalOpen() && isGraphFullscreen()) {
         setGraphFullscreen(false);
         return;
       }
     }
-    if (editing) return;
+    // With Ctrl, Cmd or Alt held the key belongs to the browser: find, zoom, bookmarks.
+    if (editing || ev.ctrlKey || ev.metaKey || ev.altKey || modalOpen()) return;
     // Arrow-key node navigation and Enter/Space activation only take over when the canvas itself
     // has focus, so they don't fight with arrow/Enter handling already wired up on other focusable
     // graph-tab widgets (the search results list, path list buttons, etc).
