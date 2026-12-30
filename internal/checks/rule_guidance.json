@@ -3020,5 +3020,20 @@
       "Semperis: SPN-jacking: An Edge Case in WriteSPN Abuse",
       "Microsoft Learn: Kerberos constrained delegation overview"
     ]
+  },
+  {
+    "id": "kad-auth-036",
+    "name": "Entra Connect Account Is a Member of a Privileged Group",
+    "description": "An account that Microsoft Entra Connect or Cloud Sync uses (the MSOL_ connector account, the older Sync_ and AAD_ accounts, the sync service gMSAs) is a member of a Tier-0 group such as Domain Admins, directly, through a nested group or by its primary group. Synchronization needs a few rights on the directory, no such membership, and since version 1.4 Entra Connect refuses Domain and Enterprise Admins as the connector account. A connector account with a name of its own cannot be recognized from AD.",
+    "hacker_insight": "The connector account's password can be read by any administrator of the Entra Connect server. When the account is a Domain Admin, that server is a domain controller in all but name, usually with far less protection.",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(|(sAMAccountName=MSOL_*)(sAMAccountName=Sync_*)(sAMAccountName=AAD_*))' -Properties MemberOf,primaryGroupID | Select-Object SamAccountName,primaryGroupID,MemberOf",
+    "remediation_summary": "Give the account only the rights synchronization needs (the ADSyncConfig PowerShell module sets them), then take it out of the privileged groups and check that a sync cycle still runs.",
+    "remediation_cli": "Import-Module 'C:\\Program Files\\Microsoft Azure Active Directory Connect\\AdSyncConfig\\AdSyncConfig.psm1'; Set-ADSyncBasicReadPermissions -ADConnectorAccountName <account> -ADConnectorAccountDomain <domain>; Set-ADSyncPasswordHashSyncPermissions -ADConnectorAccountName <account> -ADConnectorAccountDomain <domain>   # only the features in use; then: Remove-ADGroupMember -Identity '<group>' -Members <account>",
+    "remediation_gui": "1. On the Entra Connect server open Synchronization Service Manager > Connectors and note the account of the AD DS connector. 2. Give it the permissions of the features in use. 3. In Active Directory Users and Computers remove the account from the privileged groups. 4. Run Start-ADSyncSyncCycle and check it for errors.",
+    "validation_cmd": "Get-ADPrincipalGroupMembership -Identity <account> | Select-Object Name",
+    "references": [
+      "Microsoft Defender for Identity: Replace Enterprise or Domain Admin account for Microsoft Entra Connect AD DS Connector account",
+      "Microsoft Learn: Microsoft Entra Connect: Accounts and permissions"
+    ]
   }
 ]

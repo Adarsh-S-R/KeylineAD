@@ -89,7 +89,7 @@ Rules have stable `kad-<area>-<nnn>` IDs, easy-win flags, and pentest and remedi
 | **NTLM and network** | Coercion, coerce-and-relay, DNS zone transfers, exposed FTP/Telnet/SSH/Redis/MongoDB |
 | **Patching and lifecycle** | DC and CA builds against a reviewed table of AD-relevant CVEs (`internal/patchlevel`); end-of-support DCs, CA servers and member computers |
 | **Directory hygiene** | Last AD backup (`dSASignature`), `pwdLastSet` refreshed without a password change, recent sensitive changes on Tier-0 objects, hidden membership through a changed primary group, inactive computers and DCs, machine passwords that no longer change |
-| **Hybrid identity and SCCM** | SyncJacking, Entra Connect account or server control, Seamless SSO key age, `CN=System Management` writes, site-system takeover, PXE servers |
+| **Hybrid identity and SCCM** | SyncJacking, Entra Connect account or server control, sync accounts in privileged groups, Seamless SSO key age, `CN=System Management` writes, site-system takeover, PXE servers |
 | **DC event logs** (`--evtx`) | NTLMv1/LM logons, unsigned or cleartext LDAP binds, LDAPS without channel binding, KDC-logged RC4 use |
 
 **Scoring**
