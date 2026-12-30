@@ -3,13 +3,16 @@ package checks
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/patchlevel"
 )
 
 func init() {
@@ -122,6 +125,105 @@ func r2AuditLevel(gpos []model.GPO, legacy, advanced string) int {
 	return lv
 }
 
+// checkNTLMv1OnDCs decides each DC on its own. A value in its registry is what the DC uses. A
+// registry that was read and holds none leaves the documented Windows default (level 3, which
+// accepts NTLMv1). Without the registry the GPO that wins on the DC decides. When neither is known
+// the default is only an assumption, so the DC is not reported. Neither is a DC that is not Windows:
+// Samba follows its own "ntlm auth" option, not this value.
+func checkNTLMv1OnDCs(data *model.ScanData) model.CheckResult {
+	level := func(gpos []model.GPO) (int, string, bool) {
+		v, g, set := gposcope.Winning(gpos, func(g model.GPO) (int, bool) {
+			s, ok := r2SecOpt(`MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`)(g)
+			n, err := strconv.Atoi(s)
+			return n, ok && err == nil
+		})
+		if !set {
+			return 0, "", false
+		}
+		return v, g.Name, true
+	}
+	perDC, scoped := dcEffectiveGPOs(data)
+	if !scoped {
+		// Which GPO wins is not known: one that sets level 5 is taken to reach the DCs.
+		var weak, all []model.GPO
+		for _, g := range appliedGPOs(data) {
+			if n, _, set := level([]model.GPO{g}); set && n < 5 {
+				weak = append(weak, g)
+			} else if set {
+				all = append(all, g)
+			}
+		}
+		all = append(all, weak...)
+		perDC = map[int][]model.GPO{}
+		for i := range data.DCs {
+			perDC[i] = all
+		}
+		if len(data.DCs) == 0 {
+			if n, by, set := level(all); set && n >= 5 {
+				return secure()
+			} else if set {
+				return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: fmt.Sprintf("LmCompatibilityLevel %d, set by %s", n, by)})
+			}
+			return notEvaluable("no domain controller collected and no GPO sets LmCompatibilityLevel")
+		}
+	}
+	var affected []model.AffectedObject
+	var unread, noDefault, other []string
+	for i, dc := range data.DCs {
+		if dc.AzureADKerberos {
+			continue
+		}
+		if dc.OperatingSystem != "" && !patchlevel.IsWindowsOS(dc.OperatingSystem) {
+			other = append(other, dc.Hostname+" ("+dc.OperatingSystem+")")
+			continue
+		}
+		n, by, set := level(perDC[i])
+		how := fmt.Sprintf("LmCompatibilityLevel %d, set by %s", n, by)
+		switch {
+		case dc.LMCompatibilityLevel != nil:
+			n = *dc.LMCompatibilityLevel
+			how = fmt.Sprintf("LmCompatibilityLevel %d in its registry", n)
+		case dc.LMCompatibilityRead:
+			// NTLMv1 was removed in Windows Server 2025, and Microsoft documents no default there.
+			if b := fpBuildOf(dc.OSBuild, dc.OperatingSystem); b == 0 || b >= patchlevel.Build2025 {
+				noDefault = append(noDefault, dc.Hostname)
+				continue
+			}
+			n, how = 3, "LmCompatibilityLevel not set in its registry, so the Windows default 3 applies"
+		case !set:
+			unread = append(unread, dc.Hostname)
+			continue
+		}
+		if n < 5 {
+			affected = append(affected, fpDCObj(dc, how))
+		}
+	}
+	if len(affected) > 0 {
+		return vulnerable(len(affected), affected...)
+	}
+	var why []string
+	if len(unread) > 0 {
+		sort.Strings(unread)
+		s := "LmCompatibilityLevel was not read from " + strings.Join(unread, ", ") + ", and no GPO that was read sets it there"
+		if !hasSysvol(data) || !slices.ContainsFunc(data.GPOs, func(g model.GPO) bool { return g.SecurityOptions != nil }) {
+			s = "LmCompatibilityLevel was not read from " + strings.Join(unread, ", ") + ", and no GPO security settings were read"
+		}
+		why = append(why, s+". Where nothing sets it, the documented Windows default (level 3) accepts NTLMv1: set level 5 for the domain controllers in a GPO, or rescan with --profile full and an administrator account to read the value in use")
+	}
+	if len(noDefault) > 0 {
+		sort.Strings(noDefault)
+		why = append(why, "LmCompatibilityLevel is not set on "+strings.Join(noDefault, ", ")+", and what this Windows release does then is not known to kad (Windows Server 2025 removed NTLMv1)")
+	}
+	if len(other) > 0 {
+		sort.Strings(other)
+		why = append(why, strings.Join(other, ", ")+" is not Windows, so neither the Windows default nor a GPO says what it accepts; on Samba check 'ntlm auth' in smb.conf")
+	}
+	if len(why) > 0 {
+		return notEvaluable(strings.Join(why, ". "))
+	}
+	return secure()
+}
+
 func registerRemainingChecks() {
 
 	// Anonymous LDAP Access to the Directory (dSHeuristics 7th character = 2)
@@ -139,63 +241,9 @@ func registerRemainingChecks() {
 		return secure()
 	}
 
-	// NTLMv1 Accepted by Domain Controllers (LmCompatibilityLevel < 5 on DCs)
-	Registry["kad-auth-015"] = func(data *model.ScanData) model.CheckResult {
-		var affected []model.AffectedObject
-		probed := false
-		for _, dc := range data.DCs {
-			if dc.LMCompatibilityLevel != nil {
-				probed = true
-				if *dc.LMCompatibilityLevel < 5 {
-					affected = append(affected, model.AffectedObject{Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
-				}
-			}
-		}
-		if probed {
-			if len(affected) == 0 {
-				return secureOnReadDCs(data, "LmCompatibilityLevel", func(dc model.DomainController) bool { return dc.LMCompatibilityLevel != nil })
-			}
-			return vulnerable(len(affected), affected...)
-		}
-		collected := false
-		for _, g := range data.GPOs {
-			if g.SecurityOptions != nil {
-				collected = true
-			}
-		}
-		if !collected {
-			return notEvaluable(sysvolReason)
-		}
-		const lmKey = `MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`
-		// With link scope known, the winning GPO for each DC decides.
-		if perDC, ok := dcEffectiveGPOs(data); ok {
-			for i, dc := range data.DCs {
-				level5 := false
-				for _, g := range perDC[i] {
-					if v, ok := g.SecurityOptions[lmKey]; ok {
-						level5 = strings.HasSuffix(strings.TrimSpace(v), ",5")
-						break
-					}
-				}
-				if !level5 {
-					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
-				}
-			}
-			if len(affected) == 0 {
-				return secure()
-			}
-			return vulnerable(len(affected), affected...)
-		}
-		for _, g := range appliedGPOs(data) {
-			if v, ok := g.SecurityOptions[lmKey]; ok {
-				if strings.HasSuffix(strings.TrimSpace(v), ",5") {
-					return secure()
-				}
-			}
-		}
-		// No GPO sets level 5: DCs keep the default, which still accepts NTLMv1.
-		return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: "no GPO enforces LmCompatibilityLevel 5"})
-	}
+	// NTLMv1 Accepted by Domain Controllers: LmCompatibilityLevel below 5, from the DC's registry or
+	// from the GPO that wins on the DC.
+	Registry["kad-auth-015"] = checkNTLMv1OnDCs
 
 	// Seamless SSO Account (AZUREADSSOACC) Key Not Rotated (AZUREADSSOACC$ older than 30 days)
 	Registry["kad-auth-022"] = func(data *model.ScanData) model.CheckResult {

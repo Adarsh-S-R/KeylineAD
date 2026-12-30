@@ -204,6 +204,9 @@ type DomainController struct {
 	SysvolReady            *bool
 	// SCHANNEL / LSA from registry
 	LMCompatibilityLevel *int
+	// LMCompatibilityRead is true when the DC answered for LmCompatibilityLevel, so a nil value is
+	// not set (the Windows default applies) rather than not read.
+	LMCompatibilityRead  bool `json:"lmCompatibilityRead,omitempty"`
 	NoLMHash             *bool
 	RestrictAnonymous    *int
 	RestrictAnonymousSAM *int

@@ -390,10 +390,7 @@ func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 				dc.NoLMHash = &b
 			}
 		}
-		if val, rc, err := cli.queryDword(lsaKey, "LmCompatibilityLevel"); err == nil && rc == 0 {
-			v := int(val)
-			dc.LMCompatibilityLevel = &v
-		}
+		readLMCompatibility(cli, lsaKey, dc)
 		if val, rc, err := cli.queryDword(lsaKey, "RestrictAnonymous"); err == nil {
 			switch rc {
 			case 0:
@@ -426,6 +423,20 @@ func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 			}
 		}
 		cli.closeKey(secKey)
+	}
+}
+
+// readLMCompatibility reads LmCompatibilityLevel. A value that is not there is an answer too: the
+// DC then uses the Windows default.
+func readLMCompatibility(cli fpRegReader, lsaKey [20]byte, dc *model.DomainController) {
+	val, rc, err := cli.queryDword(lsaKey, "LmCompatibilityLevel")
+	if err != nil || (rc != 0 && rc != errFileFound) {
+		return
+	}
+	dc.LMCompatibilityRead = true
+	if rc == 0 {
+		v := int(val)
+		dc.LMCompatibilityLevel = &v
 	}
 }
 

@@ -201,7 +201,7 @@
   {
     "id": "kad-auth-015",
     "name": "NTLMv1 Accepted by Domain Controllers",
-    "description": "NTLMv1 is cryptographically broken and easily cracked. Allowing it in the domain exposes credentials to rapid offline recovery.",
+    "description": "NTLMv1 is cryptographically broken and easily cracked. Allowing it in the domain exposes credentials to rapid offline recovery. A domain controller is listed when its registry or the GPO that wins on it sets LmCompatibilityLevel below 5, or when its registry was read and sets nothing, because the documented Windows default (level 3) accepts NTLMv1. When neither could be read, the rule is not evaluated instead of assuming the default.",
     "hacker_insight": "Attackers force NTLMv1 authentication to capture and crack hashes in seconds, bypassing modern password complexity.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name 'LmCompatibilityLevel'",
     "remediation_summary": "Set the LmCompatibilityLevel to 5 to enforce NTLMv2 only.",
