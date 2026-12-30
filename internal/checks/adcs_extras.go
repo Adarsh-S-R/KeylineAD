@@ -5,6 +5,7 @@ import (
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/patchlevel"
 )
 
 // ADCS extras: the Certighost chase flag and CA audit filter.
@@ -41,12 +42,21 @@ func fdCheckCertighost(data *model.ScanData) model.CheckResult {
 		if ca.EditFlags&fdEditfEnableChaseClientDC == 0 {
 			continue
 		}
+		build := fpCABuild(data, ca)
+		fixed, known := patchlevel.FixedIn(build, "CVE-2026-54121")
+		if fixed {
+			continue // the July 2026 update closes Certighost whatever the flag says
+		}
 		who := "any computer account holder"
 		if maq > 0 {
 			who = fmt.Sprintf("any user (MachineAccountQuota %d lets them create the computer account it needs)", maq)
 		}
+		patch := "CA patch level not read, so the July 2026 update could not be checked"
+		if known {
+			patch = "build " + build + " does not have the July 2026 update"
+		}
 		out = append(out, model.AffectedObject{Type: "ca", DN: ca.DN,
-			DisplayName: fmt.Sprintf("%s: EDITF_ENABLECHASECLIENTDC set; exploitable by %s unless the CA has the July 2026 update", ca.Name, who)})
+			DisplayName: fmt.Sprintf("%s: EDITF_ENABLECHASECLIENTDC set; exploitable by %s (%s)", ca.Name, who, patch)})
 	}
 	if len(out) > 0 {
 		return vulnerable(len(out), out...)

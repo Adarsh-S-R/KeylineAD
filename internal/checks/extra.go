@@ -177,13 +177,23 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Forest Has a Single Domain Controller
+	// Forest Has a Single Domain Controller. RODCs cannot take over writes and the Entra Kerberos
+	// object is not a DC, so only writable DCs count (as in kad-dir-004).
 	Registry["kad-dir-013"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DCs) == 0 {
 			return notEvaluable("domain controllers not collected")
 		}
-		if len(data.DCs) == 1 {
-			return vulnerable(1, model.AffectedObject{Type: "dc", DisplayName: data.DCs[0].Hostname, DN: data.DCs[0].DN})
+		var writable []model.DomainController
+		for _, dc := range model.RealDCs(data.DCs) {
+			if !dc.IsRODC {
+				writable = append(writable, dc)
+			}
+		}
+		switch len(writable) {
+		case 0:
+			return vulnerable(1, model.AffectedObject{Type: "dc", DisplayName: "no writable DC"})
+		case 1:
+			return vulnerable(1, model.AffectedObject{Type: "dc", DisplayName: writable[0].Hostname, DN: writable[0].DN})
 		}
 		return secure()
 	}

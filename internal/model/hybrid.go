@@ -55,3 +55,30 @@ func ParseEntraConnectDescription(desc string) (server, tenant string) {
 	}
 	return server, tenant
 }
+
+// IsEntraKerberos reports whether this "DC" is the Entra Kerberos server object
+// (CN=AzureADKerberos,OU=Domain Controllers). It is shaped like an RODC but is not a DC: nobody
+// can log on to it, it holds no registry and it is never probed. Live scans set AzureADKerberos;
+// imports only carry the DN or host name, so those are checked too.
+func (dc DomainController) IsEntraKerberos() bool {
+	if dc.AzureADKerberos {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(dc.DN)), "cn=azureadkerberos,") {
+		return true
+	}
+	h := strings.ToLower(strings.TrimSpace(dc.Hostname))
+	return h == "azureadkerberos" || h == "azureadkerberos$" || strings.HasPrefix(h, "azureadkerberos.")
+}
+
+// RealDCs returns the domain controllers without the Entra Kerberos object. RODCs are kept;
+// callers that need writable DCs filter IsRODC themselves.
+func RealDCs(dcs []DomainController) []DomainController {
+	out := make([]DomainController, 0, len(dcs))
+	for _, dc := range dcs {
+		if !dc.IsEntraKerberos() {
+			out = append(out, dc)
+		}
+	}
+	return out
+}

@@ -70,6 +70,67 @@ func PredatesCertMapping(build string) bool {
 	return ok && v.HasUBR && listed && v.UBR < need
 }
 
+// Strong certificate binding (KB5014754). From the February 11, 2025 update a DC with no
+// StrongCertificateBindingEnforcement value runs in Full Enforcement; from the September 9, 2025
+// update the value is no longer honoured and every DC runs in Full Enforcement. Sources:
+// Microsoft's KB5014754 article (Timeline and the StrongCertificateBindingEnforcement section)
+// and each release's update history page, read 2026-12-30:
+//
+//	Feb 11, 2025: KB5052006 14393.7785, KB5052000 17763.6893, KB5051979 20348.3207,
+//	              KB5051980 25398.1425, KB5051987 26100.3194
+//	Sep  9, 2025: KB5065427 14393.8422, KB5065428 17763.7792, KB5065432 20348.4171,
+//	              25398.1849, KB5065426 26100.6584 (the same revisions as the CVE-2025-54918 row)
+//
+// The 2012 and 2012 R2 (ESU) monthly rollups do not state a build revision, so those builds are
+// only listed for September 2025, from the CVE-2025-54918 record; before that their absent value
+// is read as before (not enforced).
+var certBindingFullDefaultUBR = map[int]int{Build2016: 7785, Build2019: 6893, Build2022: 3207, Build23H2: 1425, Build2025: 3194}
+var certBindingForcedUBR = map[int]int{Build2012: 25675, Build2012R2: 22774, Build2016: 8422, Build2019: 7792,
+	Build2022: 4171, Build23H2: 1849, Build2025: 6584}
+
+// From the April 11, 2023 update ("Enablement Phase" in KB5014754) a DC ignores the Disabled
+// mode setting: a StrongCertificateBindingEnforcement value of 0 no longer turns the strong
+// mapping check off, and the DC acts as in Compatibility mode (1). Sources, read 2026-12-30:
+// KB5014754 ("The Enablement Phase starts with the April 11, 2023, updates for Windows, which
+// will ignore the Disabled mode registry key setting") and the update pages
+//
+//	Apr 11, 2023: KB5025228 14393.5850, KB5025229 17763.4252, KB5025230 20348.1668
+//
+// (the CVE-2023-28252 and CVE-2023-21554 records give the same three revisions). Windows Server
+// 23H2 (25398) and 2025 (26100) shipped after April 2023, so every revision of them has it: their
+// update history pages start at KB5032202 25398.531 (November 14, 2023) and KB5044284
+// 26100.2033 (October 8, 2024). The 2012 and 2012 R2 monthly rollups of that month (KB5025287,
+// KB5025285) do not state a build revision, so those builds are left out and a 0 read there
+// is taken as stored.
+var certBindingNoDisabledUBR = map[int]int{Build2016: 5850, Build2019: 4252, Build2022: 1668, Build23H2: 0, Build2025: 0}
+
+func atOrPast(build string, ubrs map[int]int) bool {
+	v, ok := ParseBuild(build)
+	need, listed := ubrs[v.Build]
+	return ok && v.HasUBR && listed && v.UBR >= need
+}
+
+// CertBindingFullByDefault reports whether build has the February 2025 update, after which an
+// absent StrongCertificateBindingEnforcement value means Full Enforcement. False when the build
+// or its revision is not known.
+func CertBindingFullByDefault(build string) bool {
+	return atOrPast(build, certBindingFullDefaultUBR) || atOrPast(build, certBindingForcedUBR)
+}
+
+// CertBindingDisabledModeRemoved reports whether build has the April 2023 update, after which a
+// StrongCertificateBindingEnforcement value of 0 is ignored and the DC runs in Compatibility
+// mode at least. False when the build or its revision is not known.
+func CertBindingDisabledModeRemoved(build string) bool {
+	return atOrPast(build, certBindingNoDisabledUBR) || CertBindingFullByDefault(build)
+}
+
+// CertBindingForced reports whether build has the September 2025 update, after which
+// StrongCertificateBindingEnforcement is ignored and the DC is always in Full Enforcement. False
+// when the build or its revision is not known.
+func CertBindingForced(build string) bool {
+	return atOrPast(build, certBindingForcedUBR)
+}
+
 // Fixes lists the tracked updates, oldest first. Source for every "Fixed" value: the CVE
 // record published by Microsoft (cveawg.mitre.org/api/cve/<ID>, affected[].versions[].lessThan),
 // read 2026-12-19 (the 2021 and 2022 rows 2026-12-27). Zerologon (CVE-2020-1472) and Certifried

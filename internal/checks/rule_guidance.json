@@ -908,7 +908,7 @@
   {
     "id": "kad-adcs-esc10",
     "name": "AD CS ESC10: Weak Certificate Mapping on Domain Controllers",
-    "description": "A domain controller maps certificates weakly: StrongCertificateBindingEnforcement=0 (case 1, strong binding disabled) or Schannel CertificateMappingMethods includes the UPN bit 0x4 (case 2). Value 1 (compatibility mode) is not ESC10 by itself. When a key is absent the default of the DC's build applies: weak (0x1F) before the May 10, 2022 update, 0x18 since, and Full Enforcement on builds patched since February 2025.",
+    "description": "A domain controller maps certificates weakly: StrongCertificateBindingEnforcement=0 (case 1, strong binding disabled) or Schannel CertificateMappingMethods includes the UPN bit 0x4 (case 2). Value 1 (compatibility mode) is not ESC10 by itself, and from the April 11, 2023 update a DC ignores the value 0 and acts as with 1, so case 1 needs an older build. When a key is absent the default of the DC's build applies: weak (0x1F) before the May 10, 2022 update, 0x18 since, and Full Enforcement on builds patched since February 2025.",
     "hacker_insight": "Attackers use certificates with spoofed identities to authenticate to the DC. If the DC accepts weak mappings, the attacker gains the privileges of the mapped user.",
     "verification_cmd": "reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v StrongCertificateBindingEnforcement ; reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\Schannel /v CertificateMappingMethods",
     "remediation_summary": "Configure Domain Controllers to require strong certificate mapping (e.g., via SID or X.509 Subject Key Identifier).",

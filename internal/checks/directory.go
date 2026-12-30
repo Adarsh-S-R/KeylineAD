@@ -136,7 +136,7 @@ func registerDirectoryChecks() {
 		}
 		var writable []model.DomainController
 		for _, dc := range data.DCs {
-			if dc.IsRODC || r1IsAzureADKerberosDN(dc.DN) || strings.HasPrefix(strings.ToLower(dc.Hostname), "azureadkerberos") {
+			if dc.IsRODC || dc.IsEntraKerberos() {
 				continue
 			}
 			writable = append(writable, dc)

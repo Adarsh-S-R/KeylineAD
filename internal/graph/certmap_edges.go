@@ -36,10 +36,12 @@ func (c *postCtx) weakMappingEdges() {
 	var compat, weakMap bool
 	var compatDCs, weakDCs []string
 	for _, dc := range data.DCs {
-		if dc.StrongCertBinding != nil && *dc.StrongCertBinding != 2 {
+		// Only a value that was read counts, and not once the DC ignores it (a 0 from April 2023,
+		// any value from September 2025).
+		if lvl, ok := adcs.EffectiveStrongCertBinding(dc); ok && dc.StrongCertBinding != nil && lvl != 2 {
 			compat = true
-			compatDCs = append(compatDCs, fmt.Sprintf("%s (StrongCertificateBindingEnforcement=%d)", dc.Hostname, *dc.StrongCertBinding))
-			if *dc.StrongCertBinding == 0 {
+			compatDCs = append(compatDCs, fmt.Sprintf("%s (StrongCertificateBindingEnforcement=%d)", dc.Hostname, lvl))
+			if lvl == 0 {
 				weakMap = true
 				weakDCs = append(weakDCs, fmt.Sprintf("%s (StrongCertificateBindingEnforcement=0)", dc.Hostname))
 			}

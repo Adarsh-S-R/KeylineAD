@@ -177,3 +177,47 @@ func TestSupportState(t *testing.T) {
 		t.Error("2016 in 2025 should be supported")
 	}
 }
+
+func TestCertBindingCutoffs(t *testing.T) {
+	cases := []struct {
+		build           string
+		fullDef, forced bool
+	}{
+		{"14393.7784", false, false}, {"14393.7785", true, false}, {"14393.8421", true, false}, {"14393.8422", true, true},
+		{"17763.6892", false, false}, {"17763.6893", true, false}, {"17763.7791", true, false}, {"17763.7792", true, true},
+		{"20348.3206", false, false}, {"20348.3207", true, false}, {"20348.4170", true, false}, {"20348.4171", true, true},
+		{"25398.1424", false, false}, {"25398.1425", true, false}, {"25398.1848", true, false}, {"25398.1849", true, true},
+		{"26100.3193", false, false}, {"26100.3194", true, false}, {"26100.6583", true, false}, {"26100.6584", true, true},
+		// 2012 R2 has no February 2025 row: only September 2025 counts.
+		{"9600.22773", false, false}, {"9600.22774", true, true},
+		// No revision, unknown build or no build: never assumed patched.
+		{"20348", false, false}, {"22000.9999", false, false}, {"", false, false},
+	}
+	for _, c := range cases {
+		if got := CertBindingFullByDefault(c.build); got != c.fullDef {
+			t.Errorf("%s full by default: got %v", c.build, got)
+		}
+		if got := CertBindingForced(c.build); got != c.forced {
+			t.Errorf("%s forced: got %v", c.build, got)
+		}
+	}
+}
+
+func TestFixedIn(t *testing.T) {
+	cases := []struct {
+		build, id    string
+		fixed, known bool
+	}{
+		{"17763.6532", "CVE-2024-49019", true, true},
+		{"17763.6531", "CVE-2024-49019", false, true},
+		{"17763", "CVE-2024-49019", false, false},
+		{"", "CVE-2024-49019", false, false},
+		{"22000.100", "CVE-2024-49019", false, false},
+		{"17763.9999", "CVE-0000-0000", false, false},
+	}
+	for _, c := range cases {
+		if f, k := FixedIn(c.build, c.id); f != c.fixed || k != c.known {
+			t.Errorf("%s %s: got %v %v", c.build, c.id, f, k)
+		}
+	}
+}

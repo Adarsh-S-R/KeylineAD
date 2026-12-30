@@ -9,6 +9,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/patchlevel"
 )
 
 // EKU OIDs
@@ -393,17 +394,17 @@ func registerADCSChecks() {
 			// No CA is in NTAuth, so no certificate can be used for DC logon at all.
 			return secure()
 		}
-		probed := len(data.DCs) > 0
+		dcs := model.RealDCs(data.DCs) // the Entra Kerberos object is never probed and takes no logons
+		probed := len(dcs) > 0
 		var affected []model.AffectedObject
-		for _, dc := range data.DCs {
+		for _, dc := range dcs {
 			var reasons []string
 			if !dc.CertMappingRead && (dc.StrongCertBinding == nil || dc.CertMappingMethods == nil) {
 				probed = false // a missing value is the default only when the DC answered for both
 			}
-			if dc.StrongCertBinding != nil {
-				if *dc.StrongCertBinding == 0 {
-					reasons = append(reasons, "StrongCertificateBindingEnforcement=0")
-				}
+			// A leftover 0 is ignored once the DC has the April 2023 update (it acts as 1).
+			if lvl, ok := adcs.EffectiveStrongCertBinding(dc); ok && lvl == 0 {
+				reasons = append(reasons, "StrongCertificateBindingEnforcement=0")
 			}
 			if w := adcs.WeakMappingMethods(dc); w != "" {
 				reasons = append(reasons, w)
@@ -544,7 +545,17 @@ func registerADCSChecks() {
 			}
 			if t.SchemaVersion == 1 && t.EnrolleeSuppliesSubject && !t.RequiresManagerApproval &&
 				templateEnrollableByLowPriv(data, t, true) {
-				affected = append(affected, escTemplateObj(data, t, true))
+				// CVE-2024-49019 is fixed on the CA: skip the template when every CA that
+				// publishes it is known to have the November 2024 update.
+				patched, unread := esc15CAPatch(data, t)
+				if patched {
+					continue
+				}
+				o := escTemplateObj(data, t, true)
+				if unread {
+					o.DisplayName += " (CA patch level not read)"
+				}
+				affected = append(affected, o)
 			}
 		}
 		return r2Result(affected)
@@ -635,6 +646,39 @@ func certTemplateObj(t model.CertTemplate) model.AffectedObject {
 		DisplayName: t.Name,
 		DN:          t.DN,
 	}
+}
+
+// esc15CAPatch reports whether every CA publishing t has the CVE-2024-49019 fix (patched), and
+// whether any of them has an unknown patch level (unread). A CA the template is published on but
+// kad has no object for has an unknown build: the other CAs of the forest say nothing about it.
+func esc15CAPatch(data *model.ScanData, t model.CertTemplate) (patched, unread bool) {
+	cas := adcs.TemplateCAs(data, t)
+	if len(cas) == 0 {
+		return false, true
+	}
+	for _, name := range t.PublishedOnCAs {
+		found := false
+		for _, ca := range cas {
+			if strings.EqualFold(ca.Name, name) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, true
+		}
+	}
+	patched = true
+	for _, ca := range cas {
+		fixed, known := patchlevel.FixedIn(fpCABuild(data, ca), "CVE-2024-49019")
+		if !known {
+			unread = true
+		}
+		if !fixed {
+			patched = false
+		}
+	}
+	return patched, unread
 }
 
 // templatePublished returns true unless PublishedTemplatesCollected confirmed it is not published on any CA.

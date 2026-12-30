@@ -174,3 +174,24 @@ func SupportState(build int, now time.Time, window time.Duration) (name string, 
 	}
 	return s.Name, s.End, false, s.End.Sub(now) <= window, true
 }
+
+// FixedIn reports whether build contains the fix with this ID. known is false when the build or
+// its revision was not read, the build is not listed for the fix, or the ID is not in the table,
+// so a caller can keep a finding it cannot rule out.
+func FixedIn(build, id string) (fixed, known bool) {
+	v, ok := ParseBuild(build)
+	if !ok || !v.HasUBR {
+		return false, false
+	}
+	for _, f := range Fixes {
+		if f.ID != id {
+			continue
+		}
+		need, listed := f.Fixed[v.Build]
+		if !listed {
+			return false, false
+		}
+		return v.UBR >= need, true
+	}
+	return false, false
+}
