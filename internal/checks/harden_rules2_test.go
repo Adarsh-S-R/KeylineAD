@@ -523,7 +523,45 @@ func TestR2OUDelegations(t *testing.T) {
 	}
 	d.OUs = d.OUs[:1]
 	d.OUs[0].InheritableACEs = append(d.OUs[0].InheritableACEs, model.ACE{PrincipalSID: r2Dom + "-1501", IsAllow: true, AccessMask: 0x20, ObjectType: "f30e3bbe-9ff0-11d1-b603-0000f80367c1", InheritOnly: true, InheritedObjectType: "organizationalUnit"})
+	r2Run(t, "kad-cfg-031", d, model.OutcomeSecure, "gPLink write on child OUs of an OU that has none")
+	d.OUs = append(d.OUs, model.OU{Name: "Lab", DN: "OU=Lab,OU=Workstations,DC=corp,DC=local"})
 	r2Run(t, "kad-cfg-031", d, model.OutcomeVulnerable, "gPLink write on child OUs")
+}
+
+// An inherit-only grant on an OU gives nothing on the OU itself. The line says what it reaches:
+// child OUs that inherit it, or else the objects in the OU, and never child OUs that do not exist.
+func TestInheritOnlyOUGrantSaysWhatItReaches(t *testing.T) {
+	const ouDN = "OU=Plant,DC=corp,DC=local"
+	io := model.ACE{PrincipalSID: r2Dom + "-1500", PrincipalName: "floor", IsAllow: true, AccessMask: 0xF01FF, InheritOnly: true}
+	mk := func() *model.ScanData {
+		return &model.ScanData{
+			OUs:       []model.OU{{Name: "Plant", DN: ouDN, InheritableACEs: []model.ACE{io}}},
+			Accounts:  []model.Account{{SAMAccountName: "op1", DN: "CN=op1," + ouDN}, {SAMAccountName: "adm", DN: "CN=adm," + ouDN, AdminCount: 1}},
+			Computers: []model.Computer{{Name: "PC1", DN: "CN=PC1,CN=Racks," + ouDN}},
+			Groups:    []model.Group{{SAMAccountName: "locked", DN: "CN=locked," + ouDN, ACLProtected: true}},
+		}
+	}
+	line := func(label string, d *model.ScanData) string {
+		return r2Run(t, "kad-cfg-031", d, model.OutcomeVulnerable, label).AffectedObjects[0].DisplayName
+	}
+	if got := line("objects only", mk()); got != "floor -> Plant (the users and computers in it, not the OU itself)" {
+		t.Errorf("no child OU: %q", got)
+	}
+	d := mk()
+	d.Accounts, d.Computers = d.Accounts[1:], nil
+	if got := line("protected objects only", d); !strings.Contains(got, "nothing in it inherits the right now") {
+		t.Errorf("an admin and a protected group do not inherit: %q", got)
+	}
+	d = mk()
+	child := model.OU{Name: "Line 1", DN: "OU=Line 1," + ouDN, ACEs: []model.ACE{{PrincipalSID: io.PrincipalSID, IsAllow: true, AccessMask: 0xF01FF, IsInherited: true}}}
+	d.OUs = append(d.OUs, child)
+	if got := line("child OU", d); got != "floor -> Plant (child OUs)" {
+		t.Errorf("child OU inherits: %q", got)
+	}
+	d.OUs[1].ACEs = []model.ACE{{PrincipalSID: "S-1-5-18", IsAllow: true, AccessMask: 0xF01FF}}
+	if got := line("child OU without inheritance", d); strings.Contains(got, "child OUs") {
+		t.Errorf("the child OU has inheritance switched off: %q", got)
+	}
 }
 
 func TestR2TemplateKeySizeECC(t *testing.T) {

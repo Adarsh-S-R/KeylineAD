@@ -147,11 +147,13 @@ func registerAdditionalChecks() {
 
 	// Unprivileged Control over OUs and GPO Links: explicit grants on an OU (or grants that flow to
 	// its child OUs) that let a non-Tier-0 principal take over the OU, link a GPO or block
-	// inheritance; plus delegations on an OU that flow to computer objects when domain controllers
-	// sit beneath it. Grants inherited from a parent are reported on that parent.
+	// inheritance; unscoped grants that skip the OU itself and flow to the users, computers and
+	// groups below it; plus delegations on an OU that flow to computer objects when domain
+	// controllers sit beneath it. Grants inherited from a parent are reported on that parent.
 	Registry["kad-cfg-031"] = func(data *model.ScanData) model.CheckResult {
 		withACL := false
 		privOn := privilegedSIDsOn(data)
+		below := ouContents(data)
 		var dcDNs []string
 		for _, dc := range data.DCs {
 			if dc.DN != "" {
@@ -188,7 +190,8 @@ func registerAdditionalChecks() {
 					continue
 				}
 				iot := strings.ToLower(a.InheritedObjectType)
-				if (iot == "" || iot == "organizationalunit") && r2OUControl(a) {
+				inOU := below[ouDN]
+				if (iot == "" || iot == "organizationalunit") && r2OUControl(a) && inOU.childOUInherits(a.PrincipalSID) {
 					report(a, " (child OUs)")
 					continue
 				}
@@ -196,6 +199,12 @@ func registerAdditionalChecks() {
 				// computer objects.
 				if holdsDC && (iot == "" || iot == "computer") && r2DangerousControl(a) {
 					report(a, " (domain controller objects)")
+					continue
+				}
+				// Without a child OU there is no gPLink to write, only the objects below. A grant
+				// scoped to one class is ordinary delegation.
+				if iot == "" && r2OUTakeover(a) {
+					report(a, inOU.objectNote())
 				}
 			}
 		}
@@ -419,7 +428,7 @@ var additionalGuidance = map[string]guidanceEntry{
 		Remediation:   "Clear the attribute (Set-ADComputer <dc> -Clear msDS-AllowedToActOnBehalfOfOtherIdentity) and mark privileged accounts 'sensitive and cannot be delegated'.",
 	},
 	"Unprivileged Control over OUs and GPO Links": {
-		Description:   "Non-admin principals with write rights on an OU (or on its child OUs through an inheritable grant), its gPLink or gPOptions, or its DACL can link a malicious GPO, block inheritance or grant themselves control of every object beneath it. Delegations that flow to computer objects under an OU holding domain controllers are reported too.",
+		Description:   "Non-admin principals with write rights on an OU (or on its child OUs through an inheritable grant), its gPLink or gPOptions, or its DACL can link a malicious GPO, block inheritance or grant themselves control of every object beneath it. A grant on every kind of object that skips the OU itself is reported for the users, computers and groups it reaches. Delegations that flow to computer objects under an OU holding domain controllers are reported too.",
 		HackerInsight: "Check for WriteProperty on gPLink or GenericAll/WriteDacl on OUs, then link an attacker-controlled GPO or take over child objects.",
 		Remediation:   "Remove direct ACEs for non-admin principals on OUs; use scoped delegation groups limited to the intended object classes.",
 	},

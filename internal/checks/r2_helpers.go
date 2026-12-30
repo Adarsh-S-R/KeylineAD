@@ -176,15 +176,95 @@ const r2GPOptionsGUID = "f30e3bbf-9ff0-11d1-b603-0000f80367c1" // gPOptions (blo
 // r2OUControl reports whether an Allow ACE on an OU lets its holder take the OU over, link a
 // GPO to it or block inheritance on it.
 func r2OUControl(a model.ACE) bool {
-	m := a.AccessMask
-	if m&(aceGenericAll|aceGenericWrit|aceWriteDacl|aceWriteOwner) != 0 || m&0xF01FF == 0xF01FF {
+	if r2OUTakeover(a) {
 		return true
 	}
-	if m&aceWriteProp == 0 {
-		return false
-	}
 	ot := strings.ToLower(a.ObjectType)
-	return ot == "" || strings.Contains(ot, gpLinkGUID) || strings.Contains(ot, r2GPOptionsGUID)
+	return a.AccessMask&aceWriteProp != 0 && (strings.Contains(ot, gpLinkGUID) || strings.Contains(ot, r2GPOptionsGUID))
+}
+
+// r2OUTakeover is the part of r2OUControl that takes over any kind of object: full control, generic
+// write, DACL or owner change, or a write to all properties.
+func r2OUTakeover(a model.ACE) bool {
+	m := a.AccessMask
+	return m&(aceGenericAll|aceGenericWrit|aceWriteDacl|aceWriteOwner) != 0 || m&0xF01FF == 0xF01FF ||
+		(m&aceWriteProp != 0 && a.ObjectType == "")
+}
+
+// ouBelow is what sits anywhere below one OU.
+type ouBelow struct {
+	ous   []model.OU
+	kinds map[string]bool // users, computers and groups that inherit the OU's permissions
+}
+
+// ouContents maps the lower-case DN of each OU to what sits below it. Protected objects
+// (AdminSDHolder, or inheritance switched off) are left out: nothing granted on the OU reaches them.
+func ouContents(data *model.ScanData) map[string]*ouBelow {
+	out := map[string]*ouBelow{}
+	for _, o := range data.OUs {
+		out[strings.ToLower(o.DN)] = &ouBelow{kinds: map[string]bool{}}
+	}
+	above := func(dn string, put func(*ouBelow)) {
+		for i, c := range dn {
+			if c == ',' {
+				if b := out[dn[i+1:]]; b != nil {
+					put(b)
+				}
+			}
+		}
+	}
+	for _, o := range data.OUs {
+		above(strings.ToLower(o.DN), func(b *ouBelow) { b.ous = append(b.ous, o) })
+	}
+	add := func(dn, kind string, protected bool) {
+		if !protected {
+			above(strings.ToLower(dn), func(b *ouBelow) { b.kinds[kind] = true })
+		}
+	}
+	for _, a := range data.Accounts {
+		add(a.DN, "users", a.ACLProtected || a.IsPrivileged || a.AdminCount > 0)
+	}
+	for _, c := range data.Computers {
+		add(c.DN, "computers", c.ACLProtected)
+	}
+	for _, g := range data.Groups {
+		add(g.DN, "groups", g.ACLProtected || g.IsPrivileged || g.AdminCount > 0)
+	}
+	return out
+}
+
+// childOUInherits reports whether an OU below inherits a right of this principal. A child whose
+// permissions were not read counts, a child that was read and does not carry the right does not
+// (inheritance is switched off there).
+func (b ouBelow) childOUInherits(sid string) bool {
+	for _, o := range b.ous {
+		if len(o.ACEs) == 0 && len(o.InheritableACEs) == 0 {
+			return true
+		}
+		for _, a := range append(o.ACEs[:len(o.ACEs):len(o.ACEs)], o.InheritableACEs...) {
+			if a.IsInherited && a.PrincipalSID == sid {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// objectNote names what a grant that skips the OU itself reaches.
+func (b ouBelow) objectNote() string {
+	var kinds []string
+	for _, k := range []string{"users", "computers", "groups"} {
+		if b.kinds[k] {
+			kinds = append(kinds, k)
+		}
+	}
+	switch len(kinds) {
+	case 0:
+		return " (objects created in it later, not the OU itself; nothing in it inherits the right now)"
+	case 1:
+		return " (the " + kinds[0] + " in it, not the OU itself)"
+	}
+	return " (the " + strings.Join(kinds[:len(kinds)-1], ", ") + " and " + kinds[len(kinds)-1] + " in it, not the OU itself)"
 }
 
 // r2AdminSDExcluded returns the operator group SIDs that dSHeuristics' dwAdminSDExMask (16th
