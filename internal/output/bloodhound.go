@@ -13,6 +13,7 @@ import (
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
+	"github.com/Adarsh-S-R/KeylineAD/internal/logon"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 )
@@ -65,21 +66,40 @@ type bhSession struct {
 	ComputerSID string `json:"ComputerSID"`
 }
 
+// bhLocalGroup is a local group of a host. BloodHound CE draws AdminTo, CanPSRemote and
+// ExecuteDCOM from its members, picking the group by the end of its id (-544, -580, -562).
+type bhLocalGroup struct {
+	ObjectIdentifier string             `json:"ObjectIdentifier"`
+	Name             string             `json:"Name"`
+	Collected        bool               `json:"Collected"`
+	Results          []bhTypedPrincipal `json:"Results"`
+	LocalNames       []any              `json:"LocalNames"`
+}
+
+// bhUserRight lists who holds a user right on a host.
+type bhUserRight struct {
+	Privilege  string             `json:"Privilege"`
+	Collected  bool               `json:"Collected"`
+	Results    []bhTypedPrincipal `json:"Results"`
+	LocalNames []any              `json:"LocalNames"`
+}
+
 type bhComputer struct {
-	ObjectIdentifier   string                        `json:"ObjectIdentifier"`
-	Properties         map[string]any                `json:"Properties"`
-	PrimaryGroupSID    string                        `json:"PrimaryGroupSID,omitempty"`
-	AllowedToDelegate  []bhTypedPrincipal            `json:"AllowedToDelegate"`
-	AllowedToAct       []bhTypedPrincipal            `json:"AllowedToAct"`
-	DumpSMSAPassword   []bhTypedPrincipal            `json:"DumpSMSAPassword"`
-	Aces               []bhACE                       `json:"Aces"`
-	Sessions           bhCollected[bhSession]        `json:"Sessions"`
-	LocalAdmins        bhCollected[bhTypedPrincipal] `json:"LocalAdmins"`
-	RemoteDesktopUsers bhCollected[bhTypedPrincipal] `json:"RemoteDesktopUsers"`
-	PSRemoteUsers      bhCollected[bhTypedPrincipal] `json:"PSRemoteUsers"`
-	DcomUsers          bhCollected[bhTypedPrincipal] `json:"DcomUsers"`
-	IsACLProtected     bool                          `json:"IsACLProtected"`
-	IsDeleted          bool                          `json:"IsDeleted"`
+	ObjectIdentifier  string                 `json:"ObjectIdentifier"`
+	Properties        map[string]any         `json:"Properties"`
+	PrimaryGroupSID   string                 `json:"PrimaryGroupSID,omitempty"`
+	AllowedToDelegate []bhTypedPrincipal     `json:"AllowedToDelegate"`
+	AllowedToAct      []bhTypedPrincipal     `json:"AllowedToAct"`
+	DumpSMSAPassword  []bhTypedPrincipal     `json:"DumpSMSAPassword"`
+	Aces              []bhACE                `json:"Aces"`
+	Sessions          bhCollected[bhSession] `json:"Sessions"`
+	LocalGroups       []bhLocalGroup         `json:"LocalGroups"`
+	UserRights        []bhUserRight          `json:"UserRights"`
+	// IsDC and DomainSID give BloodHound CE its DCFor edge.
+	IsDC           bool   `json:"IsDC"`
+	DomainSID      string `json:"DomainSID"`
+	IsACLProtected bool   `json:"IsACLProtected"`
+	IsDeleted      bool   `json:"IsDeleted"`
 }
 
 type bhGroup struct {
@@ -425,15 +445,40 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		}
 		return fmt.Sprintf("%s-%d", dom.sid, id)
 	}
-	principals := func(dom *bhDomainInfo, sids []string) bhCollected[bhTypedPrincipal] {
-		out := bhCollected[bhTypedPrincipal]{Collected: true, Results: []bhTypedPrincipal{}}
-		for _, sid := range sids {
-			out.Results = append(out.Results, bhTypedPrincipal{ObjectIdentifier: dom.id(sid), ObjectType: "Base"})
+	// hostAccess writes who is in the local groups of a host. A scan does not say which hosts it
+	// read, so only a group with members, which must have been read, is written as collected.
+	hostAccess := func(dom *bhDomainInfo, sid, host string, isDC bool, admins, rdp, psRemote, dcom []string) ([]bhLocalGroup, []bhUserRight) {
+		groups, rights := []bhLocalGroup{}, []bhUserRight{}
+		for _, g := range []struct {
+			rid, name string
+			members   []string
+		}{{"544", "ADMINISTRATORS", admins}, {"555", "REMOTE DESKTOP USERS", rdp}, {"562", "DISTRIBUTED COM USERS", dcom}, {"580", "REMOTE MANAGEMENT USERS", psRemote}} {
+			lg := bhLocalGroup{ObjectIdentifier: sid + "-" + g.rid, Name: g.name + "@" + strings.ToUpper(host), Collected: true, LocalNames: []any{}}
+			if isDC {
+				// A DC has the built-in groups of its domain. groups.json names them, and
+				// BloodHound CE leaves a group with this name as it is.
+				lg.ObjectIdentifier, lg.Name = dom.id("S-1-5-32-"+g.rid), "IGNOREME"
+			}
+			for _, m := range g.members {
+				if id := dom.id(m); id != "" && id != lg.ObjectIdentifier {
+					lg.Results = append(lg.Results, bhTypedPrincipal{ObjectIdentifier: id, ObjectType: "Base"})
+				}
+			}
+			if len(lg.Results) == 0 {
+				continue
+			}
+			groups = append(groups, lg)
+			if g.rid == "555" {
+				// Being in Remote Desktop Users is not enough for BloodHound CE: it draws CanRDP
+				// only for members that hold the logon right too. The list kad keeps is of
+				// principals that can log on.
+				rights = append(rights, bhUserRight{Privilege: "SeRemoteInteractiveLogonRight", Collected: true, Results: lg.Results, LocalNames: []any{}})
+			}
 		}
-		return out
+		return groups, rights
 	}
 	sessions := func(compSID string, raw []string) bhCollected[bhSession] {
-		out := bhCollected[bhSession]{Collected: true, Results: []bhSession{}}
+		out := bhCollected[bhSession]{Results: []bhSession{}}
 		for _, r := range raw {
 			u := strings.TrimSpace(r)
 			if !strings.HasPrefix(strings.ToUpper(u), "S-1-") {
@@ -446,6 +491,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 				out.Results = append(out.Results, bhSession{UserSID: u, ComputerSID: compSID})
 			}
 		}
+		out.Collected = len(out.Results) > 0 // no session: the host may not have been read
 		return out
 	}
 	timeOr := func(t *time.Time) int64 {
@@ -516,7 +562,8 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	// Computers (regular + DCs)
 	var computers []bhComputer
 	seenCompSID := map[string]bool{}
-	for _, dc := range data.DCs {
+	dcLogon := logon.New(data)
+	for i, dc := range data.DCs {
 		if dc.SID == "" {
 			continue
 		}
@@ -526,18 +573,28 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		for _, sid := range dc.AllowedToActPrincipals {
 			actTargets = append(actTargets, bhTypedPrincipal{ObjectIdentifier: dom.id(sid), ObjectType: "Base"})
 		}
+		// As in kad's own graph: where the policies were read, they say who can use Remote Desktop
+		// on a DC, not the group alone.
+		rdp := dc.CanRDP
+		if grants, known := dcLogon.RemoteDesktop(i, func(sid string) bool { return !acl.IsPrivilegedSID(sid) }); known {
+			rdp = nil
+			for _, g := range grants {
+				rdp = append(rdp, g.SID)
+			}
+		}
+		localGroups, userRights := hostAccess(dom, dc.SID, dc.Hostname, true, dc.LocalAdmins, rdp, dc.CanPSRemote, dc.ExecuteDCOM)
 		computers = append(computers, bhComputer{
-			ObjectIdentifier:   dc.SID,
-			PrimaryGroupSID:    primaryGroup(dom, 0, 516),
-			AllowedToDelegate:  []bhTypedPrincipal{},
-			AllowedToAct:       nonNilSlice(actTargets),
-			DumpSMSAPassword:   nonNilSlice(smsaOn[strings.ToLower(dc.DN)]),
-			Aces:               objACEs(dom, dc.DN, "computer", dc.ACEs, dc.OwnerSID),
-			Sessions:           sessions(dc.SID, dc.ActiveSessions),
-			LocalAdmins:        principals(dom, dc.LocalAdmins),
-			RemoteDesktopUsers: principals(dom, dc.CanRDP),
-			PSRemoteUsers:      principals(dom, dc.CanPSRemote),
-			DcomUsers:          principals(dom, dc.ExecuteDCOM),
+			ObjectIdentifier:  dc.SID,
+			PrimaryGroupSID:   primaryGroup(dom, 0, 516),
+			AllowedToDelegate: []bhTypedPrincipal{},
+			AllowedToAct:      nonNilSlice(actTargets),
+			DumpSMSAPassword:  nonNilSlice(smsaOn[strings.ToLower(dc.DN)]),
+			Aces:              objACEs(dom, dc.DN, "computer", dc.ACEs, dc.OwnerSID),
+			Sessions:          sessions(dc.SID, dc.ActiveSessions),
+			LocalGroups:       localGroups,
+			UserRights:        userRights,
+			IsDC:              !dc.AzureADKerberos, // the Entra Kerberos server object is no host
+			DomainSID:         dom.sid,
 			Properties: map[string]any{
 				"name":                    strings.ToUpper(dc.Hostname),
 				"domain":                  dom.fqdn,
@@ -565,18 +622,18 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		if host == "" {
 			host = c.Name + "." + dom.fqdn
 		}
+		localGroups, userRights := hostAccess(dom, c.SID, host, false, c.LocalAdmins, c.CanRDP, c.CanPSRemote, c.ExecuteDCOM)
 		computers = append(computers, bhComputer{
-			ObjectIdentifier:   c.SID,
-			PrimaryGroupSID:    primaryGroup(dom, c.PrimaryGroupID, 0),
-			AllowedToDelegate:  delegTargets(c.AllowedToDelegateTo, dom),
-			AllowedToAct:       nonNilSlice(actTargets),
-			DumpSMSAPassword:   nonNilSlice(smsaOn[strings.ToLower(c.DN)]),
-			Aces:               objACEs(dom, c.DN, "computer", nil, ""),
-			Sessions:           sessions(c.SID, c.ActiveSessions),
-			LocalAdmins:        principals(dom, c.LocalAdmins),
-			RemoteDesktopUsers: principals(dom, c.CanRDP),
-			PSRemoteUsers:      principals(dom, c.CanPSRemote),
-			DcomUsers:          principals(dom, c.ExecuteDCOM),
+			ObjectIdentifier:  c.SID,
+			PrimaryGroupSID:   primaryGroup(dom, c.PrimaryGroupID, 0),
+			AllowedToDelegate: delegTargets(c.AllowedToDelegateTo, dom),
+			AllowedToAct:      nonNilSlice(actTargets),
+			DumpSMSAPassword:  nonNilSlice(smsaOn[strings.ToLower(c.DN)]),
+			Aces:              objACEs(dom, c.DN, "computer", nil, ""),
+			Sessions:          sessions(c.SID, c.ActiveSessions),
+			LocalGroups:       localGroups,
+			UserRights:        userRights,
+			DomainSID:         dom.sid,
 			Properties: map[string]any{
 				"name":                    strings.ToUpper(host),
 				"samaccountname":          strings.TrimSuffix(c.Name, "$") + "$",

@@ -132,8 +132,9 @@ func TestHardenBHExportShapes(t *testing.T) {
 		t.Fatalf("primary group: %s", user.PrimaryGroupSID)
 	}
 	comp := files["computers.json"].Data.([]bhComputer)[0]
-	if len(comp.LocalAdmins.Results) != 1 || comp.LocalAdmins.Results[0].ObjectIdentifier != "CORP.LOCAL-S-1-5-32-544" {
-		t.Fatalf("local admins: %+v", comp.LocalAdmins)
+	if len(comp.LocalGroups) != 1 || comp.LocalGroups[0].ObjectIdentifier != sid+"-1201-544" ||
+		comp.LocalGroups[0].Results[0].ObjectIdentifier != "CORP.LOCAL-S-1-5-32-544" {
+		t.Fatalf("local groups: %+v", comp.LocalGroups)
 	}
 	if len(comp.Sessions.Results) != 1 || comp.Sessions.Results[0].UserSID != sid+"-1101" {
 		t.Fatalf("sessions: %+v", comp.Sessions)
