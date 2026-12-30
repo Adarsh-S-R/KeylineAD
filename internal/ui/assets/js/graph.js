@@ -243,10 +243,11 @@ export async function runCypher(query) {
       const rows = res.rows || [];
       const nodes = res.view?.nodes || [];
       applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `Cypher ${res.elapsedMs}ms, ${rows.length} rows`);
-      renderCypherTable(res.columns || [], rows);
+      renderCypherTable(res.columns || [], rows, res.note);
+      if (res.note) showToast(res.note);
       if (rows.length > 0 && nodes.length === 0) {
         switchGraphSideTab("rows");
-      } else if (rows.length === 0) {
+      } else if (rows.length === 0 && !res.note) {
         showToast("Cypher query matched 0 rows");
       }
     } catch (err) {
@@ -510,12 +511,14 @@ function populateNodeDatalist(nodes) {
   });
 }
 
-function renderCypherTable(cols, rows) {
+// note is the server's reason why the query stopped early, if it did.
+function renderCypherTable(cols, rows, note) {
   qs("cypherRowCount").textContent = String(rows.length);
   const wrap = qs("cypherRowsWrap");
   wrap.innerHTML = "";
+  if (note) wrap.appendChild(el("p", "rows-empty", note));
   if (rows.length === 0) {
-    wrap.appendChild(el("p", "rows-empty", "No rows returned"));
+    if (!note) wrap.appendChild(el("p", "rows-empty", "No rows returned"));
     return;
   }
   const table = el("table");
