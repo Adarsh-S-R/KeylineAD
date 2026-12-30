@@ -369,6 +369,9 @@ type Trust struct {
 	TrustPartner string `json:"trustPartner,omitempty"`
 	FlatName     string `json:"flatName,omitempty"`
 	PartnerSID   string `json:"partnerSID,omitempty"`
+	// TGTDelegationUnknown is true when the input does not say whether TrustAttributes has 0x800
+	// (TGT delegation across the trust), as older SharpHound data does not.
+	TGTDelegationUnknown bool `json:"tgtDelegationUnknown,omitempty"`
 	// SourceDomainSID / SourceDomain name the domain that holds this trusted-domain object when
 	// the input covers several domains; empty means the primary domain.
 	SourceDomainSID string `json:"sourceDomainSID,omitempty"`

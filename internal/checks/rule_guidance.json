@@ -2991,6 +2991,23 @@
     ]
   },
   {
+    "id": "kad-cfg-077",
+    "name": "TGT Delegation Allowed Across an Inbound Trust",
+    "description": "Another domain trusts this one, and this side of the trust allows ticket-granting tickets to be delegated across it (TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION, 0x800 in trustAttributes). When an account of this domain signs in to a server with unconstrained delegation in the other domain, that server receives the account's TGT and can act as the account here. The flag is off by default since the July 2019 updates, so somebody turned it on. Trusts inside the forest, quarantined trusts and trusts that also carry the flag that forbids delegation (0x200) are not reported.",
+    "hacker_insight": "Whoever controls a server with unconstrained delegation in the other forest makes a domain controller of this one sign in to it (printer or file service coercion), keeps the TGT of the DC and replicates every password hash. The forest is then no boundary: a takeover of the partner is a takeover here.",
+    "verification_cmd": "Get-ADTrust -Filter * | Where-Object { $_.Direction -ne 'Outbound' } | Select-Object Name,Direction,TGTDelegation,@{n='Attributes';e={'0x{0:x}' -f $_.TrustAttributes}}",
+    "remediation_summary": "Turn TGT delegation off for the trust. First find the services in the other domain that depend on it (Security events 4768 and 4769 whose service is there) and move them to constrained or resource-based delegation.",
+    "remediation_cli": "netdom trust <this domain> /domain:<domain that trusts it> /EnableTGTDelegation:No",
+    "remediation_gui": "There is no GUI switch; run netdom on a domain controller of this, the trusted, domain.",
+    "validation_cmd": "netdom trust <this domain> /domain:<domain that trusts it> /EnableTGTDelegation",
+    "references": [
+      "ANSSI: Active Directory checklist, vuln3_trusts_tgt_deleg",
+      "Microsoft KB4490425: Updates to TGT delegation across incoming trusts in Windows Server",
+      "MS-KILE 3.3.5.7.5: Cross-Domain Trust and Referrals",
+      "MITRE ATT&CK T1558: Steal or Forge Kerberos Tickets"
+    ]
+  },
+  {
     "id": "kad-cfg-079",
     "name": "Remote Desktop Logon Right on Domain Controllers Given to Non-Administrators",
     "description": "The policy that wins on a writable domain controller gives 'Allow log on through Remote Desktop Services' (SeRemoteInteractiveLogonRight) to a user or group outside Tier 0. The right alone opens no session: Windows also asks for membership of Remote Desktop Users, which the principals listed here do not have. Those that have both are reported by kad-pam-049 instead. Holding the right leaves one group membership between them and a session on a domain controller. The Remote Desktop Users group itself, administrators and principals that a deny right covers are not reported. By default only administrators hold the right on domain controllers.",

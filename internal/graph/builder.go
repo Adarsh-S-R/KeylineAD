@@ -1196,8 +1196,8 @@ func Build(data *model.ScanData) *Graph {
 			// AbuseTGTDelegation: the partner trusts us, so our DCs authenticate to its hosts, and
 			// our side of the trust lets TGTs be delegated across it (0x800). Whoever controls the
 			// partner coerces one of our DCs to an unconstrained-delegation host there and keeps
-			// the DC's TGT.
-			if inbound && tr.TrustAttributes&0x800 != 0 {
+			// the DC's TGT. NO_TGT_DELEGATION (0x200) and quarantine (0x4) switch it off again.
+			if inbound && tr.TrustAttributes&0x800 != 0 && tr.TrustAttributes&(0x4|0x200) == 0 {
 				addEdge(partnerID, domTargetID, "AbuseTGTDelegation", false, false,
 					strings.ToUpper(partnerFQDN)+" trusts "+domainFQDN+" and the trust has CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION (0x800, trustAttributes="+attrs+"): a DC of "+domainFQDN+" coerced to an unconstrained-delegation host in "+strings.ToUpper(partnerFQDN)+" leaves its TGT there",
 					coerceDCPoC(cmdf("an unconstrained-delegation host in %s", partnerFQDN), shellCmd("<that_host>"), strings.ToLower(domainFQDN)),
