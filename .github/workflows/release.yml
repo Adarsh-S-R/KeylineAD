@@ -78,13 +78,16 @@ jobs:
               -ldflags="-s -w -X main.version=${VERSION}" \
               -o "${stage}/${bin}" ./cmd/kad
 
-            cp LICENSE NOTICE README.md "${stage}/"
+            # Files go into the archives by name: an entry for "." would change the permissions of
+            # the folder they are unpacked in.
+            files=(LICENSE NOTICE README.md THIRD_PARTY_NOTICES)
+            cp "${files[@]}" "${stage}/"
 
             archive="kad_${VERSION}_${os}_${arch}"
             if [ "$os" = "windows" ]; then
-              (cd "$stage" && zip -q -r "${OLDPWD}/dist/${archive}.zip" .)
+              (cd "$stage" && zip -q "${OLDPWD}/dist/${archive}.zip" "$bin" "${files[@]}")
             else
-              tar -C "$stage" -czf "dist/${archive}.tar.gz" .
+              tar -C "$stage" -czf "dist/${archive}.tar.gz" "$bin" "${files[@]}"
             fi
             rm -rf "$stage"
           done
