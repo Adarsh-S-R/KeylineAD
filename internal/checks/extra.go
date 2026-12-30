@@ -758,10 +758,11 @@ const r2HardenedPathsKey = `software\policies\microsoft\windows\networkprovider\
 // netlogon) requires mutual authentication and integrity.
 func r2HardenedPath(gpos []model.GPO, share string) bool {
 	v, _, set := gposcope.Winning(gpos, func(g model.GPO) (string, bool) {
-		for k, val := range g.RegistrySettings {
+		// In name order, so that the entry for every server (\\*\SYSVOL) comes before one for a single server.
+		for _, k := range sortedKeys(g.RegistrySettings) {
 			lk := strings.ToLower(k)
 			if strings.HasPrefix(lk, r2HardenedPathsKey) && strings.Contains(lk[len(r2HardenedPathsKey):], share) {
-				return fmt.Sprint(val), true
+				return fmt.Sprint(g.RegistrySettings[k]), true
 			}
 		}
 		return "", false

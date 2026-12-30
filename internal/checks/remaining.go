@@ -671,7 +671,8 @@ func registerRemainingChecks() {
 					}
 				}
 			}
-			for key, members := range g.RestrictedGroups {
+			for _, key := range sortedKeys(g.RestrictedGroups) {
+				members := g.RestrictedGroups[key]
 				k := strings.ToLower(strings.TrimSpace(key))
 				switch {
 				case strings.HasSuffix(k, "__members"):

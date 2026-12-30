@@ -2,6 +2,7 @@ package checks
 
 import (
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -113,6 +114,17 @@ func notEvaluable(reason string) model.CheckResult {
 		Outcome:            model.OutcomeNotEvaluable,
 		NotEvaluableReason: reason,
 	}
+}
+
+// sortObjects orders objects that came out of a map. Two domains can hold the same name, so the DN
+// decides between equal ones.
+func sortObjects(objs []model.AffectedObject) {
+	sort.Slice(objs, func(i, j int) bool {
+		if objs[i].DisplayName != objs[j].DisplayName {
+			return objs[i].DisplayName < objs[j].DisplayName
+		}
+		return objs[i].DN < objs[j].DN
+	})
 }
 
 func accountObj(a model.Account) model.AffectedObject {

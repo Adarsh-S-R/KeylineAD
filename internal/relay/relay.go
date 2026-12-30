@@ -445,7 +445,12 @@ func sortedVictims(m map[string]host) []host {
 	for _, h := range m {
 		out = append(out, h)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].name != out[j].name {
+			return out[i].name < out[j].name
+		}
+		return out[i].sid < out[j].sid
+	})
 	return out
 }
 

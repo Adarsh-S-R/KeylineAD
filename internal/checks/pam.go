@@ -101,7 +101,7 @@ func registerPAMChecks() {
 		if len(affected) == 0 {
 			return secure()
 		}
-		sort.Slice(affected, func(i, j int) bool { return affected[i].DisplayName < affected[j].DisplayName })
+		sortObjects(affected)
 		return vulnerable(len(affected), affected...)
 	}
 
@@ -340,7 +340,7 @@ func registerPAMChecks() {
 		if len(affected) == 0 {
 			return secure()
 		}
-		sort.Slice(affected, func(i, j int) bool { return affected[i].DisplayName < affected[j].DisplayName })
+		sortObjects(affected)
 		return vulnerable(len(affected), affected...)
 	}
 
