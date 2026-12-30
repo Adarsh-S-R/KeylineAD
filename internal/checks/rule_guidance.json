@@ -582,7 +582,7 @@
   {
     "id": "kad-dir-017",
     "name": "Insecure RODC Configuration",
-    "description": "Read-Only Domain Controllers (RODCs) must have restricted Password Replication Policies (PRP) to prevent credential caching for unauthorized users. kad flags an RODC with no msDS-NeverRevealGroup deny list, no ManagedBy delegation, or an Allowed list that names a broad principal (Everyone, Authenticated Users, BUILTIN\\Users, Domain Users or Domain Computers, by SID or exact DN). The default Allowed RODC Password Replication Group is not broad.",
+    "description": "Read-Only Domain Controllers (RODCs) must have restricted Password Replication Policies (PRP) to prevent credential caching for unauthorized users. kad flags an RODC with no msDS-NeverRevealGroup deny list, no ManagedBy delegation, or an Allowed list that names a broad principal (Everyone, Authenticated Users, BUILTIN\\Users, Domain Users or Domain Computers, by SID or exact DN). It also flags a Tier-0 group or account named on the Allowed list that only the denied list keeps from being cached: deny wins, so nothing is cached while that holds, but one change to the denied list exposes it (without the denial kad-pam-024 reports it). The default Allowed RODC Password Replication Group is not broad.",
     "hacker_insight": "Attackers compromise the RODC host to extract cached credentials from the NTDS.dit file. This provides lateral movement paths into the production environment.",
     "verification_cmd": "Get-ADDomainController -Filter 'IsReadOnly -eq $true' | ForEach-Object { Get-ADDomainControllerPasswordReplicationPolicy -Identity $_ -Allowed }",
     "remediation_summary": "Configure the Password Replication Policy to only allow necessary accounts to cache credentials.",
@@ -1643,7 +1643,7 @@
   {
     "id": "kad-pam-010",
     "name": "Privileged Credentials Cached on RODC",
-    "description": "Read-Only Domain Controllers (RODCs) may cache credentials for users who are not authorized to be on the RODC. If the RODC is compromised, these credentials can be extracted. Secure state requires strict control over the Password Replication Policy (PRP).",
+    "description": "Read-Only Domain Controllers (RODCs) may cache credentials for users who are not authorized to be on the RODC. If the RODC is compromised, these credentials can be extracted. Secure state requires strict control over the Password Replication Policy (PRP). kad reads msDS-RevealedList, the accounts whose current secrets the RODC holds. Where the server has no such list it falls back to msDS-RevealedUsers, which also keeps accounts whose password has changed since, and the finding says so. An empty list is not evaluated, because an RODC always caches at least its own account.",
     "hacker_insight": "Attackers compromise an RODC and extract cached credentials of users who have authenticated against it, leading to further lateral movement.",
     "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicyUsage -Identity <RODC> -RevealedAccounts",
     "remediation_summary": "Deny caching for privileged accounts on the RODC, then reset the password of each listed account, because the RODC already holds the current one.",
@@ -1847,7 +1847,7 @@
   {
     "id": "kad-pam-024",
     "name": "RODC Password Replication Policy Allows Privileged Accounts",
-    "description": "An RODC may cache the password of a privileged account or group: the account is (transitively) in the RODC's Allowed list (msDS-RevealOnDemandGroup) and not (transitively) in its Denied list (msDS-NeverRevealGroup) or the Denied RODC Password Replication Group. Deny wins on an RODC, so allowed-but-denied accounts are not reported.",
+    "description": "An RODC may cache the password of a privileged account or group: the account is (transitively) in the RODC's Allowed list (msDS-RevealOnDemandGroup) and not (transitively) in its Denied list (msDS-NeverRevealGroup) or the Denied RODC Password Replication Group. Deny wins on an RODC, so allowed-but-denied accounts are not reported here; a Tier-0 group named on the Allowed list is still in kad-dir-017.",
     "hacker_insight": "Exposure of privileged credentials on RODCs allows attackers to bypass domain security.",
     "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Allowed",
     "remediation_summary": "Remove privileged groups from the RODC Allowed list.",

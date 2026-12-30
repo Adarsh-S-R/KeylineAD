@@ -444,10 +444,19 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 		dc.AzureADKerberos = strings.EqualFold(e.GetAttributeValue("cn"), "AzureADKerberos") ||
 			strings.EqualFold(e.GetAttributeValue("sAMAccountName"), "AzureADKerberos$")
 		// msDS-RevealedList is a constructed attribute, which a DC may leave out of a subtree
-		// search. Ask each RODC's own object for it when the search gave nothing.
+		// search. Ask each RODC's own object for it when the search gave nothing. Samba and
+		// directory snapshots do not have it at all; there msDS-RevealedUsers, the stored attribute
+		// it is made from, still says whose secrets the RODC received.
 		if dc.IsRODC && !dc.AzureADKerberos && len(dc.RevealedList) == 0 && dc.DN != "" {
-			if be, err := c.searchBase(dc.DN, []string{"msDS-RevealedList"}); err == nil && be != nil {
-				dc.RevealedList = revealedDNs(be.GetAttributeValues("msDS-RevealedList"))
+			if be, err := c.searchBase(dc.DN, []string{"msDS-RevealedList", "msDS-RevealedUsers"}); err == nil && be != nil {
+				if vals, err := c.rangedValues(be, "msDS-RevealedList"); err == nil {
+					dc.RevealedList = revealedDNs(vals)
+				}
+				if len(dc.RevealedList) == 0 {
+					if vals, err := c.rangedValues(be, "msDS-RevealedUsers"); err == nil {
+						dc.RevealedUsers = revealedDNs(vals)
+					}
+				}
 			}
 		}
 		dcs = append(dcs, dc)
@@ -486,8 +495,8 @@ func (c *Client) CollectSchemaAttributeNames() (map[string]string, error) {
 	return out, nil
 }
 
-// revealedDNs turns msDS-RevealedList values (DN-String, one per cached secret attribute) into
-// the distinct account DNs.
+// revealedDNs turns msDS-RevealedList (DN-String) or msDS-RevealedUsers (DN-Binary) values, one
+// per cached secret attribute, into the distinct account DNs.
 func revealedDNs(vals []string) []string {
 	var out []string
 	seen := map[string]bool{}

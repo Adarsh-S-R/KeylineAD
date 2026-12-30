@@ -224,6 +224,63 @@ func checkNTLMv1OnDCs(data *model.ScanData) model.CheckResult {
 	return secure()
 }
 
+// privScope returns the lower-case DNs of the protected groups and of everybody in them.
+func privScope(data *model.ScanData) (privGroups, privMembers map[string]bool) {
+	privGroups = map[string]bool{}
+	for _, g := range data.Groups {
+		if protectedGroup(g.SID) {
+			privGroups[strings.ToLower(g.DN)] = true
+		}
+	}
+	privMembers = protectedMembers(data.Groups)
+	for _, a := range data.Accounts {
+		if a.IsPrivileged {
+			privMembers[strings.ToLower(a.DN)] = true
+		}
+	}
+	return privGroups, privMembers
+}
+
+func rodcs(data *model.ScanData) []model.DomainController {
+	var out []model.DomainController
+	for _, dc := range data.DCs {
+		if dc.IsRODC {
+			out = append(out, dc)
+		}
+	}
+	return out
+}
+
+// rodcDenied returns the test for whether the RODC may not cache the account or group with the
+// given DN: it is, directly or nested, in the RODC's msDS-NeverRevealGroup or in the Denied RODC
+// Password Replication Group. Deny wins over the allowed list.
+func rodcDenied(data *model.ScanData, dc model.DomainController) func(dn string) bool {
+	deny := append([]string(nil), dc.NeverReveal...)
+	for _, g := range data.Groups {
+		if strings.HasSuffix(g.SID, "-572") {
+			deny = append(deny, g.DN)
+			break
+		}
+	}
+	dGroups, dMembers := r2Expand(data, deny)
+	memberOf := map[string][]string{}
+	for _, a := range data.Accounts {
+		memberOf[strings.ToLower(a.DN)] = a.MemberOf
+	}
+	return func(dn string) bool {
+		l := strings.ToLower(dn)
+		if dGroups[l] || dMembers[l] {
+			return true
+		}
+		for _, m := range memberOf[l] {
+			if dGroups[strings.ToLower(m)] {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 func registerRemainingChecks() {
 
 	// Anonymous LDAP Access to the Directory (dSHeuristics 7th character = 2)
@@ -375,25 +432,6 @@ func registerRemainingChecks() {
 	}
 
 	// RODC checks
-	privScope := func(data *model.ScanData) (privGroups, privMembers map[string]bool) {
-		privGroups = map[string]bool{}
-		for _, g := range data.Groups {
-			if protectedGroup(g.SID) {
-				privGroups[strings.ToLower(g.DN)] = true
-			}
-		}
-		return privGroups, protectedMembers(data.Groups)
-	}
-	rodcs := func(data *model.ScanData) []model.DomainController {
-		var out []model.DomainController
-		for _, dc := range data.DCs {
-			if dc.IsRODC {
-				out = append(out, dc)
-			}
-		}
-		return out
-	}
-
 	// RODC reveals privileged accounts: a privileged account (or group) whose password the RODC
 	// may cache - transitively in its Allowed list (msDS-RevealOnDemandGroup) and not transitively
 	// in its Denied list (msDS-NeverRevealGroup) or the Denied RODC Password Replication Group.
@@ -404,43 +442,9 @@ func registerRemainingChecks() {
 			return notEvaluable("no RODCs in domain")
 		}
 		privGroups, privMembers := privScope(data)
-		for _, a := range data.Accounts {
-			if a.IsPrivileged {
-				privMembers[strings.ToLower(a.DN)] = true
-			}
-		}
-		deniedGroup := ""
-		for _, g := range data.Groups {
-			if strings.HasSuffix(g.SID, "-572") {
-				deniedGroup = g.DN
-				break
-			}
-		}
-		acctByDN := map[string]model.Account{}
-		for _, a := range data.Accounts {
-			acctByDN[strings.ToLower(a.DN)] = a
-		}
 		var affected []model.AffectedObject
 		for _, dc := range rs {
-			deny := append([]string(nil), dc.NeverReveal...)
-			if deniedGroup != "" {
-				deny = append(deny, deniedGroup)
-			}
-			dGroups, dMembers := r2Expand(data, deny)
-			denied := func(dn string) bool {
-				l := strings.ToLower(dn)
-				if dGroups[l] || dMembers[l] {
-					return true
-				}
-				if a, ok := acctByDN[l]; ok {
-					for _, m := range a.MemberOf {
-						if dGroups[strings.ToLower(m)] {
-							return true
-						}
-					}
-				}
-				return false
-			}
+			denied := rodcDenied(data, dc)
 			for _, entry := range dc.RevealOnDemand {
 				aGroups, aMembers := r2Expand(data, []string{entry})
 				var exposed []string
@@ -466,30 +470,50 @@ func registerRemainingChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
+	// Privileged Credentials Cached on RODC. The deny list does not matter here: an account added to
+	// it later stays cached until its password changes. Every real RODC holds at least the secrets
+	// of its own computer account, so an empty list was not readable.
 	Registry["kad-pam-010"] = func(data *model.ScanData) model.CheckResult {
-		rs := rodcs(data)
-		if len(rs) == 0 {
-			return notEvaluable("no RODCs in domain")
-		}
 		_, privMembers := privScope(data)
 		var affected []model.AffectedObject
-		for _, dc := range rs {
+		var unread []string
+		found := false
+		for _, dc := range rodcs(data) {
+			if dc.AzureADKerberos {
+				continue // the Entra Kerberos object caches nothing
+			}
+			found = true
+			list, note := dc.RevealedList, ""
+			if len(list) == 0 {
+				list, note = dc.RevealedUsers, " (msDS-RevealedUsers; the password may have changed since)"
+			}
+			if len(list) == 0 {
+				unread = append(unread, dc.Hostname)
+				continue
+			}
 			seen := map[string]bool{}
-			for _, v := range dc.RevealedList {
+			for _, v := range list {
 				// msDS-RevealedList is DN-String ("S:<n>:<string>:<DN>"), one value per cached
 				// secret attribute; older JSON stored the bare DN.
 				dn := model.DNFromDNString(v)
 				k := strings.ToLower(dn)
 				if privMembers[k] && !seen[k] {
 					seen[k] = true
-					affected = append(affected, model.AffectedObject{Type: "dc", DisplayName: dc.Hostname + " cached " + dn, DN: dc.DN})
+					affected = append(affected, model.AffectedObject{Type: "dc", DisplayName: dc.Hostname + " cached " + dn + note, DN: dc.DN})
 				}
 			}
 		}
-		if len(affected) == 0 {
-			return secure()
+		if !found {
+			return notEvaluable("no RODCs in domain")
 		}
-		return vulnerable(len(affected), affected...)
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if len(unread) > 0 {
+			sort.Strings(unread)
+			return notEvaluable("the list of accounts cached on " + strings.Join(unread, ", ") + " (msDS-RevealedList, msDS-RevealedUsers) came back empty; an RODC caches at least its own account, so it was not read. Check it with Get-ADDomainControllerPasswordReplicationPolicyUsage -RevealedAccounts")
+		}
+		return secure()
 	}
 
 	// Denied RODC Password Replication Group: every Tier-0 group must be kept off RODCs, either

@@ -119,19 +119,16 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Insecure RODC Configuration: missing Denied PRP list, overly broad RevealOnDemand, or missing ManagedBy.
+	// Insecure RODC Configuration: missing Denied PRP list, overly broad RevealOnDemand, a Tier-0 group
+	// in it, or missing ManagedBy.
 	Registry["kad-dir-017"] = func(data *model.ScanData) model.CheckResult {
-		var rodcs []model.DomainController
-		for _, dc := range data.DCs {
-			if dc.IsRODC {
-				rodcs = append(rodcs, dc)
-			}
-		}
-		if len(rodcs) == 0 {
+		rs := rodcs(data)
+		if len(rs) == 0 {
 			return notEvaluable("no RODCs in domain")
 		}
+		privGroups, privMembers := privScope(data)
 		var affected []model.AffectedObject
-		for _, dc := range rodcs {
+		for _, dc := range rs {
 			var reasons []string
 			if len(dc.NeverReveal) == 0 {
 				reasons = append(reasons, "no NeverReveal deny list")
@@ -140,6 +137,14 @@ func registerExtendedChecks() {
 				if isBroadRODCPrincipal(data, allowed) {
 					reasons = append(reasons, "broad RevealOnDemand: "+allowed)
 					break
+				}
+			}
+			// A Tier-0 group or account on the allowed list that only the denied list keeps off the RODC: nothing
+			// is cached while that holds. Without the denial it is kad-pam-024's.
+			denied := rodcDenied(data, dc)
+			for _, allowed := range dc.RevealOnDemand {
+				if l := strings.ToLower(allowed); (privGroups[l] || privMembers[l]) && denied(allowed) {
+					reasons = append(reasons, r1MemberName(data, allowed)+" is on the allowed list, and only the denied list keeps its passwords from being cached")
 				}
 			}
 			if strings.TrimSpace(dc.ManagedBy) == "" {

@@ -177,16 +177,19 @@ type Computer struct {
 }
 
 type DomainController struct {
-	ID                     string
-	Hostname               string
-	DN                     string
-	SID                    string
-	OperatingSystem        string
-	IsRODC                 bool
-	ManagedBy              string
-	RevealOnDemand         []string // msDS-RevealOnDemandGroup (Allowed RODC password replication)
-	NeverReveal            []string // msDS-NeverRevealGroup (Denied)
-	RevealedList           []string // msDS-RevealedList (accounts whose secrets are cached)
+	ID              string
+	Hostname        string
+	DN              string
+	SID             string
+	OperatingSystem string
+	IsRODC          bool
+	ManagedBy       string
+	RevealOnDemand  []string // msDS-RevealOnDemandGroup (Allowed RODC password replication)
+	NeverReveal     []string // msDS-NeverRevealGroup (Denied)
+	RevealedList    []string // msDS-RevealedList (accounts whose secrets are cached)
+	// RevealedUsers is msDS-RevealedUsers, kept only when the server gave no msDS-RevealedList: the
+	// accounts whose secrets the RODC received, including those that have changed since.
+	RevealedUsers          []string `json:"revealedUsers,omitempty"`
 	IsStale                bool
 	LDAPSigningEnforced    *bool // NTLM bind probe (needs --insecure-ldap), else the LDAPServerIntegrity registry value; nil = not read
 	LDAPSChannelBinding    *bool
