@@ -599,6 +599,7 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 		if len(keepNodes) == 0 {
 			for i, n := range g.Nodes {
 				if i >= 100 {
+					view.Truncated = true
 					break
 				}
 				keepNodes[n.ID] = true

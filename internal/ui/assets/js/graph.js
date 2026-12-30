@@ -258,7 +258,8 @@ let graphLoadError = null;
 
 const pathToTier0 = (n) => `MATCH p = shortestPath((s {id:${JSON.stringify(n.id)}})-[*1..]->(t {isTier0:true})) RETURN p`;
 
-export async function runCypher(query) {
+// note tells what the query leaves out by itself; the server's own note goes first.
+export async function runCypher(query, note = "") {
   if (!state.activeScanId || !query || !query.trim()) return;
   const req = newView();
   const wrap = qs("graphCanvasWrap");
@@ -273,9 +274,11 @@ export async function runCypher(query) {
       if (!req.wanted()) return;
       const rows = res.rows || [];
       const nodes = res.view?.nodes || [];
-      applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `Cypher ${res.elapsedMs}ms, ${rows.length} rows`);
-      renderCypherTable(res.columns || [], rows, res.note);
-      if (res.note) showToast(res.note);
+      const full = rows.length === Number(/\bLIMIT\s+(\d+)\s*;?\s*$/i.exec(query)?.[1]) ? " (its LIMIT)" : "";
+      const why = res.note || note;
+      applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `Cypher ${res.elapsedMs}ms, ${rows.length} rows${full}`);
+      renderCypherTable(res.columns || [], rows, why);
+      if (why) showToast(why);
       if (rows.length > 0 && nodes.length === 0) {
         switchGraphSideTab("rows");
       } else if (rows.length === 0 && !res.note) {
@@ -568,13 +571,25 @@ function renderCypherTable(cols, rows, note) {
   thead.appendChild(hr);
   table.appendChild(thead);
   const tbody = el("tbody");
-  rows.slice(0, 150).forEach((row) => {
-    const tr = el("tr");
-    cols.forEach((c) => tr.appendChild(el("td", "mono", row[c] ?? "-")));
-    tbody.appendChild(tr);
-  });
   table.appendChild(tbody);
   wrap.appendChild(table);
+  const step = 150;
+  const more = el("button", "btn btn-sm path-more");
+  more.type = "button";
+  let shown = 0;
+  const showMore = () => {
+    rows.slice(shown, shown + step).forEach((row) => {
+      const tr = el("tr");
+      cols.forEach((c) => tr.appendChild(el("td", "mono", row[c] ?? "-")));
+      tbody.appendChild(tr);
+    });
+    shown = Math.min(rows.length, shown + step);
+    more.textContent = `Show ${Math.min(step, rows.length - shown)} more (${rows.length - shown} not listed)`;
+    if (shown === rows.length) more.remove();
+  };
+  more.addEventListener("click", showMore);
+  wrap.appendChild(more);
+  showMore();
 }
 
 const PATH_LIST_STEP = 60;
@@ -2184,9 +2199,10 @@ export function setupCanvasEvents() {
       if (!state.activeScanId) return;
       const q = searchInput.value.trim();
       const seq = ++searchSeq;
+      const listed = 15;
       let res;
       try {
-        res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes?q=${encodeURIComponent(q)}&limit=15`);
+        res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes?q=${encodeURIComponent(q)}&limit=${listed + 1}`);
       } catch (err) {
         if (seq !== searchSeq) return;
         drop.innerHTML = "";
@@ -2200,7 +2216,7 @@ export function setupCanvasEvents() {
       if (items.length === 0) {
         drop.appendChild(el("div", "choke-sub", q ? `No object matches "${q}"` : "No objects in this scan"));
       } else {
-        items.forEach((n) => {
+        items.slice(0, listed).forEach((n) => {
           const btn = el("button", "bh-search-item");
           btn.type = "button";
           btn.setAttribute("role", "option");
@@ -2224,6 +2240,7 @@ export function setupCanvasEvents() {
           });
           drop.appendChild(btn);
         });
+        if (items.length > listed) drop.appendChild(el("div", "choke-sub", `Only the first ${listed} are listed. Type more of the name.`));
       }
       setOpen(true);
     };
@@ -2366,8 +2383,9 @@ export function renderExploreSummary() {
       row.appendChild(el("span", "tnum", `${v} edge${v === 1 ? "" : "s"}`));
       row.tabIndex = 0;
       row.setAttribute("role", "button");
-      row.title = `Show every ${k} edge`;
-      const open = () => runCypher(`MATCH p = (s)-[r:${k}]->(t) RETURN p LIMIT 100`);
+      const part = v > 100 ? `100 of the ${v} ${k} edges` : "";
+      row.title = `Show ${part || `every ${k} edge`}`;
+      const open = () => runCypher(`MATCH p = (s)-[r:${k}]->(t) RETURN p LIMIT 100`, part && `These are ${part}.`);
       row.addEventListener("click", open);
       row.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {

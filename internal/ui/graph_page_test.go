@@ -13,10 +13,10 @@ class El {
   get textContent() { return this.own + this.kids.map((k) => k.textContent).join(""); }
   set textContent(v) { this.kids = []; this.own = String(v); }
   set innerHTML(v) { this.kids = []; this.own = ""; }
-  appendChild(k) { this.kids.push(k); return k; }
+  appendChild(k) { this.kids.push(k); k.within = this; return k; }
   append(...k) { this.kids.push(...k); }
   prepend(...k) { this.kids.unshift(...k); }
-  remove() {}
+  remove() { if (this.within) this.within.kids = this.within.kids.filter((k) => k !== this); }
   focus() {}
   addEventListener(t, f) { (this.on[t] ??= []).push(f); }
   click() { (this.on.click || []).forEach((f) => f({ preventDefault() {}, stopPropagation() {} })); }
@@ -454,6 +454,39 @@ at("findEasy").checked = at("findCustom").checked = true;
 at("quickWinsList").kids[0].click();
 if (opened !== "kad-1") fail("the finding is not opened: " + opened);
 if (filters !== "falsefalseVulnerable") fail("the old filters are still set: " + filters);
+process.exit(bad ? 1 : 0);
+`)
+}
+
+// Lists that hold more than they show say so, and give the rest.
+func TestCutListsSaySo(t *testing.T) {
+	runEdgeJS(t, pageStub+`
+const { runCypher, setupCanvasEvents, renderExploreSummary } = await import("./graph.js");
+const rows = Array.from({ length: 400 }, (_, i) => ({ n: "row" + i }));
+answers = { "/cypher": { elapsedMs: 1, columns: ["n"], rows, view: { nodes: [], edges: [], paths: [] } } };
+await runCypher("MATCH (n) RETURN n LIMIT 400");
+const table = document.getElementById("cypherRowsWrap");
+const count = () => table.all().filter((e) => e.tagName === "td").length;
+const more = table.all().find((e) => e.tagName === "button");
+if (count() !== 150 || !/250 not listed/.test(more?.textContent)) fail(count() + " rows are drawn and the table says " + more?.textContent);
+more.click(); more.click();
+if (count() !== 400 || table.kids.includes(more)) fail("after two clicks " + count() + " rows are drawn");
+
+setupCanvasEvents();
+let asked = "";
+const nodes = Array.from({ length: 40 }, (_, i) => ({ id: "n" + i, name: "ADM" + i, kind: "User" }));
+globalThis.fetch = async (path, opts) => { asked = opts?.body || path; const n = Number(/limit=(\d+)/.exec(path)?.[1]); return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({ nodes: nodes.slice(0, n), rows: [], columns: [], view: { nodes: [], edges: [], paths: [] } }) }; };
+for (const f of document.getElementById("bhNodeSearch").on.focus) await f();
+const drop = document.getElementById("bhSearchResults");
+if (drop.kids.filter((k) => k.tagName === "button").length !== 15 || !/first 15/.test(drop.textContent)) fail("the search list does not say that there are more: " + drop.textContent);
+
+state.graphSummary = { stats: {}, kindCounts: {}, edgeCounts: { MemberOf: 439, AdminTo: 7 } };
+renderExploreSummary();
+const edges = document.getElementById("graphSelectionInfo").all().filter((e) => e.className === "bh-rel-row");
+if (!/100 of the 439/.test(edges[0].title) || !/every AdminTo/.test(edges[1].title)) fail("titles: " + edges.map((e) => e.title));
+edges[0].click();
+await new Promise((r) => setTimeout(r, 5));
+if (!/100 of the 439 MemberOf/.test(byId.toast.textContent + table.textContent)) fail("the query for 439 edges does not say that it shows 100");
 process.exit(bad ? 1 : 0);
 `)
 }
