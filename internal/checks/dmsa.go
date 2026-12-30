@@ -28,13 +28,13 @@ func fdCheckBadSuccessor(data *model.ScanData) model.CheckResult {
 	if !r.DCOSKnown {
 		return notEvaluable("domain controller operating systems not collected")
 	}
-	if len(r.WS2025DCs) == 0 {
+	if len(r.WS2025DCs) == 0 && len(r.NoOSDCs) == 0 {
 		return secure() // dMSAs (and so BadSuccessor) need a Windows Server 2025 DC
 	}
 	if !hasOUs(data) && !data.DMSAsCollected {
 		return notEvaluable("OU permissions and dMSA objects not collected")
 	}
-	if !r.Unpatched() {
+	if !r.Unpatched() && len(r.NoOSDCs) == 0 {
 		return secure() // every 2025 DC has the CVE-2025-53779 fix: a one-sided link is refused
 	}
 	if len(r.Creators) == 0 {
@@ -42,6 +42,9 @@ func fdCheckBadSuccessor(data *model.ScanData) model.CheckResult {
 			return notEvaluable("OU permissions not collected")
 		}
 		return secure()
+	}
+	if !r.Unpatched() {
+		return notEvaluable("BadSuccessor rights exist, but the operating system of " + strings.Join(r.NoOSDCs, ", ") + " was not read; they are usable if it is Windows Server 2025 without the CVE-2025-53779 fix")
 	}
 	if r.KDS != dmsa.KeyPresent {
 		return notEvaluable("BadSuccessor rights exist, but no KDS root key is visible to the scanning account (only forest-root Domain/Enterprise Admins can see them) and no gMSA or dMSA exists; rescan as a Domain Admin to confirm")

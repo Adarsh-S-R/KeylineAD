@@ -41,13 +41,13 @@ func registerDirectoryChecks() {
 	Registry["kad-dir-027"] = func(data *model.ScanData) model.CheckResult {
 		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
-		collected := false
+		collected := map[string]bool{}
 		seen := map[string]bool{}
 		for _, a := range data.ACLs {
 			if !strings.Contains(strings.ToLower(a.ObjectDN), "cn=adminsdholder,") {
 				continue
 			}
-			collected = true
+			collected[strings.ToLower(acl.DNDomain(a.ObjectDN))] = true
 			priv := privOn(a.ObjectDN)
 			for _, ace := range a.ACEs {
 				key := strings.ToLower(a.ObjectDN) + "|" + ace.PrincipalSID
@@ -77,11 +77,22 @@ func registerDirectoryChecks() {
 				})
 			}
 		}
-		if !collected {
+		if len(collected) == 0 {
 			return notEvaluable("AdminSDHolder ACL not collected")
 		}
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
+		}
+		if len(data.ExtraDomains) > 0 {
+			var missing []string
+			for _, info := range collectedDomains(data) {
+				if info != nil && info.FQDN != "" && !collected[strings.ToLower(info.FQDN)] {
+					missing = append(missing, info.FQDN)
+				}
+			}
+			if len(missing) > 0 {
+				return notEvaluable("AdminSDHolder ACL not collected in " + strings.Join(missing, ", ") + "; nothing found in the other domains")
+			}
 		}
 		return secure()
 	}

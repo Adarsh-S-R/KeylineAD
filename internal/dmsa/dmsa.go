@@ -97,6 +97,8 @@ func (l Link) Effective(r Result) bool { return l.Mutual || r.Unpatched() }
 type Result struct {
 	// DCOSKnown is false when no DC carried operating system data.
 	DCOSKnown bool
+	// NoOSDCs names the DCs without operating system data: each may run Windows Server 2025.
+	NoOSDCs   []string
 	WS2025DCs []DC
 	KDS       KeyState
 	// KDSEvidence says why the key is known to exist ("1 KDS root key", "gMSAs exist", ...).
@@ -134,7 +136,7 @@ func Analyze(data *model.ScanData) Result {
 	if data == nil {
 		return r
 	}
-	r.WS2025DCs, r.DCOSKnown = fdWS2025DCs(data.DCs)
+	r.WS2025DCs, r.NoOSDCs, r.DCOSKnown = fdWS2025DCs(data.DCs)
 	r.KDS, r.KDSEvidence = fdKDSState(data)
 	forestOf := acl.ForestsOf(data)
 
@@ -220,25 +222,23 @@ func Analyze(data *model.ScanData) Result {
 	return r
 }
 
-// fdWS2025DCs lists the Windows Server 2025 (build 26100+) DCs and their CVE-2025-53779 state.
-func fdWS2025DCs(dcs []model.DomainController) ([]DC, bool) {
-	var out []DC
-	known := false
-	for _, dc := range dcs {
-		if dc.AzureADKerberos {
-			continue
+// fdWS2025DCs lists the Windows Server 2025 (build 26100+) DCs and their CVE-2025-53779 state, the
+// names of the DCs whose operating system is not known, and whether any is known.
+func fdWS2025DCs(dcs []model.DomainController) (out []DC, noOS []string, known bool) {
+	for _, dc := range model.RealDCs(dcs) {
+		name := dc.Hostname
+		if name == "" {
+			name = dc.DN
 		}
 		build, ubr := fdParseBuild(dc.OSBuild)
 		os := strings.ToLower(dc.OperatingSystem)
 		if build > 0 || os != "" {
 			known = true
+		} else {
+			noOS = append(noOS, name)
 		}
 		if build < ws2025Build && !strings.Contains(os, "2025") {
 			continue
-		}
-		name := dc.Hostname
-		if name == "" {
-			name = dc.DN
 		}
 		d := DC{Name: name, Build: dc.OSBuild, Patch: PatchUnknown}
 		switch {
@@ -251,7 +251,8 @@ func fdWS2025DCs(dcs []model.DomainController) ([]DC, bool) {
 		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, known
+	sort.Strings(noOS)
+	return out, noOS, known
 }
 
 // fdParseBuild splits "26100" or "26100.4946" into build and UBR (-1 when no UBR).

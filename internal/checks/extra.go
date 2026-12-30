@@ -408,7 +408,7 @@ func registerExtraChecks() {
 			return notEvaluable("DC last logon not collected")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "last logon", func(dc model.DomainController) bool { return dc.LastLogon != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
