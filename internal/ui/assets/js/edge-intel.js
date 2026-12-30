@@ -54,8 +54,9 @@ function markName(name) {
   return name.replace(/[\ue000\ue001]/g, "_").replace(/\s/g, SPACE_TAG).replace(/[*?[\]#~!=^,]/g, `${CHAR_TAG}$&`);
 }
 
+const plain = (s) => s.replaceAll(SPACE_TAG, " ").replaceAll(CHAR_TAG, "");
+
 function quoteNames(text) {
-  const plain = (s) => s.replaceAll(SPACE_TAG, " ").replaceAll(CHAR_TAG, "");
   return text.split("\n").map((line) => {
     if (line.startsWith("#")) return plain(line);
     const q = /^[a-z]+::/.test(line) ? '"' : "'";
@@ -1375,7 +1376,7 @@ export const EDGE_INTEL = {
     mitre: "T1069 (Permission Group Membership)",
     summary: "Security group membership inheritance. All ACLs, privileges, and Tier-0 roles assigned to the target group apply to this principal.",
     linuxAbuse: ({ srcSam, tgtName, dc }) => {
-      const grp = stripDomain(tgtName).toUpperCase();
+      const grp = plain(stripDomain(tgtName)).toUpperCase();
       if (grp === "BACKUP OPERATORS") {
         return `# Abusing SeBackupPrivilege on DC to dump SAM/SYSTEM/SECURITY or NTDS:\n` +
           `nxc smb ${dc} -u '${srcSam}' -p '<pass>' -M backup_operator`;
@@ -1387,10 +1388,10 @@ export const EDGE_INTEL = {
       return `# Effective membership already present at logon:\n# ${srcSam} -> ${stripDomain(tgtName)} (no exploitation command required)`;
     },
     windowsAbuse: ({ tgtName }) => {
-      const grp = stripDomain(tgtName).toUpperCase();
+      const grp = plain(stripDomain(tgtName)).toUpperCase();
       if (grp === "BACKUP OPERATORS") {
         return `# Save SAM, SYSTEM, and SECURITY hives using SeBackupPrivilege\n` +
-          `reg save HKLM\\SAM C:\\Temp\\sam.hiv & reg save HKLM\\SYSTEM C:\\Temp\\sys.hiv & reg save HKLM\\SECURITY C:\\Temp\\sec.hiv`;
+          `reg save HKLM\\SAM C:\\Temp\\sam.hiv\nreg save HKLM\\SYSTEM C:\\Temp\\sys.hiv\nreg save HKLM\\SECURITY C:\\Temp\\sec.hiv`;
       }
       if (grp === "REMOTE MANAGEMENT USERS") {
         return `# Connect over PowerShell Remoting (WinRM)\n` +
