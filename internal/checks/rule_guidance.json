@@ -453,16 +453,18 @@
   },
   {
     "id": "kad-dir-008",
-    "name": "Computer Account Passwords Not Rotated",
-    "description": "Computer accounts that have not changed their password in over 30-90 days are considered stale. These accounts are prime targets for credential harvesting.",
-    "hacker_insight": "Attackers use stale computer accounts to perform Kerberoasting or to impersonate machines. The blast radius is lateral movement.",
-    "verification_cmd": "Search-ADAccount -ComputersOnly -AccountInactive -TimeSpan 90.00:00:00",
-    "remediation_summary": "Identify and disable or remove stale computer accounts.",
-    "remediation_cli": "Disable-ADAccount -Identity 'StaleComputer'",
-    "remediation_gui": "1. Open ADUC. 2. Find the computer. 3. Right-click and select 'Disable Account'.",
-    "validation_cmd": "Get-ADComputer -Identity 'StaleComputer' -Properties Enabled",
+    "name": "Inactive Computers and Machine Passwords Not Rotated",
+    "description": "Enabled computer accounts that have not logged on for 90 days, or whose password is older than 90 days. Windows changes a machine password every 30 days, so servers are also listed when they logged on with a password that is by now older than 45 days: the server is alive but has stopped changing it (DisablePasswordChange, a long MaximumPasswordAge, or a broken secure channel). A server that was only switched off is not listed before 90 days. Domain controllers are in kad-dir-012.",
+    "hacker_insight": "A stolen machine password or hash stays valid until the password changes. For a server it is enough to forge service tickets as any user to that server (Silver Ticket), and an account nobody uses any more can be taken over without anyone noticing.",
+    "verification_cmd": "Get-ADComputer -Filter 'Enabled -eq $true' -Properties OperatingSystem,PasswordLastSet,LastLogonDate | Where-Object { $_.PasswordLastSet -lt (Get-Date).AddDays(-45) -or $_.LastLogonDate -lt (Get-Date).AddDays(-90) } | Select-Object Name,OperatingSystem,PasswordLastSet,LastLogonDate",
+    "remediation_summary": "Disable, then remove, the computers that no longer exist. On those that still log on, let Windows change the password again: remove DisablePasswordChange, set the maximum machine password age back to 30 days, and repair the secure channel.",
+    "remediation_cli": "Disable-ADAccount -Identity '<computer>$'   # gone for good. On a computer still in use: Set-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters DisablePasswordChange 0; Test-ComputerSecureChannel -Repair; nltest /sc_change_pwd:<domain>",
+    "remediation_gui": "1. Find out whether the computer still exists. 2. If not, right-click it in Active Directory Users and Computers and select 'Disable Account', and delete it later. 3. If it does, check in the applied policy that 'Domain member: Disable machine account password changes' is off and 'Domain member: Maximum machine account password age' is 30 days.",
+    "validation_cmd": "Get-ADComputer -Identity '<computer>' -Properties Enabled,PasswordLastSet,LastLogonDate",
     "references": [
-      "Microsoft Learn: AD DS Security Best Practices"
+      "ANSSI AD security checklist: vuln3_password_change_inactive_servers, vuln3_password_change_server_no_change_45",
+      "Microsoft Learn: Domain member: Maximum machine account password age",
+      "ASD: Detecting and mitigating Active Directory compromises (Silver Ticket)"
     ]
   },
   {

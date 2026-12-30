@@ -126,30 +126,44 @@ func registerDirectoryChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Computer Account Passwords Not Rotated (enabled, pwdLastSet > 90d). A computer that still logs
-	// on but never changes its password points to DisablePasswordChange or a broken secure
-	// channel; one that does neither is an abandoned object.
+	// Inactive Computers and Machine Passwords Not Rotated: enabled computers that have not logged on
+	// for 90 days, or whose password is older than 90 days. A computer that still logs on but never
+	// changes its password points to DisablePasswordChange or a broken secure channel; one that does
+	// neither is an abandoned object. Servers are listed from 45 days (ANSSI
+	// vuln3_password_change_server_no_change_45): Windows changes the password every 30 days, so one
+	// that logged on with an older password no longer does. Without that logon the server may only
+	// have been switched off, which is no finding before 90 days.
 	Registry["kad-dir-008"] = func(data *model.ScanData) model.CheckResult {
+		var affected []model.AffectedObject
+		for _, c := range data.Computers {
+			if !c.IsEnabled {
+				continue
+			}
+			inactive := r1Older(data, c.LastLogon, 90, r1ReplSlack)
+			serverOverdue := strings.Contains(strings.ToLower(c.OperatingSystem), "server") &&
+				r1Older(data, c.PasswordLastSet, 45, 0) && c.LastLogon != nil && c.LastLogon.Sub(*c.PasswordLastSet) > 30*r1Day
+			if !inactive && !serverOverdue && !r1Older(data, c.PasswordLastSet, 90, 0) {
+				continue
+			}
+			var notes []string
+			if c.PasswordLastSet != nil && !c.PasswordLastSet.IsZero() {
+				notes = append(notes, "password set "+r1Date(c.PasswordLastSet))
+			}
+			switch {
+			case inactive:
+				notes = append(notes, "no logon since "+r1Date(c.LastLogon))
+			case serverOverdue || (c.LastLogon != nil && !r1Older(data, c.LastLogon, 30, r1ReplSlack)):
+				notes = append(notes, "still logging on: password change disabled?")
+			}
+			affected = append(affected, computerObjText(c, c.Name+" ("+strings.Join(notes, ", ")+")"))
+		}
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
 		if !r1HasPwdLastSet(data, true) {
 			return notEvaluable("computer pwdLastSet not collected")
 		}
-		var affected []model.AffectedObject
-		for _, c := range data.Computers {
-			if !c.IsEnabled || !r1Older(data, c.PasswordLastSet, 90, 0) {
-				continue
-			}
-			o := computerObj(c)
-			note := "password set " + r1Date(c.PasswordLastSet)
-			if c.LastLogon != nil && !r1Older(data, c.LastLogon, 30, r1ReplSlack) {
-				note += ", still logging on: password change disabled?"
-			}
-			o.DisplayName = c.Name + " (" + note + ")"
-			affected = append(affected, o)
-		}
-		if len(affected) == 0 {
-			return secure()
-		}
-		return vulnerable(len(affected), affected...)
+		return secure()
 	}
 
 	// Outdated Domain Functional Level (< DFL 7 = Windows Server 2016)

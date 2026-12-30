@@ -74,7 +74,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-005", "Tombstone Lifetime Too Short", "Domain and Forest", model.SeverityLow, 1, 1, true},
 	{"kad-dir-006", "Outdated Active Directory Schema Version", "Domain and Forest", model.SeverityLow, 1, 3, false},
 	{"kad-dir-007", "Inactive or Disabled Domain Trust", "Domain and Forest", model.SeverityLow, 1, 2, false},
-	{"kad-dir-008", "Computer Account Passwords Not Rotated", "Domain and Forest", model.SeverityLow, 1, 2, false},
+	{"kad-dir-008", "Inactive Computers and Machine Passwords Not Rotated", "Domain and Forest", model.SeverityLow, 1, 2, false},
 	{"kad-dir-009", "Unauthenticated DNS Zone Transfer (AXFR) Allowed", "Domain and Forest", model.SeverityModerate, 3, 1, true},
 	{"kad-dir-010", "Microsoft Entra Kerberos Not Deployed", "Domain and Forest", model.SeverityLow, 1, 2, false},
 	{"kad-dir-011", "AD Sites and Subnets Not Configured", "Domain and Forest", model.SeverityLow, 1, 2, false},
