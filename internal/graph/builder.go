@@ -1055,7 +1055,9 @@ func Build(data *model.ScanData) *Graph {
 			}
 			m := ace.AccessMask
 			ot := strings.ToLower(ace.ObjectType)
-			readRecovery := m&0x10 != 0 && (ot == "" || strings.Contains(ot, "ea715d30-8f53-40d0-bd1e-6109186d782c"))
+			// 43061ac1-... is the msFVE-RecoveryPassword attribute; the msFVE-RecoveryInformation
+			// class GUID (ea715d30-...) only appears as the inherited object type.
+			readRecovery := m&0x10 != 0 && (ot == "" || strings.Contains(ot, "43061ac1-c8ad-4ccc-b785-2bfac20fc60a"))
 			if m&(0x10000000|0x80000000) == 0 && !readRecovery && !(m&0x100 != 0 && ot == "") {
 				continue
 			}

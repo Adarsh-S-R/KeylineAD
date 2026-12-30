@@ -88,6 +88,11 @@ func ResolveScanPrincipals(data *model.ScanData) {
 
 	resolveList := func(aces []model.ACE) {
 		for i := range aces {
+			// An object type that is one of this forest's per-forest schema GUIDs (legacy LAPS)
+			// is named the way extended rights are: "ms-Mcs-AdmPwd (guid)".
+			if n := data.SchemaAttributeNames[strings.ToLower(aces[i].ObjectType)]; n != "" {
+				aces[i].ObjectType = n + " (" + aces[i].ObjectType + ")"
+			}
 			sid := aces[i].PrincipalSID
 			if sid == "" {
 				continue
@@ -150,6 +155,20 @@ func ResolveScanPrincipals(data *model.ScanData) {
 	}
 	if data.ShadowContainerACL != nil {
 		resolveList(data.ShadowContainerACL.ACEs)
+	}
+	for i := range data.BitLockerRecoveryACLs {
+		resolveList(data.BitLockerRecoveryACLs[i].ACEs)
+		resolveList(data.BitLockerRecoveryACLs[i].InheritableACEs)
+		if o := data.BitLockerRecoveryACLs[i].OwnerSID; o != "" {
+			noteUnresolved(o)
+			if n, ok := sidName[o]; ok && n != "" {
+				data.BitLockerRecoveryACLs[i].OwnerName = n
+			}
+		}
+	}
+	for i := range data.WMIFilters {
+		resolveList(data.WMIFilters[i].ACEs)
+		noteUnresolved(data.WMIFilters[i].OwnerSID)
 	}
 	if data.DeletedObjectsACL != nil {
 		resolveList(data.DeletedObjectsACL.ACEs)

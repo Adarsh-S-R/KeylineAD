@@ -397,6 +397,18 @@ func r1MemberSID(data *model.ScanData, m string) string {
 	return ""
 }
 
+// aclPrincipalName names the principal of an ACE: the name the resolver gave it, or else the
+// name of the scanned object or well-known SID it is, and the SID only when nothing names it.
+func aclPrincipalName(data *model.ScanData, sid, resolved string) string {
+	if resolved != "" && resolved != sid {
+		return resolved
+	}
+	if n := r1MemberName(data, sid); n != "" {
+		return n
+	}
+	return sid
+}
+
 // r1MemberName gives a readable name for a member DN/SID.
 func r1MemberName(data *model.ScanData, m string) string {
 	for _, a := range data.Accounts {

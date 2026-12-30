@@ -22,7 +22,7 @@ const (
 	aceReadProp    = 0x10
 	aceExtRight    = 0x100
 	kclGUID        = "5b47d60f-6090-40b2-9f37-2a4de88f3063" // msDS-KeyCredentialLink
-	bitlockerGUID  = "ea715d30-8f53-40d0-bd1e-6109186d782c" // msFVE-RecoveryPassword
+	bitlockerGUID  = "43061ac1-c8ad-4ccc-b785-2bfac20fc60a" // msFVE-RecoveryPassword (attribute schemaIDGUID)
 )
 
 func init() {

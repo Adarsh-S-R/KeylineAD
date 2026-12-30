@@ -801,6 +801,10 @@ type ScanData struct {
 	// BitLockerRecoveryACLs holds the DACL of each msFVE-RecoveryInformation object found
 	// under a computer account. nil = not collected; empty = collected, none found.
 	BitLockerRecoveryACLs []ObjectACL
+	// SchemaAttributeNames maps the schemaIDGUID of attributes whose GUID differs per forest
+	// (legacy LAPS ms-Mcs-AdmPwd; also the Windows LAPS attributes) to their lDAPDisplayName, as
+	// read from this forest's schema. ACE object types are named from it.
+	SchemaAttributeNames map[string]string `json:"schemaAttributeNames,omitempty"`
 
 	// ADSites holds every AD site with its DACL and DCs (who can link GPOs to a site, and which
 	// sites hold DCs). ADSitesCollected is false when the site search failed or did not run.

@@ -164,7 +164,7 @@ func TestExchangeRestrictedGroupsWSUSAndLAPS(t *testing.T) {
 	const laps = "kad-pam-026"
 	l := &model.ScanData{
 		Computers: []model.Computer{{HasLAPS: true}},
-		OUs:       []model.OU{{Name: "Servers", DN: "OU=Servers", ACEs: []model.ACE{{PrincipalSID: "S-1-5-21-1-1600", IsAllow: true, AccessMask: aceExtRight}}}},
+		OUs:       []model.OU{{Name: "Servers", DN: "OU=Servers", ACEs: []model.ACE{{PrincipalSID: "S-1-5-21-1-1600", IsAllow: true, AccessMask: aceExtRight, Inheritable: true}}}},
 	}
 	want(t, "laps read", laps, l, model.OutcomeVulnerable)
 	l.OUs[0].ACEs[0].PrincipalSID = "S-1-5-21-1-512"

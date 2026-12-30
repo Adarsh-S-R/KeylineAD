@@ -395,7 +395,7 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 			ManagedBy:       e.GetAttributeValue("managedBy"),
 			RevealOnDemand:  e.GetAttributeValues("msDS-RevealOnDemandGroup"),
 			NeverReveal:     e.GetAttributeValues("msDS-NeverRevealGroup"),
-			RevealedList:    e.GetAttributeValues("msDS-RevealedList"),
+			RevealedList:    revealedDNs(e.GetAttributeValues("msDS-RevealedList")),
 			UAC:             uac,
 			OSBuild:         colOSBuild(e.GetAttributeValue("operatingSystemVersion")),
 		}
@@ -422,9 +422,62 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 		// replication/GC SPN on every writable DC and says nothing about Entra Kerberos.)
 		dc.AzureADKerberos = strings.EqualFold(e.GetAttributeValue("cn"), "AzureADKerberos") ||
 			strings.EqualFold(e.GetAttributeValue("sAMAccountName"), "AzureADKerberos$")
+		// msDS-RevealedList is a constructed attribute, which a DC may leave out of a subtree
+		// search. Ask each RODC's own object for it when the search gave nothing.
+		if dc.IsRODC && !dc.AzureADKerberos && len(dc.RevealedList) == 0 && dc.DN != "" {
+			if be, err := c.searchBase(dc.DN, []string{"msDS-RevealedList"}); err == nil && be != nil {
+				dc.RevealedList = revealedDNs(be.GetAttributeValues("msDS-RevealedList"))
+			}
+		}
 		dcs = append(dcs, dc)
 	}
 	return dcs, nil
+}
+
+// lapsSchemaAttributes are read from the schema because legacy LAPS gets a new schemaIDGUID in
+// every forest it is installed in, so an ACE scoped to it cannot be named from a fixed table.
+var lapsSchemaAttributes = []string{"ms-Mcs-AdmPwd", "msLAPS-Password", "msLAPS-EncryptedPassword", "msLAPS-EncryptedDSRMPassword"}
+
+// CollectSchemaAttributeNames reads the schemaIDGUID of the LAPS password attributes from the
+// schema naming context: GUID (lower case) -> lDAPDisplayName. Attributes not in the schema are
+// left out.
+func (c *Client) CollectSchemaAttributeNames() (map[string]string, error) {
+	if c.schemaDN == "" {
+		return nil, fmt.Errorf("schema naming context not known")
+	}
+	var f strings.Builder
+	f.WriteString("(&(objectClass=attributeSchema)(|")
+	for _, n := range lapsSchemaAttributes {
+		f.WriteString("(lDAPDisplayName=" + ldap.EscapeFilter(n) + ")")
+	}
+	f.WriteString("))")
+	entries, err := c.search(c.schemaDN, f.String(), []string{"lDAPDisplayName", "schemaIDGUID"})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, e := range entries {
+		name := e.GetAttributeValue("lDAPDisplayName")
+		if raw := e.GetRawAttributeValue("schemaIDGUID"); name != "" && len(raw) == 16 {
+			out[strings.ToLower(acl.FormatGUID(raw))] = name
+		}
+	}
+	return out, nil
+}
+
+// revealedDNs turns msDS-RevealedList values (DN-String, one per cached secret attribute) into
+// the distinct account DNs.
+func revealedDNs(vals []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, v := range vals {
+		dn := model.DNFromDNString(v)
+		if k := strings.ToLower(dn); dn != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, dn)
+		}
+	}
+	return out
 }
 
 // Users

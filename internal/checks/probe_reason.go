@@ -1,6 +1,12 @@
 package checks
 
-import "github.com/Adarsh-S-R/KeylineAD/internal/model"
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+)
 
 const (
 	registryDenied = "the DC did not return it over remote registry, which usually needs an administrator account"
@@ -16,4 +22,31 @@ func notProbed(data *model.ScanData, what, why, need string) model.CheckResult {
 		return notEvaluable(what + " not read: " + why)
 	}
 	return notEvaluable(what + " " + need)
+}
+
+// dcsNotRead names the real DCs (not the Entra Kerberos object) for which read reports that the
+// value was not collected: unreachable, or registry or share access refused.
+func dcsNotRead(data *model.ScanData, read func(model.DomainController) bool) []string {
+	var out []string
+	for _, dc := range model.RealDCs(data.DCs) {
+		if !read(dc) {
+			name := dc.Hostname
+			if name == "" {
+				name = dc.DN
+			}
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// secureOnReadDCs is the result of a per-DC rule that found nothing on the DCs it could read:
+// Secure when every DC was read, otherwise NotEvaluable naming the DCs that were not, so a DC
+// that could not be reached is never reported as fine.
+func secureOnReadDCs(data *model.ScanData, what string, read func(model.DomainController) bool) model.CheckResult {
+	if miss := dcsNotRead(data, read); len(miss) > 0 {
+		return notEvaluable(fmt.Sprintf("%s not read on %s; nothing found on the other DCs", what, strings.Join(miss, ", ")))
+	}
+	return secure()
 }

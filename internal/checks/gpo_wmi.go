@@ -37,7 +37,8 @@ func wmFilterWrite(a model.ACE) string {
 		if ot == "" {
 			return "WriteProperty (all properties)"
 		}
-		if strings.Contains(ot, "mswmi-parm2") {
+		// msWMI-Parm2 holds the filter's query; an ACE names it by its schemaIDGUID.
+		if strings.Contains(ot, "0003508e-9c42-4a76-a8f4-38bf64bab0de") || strings.Contains(ot, "mswmi-parm2") {
 			return "WriteProperty (msWMI-Parm2)"
 		}
 	}
@@ -89,12 +90,8 @@ func wmCheckWritableFilters(data *model.ScanData) model.CheckResult {
 				continue
 			}
 			seen[a.PrincipalSID] = true
-			name := a.PrincipalName
-			if name == "" {
-				name = a.PrincipalSID
-			}
 			out = append(out, model.AffectedObject{ID: a.PrincipalSID, Type: "principal", DN: f.DN,
-				DisplayName: fmt.Sprintf("%s: %s on %s", name, right, label)})
+				DisplayName: fmt.Sprintf("%s: %s on %s", aclPrincipalName(data, a.PrincipalSID, a.PrincipalName), right, label)})
 		}
 	}
 	if len(out) > 0 {

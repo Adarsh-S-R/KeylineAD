@@ -97,6 +97,29 @@ func TestStrongCertBindingByBuild(t *testing.T) {
 	}
 }
 
+// A per-DC registry or probe rule must not call the domain Secure when a DC was not read.
+func TestPerDCRulesNameUnreadDCs(t *testing.T) {
+	tr, f := true, false
+	read := model.DomainController{Hostname: "DC01", DN: "CN=DC01,OU=Domain Controllers,DC=corp,DC=local",
+		NoLMHash: &tr, LMCompatibilityLevel: accIntp(5), SDPropInterval: accIntp(3600), ZerologonEnforced: &tr,
+		RestrictAnonymousSAM: accIntp(1), RestrictAnonymous: accIntp(0), LDAPNullBaseAllowed: &f, NetSessionEnumOpen: &f,
+		GuestReadableShares: &[]string{}, GuestWritableShares: &[]string{}}
+	unread := model.DomainController{Hostname: "DC02", DN: "CN=DC02,OU=Domain Controllers,DC=corp,DC=local"}
+	rules := []string{"kad-cfg-029", "kad-dir-028", "kad-dir-029", "kad-cfg-025", "kad-cfg-036", "kad-cfg-037", "kad-cfg-033", "kad-cfg-035"}
+	for _, id := range rules {
+		d := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: tSID}, DCs: []model.DomainController{read, unread}}
+		r := Registry[id](d)
+		if r.Outcome != model.OutcomeNotEvaluable || !strings.Contains(r.NotEvaluableReason, "DC02") {
+			t.Errorf("%s with DC02 unread: got %s %q, want NotEvaluable naming DC02", id, r.Outcome, r.NotEvaluableReason)
+		}
+		// Every DC read (the Entra Kerberos object never is) gives Secure.
+		d.DCs = []model.DomainController{read, accEntraKerberosDC(true)}
+		if r := Registry[id](d); r.Outcome != model.OutcomeSecure {
+			t.Errorf("%s with every DC read: got %s %q, want Secure", id, r.Outcome, r.NotEvaluableReason)
+		}
+	}
+}
+
 // ESC15 (CVE-2024-49019) and Certighost (CVE-2026-54121) are fixed on the CA: a CA known to have
 // the update is skipped, an unknown build keeps the finding with a note.
 func TestCAPatchLevelESC15AndCertighost(t *testing.T) {
@@ -173,5 +196,108 @@ func TestRunCacheGivesSameResults(t *testing.T) {
 	}
 	if cacheFor(d) != nil {
 		t.Fatal("cache still active after RunAll")
+	}
+}
+
+// The usual BitLocker delegation (dsacls /I:S /G "HelpDesk:CA;msFVE-RecoveryPassword;
+// msFVE-RecoveryInformation" plus RP) scopes the ACE to the msFVE-RecoveryPassword attribute
+// GUID and inherits it onto msFVE-RecoveryInformation objects.
+func TestBitLockerAttributeScopedRead(t *testing.T) {
+	const attr, class = "43061ac1-c8ad-4ccc-b785-2bfac20fc60a", "ea715d30-8f53-40d0-bd1e-6109186d782c"
+	d := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: tSID}}
+	d.BitLockerRecoveryACLs = []model.ObjectACL{{
+		ObjectDN: "CN=x,CN=WKS01,OU=Workstations,DC=corp,DC=local",
+		ACEs: []model.ACE{{PrincipalSID: helpdesk, IsAllow: true, AccessMask: aceReadProp | aceExtRight, ObjectType: attr,
+			IsInherited: true, InheritedObjectType: class}},
+	}}
+	if r := Registry["kad-cfg-034"](d); r.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("attribute-scoped RP+CA: got %s, want Vulnerable", r.Outcome)
+	}
+	// The class GUID as the object type of a read grants nothing on the attribute.
+	d.BitLockerRecoveryACLs[0].ACEs[0].ObjectType = class
+	if r := Registry["kad-cfg-034"](d); r.Outcome != model.OutcomeSecure {
+		t.Fatalf("class GUID as object type: got %s, want Secure", r.Outcome)
+	}
+}
+
+// msDS-RevealedList comes back as DN-String ("S:<n>:<string>:<DN>"), one value per cached secret
+// attribute. A Domain Admin cached on an RODC must be found, and listed once.
+func TestRODCRevealedListDNStringValues(t *testing.T) {
+	d := &model.ScanData{
+		Groups: []model.Group{{SID: "S-1-5-21-1-512", DN: "CN=Domain Admins,DC=x", Members: []string{"CN=admin,DC=x"}}},
+		DCs: []model.DomainController{{Hostname: "rodc1", DN: "CN=RODC1,DC=x", IsRODC: true,
+			RevealedList: []string{"S:0::CN=admin,DC=x", "S:2:ab:CN=admin,DC=x", "S:0::CN=user,DC=x"}}},
+	}
+	r := Registry["kad-pam-010"](d)
+	if r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 1 {
+		t.Fatalf("kad-pam-010: got %s %d, want Vulnerable 1", r.Outcome, r.AffectedCount)
+	}
+}
+
+// kad-pam-026: an inherit-only "all extended rights on descendant computers" grant at the domain
+// root reaches every computer; a "This object only" grant on an OU reaches none.
+func TestLAPSReadDelegationScope(t *testing.T) {
+	grant := model.ACE{PrincipalSID: helpdesk, PrincipalName: "Helpdesk", IsAllow: true, AccessMask: aceExtRight,
+		InheritOnly: true, Inheritable: true, InheritedObjectType: "computer"}
+	base := func() *model.ScanData {
+		return &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: tSID},
+			Computers: []model.Computer{{Name: "WS1", DN: "CN=WS1,CN=Computers,DC=corp,DC=local", HasLAPS: true}}}
+	}
+	d := base()
+	d.ACLs = []model.ObjectACL{{ObjectDN: "DC=corp,DC=local", ObjectType: "domain", InheritableACEs: []model.ACE{grant}}}
+	r := Registry["kad-pam-026"](d)
+	if r.Outcome != model.OutcomeVulnerable || !strings.Contains(r.AffectedObjects[0].DisplayName, "whole domain") {
+		t.Fatalf("domain root inherit-only grant: got %s %+v", r.Outcome, r.AffectedObjects)
+	}
+	// The same grant seen on an OU as inherited is the root's, not the OU's: listed once.
+	inh := grant
+	inh.IsInherited = true
+	d.OUs = []model.OU{{Name: "Servers", DN: "OU=Servers,DC=corp,DC=local", InheritableACEs: []model.ACE{inh}}}
+	if r := Registry["kad-pam-026"](d); r.AffectedCount != 1 {
+		t.Fatalf("root grant inherited by an OU: %d objects, want 1", r.AffectedCount)
+	}
+	// This object only on an OU.
+	d = base()
+	own := model.ACE{PrincipalSID: helpdesk, IsAllow: true, AccessMask: aceExtRight}
+	d.OUs = []model.OU{{Name: "Servers", DN: "OU=Servers,DC=corp,DC=local", ACEs: []model.ACE{own}}}
+	// A live scan always carries inheritance flags somewhere (the domain root's defaults).
+	d.ACLs = []model.ObjectACL{{ObjectDN: "DC=corp,DC=local", ObjectType: "domain",
+		InheritableACEs: []model.ACE{{PrincipalSID: tSID + "-512", IsAllow: true, AccessMask: aceGenericAll, Inheritable: true}}}}
+	if r := Registry["kad-pam-026"](d); r.Outcome != model.OutcomeSecure {
+		t.Fatalf("this-object-only grant on an OU: got %s, want Secure", r.Outcome)
+	}
+	// BloodHound data has no inheritance flags: the OU ACE still counts.
+	d.Coverage = &model.Coverage{Source: "bloodhound"}
+	if r := Registry["kad-pam-026"](d); r.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("BloodHound OU grant: got %s, want Vulnerable", r.Outcome)
+	}
+}
+
+// An ACE names msWMI-Parm2 (the WMI filter's query) by its schemaIDGUID, not by name.
+func TestWMIFilterQueryWriteByGUID(t *testing.T) {
+	d := wmtLab()
+	d.WMIFilters[0].ACEs = append(d.WMIFilters[0].ACEs, model.ACE{PrincipalSID: r1tDom + "-3001", PrincipalName: "GPO Editors",
+		IsAllow: true, AccessMask: aceWriteProp, ObjectType: "0003508e-9c42-4a76-a8f4-38bf64bab0de"})
+	r1tExpect(t, "write msWMI-Parm2", "kad-cfg-069", d, model.OutcomeVulnerable, 1)
+	// A write on another attribute (msWMI-Name) changes no query.
+	d.WMIFilters[0].ACEs[1].ObjectType = "167758ca-47f3-11d0-a1a6-00c04fd930c9"
+	r1tExpect(t, "write another attribute", "kad-cfg-069", d, model.OutcomeSecure, 0)
+}
+
+// Data without any inheritance flags (hand-built, or converted from another tool) cannot say an
+// OU ACE is "This object only", so kad-pam-026 keeps counting it there.
+func TestLAPSReadWithoutInheritanceFlags(t *testing.T) {
+	d := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: tSID},
+		Computers: []model.Computer{{Name: "WS1", DN: "CN=WS1,OU=Servers,DC=corp,DC=local", HasLAPS: true}},
+		OUs: []model.OU{{Name: "Servers", DN: "OU=Servers,DC=corp,DC=local",
+			ACEs: []model.ACE{{PrincipalSID: helpdesk, IsAllow: true, AccessMask: aceGenericAll}}}}}
+	if r := Registry["kad-pam-026"](d); r.Outcome != model.OutcomeVulnerable {
+		t.Fatalf("no inheritance flags anywhere: got %s, want Vulnerable", r.Outcome)
+	}
+	// Once the scan carries flags, a non-inheritable OU ACE is "This object only".
+	d.ACLs = []model.ObjectACL{{ObjectDN: "DC=corp,DC=local", ObjectType: "domain",
+		InheritableACEs: []model.ACE{{PrincipalSID: tSID + "-512", IsAllow: true, AccessMask: aceGenericAll, Inheritable: true}}}}
+	if r := Registry["kad-pam-026"](d); r.Outcome != model.OutcomeSecure {
+		t.Fatalf("flags known, this-object-only ACE: got %s, want Secure", r.Outcome)
 	}
 }

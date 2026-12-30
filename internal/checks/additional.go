@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
@@ -275,7 +274,7 @@ func registerAdditionalChecks() {
 			return notProbed(data, "Guest/anonymous SMB shares", guestRefused, "not probed (use --profile full)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "Guest share access", func(dc model.DomainController) bool { return dc.GuestReadableShares != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -303,7 +302,7 @@ func registerAdditionalChecks() {
 			return notProbed(data, "Guest/anonymous SMB share write access", guestRefused, "not probed (use --profile full)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "Guest share write access", func(dc model.DomainController) bool { return dc.GuestWritableShares != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -321,6 +320,7 @@ func registerAdditionalChecks() {
 			read := map[string]bool{}
 			ctrl := map[string]bool{}
 			full := map[string]bool{}
+			names := map[string]string{}
 			var order []string
 			for _, a := range o.ACEs {
 				if !a.IsAllow || !untrustedPrincipal(a.PrincipalSID, priv) {
@@ -332,6 +332,9 @@ func registerAdditionalChecks() {
 				sid := a.PrincipalSID
 				if !read[sid] && !ctrl[sid] && !full[sid] {
 					order = append(order, sid)
+				}
+				if names[sid] == "" {
+					names[sid] = a.PrincipalName
 				}
 				if m&aceGenericAll != 0 || m&0xF01FF == 0xF01FF {
 					full[sid] = true
@@ -347,7 +350,7 @@ func registerAdditionalChecks() {
 				if full[sid] || (read[sid] && ctrl[sid]) {
 					affected = append(affected, model.AffectedObject{
 						ID: sid, Type: "bitlocker",
-						DisplayName: acl.WellKnownSIDName(sid) + " can read " + o.ObjectDN,
+						DisplayName: aclPrincipalName(data, sid, names[sid]) + " can read " + o.ObjectDN,
 						DN:          o.ObjectDN,
 					})
 					break

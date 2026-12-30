@@ -848,6 +848,9 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	}
 
 	c.CollectForestSettings(di)
+	schemaNames, schemaErr := c.CollectSchemaAttributeNames()
+	logWarn("LAPS schema attributes", schemaErr)
+	data.SchemaAttributeNames = schemaNames
 	if data.DCs, err = c.CollectDomainControllers(); err != nil {
 		return nil, fmt.Errorf("DCs: %w", err)
 	}

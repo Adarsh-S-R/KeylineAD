@@ -416,8 +416,14 @@ func registerRemainingChecks() {
 		_, privMembers := privScope(data)
 		var affected []model.AffectedObject
 		for _, dc := range rs {
-			for _, dn := range dc.RevealedList {
-				if privMembers[strings.ToLower(dn)] {
+			seen := map[string]bool{}
+			for _, v := range dc.RevealedList {
+				// msDS-RevealedList is DN-String ("S:<n>:<string>:<DN>"), one value per cached
+				// secret attribute; older JSON stored the bare DN.
+				dn := model.DNFromDNString(v)
+				k := strings.ToLower(dn)
+				if privMembers[k] && !seen[k] {
+					seen[k] = true
 					affected = append(affected, model.AffectedObject{Type: "dc", DisplayName: dc.Hostname + " cached " + dn, DN: dc.DN})
 				}
 			}
@@ -666,11 +672,18 @@ func registerRemainingChecks() {
 			iot := strings.ToLower(a.InheritedObjectType)
 			return iot == "" || iot == "computer"
 		}
+		// A live scan parses the inheritance flags, so an ACE that applies to the OU object only
+		// ("This object only") gives nothing on the computers in it and is left out. BloodHound
+		// data carries no flags: there every ACE on the OU is taken as reaching its computers.
+		flagsKnown := !fromBloodHound(data) && aceInheritanceFlagsKnown(data)
 		var affected []model.AffectedObject
 		for _, ou := range data.OUs {
 			seen := map[string]bool{} // one line per principal and OU
 			for _, a := range ou.ACEs {
-				if !seen[a.PrincipalSID] && risky(a) {
+				if flagsKnown && !a.Inheritable {
+					continue
+				}
+				if !seen[a.PrincipalSID] && risky(a) && toComputers(a) {
 					seen[a.PrincipalSID] = true
 					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: r2PrincipalName(a) + " -> " + ou.Name, DN: ou.DN})
 				}
@@ -682,9 +695,26 @@ func registerRemainingChecks() {
 				}
 			}
 		}
+		// The usual domain-wide delegation is an inherit-only ACE at the domain root, which
+		// reaches computers in every OU and in CN=Computers. OUs only see it as inherited.
 		for _, o := range data.ACLs {
-			if o.ObjectType == "domain" {
-				affected = append(affected, aclHolders(o, priv, risky)...)
+			if o.ObjectType != "domain" {
+				continue
+			}
+			seen := map[string]bool{}
+			for _, a := range o.InheritableACEs {
+				if !seen[a.PrincipalSID] && risky(a) && toComputers(a) {
+					seen[a.PrincipalSID] = true
+					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "domain", DisplayName: r2PrincipalName(a) + " -> computers in the whole domain", DN: o.ObjectDN})
+				}
+			}
+			if !flagsKnown {
+				for _, h := range aclHolders(o, priv, risky) {
+					if !seen[h.ID] {
+						seen[h.ID] = true
+						affected = append(affected, h)
+					}
+				}
 			}
 		}
 		if len(affected) == 0 {
@@ -692,4 +722,30 @@ func registerRemainingChecks() {
 		}
 		return vulnerable(len(affected), affected...)
 	}
+}
+
+// aceInheritanceFlagsKnown reports whether the scan carries ACE inheritance flags at all. kad's
+// collector has set them since v0.2.0, and every real domain has inheritable ACEs on its OUs or
+// domain root, so a scan with none at all is hand-built or converted data without the flags:
+// there an OU ACE must not be read as "This object only".
+func aceInheritanceFlagsKnown(data *model.ScanData) bool {
+	has := func(aces []model.ACE) bool {
+		for _, a := range aces {
+			if a.Inheritable || a.InheritOnly {
+				return true
+			}
+		}
+		return false
+	}
+	for _, ou := range data.OUs {
+		if len(ou.InheritableACEs) > 0 || has(ou.ACEs) {
+			return true
+		}
+	}
+	for _, o := range data.ACLs {
+		if len(o.InheritableACEs) > 0 || has(o.ACEs) {
+			return true
+		}
+	}
+	return false
 }

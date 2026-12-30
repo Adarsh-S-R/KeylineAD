@@ -204,7 +204,7 @@ func registerExtendedChecks() {
 			return notProbed(data, "SDProp interval", registryDenied, "requires DC registry probe (--profile full)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "AdminSDProtectFrequency", func(dc model.DomainController) bool { return dc.SDPropInterval != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -226,7 +226,7 @@ func registerExtendedChecks() {
 			return notEvaluable("LDAP null-base probe requires --profile full")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "anonymous LDAP probe", func(dc model.DomainController) bool { return dc.LDAPNullBaseAllowed != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -270,7 +270,7 @@ func registerExtendedChecks() {
 			return notProbed(data, "Net Session descriptor", registryDenied, "requires DC registry probe (--profile full)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "SrvsvcSessionInfo", func(dc model.DomainController) bool { return dc.NetSessionEnumOpen != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -365,7 +365,7 @@ func registerExtendedChecks() {
 			return vulnerable(len(affected), affected...)
 		}
 		if evaluated {
-			return secure()
+			return secureOnReadDCs(data, "NoLmHash and LmCompatibilityLevel", func(dc model.DomainController) bool { return dc.NoLMHash != nil || dc.LMCompatibilityLevel != nil })
 		}
 		const noLMKey = `MACHINE\System\CurrentControlSet\Control\Lsa\NoLmHash`
 		const lmCompatKey = `MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`
@@ -439,7 +439,7 @@ func registerExtendedChecks() {
 			return notProbed(data, "FullSecureChannelProtection", registryDenied, "requires DC registry probe (--profile full)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "FullSecureChannelProtection", func(dc model.DomainController) bool { return dc.ZerologonEnforced != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -488,7 +488,9 @@ func registerExtendedChecks() {
 			return vulnerable(len(affected), affected...)
 		}
 		if evaluated {
-			return secure()
+			return secureOnReadDCs(data, "RestrictAnonymous and RestrictAnonymousSAM", func(dc model.DomainController) bool {
+				return dc.RestrictAnonymousSAM != nil || dc.RestrictAnonymous != nil
+			})
 		}
 		const lsa = `MACHINE\System\CurrentControlSet\Control\Lsa\`
 		for _, g := range appliedGPOs(data) {
