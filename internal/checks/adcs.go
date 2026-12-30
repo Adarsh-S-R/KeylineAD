@@ -493,23 +493,22 @@ func registerADCSChecks() {
 		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
-		if len(data.ACLs) == 0 {
-			return notEvaluable("ACLs not collected")
-		}
 		const altSecGUID = "00fbf30c-91fe-11d1-aebc-0000f80367c1" // altSecurityIdentities
 		privOn := privilegedSIDsOn(data)
 		targets := privilegedTargetDNs(data)
 		seen := map[string]bool{}
 		var affected []model.AffectedObject
-		for _, objectACL := range data.ACLs {
+		rodcAdmin := rodcAdminFilter(data)
+		judge := func(objectACL model.ObjectACL) {
 			switch objectACL.ObjectType {
 			case "", "user", "account", "computer", "dc":
 			default:
-				continue // AdminSDHolder is kad-dir-027; key credentials are kad-pam-013
+				return // AdminSDHolder is kad-dir-027; key credentials are kad-pam-013
 			}
 			if !targets[strings.ToLower(objectACL.ObjectDN)] {
-				continue // write access to an ordinary account is routine delegation
+				return // write access to an ordinary account is routine delegation
 			}
+			objectACL = rodcAdmin(objectACL)
 			priv := privOn(objectACL.ObjectDN)
 			for _, ace := range objectACL.ACEs {
 				if !ace.IsAllow || !enrollerIsLowPriv(ace.PrincipalSID, priv) {
@@ -531,6 +530,15 @@ func registerADCSChecks() {
 					})
 				}
 			}
+		}
+		for _, o := range data.ACLs {
+			judge(o)
+		}
+		for _, o := range dcObjectACLs(data) {
+			judge(o)
+		}
+		if len(affected) == 0 && len(data.ACLs) == 0 {
+			return notEvaluable("ACLs not collected")
 		}
 		if why := unreadAdminACLs(data); why != "" && len(affected) == 0 {
 			return notEvaluable(why)

@@ -161,13 +161,96 @@ func privilegedTargetDNs(data *model.ScanData) map[string]bool {
 	return set
 }
 
+// dcObjectACLs returns the permissions of the DC computer objects that data.ACLs does not hold.
+// A live scan without --all-acls keeps them only on the DomainController; a BloodHound import and
+// --all-acls also put them in data.ACLs, and then nothing is returned for that DC.
+func dcObjectACLs(data *model.ScanData) []model.ObjectACL {
+	missing := map[string]bool{}
+	for _, dc := range data.DCs {
+		if dc.DN != "" && (len(dc.ACEs) > 0 || dc.OwnerSID != "") {
+			missing[strings.ToLower(dc.DN)] = true
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	for _, o := range data.ACLs {
+		delete(missing, strings.ToLower(o.ObjectDN))
+	}
+	var out []model.ObjectACL
+	for _, dc := range data.DCs {
+		if k := strings.ToLower(dc.DN); missing[k] {
+			delete(missing, k) // a DC listed twice counts once
+			o := model.ObjectACL{ObjectDN: dc.DN, ObjectType: "computer", OwnerSID: dc.OwnerSID, ACEs: dc.ACEs}
+			if dc.OwnerSID != "" {
+				o.OwnerName = r1MemberName(data, dc.OwnerSID)
+			}
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// rodcAdminFilter returns a filter that drops, from the permissions of an RODC's computer object,
+// what its delegated administrator (managedBy) holds and already has by that role. The managedBy
+// principal is an implicit member of the RODC's own Administrators group (MS-ADTS 6.1.1.3.2), so
+// a right that gives only the RODC's identity (password reset, key credential, RBCD, certificate
+// mapping) adds nothing. Rights that reach past the host stay: full control, generic write, DACL
+// or owner change and SPN writes can change what the RODC may cache or impersonate.
+func rodcAdminFilter(data *model.ScanData) func(model.ObjectACL) model.ObjectACL {
+	admin := map[string]string{} // RODC DN -> SID of its managedBy principal
+	for _, dc := range data.DCs {
+		if dc.IsRODC && dc.DN != "" && dc.ManagedBy != "" {
+			if sid := r1MemberSID(data, dc.ManagedBy); sid != "" {
+				admin[strings.ToLower(dc.DN)] = sid
+			}
+		}
+	}
+	return func(o model.ObjectACL) model.ObjectACL {
+		if len(admin) == 0 {
+			return o
+		}
+		sid := admin[strings.ToLower(o.ObjectDN)]
+		if sid == "" {
+			return o
+		}
+		var kept []model.ACE
+		for _, a := range o.ACEs {
+			if a.PrincipalSID != sid || !rodcHostOnlyRight(a) {
+				kept = append(kept, a)
+			}
+		}
+		o.ACEs = kept
+		return o
+	}
+}
+
+// rodcHostOnlyRight reports whether an ACE on an RODC's computer object gives no more than the
+// RODC's own identity.
+func rodcHostOnlyRight(a model.ACE) bool {
+	const (
+		spnGUID          = "f3a64788-5306-11d1-a9c5-0000f80367c1"
+		allowedToActGUID = "3f78c3e5-f79a-46bd-a0b8-9d18116ddc79"
+		altSecGUID       = "00fbf30c-91fe-11d1-aebc-0000f80367c1"
+	)
+	if a.AccessMask&(aceGenericAll|aceGenericWrit|aceWriteDacl|aceWriteOwner) != 0 {
+		return false
+	}
+	if a.AccessMask&aceWriteProp == 0 {
+		return true
+	}
+	return !acl.CoversAttr(a.ObjectType, spnGUID) && (acl.CoversAttr(a.ObjectType, kclGUID) ||
+		acl.CoversAttr(a.ObjectType, allowedToActGUID) || acl.CoversAttr(a.ObjectType, altSecGUID))
+}
+
 // privilegedObjectACLs returns ACLs on genuinely privileged targets only - AdminSDHolder, the
 // domain root, DCs, and groups/accounts that are themselves privileged. Returning every
 // "group"/"user" ACL regardless of privilege (the previous behavior) flagged every ordinary,
 // unprivileged account as a "Privileged Object", producing one false finding per object.
-func privilegedObjectACLs(data *model.ScanData) []model.ObjectACL {
+// collected is false when data.ACLs holds none of them: the DCs' own permissions alone can show a
+// finding, but never that every privileged object is fine.
+func privilegedObjectACLs(data *model.ScanData) (out []model.ObjectACL, collected bool) {
 	targets := privilegedTargetDNs(data)
-	var out []model.ObjectACL
 	for _, o := range data.ACLs {
 		switch o.ObjectType {
 		case "adminsdholder", "domain":
@@ -179,7 +262,13 @@ func privilegedObjectACLs(data *model.ScanData) []model.ObjectACL {
 			}
 		}
 	}
-	return out
+	collected = len(out) > 0
+	out = append(out, dcObjectACLs(data)...)
+	rodcAdmin := rodcAdminFilter(data)
+	for i := range out {
+		out[i] = rodcAdmin(out[i])
+	}
+	return out, collected
 }
 
 func aclObj(o model.ObjectACL, a model.ACE) model.AffectedObject {
@@ -547,16 +636,16 @@ func registerExtraChecks() {
 	// RBCD / altSecurityIdentities / scriptPath writes on privileged groups, accounts, DCs,
 	// AdminSDHolder or the domain root. Replication rights are left to the DCSync rule.
 	Registry["kad-pam-001"] = func(data *model.ScanData) model.CheckResult {
-		objs := privilegedObjectACLs(data)
-		if len(objs) == 0 {
-			return notEvaluable("privileged object ACLs not collected")
-		}
+		objs, collected := privilegedObjectACLs(data)
 		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		for _, o := range objs {
 			affected = append(affected, aclHolders(o, privOn(o.ObjectDN), r2DangerousControl)...)
 		}
 		if len(affected) == 0 {
+			if !collected {
+				return notEvaluable("privileged object ACLs not collected")
+			}
 			return secure()
 		}
 		return vulnerable(len(affected), affected...)
@@ -564,10 +653,7 @@ func registerExtraChecks() {
 
 	// Non-Privileged Owners on Tier-0 Objects
 	Registry["kad-pam-007"] = func(data *model.ScanData) model.CheckResult {
-		objs := privilegedObjectACLs(data)
-		if len(objs) == 0 {
-			return notEvaluable("privileged object ACLs not collected")
-		}
+		objs, collected := privilegedObjectACLs(data)
 		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		blockOwner := acl.BlockOwnerImplicitRights(data.DSHeuristics)
@@ -585,6 +671,9 @@ func registerExtraChecks() {
 			affected = append(affected, model.AffectedObject{ID: o.OwnerSID, Type: o.ObjectType, DisplayName: ownerDisplayName(o) + " owns " + o.ObjectDN, DN: o.ObjectDN})
 		}
 		if len(affected) == 0 {
+			if !collected {
+				return notEvaluable("privileged object ACLs not collected")
+			}
 			return secure()
 		}
 		return vulnerable(len(affected), affected...)
@@ -592,10 +681,7 @@ func registerExtraChecks() {
 
 	// Shadow Credentials Attack Possible on Tier-0 Objects
 	Registry["kad-pam-013"] = func(data *model.ScanData) model.CheckResult {
-		objs := privilegedObjectACLs(data)
-		if len(objs) == 0 {
-			return notEvaluable("privileged object ACLs not collected")
-		}
+		objs, collected := privilegedObjectACLs(data)
 		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		for _, o := range objs {
@@ -605,6 +691,9 @@ func registerExtraChecks() {
 			})...)
 		}
 		if len(affected) == 0 {
+			if !collected {
+				return notEvaluable("privileged object ACLs not collected")
+			}
 			return secure()
 		}
 		return vulnerable(len(affected), affected...)
