@@ -62,3 +62,10 @@ func TestBadSuccessorWithADCOfUnknownVersion(t *testing.T) {
 	d.DCs[1].OperatingSystem = "Windows Server 2019 Standard"
 	expectReason(t, "all known", "kad-pam-041", d, model.OutcomeSecure, "")
 }
+
+func TestEncryptionTypesMissingOnOneDC(t *testing.T) {
+	d := &model.ScanData{DCs: []model.DomainController{{Hostname: "dc1", SupportedEncTypes: []string{"AES256-CTS-HMAC-SHA1-96"}}, {Hostname: "dc2"}}}
+	expectReason(t, "one unread", "kad-cfg-017", d, model.OutcomeNotEvaluable, "dc2")
+	d.DCs[1].SupportedEncTypes = d.DCs[0].SupportedEncTypes
+	expectReason(t, "both read", "kad-cfg-017", d, model.OutcomeSecure, "")
+}

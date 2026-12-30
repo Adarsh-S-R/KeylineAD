@@ -527,7 +527,7 @@ func registerExtraChecks() {
 			return notEvaluable("msDS-SupportedEncryptionTypes not set on any DC")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "msDS-SupportedEncryptionTypes", func(dc model.DomainController) bool { return len(dc.SupportedEncTypes) > 0 })
 		}
 		return vulnerable(len(affected), affected...)
 	}
