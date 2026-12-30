@@ -183,21 +183,22 @@ func registerPAMChecks() {
 		if maq <= 0 {
 			return secure()
 		}
-		holders, known := r1DCPrivilegeHolders(data, "SeMachineAccountPrivilege")
-		if known {
-			broad := false
+		who := "Windows gives all authenticated users the right to join computers by default"
+		if holders, known := r1DCPrivilegeHolders(data, "SeMachineAccountPrivilege"); known {
+			var broad []string
 			for _, sid := range holders {
 				if r1IsBroadSID(data, sid) {
-					broad = true
-					break
+					broad = append(broad, r1MemberName(data, sid))
 				}
 			}
-			if !broad {
+			if len(broad) == 0 {
 				return secure() // MAQ is moot: only the listed (non-broad) principals may add machines
 			}
+			sort.Strings(broad)
+			who = "policy gives " + strings.Join(broad, ", ") + " the right to add workstations to the domain"
 		}
 		obj := r1DomainObj(data)
-		obj.DisplayName += fmt.Sprintf(" (ms-DS-MachineAccountQuota = %d)", maq)
+		obj.DisplayName += fmt.Sprintf(" (ms-DS-MachineAccountQuota = %d; %s)", maq, who)
 		return vulnerable(1, obj)
 	}
 

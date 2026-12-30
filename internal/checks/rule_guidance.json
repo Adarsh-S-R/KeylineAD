@@ -1572,16 +1572,17 @@
   {
     "id": "kad-pam-005",
     "name": "Machine Account Quota Allows Domain Join by Any User",
-    "description": "ms-DS-MachineAccountQuota > 0 lets standard authenticated users join up to 10 arbitrary machine accounts for RBCD, Kerberos relay, or SPN-based attacks. This is a common vector for privilege escalation. Secure state requires setting this quota to 0.",
+    "description": "Standard users can join computers to the domain, which gives them machine accounts for RBCD, Kerberos relay and SPN-based attacks. Two settings must allow it: ms-DS-MachineAccountQuota above 0 (10 by default) and the user right 'Add workstations to domain' (SeMachineAccountPrivilege) on the domain controllers, which Windows gives to Authenticated Users. kad reports the domain when the quota is above 0 and the policy that wins on the domain controllers gives the right to everybody, or no policy sets it. Setting the quota to 0 or giving the right only to administrators closes it.",
     "hacker_insight": "bloodyAD -u <user> -p '<pass>' -d <domain> --host <dc> add computer 'FAKEPC$' 'Pass123!'. Attackers use these accounts to perform Kerberos-based attacks.",
     "verification_cmd": "Get-ADObject (Get-ADDomain).DistinguishedName -Properties ms-DS-MachineAccountQuota | Select-Object ms-DS-MachineAccountQuota",
-    "remediation_summary": "Set ms-DS-MachineAccountQuota to 0 and give the right to join computers only to the accounts that need it.",
+    "remediation_summary": "Set ms-DS-MachineAccountQuota to 0, and set 'Add workstations to domain' to Administrators in the policy for domain controllers. Delegate computer creation in an OU to the accounts that need it.",
     "remediation_cli": "Set-ADDomain -Identity (Get-ADDomain) -Replace @{'ms-DS-MachineAccountQuota'='0'}",
-    "remediation_gui": "1. Use ADSI Edit. 2. Connect to Default Naming Context. 3. Right-click Domain object > Properties. 4. Set ms-DS-MachineAccountQuota to 0.",
+    "remediation_gui": "1. Use ADSI Edit, connect to the Default Naming Context, open the properties of the domain object and set ms-DS-MachineAccountQuota to 0. 2. In GPMC edit the policy linked to the Domain Controllers OU: Security Settings > Local Policies > User Rights Assignment > 'Add workstations to domain' > Administrators only.",
     "validation_cmd": "Get-ADObject (Get-ADDomain).DistinguishedName -Properties ms-DS-MachineAccountQuota | Select-Object ms-DS-MachineAccountQuota",
     "references": [
       "MITRE ATT&CK T1098",
-      "Microsoft Learn: Machine Account Quota"
+      "Microsoft Learn: Machine Account Quota",
+      "CIS Microsoft Windows Server Benchmark: 2.2.5 (Add workstations to domain)"
     ]
   },
   {
