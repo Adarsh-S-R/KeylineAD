@@ -31,6 +31,8 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 		metaMap[m.TestID] = m
 	}
 
+	beginRunCache()
+	defer endRunCache()
 	var results []model.CheckResult
 	for _, meta := range config.AllChecks() {
 		fn, ok := Registry[meta.TestID]

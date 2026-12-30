@@ -29,7 +29,7 @@ func enrollerIsLowPriv(sid string, priv map[string]bool) bool {
 // hold an enrollment right on the template. A Deny-Enroll ACE on the principal
 // itself, or on a group it belongs to, removes it.
 func templateLowPrivEnrollers(data *model.ScanData, t model.CertTemplate) map[string]string {
-	priv := privilegedSIDs(data)
+	priv := cachedPrivilegedSIDs(data)
 	denied := map[string]bool{}
 	for _, a := range t.ACEs {
 		if adcs.DenyEnroll(a) {
@@ -38,7 +38,7 @@ func templateLowPrivEnrollers(data *model.ScanData, t model.CertTemplate) map[st
 	}
 	var groupsOf func(string) map[string]bool
 	if len(denied) > 0 {
-		groupsOf = adcs.GroupClosure(data)
+		groupsOf = cachedGroupClosure(data)
 	}
 	isDenied := func(sid string) bool {
 		if denied[sid] {
@@ -69,13 +69,16 @@ func templateLowPrivEnrollers(data *model.ScanData, t model.CertTemplate) map[st
 // templateEnrollment returns the names of the non-Tier-0 principals that can
 // enroll in the template at a CA that publishes it, and those CAs' names.
 func templateEnrollment(data *model.ScanData, t model.CertTemplate, needAuth bool) (principals []string, cas []string) {
-	enrollers := templateLowPrivEnrollers(data, t)
-	allowed, cas := adcs.Enrollment(data, t, needAuth, enrollers, adcs.GroupClosure(data))
-	for sid := range allowed {
-		principals = append(principals, enrollers[sid])
-	}
-	sort.Strings(principals)
-	return principals, cas
+	return cachedEnrollment(data, t, needAuth, func() ([]string, []string) {
+		var principals []string
+		enrollers := templateLowPrivEnrollers(data, t)
+		allowed, cas := adcs.Enrollment(data, t, needAuth, enrollers, cachedGroupClosure(data))
+		for sid := range allowed {
+			principals = append(principals, enrollers[sid])
+		}
+		sort.Strings(principals)
+		return principals, cas
+	})
 }
 
 // templateEnrollableByLowPriv is the yes/no form of templateEnrollment.

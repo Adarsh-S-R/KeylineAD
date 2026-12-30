@@ -133,3 +133,45 @@ func TestCAPatchLevelESC15AndCertighost(t *testing.T) {
 		t.Errorf("certighost unknown build: got %s %+v", r.Outcome, r.AffectedObjects)
 	}
 }
+
+// The per-run cache must not change any result: RunAll (cached) and each rule on its own
+// (uncached) agree on a domain with many templates and enrollment paths.
+func TestRunCacheGivesSameResults(t *testing.T) {
+	d := esc1Lab()
+	base := d.CertTemplates[0]
+	d.CertTemplates = nil
+	for i := 0; i < 12; i++ {
+		tt := base
+		tt.Name = "T" + strings.Repeat("x", i)
+		tt.DN = "CN=" + tt.Name + ",CN=Certificate Templates,DC=corp,DC=local"
+		tt.EnrolleeSuppliesSubject = i%3 == 0
+		tt.SchemaVersion = 1 + i%2
+		if i%2 == 0 {
+			tt.EnrollmentFlag = 0x80000
+		}
+		d.CertTemplates = append(d.CertTemplates, tt)
+	}
+	d.DCs = []model.DomainController{accEnforcedDC("DC01", "20348.4648")}
+	d.CAs[0].ArbitrarySANAllowed = true
+	d.CAs[0].EditFlagsCollected = true
+	cached := map[string]model.CheckResult{}
+	for _, r := range RunAll(d) {
+		cached[r.TestID] = r
+	}
+	for id, fn := range Registry {
+		want := evaluate(id, fn, d)
+		got := cached[id]
+		if got.Outcome != want.Outcome || got.AffectedCount != want.AffectedCount || got.NotEvaluableReason != want.NotEvaluableReason {
+			t.Errorf("%s: cached %s %d %q, uncached %s %d %q", id, got.Outcome, got.AffectedCount, got.NotEvaluableReason, want.Outcome, want.AffectedCount, want.NotEvaluableReason)
+			continue
+		}
+		for i := range want.AffectedObjects {
+			if got.AffectedObjects[i].DisplayName != want.AffectedObjects[i].DisplayName {
+				t.Errorf("%s object %d: cached %q, uncached %q", id, i, got.AffectedObjects[i].DisplayName, want.AffectedObjects[i].DisplayName)
+			}
+		}
+	}
+	if cacheFor(d) != nil {
+		t.Fatal("cache still active after RunAll")
+	}
+}
