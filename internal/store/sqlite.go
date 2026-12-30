@@ -78,13 +78,18 @@ func Open(dbPath string) (*Store, error) {
 	if strings.Contains(dbPath, "?") {
 		return nil, fmt.Errorf("sqlite path %q must not contain '?'", dbPath)
 	}
-	if err := createPrivate(dbPath); err != nil {
+	created, err := createPrivate(dbPath)
+	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", dbPath, err)
+	}
+	if !created {
+		makePrivate(dbPath)
 	}
 	// Pragmas go in the DSN so the driver applies them to every connection it opens: a
 	// foreign_keys pragma run once with Exec only covers the connection that ran it, and a
-	// reopened connection would silently stop cascading deletes.
-	dsn := dbPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	// reopened connection would silently stop cascading deletes. secure_delete overwrites what
+	// a delete frees, so a deleted scan cannot be read back from the file.
+	dsn := dbPath + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=secure_delete(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -108,23 +113,27 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if created {
+		_ = s.markClean()
+	}
 	return s, nil
 }
 
 // createPrivate makes a new database file readable by its owner only (SQLite gives its -wal and
-// -shm files the same permissions). An existing file, and SQLite's special names, are left alone.
-func createPrivate(path string) error {
+// -shm files the same permissions) and reports whether it made one. An existing file, and
+// SQLite's special names, are left alone.
+func createPrivate(path string) (bool, error) {
 	if strings.HasPrefix(path, ":") || strings.HasPrefix(path, "file:") {
-		return nil
+		return false, nil
 	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	return f.Close()
+	return true, f.Close()
 }
 
 // ErrScanNotFound is returned for a scan ID that is not in the database.
@@ -461,6 +470,7 @@ func (s *Store) getScanUncached(scanID string) (*model.ScanResult, *graph.Graph,
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	cutScriptLines(checks, sd)
 
 	sr := &model.ScanResult{
 		ScanID:    m.ScanID,
@@ -692,14 +702,18 @@ func (s *Store) DeleteScan(scanID string) error {
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return ErrScanNotFound
 	}
+	s.afterDelete()
 	return nil
 }
 
 // ClearAllScans removes all stored scans, findings, and graph data from SQLite.
 func (s *Store) ClearAllScans() error {
 	defer s.cache.clear()
-	_, err := s.db.Exec(`DELETE FROM scans`)
-	return err
+	if _, err := s.db.Exec(`DELETE FROM scans`); err != nil {
+		return err
+	}
+	s.afterDelete()
+	return nil
 }
 
 // DiffScans compares oldID and newID to report posture & attack-path drift.
