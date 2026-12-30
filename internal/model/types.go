@@ -365,6 +365,18 @@ type Trust struct {
 }
 
 // ADCS
+// CACert is one CA certificate read from the directory: its SHA-1 thumbprint (upper-case hex),
+// subject and issuer names, and key identifiers (upper-case hex, empty when the certificate has
+// none). Issuer to subject, or authority key ID to subject key ID, links it to the CA that
+// signed it.
+type CACert struct {
+	Thumbprint     string `json:"thumbprint"`
+	Subject        string `json:"subject,omitempty"`
+	Issuer         string `json:"issuer,omitempty"`
+	SubjectKeyID   string `json:"subjectKeyId,omitempty"`
+	AuthorityKeyID string `json:"authorityKeyId,omitempty"`
+}
+
 type CertificateAuthority struct {
 	// ObjectGUID is the directory objectGUID, upper case without braces (empty when not collected).
 	ObjectGUID string `json:"objectGUID,omitempty"`
@@ -402,6 +414,10 @@ type CertificateAuthority struct {
 	// CertThumbprints are the SHA-1 thumbprints (upper-case hex) of the CA's own
 	// certificate(s) from its pKIEnrollmentService cACertificate attribute.
 	CertThumbprints []string
+	// Certs describes the CA's own certificates (the enrollment service's cACertificate, or for a
+	// RootOnly CA the one under CN=Certification Authorities), in the same order, so an export
+	// can chain an issuing CA to its root. Empty for scans made before it was collected.
+	Certs []CACert `json:"certs,omitempty"`
 	// CASecurityACEs is the CA's own security descriptor, read over MS-RRP from
 	// CertSvc\Configuration\<CA>\Security. Its access mask is CA-specific:
 	// 0x1 ManageCA, 0x2 ManageCertificates, 0x100 Read, 0x200 Enroll.

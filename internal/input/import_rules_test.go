@@ -1,10 +1,12 @@
 package input
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/output"
 )
 
 // ruleOutcome runs every rule on an import and returns one rule's result.
@@ -183,5 +185,33 @@ func TestImportAuth025NeedsComputerUAC(t *testing.T) {
 		if r := ruleOutcome(t, data, "kad-auth-025"); r.Outcome != c.want {
 			t.Fatalf("%s: kad-auth-025 %s (%s), want %s", c.name, r.Outcome, r.NotEvaluableReason, c.want)
 		}
+	}
+}
+
+// Authenticated Users and ANONYMOUS LOGON in Pre-Windows 2000 Compatible Access are a foreign
+// security principal and a well-known principal, with no object of their own. kad's export must
+// write them as SharpHound does, so kad-pam-030 sees them after a re-import.
+func TestExportReimportKeepsPre2kWellKnownMembers(t *testing.T) {
+	orig := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3", Pre2kCollected: true,
+			Pre2kMembers: []string{"S-1-5-7", "S-1-5-11"}, Pre2kGroupPermissive: true},
+		Groups: []model.Group{{SAMAccountName: "Pre-Windows 2000 Compatible Access", SID: "S-1-5-32-554",
+			DN: "CN=Pre-Windows 2000 Compatible Access,CN=Builtin,DC=corp,DC=local",
+			Members: []string{"CN=Anonymous Logon,CN=WellKnown Security Principals,CN=Configuration,DC=corp,DC=local",
+				"CN=S-1-5-11,CN=ForeignSecurityPrincipals,DC=corp,DC=local"}}},
+	}
+	if r := ruleOutcome(t, orig, "kad-pam-030"); r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 2 {
+		t.Fatalf("live kad-pam-030: %s %d", r.Outcome, r.AffectedCount)
+	}
+	var buf bytes.Buffer
+	if err := output.WriteBloodHoundZipToWriter(orig, &buf); err != nil {
+		t.Fatal(err)
+	}
+	data, err := ImportBloodHoundZip(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := ruleOutcome(t, data, "kad-pam-030"); r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 2 {
+		t.Fatalf("re-imported kad-pam-030: %s %d %+v, want ANONYMOUS LOGON and Authenticated Users", r.Outcome, r.AffectedCount, r.AffectedObjects)
 	}
 }

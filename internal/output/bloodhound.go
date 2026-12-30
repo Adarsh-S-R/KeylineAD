@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/term"
@@ -162,13 +163,28 @@ type bhCARegistryData struct {
 }
 
 type bhEnterpriseCA struct {
-	ObjectIdentifier     string             `json:"ObjectIdentifier"`
-	Properties           map[string]any     `json:"Properties"`
+	ObjectIdentifier string         `json:"ObjectIdentifier"`
+	Properties       map[string]any `json:"Properties"`
+	// HostingComputer is the SID of the CA server's computer account; BloodHound CE draws
+	// HostsCAService (and from it GoldenCert) from it.
+	HostingComputer      string             `json:"HostingComputer,omitempty"`
 	EnabledCertTemplates []bhTypedPrincipal `json:"EnabledCertTemplates"`
 	CARegistryData       bhCARegistryData   `json:"CARegistryData"`
 	Aces                 []bhACE            `json:"Aces"`
 	IsACLProtected       bool               `json:"IsACLProtected"`
 	IsDeleted            bool               `json:"IsDeleted"`
+}
+
+// bhPKIObject is a root CA (rootcas.json) or an NTAuth store (ntauthstores.json). BloodHound CE
+// links them to the domain through DomainSID (RootCAFor, NTAuthStoreFor) and to enterprise CAs by
+// certificate thumbprint (EnterpriseCAFor, TrustedForNTAuth).
+type bhPKIObject struct {
+	ObjectIdentifier string         `json:"ObjectIdentifier"`
+	Properties       map[string]any `json:"Properties"`
+	DomainSID        string         `json:"DomainSID"`
+	Aces             []bhACE        `json:"Aces"`
+	IsACLProtected   bool           `json:"IsACLProtected"`
+	IsDeleted        bool           `json:"IsDeleted"`
 }
 
 // WriteBloodHound exports a full BloodHound CE v5 .zip archive (or JSON bundle if path ends with .json).
@@ -344,6 +360,8 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			dnToPrincipal[strings.ToLower(ou.DN)] = bhTypedPrincipal{ObjectIdentifier: exportGUID(ou.ObjectGUID, ou.DN), ObjectType: "OU"}
 		}
 	}
+	pki := planBHPKI(data, domDN)
+	containers := planBHContainers(data, dnToPrincipal, pki)
 	// childrenOf lists the objects directly under a container DN (BloodHound's Contains edges).
 	childrenOf := func(parentDN string) []bhTypedPrincipal {
 		parentDN = strings.ToLower(parentDN)
@@ -582,11 +600,35 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			continue
 		}
 		members := make([]bhTypedPrincipal, 0, len(g.Members))
+		memberSeen := map[string]bool{}
+		addMember := func(tp bhTypedPrincipal) {
+			if k := strings.ToUpper(tp.ObjectIdentifier); !memberSeen[k] {
+				memberSeen[k] = true
+				members = append(members, tp)
+			}
+		}
 		for _, memDN := range g.Members {
 			if tp, ok := dnToPrincipal[strings.ToLower(memDN)]; ok {
-				members = append(members, tp)
+				addMember(tp)
 			} else if strings.HasPrefix(memDN, "S-1-") {
-				members = append(members, bhTypedPrincipal{ObjectIdentifier: bhID(memDN), ObjectType: "Base"})
+				addMember(bhTypedPrincipal{ObjectIdentifier: bhID(memDN), ObjectType: "Base"})
+			} else if sid := bhWellKnownMemberSID(memDN); sid != "" {
+				// Authenticated Users, ANONYMOUS LOGON and the like have no object of their own;
+				// SharpHound writes them as DOMAIN-S-1-5-11 groups.
+				typ := "Group"
+				if strings.HasPrefix(sid, "S-1-5-21-") {
+					typ = "Base" // a principal of another domain: its type is not known here
+				}
+				addMember(bhTypedPrincipal{ObjectIdentifier: bhID(sid), ObjectType: typ})
+			}
+		}
+		// The collector resolves the Pre-Windows 2000 Compatible Access members to SIDs; use them
+		// where a member DN (a localized well-known name) could not be mapped above.
+		if strings.HasSuffix(strings.ToUpper(g.SID), "S-1-5-32-554") && data.Domain != nil && data.Domain.Pre2kCollected {
+			for _, m := range data.Domain.Pre2kMembers {
+				if strings.HasPrefix(strings.ToUpper(m), "S-1-") {
+					addMember(bhTypedPrincipal{ObjectIdentifier: bhID(m), ObjectType: "Group"})
+				}
 			}
 		}
 		groups = append(groups, bhGroup{
@@ -734,28 +776,61 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	}
 	out["ous.json"] = bhFile{Data: nonNilSlice(ous), Meta: bhMeta{Methods: 0x1FFFF, Type: "ous", Count: len(ous), Version: 5}}
 
-	// Containers (AdminSDHolder, PKI containers)
-	var containers []bhContainer
-	for _, a := range data.ACLs {
-		if a.ObjectType == "adminsdholder" || a.ObjectType == "pki" || a.ObjectType == "schema" {
-			aces := toBHACEsFor(a.ACEs, "container", bhID)
-			if a.OwnerSID != "" {
-				aces = append(aces, bhACE{PrincipalSID: bhID(a.OwnerSID), PrincipalType: "Base", RightName: "Owns"})
-			}
-			containers = append(containers, bhContainer{
-				ObjectIdentifier: exportGUID(a.ObjectGUID, a.ObjectDN),
-				ChildObjects:     []bhTypedPrincipal{},
-				Aces:             aces,
-				Properties: map[string]any{
-					"name":              strings.ToUpper(a.ObjectDN),
-					"domain":            domFQDN,
-					"domainsid":         domSID,
-					"distinguishedname": a.ObjectDN,
-				},
-			})
-		}
+	// Containers: every container that has an ACL or holds an exported object, so BloodHound CE
+	// keeps their ACEs and the Contains chain from the domain down to each object.
+	bhContainers := make([]bhContainer, 0, len(containers))
+	for _, c := range containers {
+		bhContainers = append(bhContainers, bhContainer{
+			ObjectIdentifier: c.id,
+			ChildObjects:     childrenOf(c.dn),
+			Aces:             objACEs(c.dn, "container", nil, ""),
+			IsACLProtected:   c.protected,
+			Properties: map[string]any{
+				"name":              strings.ToUpper(c.name + "@" + domFQDN),
+				"domain":            domFQDN,
+				"domainsid":         domSID,
+				"distinguishedname": c.dn,
+			},
+		})
 	}
-	out["containers.json"] = bhFile{Data: nonNilSlice(containers), Meta: bhMeta{Methods: 0x1FFFF, Type: "containers", Count: len(containers), Version: 5}}
+	out["containers.json"] = bhFile{Data: bhContainers, Meta: bhMeta{Methods: 0x1FFFF, Type: "containers", Count: len(bhContainers), Version: 5}}
+
+	// Root CAs and the NTAuth store.
+	rootCAs := make([]bhPKIObject, 0, len(pki.roots))
+	for _, r := range pki.roots {
+		props := map[string]any{
+			"name":                      strings.ToUpper(r.name + "@" + domFQDN),
+			"domain":                    domFQDN,
+			"domainsid":                 domSID,
+			"distinguishedname":         r.dn,
+			"hasbasicconstraints":       false,
+			"basicconstraintpathlength": 0,
+		}
+		addCertProps(props, r.thumbprints, pki.chains)
+		rootCAs = append(rootCAs, bhPKIObject{
+			ObjectIdentifier: r.id,
+			Properties:       props,
+			DomainSID:        domSID,
+			Aces:             objACEs(r.dn, "rootca", r.aces, ""),
+		})
+	}
+	out["rootcas.json"] = bhFile{Data: rootCAs, Meta: bhMeta{Methods: 0x1FFFF, Type: "rootcas", Count: len(rootCAs), Version: 5}}
+	var stores []bhPKIObject
+	if pki.ntauthDN != "" {
+		stores = append(stores, bhPKIObject{
+			ObjectIdentifier: pki.ntauthID,
+			DomainSID:        domSID,
+			Aces:             objACEs(pki.ntauthDN, "ntauthstore", nil, ""),
+			Properties: map[string]any{
+				"name":              strings.ToUpper("NTAuthCertificates@" + domFQDN),
+				"domain":            domFQDN,
+				"domainsid":         domSID,
+				"distinguishedname": pki.ntauthDN,
+				"certthumbprints":   nonNilStrings(data.NTAuthThumbprints),
+			},
+		})
+	}
+	out["ntauthstores.json"] = bhFile{Data: nonNilSlice(stores), Meta: bhMeta{Methods: 0x1FFFF, Type: "ntauthstores", Count: len(stores), Version: 5}}
 
 	// ADCS CertTemplates & EnterpriseCAs
 	var certTemplates []bhCertTemplate
@@ -773,18 +848,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		certTemplates = append(certTemplates, bhCertTemplate{
 			ObjectIdentifier: id,
 			Aces:             aces,
-			Properties: map[string]any{
-				"name":                         strings.ToUpper(t.Name + "@" + domFQDN),
-				"domain":                       domFQDN,
-				"domainsid":                    domSID,
-				"distinguishedname":            t.DN,
-				"enrolleesuppliessubject":      t.EnrolleeSuppliesSubject,
-				"requiresmanagerapproval":      t.RequiresManagerApproval,
-				"ekus":                         nonNilStrings(t.EKUs),
-				"certificateapplicationpolicy": nonNilStrings(t.ApplicationPolicies),
-				"schemaversion":                t.SchemaVersion,
-				"authorizedsignatures":         t.AuthorizedSignatures,
-			},
+			Properties:       bhTemplateProperties(t, domFQDN, domSID),
 		})
 		ref := bhTypedPrincipal{ObjectIdentifier: id, ObjectType: "CertTemplate"}
 		tmplRefs[strings.ToLower(t.Name)] = append(tmplRefs[strings.ToLower(t.Name)], namedRef{t.DN, ref})
@@ -830,20 +894,35 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			reg.IsUserSpecifiesSanEnabled.Value = ca.ArbitrarySANAllowed
 		}
 		aces := append(objACEs(ca.DN, "ca", ca.ACEs, ""), bhCASecurityACEs(ca.CASecurityACEs, bhID)...)
+		props := map[string]any{
+			"name":                               strings.ToUpper(ca.Name + "@" + domFQDN),
+			"domain":                             domFQDN,
+			"domainsid":                          domSID,
+			"distinguishedname":                  ca.DN,
+			"dnshostname":                        ca.DNSName,
+			"caname":                             ca.Name,
+			"isuserspecifiessanenabled":          ca.ArbitrarySANAllowed,
+			"isuserspecifiessanenabledcollected": reg.IsUserSpecifiesSanEnabled.Collected,
+			"casecuritycollected":                reg.CASecurity.Collected,
+			"hasbasicconstraints":                false,
+			"basicconstraintpathlength":          0,
+		}
+		addCertProps(props, ca.CertThumbprints, pki.chains)
+		host := ""
+		if h := strings.ToLower(strings.TrimSuffix(ca.DNSName, ".")); h != "" {
+			if tp, ok := hostToPrincipal[h]; ok {
+				host = tp.ObjectIdentifier
+			} else if tp, ok := hostToPrincipal[strings.Split(h, ".")[0]]; ok {
+				host = tp.ObjectIdentifier
+			}
+		}
 		enterpriseCAs = append(enterpriseCAs, bhEnterpriseCA{
 			ObjectIdentifier:     exportGUID(ca.ObjectGUID, ca.DN),
 			EnabledCertTemplates: nonNilSlice(refs),
 			CARegistryData:       reg,
+			HostingComputer:      host,
 			Aces:                 aces,
-			Properties: map[string]any{
-				"name":                      strings.ToUpper(ca.Name + "@" + domFQDN),
-				"domain":                    domFQDN,
-				"domainsid":                 domSID,
-				"distinguishedname":         ca.DN,
-				"dnshostname":               ca.DNSName,
-				"caname":                    ca.Name,
-				"isuserspecifiessanenabled": ca.ArbitrarySANAllowed,
-			},
+			Properties:           props,
 		})
 	}
 	out["enterprisecas.json"] = bhFile{Data: nonNilSlice(enterpriseCAs), Meta: bhMeta{Methods: 0x1FFFF, Type: "enterprisecas", Count: len(enterpriseCAs), Version: 5}}
@@ -857,6 +936,25 @@ func bhSIDFor(sid, domFQDN string) string {
 		return sid
 	}
 	return strings.ToUpper(domFQDN) + "-" + sid
+}
+
+// bhWellKnownMemberSID returns the SID behind a group member that has no object of its own: a
+// foreign security principal (CN=S-1-5-11,CN=ForeignSecurityPrincipals,...) or a well-known
+// principal (CN=Anonymous Logon,CN=WellKnown Security Principals,CN=Configuration,...).
+func bhWellKnownMemberSID(dn string) string {
+	rdn, rest, ok := strings.Cut(dn, ",")
+	if !ok || len(rdn) < 4 || !strings.EqualFold(rdn[:3], "cn=") {
+		return ""
+	}
+	name := strings.TrimSpace(rdn[3:])
+	rest = strings.ToLower(strings.TrimSpace(rest))
+	switch {
+	case strings.HasPrefix(rest, "cn=foreignsecurityprincipals,") && strings.HasPrefix(strings.ToUpper(name), "S-1-"):
+		return strings.ToUpper(name)
+	case strings.HasPrefix(rest, "cn=wellknown security principals,"):
+		return acl.WellKnownNameSID(name)
+	}
+	return ""
 }
 
 // bhFunctionalLevelName writes a functional level the way SharpHound does ("2016").

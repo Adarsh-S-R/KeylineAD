@@ -827,38 +827,13 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 				publishedByTemplate[key] = append(publishedByTemplate[key], cn)
 			}
 		}
-		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-		sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
-		cas = append(cas, model.CertificateAuthority{
-			ObjectGUID:         objectGUID(e),
-			Name:               cn,
-			DN:                 e.GetAttributeValue("distinguishedName"),
-			DNSName:            e.GetAttributeValue("dNSHostName"),
-			EnabledTemplates:   enabledTpls,
-			ACEs:               aces,
-			CertThumbprints:    certThumbprints(e.GetRawAttributeValues("cACertificate")),
-			SignatureAlgorithm: sigAlg,
-			PublicKeyAlgorithm: keyAlg,
-			PublicKeyBits:      keyBits,
-		})
+		cas = append(cas, enrollmentServiceCA(e))
 	}
 	for _, e := range caEntries {
-		cn := e.GetAttributeValue("cn")
-		if enterprise[strings.ToLower(cn)] {
+		if enterprise[strings.ToLower(e.GetAttributeValue("cn"))] {
 			continue
 		}
-		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-		sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
-		cas = append(cas, model.CertificateAuthority{
-			ObjectGUID:         objectGUID(e),
-			Name:               cn,
-			DN:                 e.GetAttributeValue("distinguishedName"),
-			RootOnly:           esErr == nil, // no enrollment service of that name
-			ACEs:               aces,
-			SignatureAlgorithm: sigAlg,
-			PublicKeyAlgorithm: keyAlg,
-			PublicKeyBits:      keyBits,
-		})
+		cas = append(cas, certificationAuthorityCA(e, esErr == nil)) // no enrollment service of that name
 	}
 	publishedCollected := esErr == nil && len(esEntries) > 0
 
