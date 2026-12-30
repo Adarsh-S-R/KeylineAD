@@ -19,14 +19,14 @@
   --border-strong: rgba(238, 240, 245, 0.14);
   --text-primary: #eef0f5;
   --text-secondary: #a3a9b8;
-  --text-muted: #7a8296;
+  --text-muted: #7d8598;
   /* Brand: logo royal blue drives actions, selection and links. Orange and red mean risk only. */
   --brand: #1c4bd9;
   --accent: #7193ff;
   --accent-soft: rgba(113, 147, 255, 0.15);
   --btn-primary-bg: #1c4bd9;
   --btn-primary-fg: #ffffff;
-  --sev-crit: #e5484d;
+  --sev-crit: #e96569;
   --sev-crit-bg: rgba(229, 72, 77, 0.14);
   --sev-high: #e07b39;
   --sev-high-bg: rgba(224, 123, 57, 0.14);
@@ -35,6 +35,7 @@
   --sev-low: #4cc38a;
   --sev-low-bg: rgba(76, 195, 138, 0.14);
   --tier0: #f59e0b;
+  --tier0-text: #f59e0b;
   --grad-sidebar: linear-gradient(180deg, #0a0c13 0%, #07080d 100%);
   --grad-workspace: linear-gradient(180deg, #0f121b 0%, #0b0d14 260px);
   --grad-card: linear-gradient(180deg, #141822 0%, #10131b 100%);
@@ -58,21 +59,22 @@
   --border-strong: rgba(17, 24, 39, 0.16);
   --text-primary: #111827;
   --text-secondary: #4b5565;
-  --text-muted: #6b7487;
+  --text-muted: #626a7c;
   --brand: #1c4bd9;
   --accent: #1c4bd9;
   --accent-soft: rgba(28, 75, 217, 0.09);
   --btn-primary-bg: #1c4bd9;
   --btn-primary-fg: #ffffff;
-  --sev-crit: #dc2626;
+  --sev-crit: #bd1e1e;
   --sev-crit-bg: rgba(220, 38, 38, 0.1);
-  --sev-high: #c2590c;
+  --sev-high: #9f490a;
   --sev-high-bg: rgba(194, 89, 12, 0.1);
-  --sev-mod: #a16207;
+  --sev-mod: #8c5606;
   --sev-mod-bg: rgba(161, 98, 7, 0.1);
-  --sev-low: #16a34a;
+  --sev-low: #107334;
   --sev-low-bg: rgba(22, 163, 74, 0.1);
-  --tier0: #d97706;
+  --tier0: #d97706; /* rings and lines; text needs the darker one */
+  --tier0-text: #8f5409;
   --grad-sidebar: linear-gradient(180deg, #eff2f7 0%, #e7ebf2 100%);
   --grad-workspace: linear-gradient(180deg, #ffffff 0%, #f5f7fa 260px);
   --grad-card: linear-gradient(180deg, #ffffff 0%, #fafbfd 100%);

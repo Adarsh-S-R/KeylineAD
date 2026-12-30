@@ -891,7 +891,7 @@ button:disabled {
 .choke-count {
   font-size: 12px;
   font-weight: 600;
-  color: var(--tier0);
+  color: var(--tier0-text);
   white-space: nowrap;
 }
 
