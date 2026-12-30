@@ -722,6 +722,14 @@ func Build(data *model.ScanData) *Graph {
 	skipOn := func(sid, dn string) bool {
 		return skipPrincipal(sid) && !md.foreignTo(sid, dn)
 	}
+	// aceProof describes an ACE on a target. All extended rights on a member computer mean its LAPS
+	// password; a DC has none, but Reset Password applies to computer objects too.
+	aceProof := func(kind, targetID, proof string) string {
+		if n := nodeMap[targetID]; kind == "AllExtendedRights" && n != nil && n.Props["isDC"] == true {
+			return proof + "; this includes Reset Password on the DC's own account, and whoever knows that password can replicate the domain's secrets"
+		}
+		return proof
+	}
 	nodeDN := func(id string) string {
 		if n := nodeMap[id]; n != nil {
 			return n.DN
@@ -767,7 +775,7 @@ func Build(data *model.ScanData) *Graph {
 					proof += "; as owner it would only get the OWNER RIGHTS grants: " + strings.Join(kinds, ", ")
 				}
 			}
-			addEdge(srcID, targetID, kind, true, ace.IsInherited, proof, "", rem)
+			addEdge(srcID, targetID, kind, true, ace.IsInherited, aceProof(kind, targetID, proof), "", rem)
 		}
 		if ownerSID == "" || skipOn(ownerSID, targetDN) {
 			return
@@ -1039,7 +1047,7 @@ func Build(data *model.ScanData) *Graph {
 					continue
 				}
 				addEdge(srcID, child.ID, kind, true, true,
-					fmt.Sprintf("%s ACE inherited from %s %s (%s)", strings.Join(ace.Rights, "|"), boxLabel, boxName, goScopeLabel(scope)),
+					aceProof(kind, child.ID, fmt.Sprintf("%s ACE inherited from %s %s (%s)", strings.Join(ace.Rights, "|"), boxLabel, boxName, goScopeLabel(scope))),
 					"", rem)
 			}
 		}

@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -102,6 +103,33 @@ func TestInheritOnlyGenericAllOnTheDomainControllersOU(t *testing.T) {
 		Analyze(g)
 		if got := len(g.Paths) == 1 && g.Paths[0].StartID == dom+"-1100"; got != tc.route {
 			t.Errorf("%s: route %v, want %v (%+v)", name, got, tc.route, g.Paths)
+		}
+	}
+}
+
+// "All extended rights on computers" at the domain root is the usual way to let a group read LAPS
+// passwords. On a DC it holds Reset Password for the DC's own account, so it is a route to Tier-0,
+// and the edge says why.
+func TestAllExtendedRightsOnADomainController(t *testing.T) {
+	const dom = "S-1-5-21-1-1-1"
+	g := Build(&model.ScanData{
+		Domain:    &model.DomainInfo{FQDN: "corp.lab", SID: dom},
+		Groups:    []model.Group{{SAMAccountName: "helpdesk", SID: dom + "-1200", DN: "CN=helpdesk,CN=Users,DC=corp,DC=lab"}},
+		DCs:       []model.DomainController{{Hostname: "dc1.corp.lab", SID: dom + "-1000", DN: "CN=DC1,OU=Domain Controllers,DC=corp,DC=lab"}},
+		Computers: []model.Computer{{Name: "PC1", SID: dom + "-1300", DN: "CN=PC1,CN=Computers,DC=corp,DC=lab", IsEnabled: true}},
+		ACLs: []model.ObjectACL{{ObjectDN: "DC=corp,DC=lab", ObjectType: "domain", InheritableACEs: []model.ACE{
+			{PrincipalSID: dom + "-1200", IsAllow: true, AccessMask: 0x100, Rights: []string{"ExtendedRight"}, InheritedObjectType: "computer", InheritOnly: true, Inheritable: true}}}},
+	})
+	Analyze(g)
+	if len(g.Paths) != 1 || g.Paths[0].EndID != dom+"-1000" {
+		t.Errorf("paths %+v, want one to the DC", g.Paths)
+	}
+	for _, e := range g.Edges {
+		if e.Kind != "AllExtendedRights" {
+			continue
+		}
+		if says := strings.Contains(e.Proof, "Reset Password") && strings.Contains(e.PoC, "set password"); says != (e.Target == dom+"-1000") {
+			t.Errorf("edge to %s: proof %q, command %q", e.Target, e.Proof, e.PoC)
 		}
 	}
 }
