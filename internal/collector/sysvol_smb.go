@@ -67,8 +67,8 @@ type SysvolCopy struct {
 	cleanup          func()
 }
 
-// newSysvolCopy wraps a fresh temp folder. Until Cleanup runs, an interrupt (Ctrl-C) or SIGTERM
-// removes the folder too, so its cpassword files and scripts are not left behind.
+// newSysvolCopy wraps a fresh temp folder. Until Cleanup runs, an interrupt (Ctrl-C), SIGTERM or
+// SIGHUP removes the folder too, so its cpassword files and scripts are not left behind.
 func newSysvolCopy(dir string) *SysvolCopy {
 	untrack := trackTempDir(dir)
 	return &SysvolCopy{Root: dir, cleanup: func() {
@@ -223,10 +223,7 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 		if err != nil {
 			return
 		}
-		if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
-			return
-		}
-		if os.WriteFile(local, data, 0o600) == nil {
+		if writeTempFile(local, data) == nil {
 			total += len(data)
 			st.Files++
 		}
@@ -240,7 +237,7 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 	if infos, err := fs.ReadDir(path.Join(base, "Policies")); err == nil {
 		for _, fi := range infos {
 			if fi.IsDir() && guidDirRe.MatchString(fi.Name()) && !known[strings.ToLower(strings.Trim(fi.Name(), "{}"))] {
-				_ = os.MkdirAll(filepath.Join(dest, "Policies", fi.Name()), 0o700)
+				_ = mkTempDir(filepath.Join(dest, "Policies", fi.Name()))
 			}
 		}
 	}
@@ -258,7 +255,7 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 	policyFile = true
 	for _, d := range dirs {
 		if infos, err := fs.ReadDir(d.remote); err == nil && len(infos) > 0 {
-			_ = os.MkdirAll(d.local, 0o700)
+			_ = mkTempDir(d.local)
 		}
 		for _, rel := range sysvolFiles {
 			save(path.Join(d.remote, rel), filepath.Join(d.local, filepath.FromSlash(rel)))
@@ -273,7 +270,7 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 	}
 	// 3. NETLOGON: SYSVOL\<domain>\scripts holds the logon scripts users' scriptPath points at.
 	if _, err := fs.ReadDir(path.Join(base, "scripts")); err == nil {
-		_ = os.MkdirAll(filepath.Join(dest, "scripts"), 0o700)
+		_ = mkTempDir(filepath.Join(dest, "scripts"))
 		fetchScriptsDepth(fs, path.Join(base, "scripts"), filepath.Join(dest, "scripts"), 0, netlogonMaxDepth, save)
 	}
 	return st, nil
