@@ -269,3 +269,63 @@ if (!steps("GenericAll", "OU", "Servers", "OU=a'b,DC=corp,DC=local").linuxSteps.
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// The tools BloodHound CE shows for an edge should be in our steps too, next to the ones we prefer.
+func TestEdgeToolsMatchBloodHound(t *testing.T) {
+	runEdgeJS(t, `
+import { getEdgeIntel } from "./edge-intel.js";
+let bad = 0;
+const shadow = ["certipy shadow", "pywhisker.py", "gettgtpkinit.py", "getnthash.py"];
+const shadowWin = ["Whisker.exe add", "Rubeus.exe asktgt", "Whisker.exe remove"];
+const roast = ["targetedKerberoast.py", "hashcat"], roastWin = ["Set-DomainObject", "Get-DomainSPNTicket", "Rubeus.exe kerberoast"];
+const reset = ["net rpc password", "set password"], resetWin = ["Set-DomainUserPassword"];
+const member = ["net rpc group addmem", "net rpc group members"], memberWin = ["Add-DomainGroupMember", "Get-DomainGroupMember"];
+const rbcd = ["impacket-addcomputer", "impacket-rbcd", "impacket-getST"], rbcdWin = ["New-MachineAccount", "Rubeus.exe hash", "Rubeus.exe s4u"];
+const laps = ["--laps", "ms-Mcs-AdmPwd"], lapsWin = ["Get-DomainComputer", "Get-LapsADPassword"];
+const gpo = ["pygpoabuse.py", "gpb.py gpo inject"], gpoWin = ["SharpGPOAbuse.exe"];
+const relayed = ["impacket-ntlmrelayx", "PetitPotam.py", "certipy auth"];
+for (const [kind, srcKind, tgtKind, linux, windows] of [
+  ["GenericAll", "User", "User", [...shadow, ...roast, ...reset], [...shadowWin, ...roastWin, ...resetWin]],
+  ["GenericAll", "User", "Group", member, memberWin],
+  ["GenericAll", "User", "Computer", [...rbcd, ...shadow, ...laps], [...rbcdWin, ...shadowWin, ...lapsWin]],
+  ["GenericAll", "User", "GPO", gpo, gpoWin],
+  ["GenericAll", "User", "OU", ["impacket-dacledit", "OUned.py"], ["dsacls", "New-GPLink"]],
+  ["GenericWrite", "User", "User", [...shadow, ...roast], [...shadowWin, ...roastWin]],
+  ["GenericWrite", "User", "Computer", [...rbcd, ...shadow], [...rbcdWin, ...shadowWin]],
+  ["WriteDacl", "User", "User", ["impacket-dacledit", ...shadow, ...roast, ...reset], ["Add-DomainObjectAcl", ...shadowWin, ...resetWin, "Remove-DomainObjectAcl"]],
+  ["WriteDacl", "User", "Domain", ["impacket-dacledit", "impacket-secretsdump"], ["Add-DomainObjectAcl", "lsadump::dcsync"]],
+  ["Owns", "User", "Group", ["impacket-dacledit", ...member], ["Add-DomainObjectAcl", ...memberWin]],
+  ["WriteOwner", "User", "Computer", ["impacket-owneredit", "impacket-dacledit", ...rbcd, ...shadow], ["Set-DomainObjectOwner", "Add-DomainObjectAcl", ...shadowWin]],
+  ["AddKeyCredentialLink", "User", "User", shadow, shadowWin],
+  ["WriteSPN", "User", "User", roast, roastWin],
+  ["ForceChangePassword", "User", "User", [...reset, "impacket-changepasswd"], resetWin],
+  ["AddMember", "User", "Group", member, memberWin],
+  ["AddSelf", "User", "Group", member, memberWin],
+  ["WriteAccountRestrictions", "User", "Computer", rbcd, rbcdWin],
+  ["ReadLAPSPassword", "User", "Computer", laps, lapsWin],
+  ["ReadGMSAPassword", "User", "GMSA", ["gMSADumper.py", "nxc ldap"], ["GMSAPasswordReader.exe", "Rubeus.exe asktgt"]],
+  ["DumpSMSAPassword", "Computer", "User", ["impacket-secretsdump", "MD4"], ["lsadump::secrets", "reg save"]],
+  ["AllowedToDelegate", "User", "Computer", ["-altservice"], ["/altservice:cifs"]],
+  ["WriteGPLink", "User", "OU", ["OUned.py", "links link"], ["New-GPLink"]],
+  ["GPLink", "GPO", "OU", gpo, gpoWin],
+  ["CanRDP", "User", "Computer", ["xfreerdp3", "/pth:"], ["mstsc.exe", "sekurlsa::pth"]],
+  ["CoerceToTGT", "Computer", "Domain", ["krbrelayx.py", "printerbug.py", "addspn.py", "dnstool.py", "impacket-secretsdump"], ["Rubeus.exe monitor", "SpoolSample.exe", "Rubeus.exe ptt", "lsadump::dcsync"]],
+  ["AbuseTGTDelegation", "Domain", "Domain", ["krbrelayx.py", "printerbug.py", "impacket-secretsdump"], ["Rubeus.exe monitor", "SpoolSample.exe", "lsadump::dcsync"]],
+  ["CoerceAndRelayNTLMToLDAP", "Group", "Computer", ["--shadow-credentials", "--delegate-access"], []],
+  ["CoerceAndRelayNTLMToLDAPS", "Group", "Computer", ["--shadow-credentials", "--delegate-access"], []],
+  ["CoerceAndRelayNTLMToADCS", "Group", "Computer", relayed, ["Rubeus.exe asktgt"]],
+  ["CoerceAndRelayNTLMToADCSRPC", "Group", "Computer", [...relayed, "-rpc-mode ICPR"], ["Rubeus.exe asktgt"]],
+  ["CoerceAndRelayNTLMToSMB", "Group", "Computer", ["impacket-ntlmrelayx", "coercer coerce"], []],
+  ["SpoofSIDHistory", "Domain", "Domain", ["impacket-ticketer"], ["Rubeus.exe golden"]],
+  ["ESC1", "CertTemplate", "EnterpriseCA", ["certipy req", "certipy auth"], ["Certify.exe request", "Rubeus.exe asktgt"]],
+  ["ESC4", "CertTemplate", "EnterpriseCA", ["certipy template"], ["Certify.exe manage-template"]],
+  ["GoldenCert", "Computer", "Domain", ["certipy ca", "certipy forge"], ["Certify.exe forge"]]
+]) {
+  const r = getEdgeIntel({ kind, srcName: "SRC@CORP.LOCAL", srcKind, tgtName: "TGT@CORP.LOCAL", tgtKind, domain: "corp.local", dcHost: "dc01.corp.local" });
+  for (const [os, text, tools] of [["Linux", r.linuxSteps, linux], ["Windows", r.windowsSteps, windows]]) {
+    for (const tool of tools) if (!text.includes(tool)) { bad++; console.log(kind + " on " + tgtKind + ": no " + tool + " for " + os); }
+  }
+}
+process.exit(bad ? 1 : 0);
+`)
+}
