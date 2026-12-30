@@ -37,3 +37,20 @@ func TestForecastHiddenWhenMethodUnclear(t *testing.T) {
 		t.Errorf("stored 40, scored by stars: unknown %v, after %d, want 60", res.ScoreMethodUnknown, res.After.Score)
 	}
 }
+
+// The same coincidence in a scan with today's rule weights: only today's formula ever scored
+// those, so the report keeps its forecast.
+func TestForecastKeptWhenOlderFormulaGivesTheSameScore(t *testing.T) {
+	check := func(id string, o model.Outcome, sev model.Severity, weight, stars int) model.CheckResult {
+		return model.CheckResult{TestID: id, Outcome: o, Severity: sev, Weight: weight, StarRating: stars}
+	}
+	// 50/100 by weight and by weight x stars.
+	sr := &model.ScanResult{Score: 50, ScoreAvailable: true, Checks: []model.CheckResult{
+		check("a", model.OutcomeSecure, model.SeverityCritical, 12, 2), check("b", model.OutcomeVulnerable, model.SeverityCritical, 12, 2),
+		check("c", model.OutcomeSecure, model.SeverityHigh, 6, 1), check("d", model.OutcomeVulnerable, model.SeverityHigh, 6, 1),
+	}}
+	rec := computeRecoveryForecast(sr, &graph.Graph{}, []reportFindingItem{{CheckResult: model.CheckResult{TestID: "d"}}})
+	if !rec.Available || rec.SimScore != 66 || rec.ScoreDelta != 16 {
+		t.Errorf("forecast available %v, %d (%+d), want 66 (+16)", rec.Available, rec.SimScore, rec.ScoreDelta)
+	}
+}

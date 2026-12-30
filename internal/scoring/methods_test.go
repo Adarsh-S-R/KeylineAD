@@ -18,68 +18,113 @@ func methodChecks() []model.CheckResult {
 	}
 }
 
+// The same rules on the 1-10 weights that kad stored before v0.5.0: plain 12/17 = 70, by stars
+// 20/40 = 50.
+func olderChecks() []model.CheckResult {
+	c := methodChecks()
+	c[0].Weight, c[1].Weight, c[2].Weight = 10, 5, 2
+	return c
+}
+
 func likelyRoute() *graph.Graph {
 	return &graph.Graph{Routes: []graph.PathRoute{{StartID: "S-1-5-21-1-2-3-1101", Likelihood: 0.9}}}
 }
 
 // Scans stored by v0.4.0 (weight x stars) and v0.4.1/v0.4.2 (weight x stars, then the route
 // factor) must be recognised, so diffs and forecasts score other checks on their scale.
-func TestMethodKnowsOlderVersions(t *testing.T) {
+func TestScoreLikeKnowsOlderVersions(t *testing.T) {
 	g := likelyRoute()
-	other := methodChecks()
-	other[1].Outcome = model.OutcomeSecure // b fixed, and a new open finding d
-	other = append(other, model.CheckResult{TestID: "d", Outcome: model.OutcomeVulnerable, Weight: 1, StarRating: 3})
 	for _, c := range []struct {
 		name   string
+		checks []model.CheckResult
 		stored int
-		want   int // other scored the same way
+		want   int // the changed checks scored the same way
 	}{
-		{"v0.5 posture", 42, 57},            // plain 21/22 = 95, x0.6
-		{"v0.4.2 posture by stars", 31, 56}, // stars 51/54 = 94, x0.6
-		{"v0.4.0 checks by stars", 52, 94},
+		{"v0.5 posture", methodChecks(), 42, 57},           // plain 21/22 = 95, x0.6
+		{"v0.4.2 posture by stars", olderChecks(), 30, 55}, // stars 40/43 = 93, x0.6
+		{"v0.4.0 checks by stars", olderChecks(), 50, 93},
 	} {
-		sr := &model.ScanResult{Checks: methodChecks(), Score: c.stored}
-		m, ok := Method(sr, g)
-		if !ok {
-			t.Errorf("%s: stored %d not recognised", c.name, c.stored)
-			continue
-		}
-		if n, _ := m(other, g); n != c.want {
-			t.Errorf("%s: Method scores other checks %d, want %d", c.name, n, c.want)
-		}
+		other := append([]model.CheckResult(nil), c.checks...)
+		other[1].Outcome = model.OutcomeSecure // b fixed, and a new open finding d
+		other = append(other, model.CheckResult{TestID: "d", Outcome: model.OutcomeVulnerable, Weight: 1, StarRating: 3})
+		sr := &model.ScanResult{Checks: c.checks, Score: c.stored}
 		if n, _, ok := ScoreLike(sr, g, other, g); !ok || n != c.want {
 			t.Errorf("%s: ScoreLike = %d %v, want %d", c.name, n, ok, c.want)
 		}
+		// A score no version gives is not explained by any of them.
+		sr.Score = 7
+		if _, _, ok := ScoreLike(sr, g, other, g); ok {
+			t.Errorf("%s: ScoreLike claims a method for score 7", c.name)
+		}
 	}
 	// v0.4.2's note is about its own checks-alone score.
-	if n := Note(&model.ScanResult{Checks: methodChecks(), Score: 31}, g); n == "" || !strings.Contains(n, "give 52/100") {
+	if n := Note(&model.ScanResult{Checks: olderChecks(), Score: 30}, g); n == "" || !strings.Contains(n, "give 50/100") {
 		t.Errorf("v0.4.2 note: %q", n)
 	}
-	// A score no version gives is not explained by any of them.
-	sr := &model.ScanResult{Checks: methodChecks(), Score: 7}
-	if _, ok := Method(sr, g); ok {
-		t.Error("score 7 recognised")
+}
+
+// Checks that pass 50/100 both by weight alone and by weight x stars. Fixing d tells the two
+// apart: 66 and 60 before the route factor.
+func collidingChecks(critical, high int) []model.CheckResult {
+	return []model.CheckResult{
+		{TestID: "a", Outcome: model.OutcomeSecure, Severity: model.SeverityCritical, Weight: critical, StarRating: 2},
+		{TestID: "b", Outcome: model.OutcomeVulnerable, Severity: model.SeverityCritical, Weight: critical, StarRating: 2},
+		{TestID: "c", Outcome: model.OutcomeSecure, Severity: model.SeverityHigh, Weight: high, StarRating: 1},
+		{TestID: "d", Outcome: model.OutcomeVulnerable, Severity: model.SeverityHigh, Weight: high, StarRating: 1},
 	}
-	if _, _, ok := ScoreLike(sr, g, other, g); ok {
-		t.Error("ScoreLike claims a method for score 7")
+}
+
+// A scan with today's rule weights was scored by today's formula, also when an older one happens
+// to give the same number. With the older weights the same coincidence leaves it open.
+func TestScoreOfCurrentWeightsIsNeverUnclear(t *testing.T) {
+	g := likelyRoute()
+	for _, c := range []struct {
+		name           string
+		critical, high int
+		known          bool
+	}{{"today's weights", 12, 6, true}, {"weights before v0.5.0", 10, 5, false}} {
+		sr := &model.ScanResult{Checks: collidingChecks(c.critical, c.high), Score: 30}
+		if n, _ := posturePlain(sr.Checks, g); n != 30 {
+			t.Fatalf("%s: fixture scores %d", c.name, n)
+		}
+		fixed := collidingChecks(c.critical, c.high)
+		fixed[3].Outcome = model.OutcomeSecure
+		n, _, ok := ScoreLike(sr, g, fixed, g)
+		if ok != c.known || (ok && n != 39) {
+			t.Errorf("%s: ScoreLike = %d %v, want known %v (39)", c.name, n, ok, c.known)
+		}
+		if note := Note(sr, g); !strings.Contains(note, "give 50/100") {
+			t.Errorf("%s: note %q, want the checks-alone score", c.name, note)
+		}
 	}
+	// v0.4.0 gives 50 here without looking at routes, and Posture gives 50 without a route: a
+	// clean graph must not make a fresh scan unclear either.
+	sr := &model.ScanResult{Checks: collidingChecks(12, 6), Score: 50}
+	if n, _, ok := ScoreLike(sr, &graph.Graph{}, sr.Checks, g); !ok || n != 30 {
+		t.Errorf("fresh scan without a route: %d %v, want 30", n, ok)
+	}
+}
+
+func posturePlain(c []model.CheckResult, g *graph.Graph) (int, bool) {
+	n, ok, _ := Posture(c, g)
+	return n, ok
 }
 
 // When two ways give the stored score but score other checks differently, the stored scan does
 // not show which was used: ScoreLike must say so rather than pick one.
 func TestScoreLikeAmbiguous(t *testing.T) {
 	noRoute := &graph.Graph{}
-	// Without a likely route, v0.4.2 (stars + routes) and v0.4.0 (stars) both give 52.
-	sr := &model.ScanResult{Checks: methodChecks(), Score: 52}
+	// Without a likely route, v0.4.2 (stars + routes) and v0.4.0 (stars) both give 50.
+	sr := &model.ScanResult{Checks: olderChecks(), Score: 50}
 	if got := len(Methods(sr, noRoute)); got != 2 {
 		t.Fatalf("matching methods: %d, want 2", got)
 	}
-	// Scored against a graph that has a route, the two differ (31 and 52).
-	if n, _, ok := ScoreLike(sr, noRoute, methodChecks(), likelyRoute()); ok {
+	// Scored against a graph that has a route, the two differ (30 and 50).
+	if n, _, ok := ScoreLike(sr, noRoute, olderChecks(), likelyRoute()); ok {
 		t.Errorf("ambiguous method gave %d", n)
 	}
 	// Against a graph without one they agree, so the answer is known.
-	if n, _, ok := ScoreLike(sr, noRoute, methodChecks(), noRoute); !ok || n != 52 {
+	if n, _, ok := ScoreLike(sr, noRoute, olderChecks(), noRoute); !ok || n != 50 {
 		t.Errorf("agreeing methods: %d %v", n, ok)
 	}
 }

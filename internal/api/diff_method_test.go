@@ -78,3 +78,27 @@ func TestDiffUnknownMethodIsNotRescored(t *testing.T) {
 		t.Fatalf("note: %q", d.ScoreNote)
 	}
 }
+
+// Two scans by the same version, where the older formula gives the newer scan's score by chance:
+// the diff knows how both were scored and measures the change without a warning.
+func TestDiffSameVersionIsNeverUnclear(t *testing.T) {
+	checks := func(d model.Outcome) []model.CheckResult {
+		return []model.CheckResult{
+			{TestID: "kad-auth-002", Name: "a", Outcome: model.OutcomeSecure, Severity: model.SeverityCritical, Weight: 12, StarRating: 2},
+			{TestID: "kad-pam-012", Name: "b", Outcome: model.OutcomeVulnerable, Severity: model.SeverityCritical, Weight: 12, StarRating: 2},
+			{TestID: "kad-auth-001", Name: "c", Outcome: model.OutcomeSecure, Severity: model.SeverityHigh, Weight: 6, StarRating: 1},
+			{TestID: "kad-auth-007", Name: "d", Outcome: d, Severity: model.SeverityHigh, Weight: 6, StarRating: 1},
+		}
+	}
+	// The baseline has d fixed: 24/36 = 66, x0.6 = 39. The newer one: 18/36 = 50, x0.6 = 30, which
+	// weight x stars gives too.
+	st := dmStore(t, &model.ScanResult{ScanID: "BEFORE", Checks: checks(model.OutcomeSecure), Score: 39},
+		&model.ScanResult{ScanID: "AFTER", Checks: checks(model.OutcomeVulnerable), Score: 30})
+	d, err := DiffScans(st, "BEFORE", "AFTER")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.ScoreNote != "" || d.ScoreMethodChanged || d.OldScoreRescored != 39 || d.ScoreDelta != -9 {
+		t.Fatalf("delta %d, rescored %d, changed %v, note %q; want -9, 39, false and no note", d.ScoreDelta, d.OldScoreRescored, d.ScoreMethodChanged, d.ScoreNote)
+	}
+}

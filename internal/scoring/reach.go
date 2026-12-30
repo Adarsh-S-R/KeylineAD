@@ -84,12 +84,31 @@ func (m method) scoreFunc() ScoreFunc {
 	}
 }
 
+// currentWeights reports whether checks carry the rule weights of v0.5.0 or later, where a
+// Critical rule weighs 12. Before, 10 was the top of the scale. The weights are stored with the
+// score they gave, so they say more than ScanData.Version, which names the version that collected
+// the data (and is "bh-import" for an import) even when another one scored it.
+func currentWeights(checks []model.CheckResult) bool {
+	for _, c := range checks {
+		if c.Weight > 10 {
+			return true
+		}
+	}
+	return false
+}
+
 func matching(sr *model.ScanResult, g *graph.Graph) []method {
 	if sr == nil {
 		return nil
 	}
+	candidates := methods
+	if currentWeights(sr.Checks) {
+		// Only Posture ever scored these weights. An older way that gives the same number does so
+		// by chance.
+		candidates = methods[:1]
+	}
 	var out []method
-	for _, m := range methods {
+	for _, m := range candidates {
 		if n, _, _ := m(sr.Checks, g); n == sr.Score {
 			out = append(out, m)
 		}
@@ -98,22 +117,14 @@ func matching(sr *model.ScanResult, g *graph.Graph) []method {
 }
 
 // Methods returns every known way of scoring that gives sr's stored score with g, newest first.
-// More than one can match by chance, and then the stored scan does not show which was used.
+// More than one can match by chance for a scan with the older rule weights, and then the stored
+// scan does not show which was used.
 func Methods(sr *model.ScanResult, g *graph.Graph) []ScoreFunc {
 	var out []ScoreFunc
 	for _, m := range matching(sr, g) {
 		out = append(out, m.scoreFunc())
 	}
 	return out
-}
-
-// Method returns the way sr was scored, so a forecast compares like with like: the newest of
-// Methods. ok is false when no known way gives the stored score; score is then Posture.
-func Method(sr *model.ScanResult, g *graph.Graph) (score ScoreFunc, ok bool) {
-	if m := Methods(sr, g); len(m) > 0 {
-		return m[0], true
-	}
-	return methods[0].scoreFunc(), false
 }
 
 // ScoreLike scores checks with g the way sr was scored (with sg). ok is false when that cannot
