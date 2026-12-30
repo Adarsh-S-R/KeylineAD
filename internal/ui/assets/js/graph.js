@@ -2433,7 +2433,7 @@ function renderNodeDetails(details) {
   } else {
     outList.forEach((rel) => {
       const targetTxt = `${rel.peerName || rel.edge.target} (${peerKindLabel(rel)})`;
-      outWrap.appendChild(relRow(targetTxt, rel.edge, () => showEdgeAbuseDrawer(rel.edge, details)));
+      outWrap.appendChild(relRow(targetTxt, rel.edge, () => showEdgeAbuseDrawer(rel.edge, details, rel)));
     });
   }
   outSec.appendChild(outWrap);
@@ -2452,7 +2452,7 @@ function renderNodeDetails(details) {
   } else {
     inList.forEach((rel) => {
       const srcTxt = `${rel.peerName || rel.edge.source} (${peerKindLabel(rel)})`;
-      inWrap.appendChild(relRow(srcTxt, rel.edge, () => showEdgeAbuseDrawer(rel.edge, details)));
+      inWrap.appendChild(relRow(srcTxt, rel.edge, () => showEdgeAbuseDrawer(rel.edge, details, rel)));
     });
   }
   inSec.appendChild(inWrap);
@@ -2466,14 +2466,26 @@ function peerKindLabel(rel) {
   return rel.peerKind || "Object";
 }
 
-function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
+// peerNode is the object at the other end of a relation in a node's details, which may not be drawn.
+// Its DN is known when the ID carries it, or from the name of a domain.
+function peerNode(rel) {
+  const id = rel.peerId || "";
+  const name = rel.peerName || id;
+  let dn = /^(?:OU|ACL|SITE):(\w+=.+)$/i.exec(id)?.[1] || "";
+  if (rel.peerKind === "Domain" && name.includes(".")) dn = name.toLowerCase().split(".").map((p) => `DC=${p}`).join(",");
+  return { id, name, kind: rel.peerKind, dn, isTier0: rel.peerTier0, isOwned: rel.peerOwned };
+}
+
+function showEdgeAbuseDrawer(edge, returnNodeDetails = null, rel = null) {
   if (qs("tab-graph")?.classList.contains("drawer-collapsed")) {
     setGraphDrawerCollapsed(false);
   }
   switchGraphSideTab("explore");
   const byId = new Map(state.graphLayout.map((n) => [n.id, n]));
-  const srcNode = byId.get(edge.source) || (returnNodeDetails?.node?.id === edge.source ? returnNodeDetails.node : null);
-  const tgtNode = byId.get(edge.target) || (returnNodeDetails?.node?.id === edge.target ? returnNodeDetails.node : null);
+  const known = [returnNodeDetails?.node, rel && peerNode(rel)];
+  const nodeAt = (id) => byId.get(id) || known.find((n) => n?.id === id) || null;
+  const srcNode = nodeAt(edge.source);
+  const tgtNode = nodeAt(edge.target);
   const srcName = srcNode?.name || edge.source;
   const tgtName = tgtNode?.name || edge.target;
   const domain = state.scanDetail?.domain || srcNode?.domain || tgtNode?.domain || "corp.local";

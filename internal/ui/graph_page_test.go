@@ -69,3 +69,55 @@ if (!/matched 0 rows/.test(toast) || !/No rows returned/.test(table)) fail("a fi
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// The Inbound and Outbound lists name objects that are often not drawn. The edge opened from there
+// must show their name and kind, because the steps depend on them, not a SID and a guessed kind.
+func TestEdgeFromNodeDetailsUsesThePeer(t *testing.T) {
+	runEdgeJS(t, pageStub+`
+// Search is the shortest way to a node's details that needs no canvas.
+answers = {
+  "/details": {
+    node: { id: "S-1-5-21-1-2-3-1101", name: "HELPDESK@CORP.LOCAL", kind: "Group", enabled: true }, metrics: {},
+    outbound: [
+      { peerId: "S-1-5-21-1-2-3-1328", peerName: "WS000001.CORP.LOCAL", peerKind: "Computer", edge: { id: "e1", kind: "AdminTo", source: "S-1-5-21-1-2-3-1101", target: "S-1-5-21-1-2-3-1328" } },
+      { peerId: "TMPL:WEB", peerName: "Web", peerKind: "CertTemplate", edge: { id: "e2", kind: "GenericAll", source: "S-1-5-21-1-2-3-1101", target: "TMPL:WEB" } },
+      { peerId: "SITE:CN=HQ,CN=SITES,CN=CONFIGURATION,DC=CORP,DC=LOCAL", peerName: "Site HQ", peerKind: "Container", edge: { id: "e3", kind: "GenericAll", source: "S-1-5-21-1-2-3-1101", target: "SITE:CN=HQ,CN=SITES,CN=CONFIGURATION,DC=CORP,DC=LOCAL" } },
+      { peerId: "S-1-5-21-9-9-9", peerName: "PARTNER.LOCAL", peerKind: "Domain", edge: { id: "e4", kind: "GenericWrite", source: "S-1-5-21-1-2-3-1101", target: "S-1-5-21-9-9-9" } }
+    ],
+    inbound: [
+      { peerId: "S-1-5-21-1-2-3-1200", peerName: "SRV1.CORP.LOCAL", peerKind: "Computer", edge: { id: "e5", kind: "GenericAll", source: "S-1-5-21-1-2-3-1200", target: "S-1-5-21-1-2-3-1101" } }
+    ]
+  }
+};
+answers["/nodes?q="] = { nodes: [answers["/details"].node] };
+const { setupCanvasEvents } = await import("./graph.js");
+setupCanvasEvents();
+const openNode = async () => {
+  for (const f of document.getElementById("bhNodeSearch").on.focus) await f();
+  document.getElementById("bhSearchResults").kids[0].click();
+  await new Promise((r) => setTimeout(r, 5));
+};
+await openNode();
+const box = document.getElementById("graphSelectionInfo");
+const rows = box.all().filter((e) => e.className === "bh-rel-row");
+if (rows.length !== 5) fail("want 5 relations, got " + rows.length);
+const open = async (i, tab) => {
+  await openNode();
+  box.all().filter((e) => e.className === "bh-rel-row")[i].click();
+  box.all().find((e) => e.tagName === "button" && e.textContent === tab).click();
+  return box.textContent;
+};
+for (const [i, tab, want, never] of [
+  [0, "Linux", /nxc smb WS000001\.CORP\.LOCAL /, /S-1-5-21-1-2-3-1328/],
+  [1, "Linux", /certipy template /, /certipy shadow/],
+  [2, "Linux", /links link[^]*CN=HQ,CN=SITES,CN=CONFIGURATION/, /certipy shadow|dacledit/],
+  [3, "Linux", /-o 'DC=partner,DC=local'/, /-o 'DC=corp,DC=local'/i],
+  [4, "Linux", /-u 'SRV1\$'/, /S-1-5-21-1-2-3-1200/]
+]) {
+  const text = await open(i, tab);
+  if (!want.test(text)) fail("relation " + i + " lacks " + want + ": " + text.slice(0, 700));
+  if (never.test(text)) fail("relation " + i + " has " + never + ": " + text.slice(0, 700));
+}
+process.exit(bad ? 1 : 0);
+`)
+}
