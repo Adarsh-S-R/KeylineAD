@@ -105,6 +105,12 @@ type Account struct {
 	AuthNPolicy     string `json:"authNPolicy,omitempty"`
 	AuthNPolicySilo string `json:"authNPolicySilo,omitempty"`
 
+	// UACHidden is true when the directory did not show userAccountControl to the scan account, so UAC
+	// and what comes from it (enabled, password not required, delegation, ...) are not known. Windows
+	// guards the attribute together with pwdLastSet, and in a hardened domain ordinary users may read
+	// neither.
+	UACHidden bool `json:"uacHidden,omitempty"`
+
 	// Domain is the FQDN of the domain the account lives in, when the input covers more than one
 	// domain (a merged BloodHound forest export). Empty means the scan's primary domain.
 	Domain string `json:"domain,omitempty"`
@@ -128,6 +134,7 @@ type Computer struct {
 	LastLogon              *time.Time
 	SPNs                   []string
 	UAC                    int64
+	UACHidden              bool `json:"uacHidden,omitempty"` // as Account.UACHidden
 	MemberOf               []string
 	DelegationType         string
 	AllowedToDelegateTo    []string

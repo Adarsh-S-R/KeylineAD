@@ -556,6 +556,7 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			IsEnabled:             (uac & 0x2) == 0,
 			PasswordNeverExpires:  (uac & 0x10000) != 0,
 			PasswordNotRequired:   (uac & 0x20) != 0,
+			UACHidden:             e.GetAttributeValue("userAccountControl") == "", // no account is without one
 			AdminCount:            attrInt(e, "adminCount"),
 			MemberOf:              e.GetAttributeValues("memberOf"),
 			SPNs:                  e.GetAttributeValues("servicePrincipalName"),
@@ -655,6 +656,7 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 			IsEnabled:           (uac & 0x2) == 0,
 			PrimaryGroupID:      attrInt(e, "primaryGroupID"),
 			UAC:                 uac,
+			UACHidden:           e.GetAttributeValue("userAccountControl") == "",
 			MemberOf:            e.GetAttributeValues("memberOf"),
 			SPNs:                e.GetAttributeValues("servicePrincipalName"),
 			AllowedToDelegateTo: e.GetAttributeValues("msDS-AllowedToDelegateTo"),

@@ -60,7 +60,7 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 			// and many would report a false "Secure" instead of "nothing was actually collected".
 			result = model.CheckResult{Outcome: model.OutcomeNotEvaluable, NotEvaluableReason: "no scan data collected (domain info missing)"}
 		} else {
-			result = evaluate(meta.TestID, fn, data)
+			result = evaluateVisible(meta.TestID, fn, data)
 			// An import can hold one kind of object on purpose (a CA, say), and rules about it stand.
 			if result.Outcome == model.OutcomeSecure && !data.HasDirectory() && !fromBloodHound(data) {
 				result = notEvaluable("the data holds no users, groups, computers or domain controllers")
