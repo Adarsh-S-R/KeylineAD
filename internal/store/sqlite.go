@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/config"
@@ -21,6 +23,9 @@ import (
 type Store struct {
 	db    *sql.DB
 	cache scanCache
+	// edits is held from the read to the write of a change to a stored scan, so changes made at
+	// the same time do not overwrite each other.
+	edits sync.Mutex
 }
 
 // ScanMeta is a lightweight summary row returned by ListScans.
@@ -496,7 +501,8 @@ func (s *Store) getScanUncached(scanID string) (*model.ScanResult, *graph.Graph,
 		refreshed := graph.RefreshPoCs(g, sd)
 		if refreshed || g.Stats.TotalPaths != origTotalPaths || (origExposure == 0 && g.Stats.Exposure > 0) {
 			if updated, merr := encodeBlob(g); merr == nil {
-				_, _ = s.db.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, updated, g.Stats.TotalPaths, scanID)
+				// Only over the graph read above: a node may have been tagged since.
+				_, _ = s.db.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ? AND CAST(graph_json AS BLOB) = ?`, updated, g.Stats.TotalPaths, scanID, graphJSON)
 			}
 		}
 	}
@@ -555,9 +561,38 @@ func (s *Store) loadFindings(scanID string) ([]model.CheckResult, error) {
 	return out, rows.Err()
 }
 
+// ErrFindingNotFound is returned for a finding that is not in the scan.
+var ErrFindingNotFound = errors.New("finding not found")
+
+// EditFinding changes one stored finding: edit gets the current one. It returns the scan after the
+// change.
+func (s *Store) EditFinding(scanID, testID string, edit func(*model.CheckResult)) (*model.ScanResult, error) {
+	s.edits.Lock()
+	defer s.edits.Unlock()
+	old, rescore, err := s.rescorer(scanID)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(old.Checks, func(c model.CheckResult) bool { return c.TestID == testID })
+	if i < 0 {
+		return nil, ErrFindingNotFound
+	}
+	c := old.Checks[i]
+	edit(&c)
+	return s.upsertFinding(scanID, c, rescore)
+}
+
 // UpsertFinding adds a newly crafted custom finding or edits/overrides an existing finding,
 // then recalculates the scan's Score and Summary in SQLite.
 func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanResult, error) {
+	s.edits.Lock()
+	defer s.edits.Unlock()
+	return s.upsertFinding(scanID, c, nil)
+}
+
+// upsertFinding is UpsertFinding for a caller that holds edits. rescore comes from rescorer, nil to
+// make one here.
+func (s *Store) upsertFinding(scanID string, c model.CheckResult, rescore func() (*model.ScanResult, error)) (*model.ScanResult, error) {
 	defer s.cache.drop(scanID)
 	if strings.TrimSpace(c.TestID) == "" {
 		return nil, errors.New("finding test ID is required")
@@ -618,6 +653,11 @@ func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanRe
 	if err != nil {
 		return nil, err
 	}
+	if rescore == nil {
+		if _, rescore, err = s.rescorer(scanID); err != nil {
+			return nil, err
+		}
+	}
 
 	_, err = s.db.Exec(`
 		INSERT INTO findings (
@@ -641,17 +681,17 @@ func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanRe
 	if err != nil {
 		return nil, err
 	}
-
-	return s.recomputeScanScore(scanID)
+	return rescore()
 }
 
 // DeleteFinding removes a custom crafted finding and recalculates the scan score.
 func (s *Store) DeleteFinding(scanID, testID string) (*model.ScanResult, error) {
+	s.edits.Lock()
+	defer s.edits.Unlock()
 	defer s.cache.drop(scanID)
-	if ok, err := s.ScanExists(scanID); err != nil {
+	_, rescore, err := s.rescorer(scanID)
+	if err != nil {
 		return nil, err
-	} else if !ok {
-		return nil, scanNotFound(scanID)
 	}
 	res, err := s.db.Exec(`DELETE FROM findings WHERE scan_id = ? AND test_id = ? AND is_custom = 1`, scanID, testID)
 	if err != nil {
@@ -661,38 +701,58 @@ func (s *Store) DeleteFinding(scanID, testID string) (*model.ScanResult, error) 
 	if n == 0 {
 		return nil, errors.New("custom finding not found (built-in checks cannot be deleted; set outcome to NotEvaluable instead)")
 	}
-	return s.recomputeScanScore(scanID)
+	return rescore()
 }
 
-func (s *Store) recomputeScanScore(scanID string) (*model.ScanResult, error) {
-	checks, err := s.loadFindings(scanID)
-	if err != nil {
-		return nil, err
-	}
+// rescorer reads a scan before one of its findings changes and returns it (not to be changed) with
+// the step for afterwards: that brings the stored summary and score up to date and returns the scan. The score is worked out the
+// way the scan was scored before, and stays as it is when nothing that counts for it changed, such
+// as after an edited note.
+func (s *Store) rescorer(scanID string) (old *model.ScanResult, after func() (*model.ScanResult, error), err error) {
 	old, g, _, err := s.getScanUncached(scanID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	score, _, _ := scoring.Posture(checks, g)
-	summary := scoring.Summarize(checks)
-	summary.NotGradable = old.Summary.NotGradable
-	sumB, _ := json.Marshal(summary)
+	return old, func() (*model.ScanResult, error) {
+		checks, err := s.loadFindings(scanID)
+		if err != nil {
+			return nil, err
+		}
+		score := old.Score
+		if !slices.EqualFunc(old.Checks, checks, countsAlike) {
+			score = scoring.Rescore(old, g, checks, g)
+		}
+		summary := scoring.Summarize(checks)
+		summary.NotGradable = old.Summary.NotGradable
+		sumB, err := json.Marshal(summary)
+		if err != nil {
+			return nil, err
+		}
+		s.cache.drop(scanID)
+		if _, err := s.db.Exec(`UPDATE scans SET score = ?, summary_json = ? WHERE scan_id = ?`, score, string(sumB), scanID); err != nil {
+			return nil, err
+		}
+		sr, _, _, err := s.GetScan(scanID)
+		return sr, err
+	}, nil
+}
 
-	s.cache.drop(scanID)
-	if _, err := s.db.Exec(`UPDATE scans SET score = ?, summary_json = ? WHERE scan_id = ?`, score, string(sumB), scanID); err != nil {
-		return nil, err
-	}
-	sr, _, _, err := s.GetScan(scanID)
-	return sr, err
+// countsAlike reports whether two findings weigh the same in every formula for the score.
+func countsAlike(a, b model.CheckResult) bool {
+	return a.TestID == b.TestID && a.Outcome == b.Outcome && a.Severity == b.Severity && a.Weight == b.Weight && a.StarRating == b.StarRating &&
+		slices.EqualFunc(a.AffectedObjects, b.AffectedObjects, func(x, y model.AffectedObject) bool { return x.ID == y.ID })
 }
 
 // SetNodeTag updates IsOwned and/or IsTier0 on a node, recalculates attack paths, and persists to SQLite.
 func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Graph, error) {
+	s.edits.Lock()
+	defer s.edits.Unlock()
 	defer s.cache.drop(scanID)
 	sr, g, _, err := s.getScanUncached(scanID)
 	if err != nil {
 		return nil, err
 	}
+	before := &graph.Graph{Paths: g.Paths, Routes: g.Routes}
 	found := false
 	for i := range g.Nodes {
 		if g.Nodes[i].ID == nodeID {
@@ -723,7 +783,7 @@ func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Gr
 	defer func() { _ = tx.Rollback() }()
 
 	// A node marked Tier-0 is no longer an ordinary account with a route, which the score uses.
-	score, _, _ := scoring.Posture(sr.Checks, g)
+	score := scoring.Rescore(sr, before, sr.Checks, g)
 	if _, err := tx.Exec(`UPDATE scans SET graph_json = ?, path_count = ?, score = ? WHERE scan_id = ?`, graphB, goTotalPaths(g), score, scanID); err != nil {
 		return nil, err
 	}
