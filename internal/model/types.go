@@ -259,6 +259,9 @@ type DomainController struct {
 	SDPropInterval      *int
 	LDAPNullBaseAllowed *bool
 	NetSessionEnumOpen  *bool
+	// SessionsListedByScanner is the DC's answer when --sweep-hosts asked for its sessions as the
+	// scan account: true = listed, false = access denied, nil = not asked or no clear answer.
+	SessionsListedByScanner *bool `json:"sessionsListedByScanner,omitempty"`
 	// LDAPSCertNotAfter is the expiry of the certificate presented on port 636 during --profile
 	// full probing. nil = not probed or TLS dial failed.
 	LDAPSCertNotAfter *time.Time

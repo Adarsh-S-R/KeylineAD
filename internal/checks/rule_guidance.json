@@ -1347,7 +1347,7 @@
   {
     "id": "kad-cfg-025",
     "name": "SMB Session Enumeration (NetSessionEnum) Not Restricted",
-    "description": "Allowing net session enumeration enables attackers to map active sessions on servers, facilitating lateral movement.",
+    "description": "Allowing net session enumeration enables attackers to map active sessions on servers, facilitating lateral movement. A domain controller is listed when its SrvsvcSessionInfo permissions let every user list its sessions, or when it listed them to an anonymous caller or to an ordinary scan account (--sweep-hosts). The Windows default differs between releases, so it is not assumed.",
     "hacker_insight": "Attackers use 'net session' to identify which servers have active administrative sessions, allowing them to target those machines for credential theft.",
     "verification_cmd": "$b = (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\DefaultSecurity').SrvsvcSessionInfo; (New-Object System.Security.AccessControl.CommonSecurityDescriptor $true,$false,$b,0).DiscretionaryAcl | Select-Object SecurityIdentifier,AccessMask",
     "remediation_summary": "Remove Authenticated Users (S-1-5-11) from the permissions in the SrvsvcSessionInfo registry value on each DC, then restart the Server service.",

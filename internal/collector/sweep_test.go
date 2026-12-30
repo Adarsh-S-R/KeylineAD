@@ -212,3 +212,51 @@ func TestRedactAutoLogonPassword(t *testing.T) {
 		t.Fatalf("--reveal-secrets should keep the real password, got %q", got)
 	}
 }
+
+// answerSessionEnum answers one NetrSessionEnum call with an empty list and the return code rc.
+func answerSessionEnum(t *testing.T, rc uint32) ([]string, error) {
+	t.Helper()
+	cliConn, srvConn := net.Pipe()
+	defer cliConn.Close()
+	defer srvConn.Close()
+	go func() {
+		buf := make([]byte, 8192)
+		for {
+			n, err := srvConn.Read(buf)
+			if err != nil {
+				return
+			}
+			if n < 16 {
+				continue
+			}
+			callID := binary.LittleEndian.Uint32(buf[12:16])
+			switch buf[2] {
+			case dcerpcPTypeBind:
+				_, _ = srvConn.Write(makeRPCPDU(dcerpcPTypeBindAck, callID, make([]byte, 16)))
+			case dcerpcPTypeRequest:
+				var stub bytes.Buffer
+				// Level, union switch, container, EntriesRead 0, Buffer NULL, TotalEntries,
+				// ResumeHandle NULL, return value.
+				for _, v := range []uint32{10, 10, 0x20000, 0, 0, 0, 0, rc} {
+					_ = binary.Write(&stub, binary.LittleEndian, v)
+				}
+				_, _ = srvConn.Write(makeRPCResponse(callID, stub.Bytes()))
+			}
+		}
+	}()
+	return querySrvsvcSessions(cliConn)
+}
+
+// A server that refuses the call also sends an empty list. Only the return code tells it from a
+// server without sessions.
+func TestQuerySrvsvcSessionsRefused(t *testing.T) {
+	if s, err := answerSessionEnum(t, 0); err != nil || len(s) != 0 {
+		t.Errorf("no sessions: %v %v, want an empty list", s, err)
+	}
+	if _, err := answerSessionEnum(t, 5); err == nil {
+		t.Error("access denied was read as an empty session list")
+	}
+	if _, err := answerSessionEnum(t, 50); err == nil {
+		t.Error("an error code was read as an empty session list")
+	}
+}

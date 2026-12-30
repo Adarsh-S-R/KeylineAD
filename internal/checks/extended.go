@@ -253,16 +253,28 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// SMB Session Enumeration (NetSessionEnum) Not Restricted (SrvsvcSessionInfo grants non-admin read or anonymous srvsvc open).
+	// SMB Session Enumeration (NetSessionEnum) Not Restricted: SrvsvcSessionInfo grants it to
+	// everybody, or the DC listed its sessions to an anonymous caller or to an ordinary scan account.
+	// The Windows default changed between releases, so nothing is assumed without such an answer.
 	Registry["kad-cfg-025"] = func(data *model.ScanData) model.CheckResult {
 		probed := false
 		var affected []model.AffectedObject
+		// open is nil when the answer is not known. A refusal counts from any scan account, a list
+		// only from an ordinary one, because administrators always get it.
+		ordinary := scannerIsOrdinary(data)
+		open := func(dc model.DomainController) *bool {
+			if dc.NetSessionEnumOpen == nil && dc.SessionsListedByScanner != nil && (ordinary || !*dc.SessionsListedByScanner) {
+				return dc.SessionsListedByScanner
+			}
+			return dc.NetSessionEnumOpen
+		}
 		for _, dc := range data.DCs {
-			if dc.NetSessionEnumOpen == nil {
+			answer := open(dc)
+			if answer == nil {
 				continue
 			}
 			probed = true
-			if *dc.NetSessionEnumOpen {
+			if *answer {
 				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
 			}
 		}
@@ -270,7 +282,7 @@ func registerExtendedChecks() {
 			return notProbed(data, "Net Session descriptor", registryDenied, "requires DC registry probe (--profile full)")
 		}
 		if len(affected) == 0 {
-			return secureOnReadDCs(data, "SrvsvcSessionInfo", func(dc model.DomainController) bool { return dc.NetSessionEnumOpen != nil })
+			return secureOnReadDCs(data, "SrvsvcSessionInfo", func(dc model.DomainController) bool { return open(dc) != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}

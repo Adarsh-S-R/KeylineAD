@@ -93,3 +93,27 @@ func TestNoBitLockerRecoveryObjectsNeedsAnAdminScan(t *testing.T) {
 		t.Errorf("Domain Admin: %s %q, want Secure", r.Outcome, r.NotEvaluableReason)
 	}
 }
+
+// kad-cfg-025 uses what the DC answered when the scan account asked for its sessions. A list given
+// to an administrator proves nothing about ordinary users.
+func TestSessionEnumerationByTheScanAccount(t *testing.T) {
+	d := func(listed bool) *model.ScanData {
+		return &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: srDom},
+			DCs: []model.DomainController{{Hostname: "dc01.corp.local", SID: srDom + "-1000", SessionsListedByScanner: &listed}}}
+	}
+	admin := scannedAs(d(true), srDom+"-512")
+	admin.Accounts[0].IsPrivileged = true
+	for name, c := range map[string]struct {
+		d    *model.ScanData
+		want model.Outcome
+	}{
+		"ordinary user, listed":   {scannedAs(d(true), ""), model.OutcomeVulnerable},
+		"ordinary user, refused":  {scannedAs(d(false), ""), model.OutcomeSecure},
+		"administrator, listed":   {admin, model.OutcomeNotEvaluable},
+		"unknown account, listed": {d(true), model.OutcomeNotEvaluable},
+	} {
+		if r := runOneRule(c.d, "kad-cfg-025"); r.Outcome != c.want {
+			t.Errorf("%s: %s %q, want %s", name, r.Outcome, r.NotEvaluableReason, c.want)
+		}
+	}
+}

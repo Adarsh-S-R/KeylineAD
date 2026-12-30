@@ -74,6 +74,7 @@ type hostAccessData struct {
 	psremote            []string
 	dcom                []string
 	sessions            []string
+	sessionsListed      *bool // whether the server let the scan account list its sessions; nil = no clear answer
 	autoLogonUser       string
 	autoLogonPassword   *string
 	smbSigningRequired  *bool
@@ -161,6 +162,9 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 					dcs[tgt.idx].CanPSRemote = mergeUniqueStrings(dcs[tgt.idx].CanPSRemote, res.psremote)
 					dcs[tgt.idx].ExecuteDCOM = mergeUniqueStrings(dcs[tgt.idx].ExecuteDCOM, res.dcom)
 					dcs[tgt.idx].ActiveSessions = mergeUniqueStrings(dcs[tgt.idx].ActiveSessions, res.sessions)
+					if res.sessionsListed != nil {
+						dcs[tgt.idx].SessionsListedByScanner = res.sessionsListed
+					}
 					if res.webClient != nil && dcs[tgt.idx].WebClientRunning == nil {
 						dcs[tgt.idx].WebClientRunning = res.webClient
 					}
@@ -338,7 +342,13 @@ func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration, h
 	if f, err := share.OpenFile("srvsvc", os.O_RDWR, 0); err == nil {
 		if sessions, qerr := querySrvsvcSessions(f); qerr == nil {
 			out.sessions = sessions
+			listed := true
+			out.sessionsListed = &listed
 		} else {
+			if errors.Is(qerr, srvsvcStatusError(winAccessDenied)) {
+				listed := false
+				out.sessionsListed = &listed
+			}
 			_ = f.Close()
 		}
 	}
@@ -428,7 +438,32 @@ func querySrvsvcSessions(rw io.ReadWriteCloser) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := srvsvcReturnCode(resp); err != nil {
+		return nil, err
+	}
 	return parseNetrSessionEnum10(resp)
+}
+
+// srvsvcStatusError is a Win32 error code that a srvsvc call returned.
+type srvsvcStatusError uint32
+
+func (e srvsvcStatusError) Error() string { return fmt.Sprintf("srvsvc error %d", uint32(e)) }
+
+const (
+	winAccessDenied = 5
+	winMoreData     = 234
+)
+
+// srvsvcReturnCode reads the method's return value, the last four bytes of the reply. A refused
+// call is answered with an empty list and an error code, which is not the same as no sessions.
+func srvsvcReturnCode(resp []byte) error {
+	if len(resp) < 4 {
+		return errors.New("truncated srvsvc reply")
+	}
+	if rc := binary.LittleEndian.Uint32(resp[len(resp)-4:]); rc != 0 && rc != winMoreData {
+		return srvsvcStatusError(rc)
+	}
+	return nil
 }
 
 func parseNetrSessionEnum10(resp []byte) ([]string, error) {

@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -26,6 +27,14 @@ func fdScannerPrivileged(data *model.ScanData) bool {
 		}
 	}
 	return false
+}
+
+// scannerIsOrdinary reports whether the scan bound as an account that is known and not in Tier 0.
+func scannerIsOrdinary(data *model.ScanData) bool {
+	return covKnown(data) && data.Coverage.ScanAccount != "" && !fdScannerPrivileged(data) &&
+		slices.ContainsFunc(data.Accounts, func(a model.Account) bool {
+			return strings.EqualFold(a.SAMAccountName, data.Coverage.ScanAccount)
+		})
 }
 
 // scannerIsAdmin reports whether the scan bound as a member (nested or by primary group) of Domain
