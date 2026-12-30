@@ -490,3 +490,41 @@ if (!/100 of the 439 MemberOf/.test(byId.toast.textContent + table.textContent))
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// Each view counts its own paths, and only a view that is drawn around one object names that object.
+func TestViewsSayWhatTheyShow(t *testing.T) {
+	runEdgeJS(t, pageStub+`
+const { loadGraph } = await import("./graph.js");
+const { setNodeField } = await import("./state.js");
+globalThis.requestAnimationFrame = (f) => setTimeout(() => f(1e9), 0);
+performance.now = () => 1e9;
+globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
+document.getElementById("graphCanvas").getContext = () => new Proxy({}, { get: (o, k) => o[k] ?? (() => ({ width: 1, addColorStop() {} })), set: (o, k, v) => ((o[k] = v), true) });
+document.getElementById("graphCanvas").getBoundingClientRect = () => ({ width: 800, height: 600, left: 0, top: 0 });
+const hud = document.getElementById("graphHudPill"), chip = document.getElementById("graphFocusClearBtn");
+let asked = "";
+const path = (id) => ({ id, startId: "a", startName: "A", endId: "b", endName: "B", length: 1, edgeIds: [], nodeIds: [], summary: id });
+const stats = { totalNodes: 9, tier0Nodes: 1, pathsTruncated: true, totalPaths: 1343, adcsPaths: 40 };
+const show = async (mode, paths, more) => {
+  state.graphMode = mode;
+  globalThis.fetch = async (p) => { if (p.includes("/graph?")) asked = p; return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({ mode, nodes: [], edges: [], paths, stats, ...more }) }; };
+  await loadGraph();
+  await new Promise((r) => setTimeout(r, 80));
+  return hud.textContent;
+};
+setNodeField(document.getElementById("graphFocusInput"), "BOB", "S-1-5-21-1-2-3-1105");
+for (const [mode, paths, more, want] of [
+  ["tier0", [path("1"), path("2")], {}, "2 of 1343 paths"],
+  ["adcs", [path("1")], {}, "1 of 40 paths"],
+  ["owned", [path("1")], {}, "· 1 path ·"],
+  ["chokepoints", null, { chokePoints: [{}, {}] }, "2 choke points"],
+  ["node", null, {}, "no paths in this view"],
+]) {
+  const text = await show(mode, paths, more);
+  if (!text.includes(want)) fail(mode + ": want " + want + ", the page says " + text);
+  const around = mode === "node";
+  if (chip.classList.contains("hidden") === around || asked.includes("node=S-1") !== around) fail(mode + ": focus chip shown " + !chip.classList.contains("hidden") + ", asked " + asked);
+}
+process.exit(bad ? 1 : 0);
+`)
+}

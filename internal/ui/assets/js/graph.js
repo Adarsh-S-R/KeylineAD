@@ -221,7 +221,7 @@ export async function loadGraph() {
   try {
     const params = new URLSearchParams({ mode: state.graphMode });
     const focus = nodeQuery(qs("graphFocusInput"));
-    if (focus) params.set("node", focus);
+    if (focus && FOCUS_MODES.includes(state.graphMode)) params.set("node", focus);
     const [view] = await Promise.all([
       api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/graph?${params}`),
       loadGraphSummary(),
@@ -253,6 +253,9 @@ const GRAPH_MODE_LABELS = {
   outbound: "Outbound control",
   inbound: "Inbound control"
 };
+
+// The views that draw what is around one object. The others ignore it.
+const FOCUS_MODES = ["node", "outbound", "inbound", "all"];
 
 let graphLoadError = null;
 
@@ -379,7 +382,7 @@ function updateHud() {
     ? "This view hit its size or work limit, so only part of the result is drawn. Narrow it with a node focus, a Cypher query or the Edges filter."
     : "";
   const chip = qs("graphFocusClearBtn");
-  const focused = (qs("graphFocusInput")?.value || "").trim();
+  const focused = FOCUS_MODES.includes(state.graphView?.mode) && (qs("graphFocusInput")?.value || "").trim();
   if (chip) {
     if (focused) {
       chip.textContent = `Focus: ${focused} x`;
@@ -408,14 +411,23 @@ function announceGraphStatus(nodeCount, edgeCount, allEdgeCount) {
   live.textContent = text;
 }
 
-// viewPathText says how many Tier-0 paths a view holds, and when the backend kept only part of
-// them ("250 of 1204 paths").
-function viewPathText(view) {
-  const listed = (view?.paths || []).length;
-  if (listed === 0 && !["tier0", "owned", "adcs", "chokepoints"].includes(state.graphMode)) return "no paths in this view";
+// viewPathTotal is how many paths belong in a view. The backend keeps the 250 riskiest only.
+function viewPathTotal(view) {
   const st = view?.stats || {};
-  if (st.pathsTruncated && st.totalPaths > listed) return `${listed} of ${st.totalPaths} paths`;
-  return `${listed} path${listed === 1 ? "" : "s"}`;
+  const all = st.pathsTruncated ? { tier0: st.totalPaths, adcs: st.adcsPaths }[view.mode] : 0;
+  return Math.max(all || 0, (view?.paths || []).length);
+}
+
+// viewPathText says how many Tier-0 paths a view holds, and when it lacks some ("250 of 1204 paths").
+function viewPathText(view) {
+  if (view?.mode === "chokepoints") {
+    const n = (view.chokePoints || []).length;
+    return `${n} choke point${n === 1 ? "" : "s"}`;
+  }
+  const listed = (view?.paths || []).length;
+  if (listed === 0 && !["tier0", "owned", "adcs"].includes(view?.mode)) return "no paths in this view";
+  const total = viewPathTotal(view);
+  return total > listed ? `${listed} of ${total} paths` : `${listed} path${listed === 1 ? "" : "s"}`;
 }
 
 let hudExtra = "";
@@ -690,8 +702,8 @@ function pathItem(p) {
 }
 
 function renderPathList(paths, shown = PATH_LIST_STEP) {
-  const st = state.graphView?.stats || {};
-  const truncatedTotal = st.pathsTruncated && st.totalPaths > paths.length ? st.totalPaths : 0;
+  const total = viewPathTotal(state.graphView);
+  const truncatedTotal = total > paths.length ? total : 0;
   qs("pathListCount").textContent = String(paths.length);
   qs("pathListCount").parentElement.title = truncatedTotal ? `${paths.length} of ${truncatedTotal} paths kept` : "";
   const box = qs("pathList");
@@ -702,7 +714,9 @@ function renderPathList(paths, shown = PATH_LIST_STEP) {
   }
   const ranked = paths.some((p) => p.riskRank);
   const sorted = ranked ? [...paths].sort((a, b) => (a.riskRank || 1e9) - (b.riskRank || 1e9)) : paths;
-  if (truncatedTotal) {
+  if (truncatedTotal && state.graphView.mode === "adcs") {
+    box.appendChild(el("div", "path-note", `The most likely route of ${truncatedTotal} principals goes through certificate services. The ${paths.length} riskiest are drawn here; the Tier-0 view searches all routes.`));
+  } else if (truncatedTotal) {
     box.appendChild(el("div", "path-note", `${truncatedTotal} principals can reach Tier-0. The ${paths.length} riskiest (owned footholds first) are drawn here with their other routes; search below or download the CSV for every one of them.`));
     box.appendChild(routeFinder(truncatedTotal));
   } else if (ranked) {

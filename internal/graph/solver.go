@@ -3,6 +3,7 @@ package graph
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -516,6 +517,15 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 
 	keepNodes := map[string]bool{}
 	keepEdges := map[string]bool{}
+	keepPath := func(p AttackPath) {
+		view.Paths = append(view.Paths, p)
+		for _, nid := range p.NodeIDs {
+			keepNodes[nid] = true
+		}
+		for _, eid := range p.EdgeIDs {
+			keepEdges[eid] = true
+		}
+	}
 
 	switch mode {
 	case "adcs":
@@ -526,6 +536,16 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 				keepEdges[e.ID] = true
 				keepNodes[e.Source] = true
 				keepNodes[e.Target] = true
+			}
+		}
+		// The paths that Stats.ADCSPaths counts, as far as they are among the paths kept.
+		edgeKind := make(map[string]string, len(g.Edges))
+		for _, e := range g.Edges {
+			edgeKind[e.ID] = e.Kind
+		}
+		for _, p := range g.Paths {
+			if slices.ContainsFunc(p.EdgeIDs, func(id string) bool { return isADCSEdgeKind(edgeKind[id]) }) {
+				keepPath(p)
 			}
 		}
 	case "chokepoints":
@@ -545,13 +565,7 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 		}
 		for _, p := range g.Paths {
 			if ownedIDs[p.StartID] {
-				view.Paths = append(view.Paths, p)
-				for _, nid := range p.NodeIDs {
-					keepNodes[nid] = true
-				}
-				for _, eid := range p.EdgeIDs {
-					keepEdges[eid] = true
-				}
+				keepPath(p)
 			}
 		}
 	case "inbound":
