@@ -2974,5 +2974,36 @@
       "Microsoft Learn: Security Options",
       "MITRE ATT&CK T1078.003: Local Accounts"
     ]
+  },
+  {
+    "id": "kad-cfg-075",
+    "name": "Everyone or Guests May Access Domain Controllers over the Network",
+    "description": "The policy that wins on a domain controller gives 'Access this computer from the network' (SeNetworkLogonRight) to Everyone, to a guest group or account, or to the anonymous logon. Everyone is there by default: Windows puts it in the Default Domain Controllers Policy for compatibility with old programs. Microsoft tells administrators to remove it and to grant the right on domain controllers only to Authenticated Users, Enterprise Domain Controllers and Administrators, and the CIS benchmark asks for the same. Because it is a default, and Everyone holds guests but no anonymous users unless another setting adds them, the finding is Low.",
+    "hacker_insight": "Everyone holds the Guest account, and the anonymous logon where EveryoneIncludesAnonymous is on. Such a session reaches the network services of the DC without a domain account. By itself it gives little; together with a readable share or a permissive Pre-Windows 2000 Compatible Access group it lets an outsider list the domain.",
+    "verification_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf   # on the DC: SeNetworkLogonRight must not hold *S-1-1-0",
+    "remediation_summary": "In the policy named in the finding set 'Access this computer from the network' to Administrators, Authenticated Users and ENTERPRISE DOMAIN CONTROLLERS. Never remove Authenticated Users or Enterprise Domain Controllers: logons, Group Policy and replication need them. Test with old systems and devices first.",
+    "remediation_cli": "# user rights are edited in GPMC; afterwards on each DC: gpupdate /force",
+    "remediation_gui": "1. Open GPMC and edit the policy named in the finding (usually Default Domain Controllers Policy). 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > User Rights Assignment. 3. Open 'Access this computer from the network' and remove Everyone. 4. Keep Administrators, Authenticated Users and ENTERPRISE DOMAIN CONTROLLERS.",
+    "validation_cmd": "Rescan with SYSVOL access and confirm kad-cfg-075 is Secure",
+    "references": [
+      "Microsoft Learn: Access this computer from the network (security policy setting)",
+      "CIS Microsoft Windows Server Benchmark: 2.2.2"
+    ]
+  },
+  {
+    "id": "kad-cfg-079",
+    "name": "Remote Desktop Logon Right on Domain Controllers Given to Non-Administrators",
+    "description": "The policy that wins on a writable domain controller gives 'Allow log on through Remote Desktop Services' (SeRemoteInteractiveLogonRight) to a user or group outside Tier 0. The right alone opens no session: Windows also asks for membership of Remote Desktop Users, which the principals listed here do not have. Those that have both are reported by kad-pam-049 instead. Holding the right leaves one group membership between them and a session on a domain controller. The Remote Desktop Users group itself, administrators and principals that a deny right covers are not reported. By default only administrators hold the right on domain controllers.",
+    "hacker_insight": "Whoever can edit the members of Remote Desktop Users, an account operator for example, turns this right into a session on a DC without touching any policy, and a change to that group draws less attention than one to Domain Admins. On a DC any local privilege escalation is the domain.",
+    "verification_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf   # on the DC: SeRemoteInteractiveLogonRight",
+    "remediation_summary": "In the policy named in the finding allow only Administrators to log on through Remote Desktop Services. Give support teams delegated rights in the directory and remote tools instead of sessions on domain controllers.",
+    "remediation_cli": "# user rights are edited in GPMC; afterwards on each DC: gpupdate /force",
+    "remediation_gui": "1. Open GPMC and edit the policy named in the finding. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > User Rights Assignment. 3. Set 'Allow log on through Remote Desktop Services' to Administrators only.",
+    "validation_cmd": "Rescan with SYSVOL access and confirm kad-cfg-079 is Secure",
+    "references": [
+      "CIS Microsoft Windows Server Benchmark: 2.2.9",
+      "Microsoft Learn: Best practices for securing Active Directory (securing domain controllers)",
+      "ASD: Detecting and mitigating Active Directory compromises (limit access to domain controllers)"
+    ]
   }
 ]

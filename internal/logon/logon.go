@@ -321,3 +321,37 @@ func anyIn(token map[string]bool, sids []string) bool {
 	}
 	return false
 }
+
+// UnusedRemoteDesktopRight returns the principals passing keep that the winning policy gives the
+// Remote Desktop logon right on DC i although the right alone opens no session: they are not in
+// Remote Desktop Users, which Windows asks for as well. Who can already open one is left to
+// RemoteDesktop. set is false when no applied policy defines the right.
+func (e *Evaluator) UnusedRemoteDesktopRight(i int, keep func(string) bool) (grants []Grant, set bool) {
+	if e.skip(i) {
+		return nil, false
+	}
+	allow, gpo, set := e.holders(i, "SeRemoteInteractiveLogonRight")
+	if !set {
+		return nil, false
+	}
+	deny, _, _ := e.holders(i, "SeDenyRemoteInteractiveLogonRight")
+	usable, _ := e.RemoteDesktop(i, keep)
+	inUse := func(sid string) bool {
+		for _, g := range usable {
+			if e.dir.token(g.SID)[sid] {
+				return true
+			}
+		}
+		return false
+	}
+	seen := map[string]bool{}
+	for _, sid := range allow {
+		if seen[sid] || sid == sidRemoteDesktop || !keep(sid) || anyIn(e.dir.token(sid), deny) || inUse(sid) {
+			continue
+		}
+		seen[sid] = true
+		grants = append(grants, Grant{SID: sid, GPO: gpo})
+	}
+	sort.Slice(grants, func(a, b int) bool { return grants[a].SID < grants[b].SID })
+	return grants, true
+}

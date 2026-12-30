@@ -115,7 +115,7 @@ func worstGPO(g model.GPO) model.GPO {
 		lsa + "LimitBlankPasswordUse":                          "4,0", services + `LanmanWorkstation\Parameters\EnablePlainTextPassword`: "4,1", services + `Netlogon\Parameters\RefusePasswordChange`: "4,1",
 		services + `Netlogon\Parameters\VulnerableChannelAllowList`: `1,"D:(A;;RC;;;WD)"`,
 	}
-	g.PrivilegeRights = map[string][]string{"SeDebugPrivilege": everyone, "SeInteractiveLogonRight": everyone, "SeRemoteInteractiveLogonRight": everyone,
+	g.PrivilegeRights = map[string][]string{"SeDebugPrivilege": everyone, "SeInteractiveLogonRight": everyone, "SeRemoteInteractiveLogonRight": everyone, "SeNetworkLogonRight": everyone,
 		"SeDenyInteractiveLogonRight": {}, "SeDenyRemoteInteractiveLogonRight": {}}
 	g.RestrictedGroups = map[string][]string{"*S-1-5-32-544__Members": everyone}
 	g.LocalGroups, g.LocalGroupsCollected = nil, true
