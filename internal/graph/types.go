@@ -164,7 +164,7 @@ type CypherResult struct {
 	Columns   []string         `json:"columns"`
 	Rows      []map[string]any `json:"rows"`
 	View      GraphView        `json:"view"`
-	// Note says why a query stopped early (View.Truncated is then set).
+	// Note says why the result is only partial (View.Truncated is then set).
 	Note string `json:"note,omitempty"`
 }
 

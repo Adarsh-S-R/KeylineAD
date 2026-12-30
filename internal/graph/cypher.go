@@ -170,7 +170,8 @@ const maxCountRows = 100000
 
 // cypherMaxSteps and cypherTimeout bound the work of one relationship query across all its
 // start nodes. A query that hits either returns what it found so far with View.Truncated set.
-// cypherStartSteps keeps one start from using the whole budget. They are variables so tests can
+// cypherStartSteps, the objects one start is followed to, keeps it from using the whole budget;
+// a start that is cut short is reported the same way. They are variables so tests can
 // lower them.
 var (
 	cypherMaxSteps   = 5_000_000
@@ -185,6 +186,8 @@ type cypherBudget struct {
 	deadline time.Time
 	steps    int
 	stopped  string
+	// cutShort is set when a start was not followed to its end because of cypherStartSteps.
+	cutShort bool
 }
 
 // spend charges one step and reports whether the query must stop.
@@ -258,10 +261,11 @@ func ExecuteCypherContext(ctx context.Context, g *Graph, query string) (CypherRe
 		nodeMap[n.ID] = n
 	}
 
-	// count() has to see every match, not just the first LIMIT rows.
+	// count() has to see every match, not just the first LIMIT rows. One more than the most it
+	// counts tells a full count from one that stopped.
 	rowCap := pm.limit
 	if pm.countCol != "" {
-		rowCap = maxCountRows
+		rowCap = maxCountRows + 1
 	}
 
 	keepNodes := map[string]bool{}
@@ -391,11 +395,19 @@ func ExecuteCypherContext(ctx context.Context, g *Graph, query string) (CypherRe
 		if budget.stopped != "" {
 			res.View.Truncated = true
 			res.Note = "The query stopped early because " + budget.stopped + ", so these rows are only part of the result. Add relationship types, a direction, a lower hop limit or node filters to narrow it."
+		} else if budget.cutShort {
+			res.View.Truncated = true
+			res.Note = fmt.Sprintf("Some routes may be missing: from at least one start, the query looked at only the first %d objects it reaches. Add relationship types, a direction, a lower hop limit or node filters to narrow it.", cypherStartSteps)
 		}
 	}
 
 	if pm.countCol != "" {
 		total := len(rows)
+		if total > maxCountRows {
+			total = maxCountRows
+			res.View.Truncated = true
+			res.Note = strings.TrimSpace(fmt.Sprintf("Counting stopped at %d, so the real number is higher. %s", maxCountRows, res.Note))
+		}
 		// Keep the graph view to the usual LIMIT so a large count stays drawable.
 		if pm.rel == nil {
 			keepNodes = map[string]bool{}
@@ -494,16 +506,20 @@ func bfsCypherPaths(
 	shortestLen := -1
 	steps := 0
 
-	for head := 0; head < len(queue) && steps < cypherStartSteps; head++ {
-		steps++
+	for head := 0; head < len(queue); head++ {
 		cur := queue[head]
 		depth := len(cur.edges)
 		if shortestLen > 0 && depth >= shortestLen {
-			continue
+			return // the queue is in order of depth: nothing after this is shorter
 		}
 		if depth >= pm.rel.maxHops {
-			continue
+			return
 		}
+		if steps >= cypherStartSteps {
+			budget.cutShort = true
+			return
+		}
+		steps++
 
 		for _, e := range adj[cur.nid] {
 			if budget.spend() {

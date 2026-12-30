@@ -167,7 +167,7 @@ MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p L
   - Delegation: `AllowedToDelegate` (T2A4D distinction) and `AllowedToAct`
   - GPO links, Kerberoast/AS-REP, shadow credentials and `--sweep-hosts` sessions
 - **Depth:** `shortestPath` with an open bound (`[*1..]`) searches as deep as real paths go; an explicit bound allows up to 8 hops. The UI path finder has no depth limit for shortest paths. Listing all paths goes up to 8 hops and stops after 40 paths, 200k search steps or two seconds.
-- **Limits:** a query over relationships stops after 5 seconds or 5 million edges looked at. It then returns the rows found so far, with a note that they are only part of the result. A count is partial too in that case.
+- **Limits:** a query over relationships stops after 5 seconds or 5 million edges looked at. It then returns the rows found so far, with a note that they are only part of the result. A count is partial too in that case. Each start is followed to at most 15,000 objects, and `count()` stops at 100,000; the note says so when either limit was reached.
 - **Tier-0 searches:** a directed pattern with no relationship types that ends on `{isTier0:true}` or `{highvalue:true}` follows attack edges only, like the path count, so `GetChanges` alone or `CreateChild` is no route. It starts from enabled users, computers, groups and gMSAs. To start from something else, say so with a label, a property or `WHERE`, for example `(s:OU)` or `(s {name:"WebServer"})`. To see every edge, list the relationship types or write `WHERE t.isTier0 = true`.
 
 ## Reports and exports
