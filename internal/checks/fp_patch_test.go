@@ -123,7 +123,7 @@ func TestFPEndOfSupportRule(t *testing.T) {
 	if r.Outcome != model.OutcomeVulnerable || r.AffectedCount != 3 {
 		t.Fatalf("want 3 affected, got %v %d: %s", r.Outcome, r.AffectedCount, names)
 	}
-	for _, w := range []string{"dc2012 (Windows Server 2012 R2, support ended 2023-10-10)", "dc2016 (Windows Server 2016, support ends 2027-01-12)", "ca-old on ca.corp.local"} {
+	for _, w := range []string{"dc2012 (Windows Server 2012 R2, support ended 2023-10-10)", "dc2016 (Windows Server 2016, support ends 2027-01-12, still supported until then)", "ca-old on ca.corp.local"} {
 		if !strings.Contains(names, w) {
 			t.Errorf("want %q in %s", w, names)
 		}

@@ -158,6 +158,9 @@ func BuildFromOSName(os string) int {
 	return 0
 }
 
+// supportOver reports whether end, the last day of support, has passed.
+func supportOver(end, now time.Time) bool { return !now.Before(end.AddDate(0, 0, 1)) }
+
 // SupportState says where a build stands against Microsoft's support dates at time now.
 // ended: support (and ESU, if any) is over; endsSoon: it ends within window. name and end
 // describe the release; known=false for builds kad has no dates for (current releases).
@@ -169,7 +172,7 @@ func SupportState(build int, now time.Time, window time.Duration) (name string, 
 	if !ok {
 		return "", time.Time{}, false, false, false
 	}
-	if !now.Before(s.End) {
+	if supportOver(s.End, now) {
 		return s.Name, s.End, true, false, true
 	}
 	return s.Name, s.End, false, s.End.Sub(now) <= window, true

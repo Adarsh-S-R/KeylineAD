@@ -168,9 +168,15 @@ func TestSupportState(t *testing.T) {
 			t.Errorf("build %d: ended=%v soon=%v known=%v", c.build, ended, soon, known)
 		}
 	}
-	// After 2027-01-12 Server 2016 is out of support.
-	if _, _, ended, _, _ := SupportState(Build2016, time.Date(2027, time.January, 12, 0, 0, 0, 0, time.UTC), win); !ended {
-		t.Error("2016 should be out of support on 2027-01-12")
+	// 2027-01-12 is the last day of support for Server 2016.
+	if _, _, ended, soon, _ := SupportState(Build2016, time.Date(2027, time.January, 12, 18, 0, 0, 0, time.UTC), win); ended || !soon {
+		t.Error("2016 should still be supported on 2027-01-12")
+	}
+	if _, _, ended, _, _ := SupportState(Build2016, time.Date(2027, time.January, 13, 0, 0, 0, 0, time.UTC), win); !ended {
+		t.Error("2016 should be out of support on 2027-01-13")
+	}
+	if s, ended, soon, _ := MemberSupport("Windows 10 Pro", "10.0 (19045)", time.Date(2025, time.October, 14, 12, 0, 0, 0, time.UTC), win); ended || !soon {
+		t.Errorf("Windows 10 on its last day of support: ended=%v soon=%v %+v", ended, soon, s)
 	}
 	// Far from the end date it is neither ended nor ending soon.
 	if _, _, ended, soon, _ := SupportState(Build2016, time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC), win); ended || soon {

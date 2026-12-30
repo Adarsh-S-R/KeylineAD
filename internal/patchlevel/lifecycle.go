@@ -77,7 +77,7 @@ func MemberSupport(osName, osVersion string, now time.Time, window time.Duration
 		return OSSupport{}, false, false, false
 	}
 	judge := func(s OSSupport) (OSSupport, bool, bool, bool) {
-		if !now.Before(s.End) {
+		if supportOver(s.End, now) {
 			return s, true, false, true
 		}
 		return s, false, s.End.Sub(now) <= window, true
@@ -99,7 +99,7 @@ func MemberSupport(osName, osVersion string, now time.Time, window time.Duration
 			name = strings.TrimSpace(osName)
 		}
 		s := OSSupport{Name: name, End: end}
-		if es, ok := SupportByBuild[b]; ok && !es.ESUEnd.IsZero() && now.Before(es.ESUEnd) {
+		if es, ok := SupportByBuild[b]; ok && !es.ESUEnd.IsZero() && !supportOver(es.ESUEnd, now) {
 			s.Note = "paid Extended Security Updates run to " + es.ESUEnd.Format("2006-01-02")
 		}
 		return s, e, soon, true

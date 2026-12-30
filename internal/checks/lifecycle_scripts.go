@@ -67,6 +67,9 @@ func lcCheckMemberOS(data *model.ScanData) model.CheckResult {
 			verb = "support ends"
 		}
 		d := fmt.Sprintf("%s (%s, %s %s", c.Name, strings.TrimSpace(c.OperatingSystem), verb, s.End.Format("2006-01-02"))
+		if !ended {
+			d += ", still supported until then"
+		}
 		if s.Note != "" {
 			d += "; " + s.Note
 		}

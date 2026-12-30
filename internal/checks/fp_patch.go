@@ -189,7 +189,7 @@ func init() {
 		return fpPatchCheck(hosts, false, true)
 	}
 
-	// Domain Controllers or CA Servers on End-of-Support Windows Server.
+	// Domain Controllers or CA Servers on Windows Server at or Near End of Support.
 	Registry["kad-cfg-051"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DCs) == 0 && len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no domain controllers or CA servers collected")
@@ -210,7 +210,7 @@ func init() {
 			case ended:
 				affected = append(affected, obj(fmt.Sprintf("%s, support ended %s", name, end.Format("2006-01-02"))))
 			case soon:
-				affected = append(affected, obj(fmt.Sprintf("%s, support ends %s", name, end.Format("2006-01-02"))))
+				affected = append(affected, obj(fmt.Sprintf("%s, support ends %s, still supported until then", name, end.Format("2006-01-02"))))
 			}
 		}
 		seen := map[string]bool{}

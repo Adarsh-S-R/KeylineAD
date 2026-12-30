@@ -2614,7 +2614,7 @@
   },
   {
     "id": "kad-cfg-051",
-    "name": "Domain Controllers or CA Servers on End-of-Support Windows Server",
+    "name": "Domain Controllers or CA Servers on Windows Server at or Near End of Support",
     "description": "These DCs or CA servers run a Windows Server release that is out of support, or whose support ends within 180 days. Windows Server 2012 and 2012 R2 left extended support on 2023-10-10 and their paid Extended Security Updates ended on 2026-10-13; Windows Server 2016 extended support ends on 2027-01-12; Windows Server 2008 R2 and older ended on 2020-01-14. kad takes the build from the registry or operatingSystemVersion, or the release from operatingSystem. Support dates last reviewed 2026-12-19 (Microsoft Lifecycle).",
     "hacker_insight": "An unsupported DC stops receiving fixes, so every AD vulnerability published after its end date stays open for good. Attackers check the operatingSystem attribute first: one Windows Server 2012 R2 DC is enough, whatever the other DCs run.",
     "verification_cmd": "Get-ADDomainController -Filter * | Select HostName, OperatingSystem, OperatingSystemVersion",
@@ -2863,7 +2863,7 @@
   },
   {
     "id": "kad-cfg-071",
-    "name": "Member Computers on End-of-Support Windows",
+    "name": "Member Computers on Windows at or Near End of Support",
     "description": "These enabled member computers (domain controllers are kad-cfg-051's) run a Windows release whose support has ended, or ends within 180 days, going by operatingSystem and the build in operatingSystemVersion. Windows XP, Vista, 7, 8 and 8.1, Windows Server 2003, 2008 and 2008 R2 ended long ago; Windows Server 2012 and 2012 R2 left extended support on 2023-10-10 and their paid ESU ended on 2026-10-13; Windows 10 (except LTSC/IoT editions) ended on 2025-10-14, with paid ESU sold until 2028-10-10; Windows Server 2016 ends on 2027-01-12. Windows 11 versions are judged by build with Enterprise/Education dates. Linux, macOS and appliance accounts are not judged. Dates last reviewed 2026-12-22 (Microsoft Lifecycle).",
     "hacker_insight": "Out-of-support hosts keep every vulnerability published after their end date, including wormable SMB and RDP bugs and local privilege escalations. One such member server with a Tier-0 session or a cached admin credential is a short path to the domain; attackers list them with a single LDAP query on operatingSystem.",
     "verification_cmd": "Get-ADComputer -Filter 'Enabled -eq $true' -Properties OperatingSystem,OperatingSystemVersion,LastLogonDate | Sort OperatingSystem | Select Name,OperatingSystem,OperatingSystemVersion,LastLogonDate",

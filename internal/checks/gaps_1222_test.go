@@ -80,7 +80,7 @@ func TestMemberComputersEndOfSupport(t *testing.T) {
 			t.Errorf("%s not reported", w)
 		}
 	}
-	if !strings.Contains(got["SRV-2016"], "support ends 2027-01-12") || !strings.Contains(got["WKS-W10"], "Extended Security Updates") {
+	if !strings.Contains(got["SRV-2016"], "support ends 2027-01-12, still supported until then") || !strings.Contains(got["WKS-W10"], "Extended Security Updates") {
 		t.Errorf("wording: %q / %q", got["SRV-2016"], got["WKS-W10"])
 	}
 	// The DC is kad-cfg-051's even when it sits in Computers.
