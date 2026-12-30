@@ -188,7 +188,7 @@ type DomainController struct {
 	NeverReveal            []string // msDS-NeverRevealGroup (Denied)
 	RevealedList           []string // msDS-RevealedList (accounts whose secrets are cached)
 	IsStale                bool
-	LDAPSigningEnforced    *bool
+	LDAPSigningEnforced    *bool // NTLM bind probe (needs --insecure-ldap), else the LDAPServerIntegrity registry value; nil = not read
 	LDAPSChannelBinding    *bool
 	SupportsSMB1           *bool
 	SMBSigningRequired     *bool

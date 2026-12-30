@@ -146,20 +146,3 @@ func TestGuestSharesUnreachableIsNotRead(t *testing.T) {
 		}
 	}
 }
-
-// ntlmChallenge is a minimal NTLM CHALLENGE_MESSAGE (type 2) with an empty target info list.
-func ntlmChallenge() []byte {
-	b := make([]byte, 48)
-	copy(b, "NTLMSSP\x00")
-	binary.LittleEndian.PutUint32(b[8:12], 2)
-	// TargetName: empty, offset 48
-	binary.LittleEndian.PutUint32(b[16:20], 48)
-	// flags: UNICODE | NTLM | EXTENDED_SESSIONSECURITY | TARGET_INFO
-	binary.LittleEndian.PutUint32(b[20:24], 0x00000001|0x00000200|0x00080000|0x00800000)
-	copy(b[24:32], []byte{1, 2, 3, 4, 5, 6, 7, 8})
-	// TargetInfo: 4 bytes (MsvAvEOL) at offset 48
-	binary.LittleEndian.PutUint16(b[40:42], 4)
-	binary.LittleEndian.PutUint16(b[42:44], 4)
-	binary.LittleEndian.PutUint32(b[44:48], 48)
-	return append(b, 0, 0, 0, 0)
-}

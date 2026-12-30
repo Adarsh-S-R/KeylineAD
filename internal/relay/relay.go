@@ -312,6 +312,9 @@ func Analyze(data *model.ScanData) Result {
 			dcHosts[h.sid] = h
 		}
 	}
+	// DCs whose LDAP signing was not read: a WebClient host relayed to one of them may have a
+	// path, so they are a gap, never "no path".
+	ldapUnknown := map[string]string{}
 	for _, dc := range data.DCs {
 		inbound := refusesInboundNTLM(scope, dcHosts[dc.SID])
 		if dc.LDAPSigningEnforced != nil {
@@ -319,6 +322,8 @@ func Analyze(data *model.ScanData) Result {
 			if !*dc.LDAPSigningEnforced && !inbound {
 				ldapDCs[dc.SID] = strings.ToUpper(dc.Hostname)
 			}
+		} else if !inbound && !dc.IsEntraKerberos() {
+			ldapUnknown[dc.SID] = strings.ToUpper(dc.Hostname)
 		}
 		if dc.LDAPSChannelBinding != nil {
 			res.Evaluated = true
@@ -337,12 +342,16 @@ func Analyze(data *model.ScanData) Result {
 		return sortedKeys(set)
 	}
 	webClientKnown := false
+	unreadTargets := map[string]bool{}
 	for _, v := range sortedVictims(victims) {
 		if v.webClient != nil {
 			webClientKnown = true
 		}
 		if v.webClient == nil || !*v.webClient {
 			continue
+		}
+		for _, name := range relayTargets(ldapUnknown, v.sid) {
+			unreadTargets[name] = true
 		}
 		if to := relayTargets(ldapDCs, v.sid); len(to) > 0 {
 			res.Paths = append(res.Paths, Path{Kind: KindLDAP, TargetSID: v.sid, TargetName: v.name, TargetDN: v.dn, TargetIsDC: v.isDC,
@@ -357,6 +366,10 @@ func Analyze(data *model.ScanData) Result {
 	}
 	if (len(ldapDCs) > 0 || len(ldapsDCs) > 0) && !webClientKnown {
 		res.Gaps = append(res.Gaps, "a DC does not enforce LDAP signing or LDAPS channel binding but no host was probed for WebClient (use --sweep-hosts)")
+	}
+	if len(unreadTargets) > 0 {
+		res.Gaps = append(res.Gaps, "LDAP signing not read on "+strings.Join(sortedKeys(unreadTargets), ", ")+
+			", where a host running WebClient could be relayed (the signing probe needs --insecure-ldap; otherwise the DC's LDAPServerIntegrity registry value must be readable)")
 	}
 
 	// --- ADCS: ESC8 (web) / ESC11 (RPC) on a CA in NTAuth, with a template the victim can enroll in.

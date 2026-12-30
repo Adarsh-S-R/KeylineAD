@@ -363,6 +363,12 @@ func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 				dc.SDPropInterval = &v
 			}
 		}
+		if dc.LDAPSigningEnforced == nil {
+			v, collected := fpQueryOptDword(cli, ntdsKey, "LDAPServerIntegrity")
+			if collected {
+				dc.LDAPSigningEnforced = colLDAPSigningFromRegistry(v, dc.OSBuild)
+			}
+		}
 		cli.closeKey(ntdsKey)
 	}
 
@@ -959,47 +965,93 @@ func probeCertSrvNTLM(client *http.Client, url string) *bool {
 	return &f
 }
 
-// probeLDAPSigning tries an unsigned LDAP bind and checks if it's rejected.
+// probeLDAPSigning tries an unsigned LDAP bind on 389 and checks if it's rejected.
 // If the server accepts it, signing is not enforced.
 func probeLDAPSigning(host string, cfg model.ScanConfig, pcfg ProbeConfig) *bool {
+	return probeLDAPSigningAddr(net.JoinHostPort(host, "389"), cfg, pcfg)
+}
+
+// probeLDAPSigningAddr binds over plain LDAP at addr with NTLM and no signing or sealing, as the
+// channel-binding probe does over LDAPS: a DC that requires LDAP signing answers
+// strongerAuthRequired (00002028). The NTLM authentication of the scan account crosses the
+// network unencrypted and unsigned, so anyone on the path can relay it or crack it offline. It
+// is therefore sent only with --insecure-ldap, for password and NT-hash scans alike, the same
+// rule the main bind follows; without the flag nothing is sent and the DC's LDAPServerIntegrity
+// registry value or its GPOs decide. A DC that refuses the NTLM (Sicily) bind outright, such as
+// Samba or a DC with NTLM disabled, gives no answer, so a simple bind, which sends the password
+// in clear, is tried instead.
+func probeLDAPSigningAddr(addr string, cfg model.ScanConfig, pcfg ProbeConfig) *bool {
+	if !cfg.InsecureLDAP {
+		return nil
+	}
 	// An anonymous bind succeeds whether or not signing is required, so it proves nothing.
-	// Authenticated simple or NTLM-without-sealing binds on tcp/389 return strongerAuthRequired (00002028) when signing is enforced.
 	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") {
 		return nil
 	}
-	// The simple-bind branch below sends the real password over plaintext LDAP:389 by design (it
-	// has to, to observe whether the DC rejects an unsigned bind); only run it with --insecure-ldap.
-	// The NTHash branch sends an NTLM challenge-response, not a reusable cleartext password, so it
-	// is not gated the same way.
-	if cfg.NTHash == "" && !cfg.InsecureLDAP {
-		return nil
+	verdict := func(err error) *bool {
+		switch {
+		case err == nil:
+			notRequired := false
+			return &notRequired
+		case isLDAPSigningError(err):
+			required := true
+			return &required
+		}
+		return nil // bad credentials, NTLM refused or another failure: do not guess
 	}
-	conn, err := ldap.DialURL(fmt.Sprintf("ldap://%s", net.JoinHostPort(host, "389")),
-		ldap.DialWithDialer(&net.Dialer{Timeout: pcfg.Timeout}))
+	dial := func() (*ldap.Conn, error) {
+		conn, err := ldap.DialURL("ldap://"+addr, ldap.DialWithDialer(&net.Dialer{Timeout: pcfg.Timeout}))
+		if err != nil {
+			return nil, err
+		}
+		conn.SetTimeout(pcfg.Timeout)
+		return conn, nil
+	}
+
+	conn, err := dial()
 	if err != nil {
 		return nil
 	}
-	defer conn.Close()
-	conn.SetTimeout(pcfg.Timeout)
-
 	if cfg.NTHash != "" {
 		h, herr := normalizeNTHash(cfg.NTHash)
 		if herr != nil {
+			conn.Close()
 			return nil
 		}
 		err = conn.NTLMBindWithHash(netbiosDomain(&cfg), ntlmBindUser(&cfg), h)
 	} else {
-		err = conn.Bind(simpleBindUser(&cfg), cfg.Password)
+		err = conn.NTLMBind(netbiosDomain(&cfg), ntlmBindUser(&cfg), cfg.Password)
 	}
-	switch {
-	case err == nil:
-		notRequired := false
-		return &notRequired
-	case isLDAPSigningError(err):
-		required := true
-		return &required
+	conn.Close()
+	if r := verdict(err); r != nil || cfg.NTHash != "" {
+		return r
 	}
-	return nil // bad credentials or another failure: do not guess
+
+	// The user accepted a cleartext password on 389 (--insecure-ldap), so a simple bind on a new
+	// connection still answers on DCs that do not take NTLM binds.
+	conn, err = dial()
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	return verdict(conn.Bind(simpleBindUser(&cfg), cfg.Password))
+}
+
+// colLDAPSigningFromRegistry reads the DC's LDAPServerIntegrity (NTDS\Parameters; nil when
+// the value is absent). 2 requires signing on any build. On a build before Windows Server 2025
+// (26100) anything else, the default 1 included, does not. Server 2025 has a separate
+// enforcement setting, and on an unknown build the default cannot be told, so there only 2
+// decides and the result is otherwise unknown (nil).
+func colLDAPSigningFromRegistry(v *uint32, osBuild string) *bool {
+	if v != nil && *v >= 2 {
+		t := true
+		return &t
+	}
+	if b, ok := patchlevel.ParseBuild(osBuild); ok && b.Build < 26100 {
+		f := false
+		return &f
+	}
+	return nil
 }
 
 func isLDAPSigningError(err error) bool {

@@ -288,7 +288,7 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cfg.PFXPassword, "pfx-pass", "", "Password of the --pfx file")
 	cmd.Flags().StringVarP(&outFile, "output", "o", "report.html", "Output file")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Output format: html|pdf|json|bloodhound|sqlite")
-	cmd.Flags().StringVar(&profile, "profile", "standard", "Scan profile: passive|standard|full")
+	cmd.Flags().StringVar(&profile, "profile", "standard", "Scan profile: passive|standard|full (full adds DC wire probes. Its LDAP signing probe sends nothing unless --insecure-ldap is set; then it sends the scan account's NTLM authentication unsigned over LDAP:389 to every DC, see --insecure-ldap. Without the flag LDAP signing is read from each DC's registry or its GPOs)")
 	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to disable)")
 	cmd.Flags().StringVar(&cfg.SysvolPath, "sysvol", "", "Local path to a copy/mount of SYSVOL\\<domain> (enables GPP cpassword, GptTmpl.inf, registry.pol checks)")
 	cmd.Flags().BoolVar(&cfg.AllACLs, "all-acls", false, "Collect DACLs for every user, group and computer (larger scan; enables multi-hop ACL attack paths)")
@@ -297,7 +297,7 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&cfg.RevealSecrets, "reveal-secrets", false, "Store the real plaintext AutoLogon password found by --sweep-hosts in the scan data/exports instead of a redacted placeholder (handle the resulting .db/.json/.html/.pdf as highly sensitive)")
 	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", true, "Verify the DC's TLS certificate on LDAPS (disable only against a lab DC with a self-signed/untrusted cert)")
 	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
-	cmd.Flags().BoolVar(&cfg.InsecureLDAP, "insecure-ldap", false, "Allow a password, --nthash or --ccache bind to fall back to plaintext LDAP:389 (and --profile full's signing probe to bind with a password over it) when LDAPS:636 is unreachable; without this the scan fails instead of sending the credential (or a relayable NTLM authentication) and the directory data unencrypted")
+	cmd.Flags().BoolVar(&cfg.InsecureLDAP, "insecure-ldap", false, "Allow a password, --nthash or --ccache bind to fall back to plaintext LDAP:389 when LDAPS:636 is unreachable, and let --profile full's LDAP signing probe send the scan account's NTLM authentication (password or --nthash scans) unsigned over LDAP:389 to every DC, plus a simple bind with the password in clear to a DC that refuses NTLM. Anyone on the network path can relay or crack that authentication. Without this flag nothing is sent over 389 with a credential: the scan fails instead of falling back, and the signing probe is skipped (LDAP signing then comes from each DC's registry or GPOs)")
 	_ = cmd.MarkFlagRequired("domain")
 	return cmd
 }

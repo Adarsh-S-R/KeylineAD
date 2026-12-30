@@ -16,30 +16,43 @@ func init() {
 
 func registerPolicyChecks() {
 
-	// LDAP Signing Not Required on Domain Controllers (probe or GPO)
+	// LDAP Signing Not Required on Domain Controllers. Each DC is judged by what kad read for
+	// it: the unsigned NTLM bind probe (only with --insecure-ldap) or the DC's LDAPServerIntegrity
+	// registry value, else the winning GPO that sets the value for that DC. A DC that none of
+	// these decides keeps the rule from saying Secure.
 	Registry["kad-auth-012"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
-		probed := false
-		for _, dc := range data.DCs {
-			if dc.LDAPSigningEnforced != nil {
-				probed = true
-				if !*dc.LDAPSigningEnforced {
-					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+		perDC, scoped := dcEffectiveGPOs(data)
+		// Without link options only GPOs linked to the Domain Controllers OU (then the domain
+		// root) can set this for DCs; a GPO linked to some other OU says nothing about them.
+		var fallback *model.GPO
+		fallbackKnown := false
+		if !scoped {
+			gpos, known := r1DCLinkedGPOs(data)
+			fallbackKnown = known
+			for i := range gpos {
+				if gpos[i].LDAPServerIntegrity != 0 {
+					fallback = &gpos[i]
+					break
 				}
 			}
 		}
-		if probed {
-			if len(affected) > 0 {
-				return vulnerable(len(affected), affected...)
+		var undecided []string
+		fallbackFlagged := false
+		nReal := 0
+		for i, dc := range data.DCs {
+			if dc.IsEntraKerberos() {
+				continue
 			}
-			return secure()
-		}
-		// GPO fallback: with link scope known, read the winning GPO per DC. Every DC must be
-		// decided by a GPO before the rule can say Secure.
-		if perDC, ok := dcEffectiveGPOs(data); ok {
-			undecided := 0
-			for i, dc := range data.DCs {
-				decided := false
+			nReal++
+			if dc.LDAPSigningEnforced != nil {
+				if !*dc.LDAPSigningEnforced {
+					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+				}
+				continue
+			}
+			decided := false
+			if scoped {
 				for _, gpo := range perDC[i] {
 					if gpo.LDAPServerIntegrity == 0 {
 						continue
@@ -50,33 +63,36 @@ func registerPolicyChecks() {
 					}
 					break
 				}
-				if !decided {
-					undecided++
+			} else if fallback != nil {
+				decided = true
+				if fallback.LDAPServerIntegrity < 2 && !fallbackFlagged {
+					fallbackFlagged = true
+					affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: fallback.Name + " (LDAPServerIntegrity=1)", DN: fallback.DN})
 				}
 			}
-			if len(affected) > 0 {
-				return vulnerable(len(affected), affected...)
-			}
-			if undecided == 0 && len(data.DCs) > 0 {
-				return secure()
-			}
-			return notEvaluable("LDAP signing requires DC probe, or a GPO linked to every DC that sets LDAPServerIntegrity")
-		}
-		// No link options: only GPOs linked to the Domain Controllers OU (then the domain
-		// root) can set this for DCs; a GPO linked to some other OU says nothing about them.
-		gpos, known := r1DCLinkedGPOs(data)
-		if !known {
-			return notEvaluable("LDAP signing requires DC probe, or GPO link data for the Domain Controllers OU")
-		}
-		for _, gpo := range gpos {
-			if gpo.LDAPServerIntegrity != 0 {
-				if gpo.LDAPServerIntegrity >= 2 {
-					return secure()
+			if !decided {
+				name := dc.Hostname
+				if name == "" {
+					name = dc.DN
 				}
-				return vulnerable(1, model.AffectedObject{Type: "gpo", DisplayName: gpo.Name + " (LDAPServerIntegrity=1)", DN: gpo.DN})
+				undecided = append(undecided, name)
 			}
 		}
-		return notEvaluable("LDAP signing requires DC probe or a DC-linked GPO that sets LDAPServerIntegrity")
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if nReal == 0 {
+			return notEvaluable("no domain controllers collected")
+		}
+		if len(undecided) == 0 {
+			return secure()
+		}
+		sort.Strings(undecided)
+		how := "no GPO linked to it sets LDAPServerIntegrity"
+		if !scoped && !fallbackKnown {
+			how = "GPO link data for the Domain Controllers OU was not read"
+		}
+		return notEvaluable(fmt.Sprintf("LDAP signing not read on %s: the unsigned bind probe runs only with --profile full and --insecure-ldap, the DC's LDAPServerIntegrity registry value was not read, and %s", strings.Join(undecided, ", "), how))
 	}
 
 	// LDAP Channel Binding Not Enforced

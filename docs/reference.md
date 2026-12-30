@@ -15,7 +15,7 @@ Details behind the [README](../README.md): what is collected, how rules and path
 
 **Authentication:** password, `--nthash` (NTLM pass-the-hash), `--ccache` (Kerberos; needs the DC hostname in `-s`), or a client certificate with `--pfx` or `--cert`/`--key` (LDAPS only; the scan stops if the DC does not map the certificate to an account).
 
-**Transport:** LDAPS is tried first with certificate verification (`--tls-verify=true` by default). TLS verification failures always fail closed. Plaintext LDAP (`389`) fallback requires `--insecure-ldap` for every credential type (password, `--nthash`, `--ccache`); a certificate logon never falls back, and only an anonymous scan falls back on its own.
+**Transport:** LDAPS is tried first with certificate verification (`--tls-verify=true` by default). TLS verification failures always fail closed. Plaintext LDAP (`389`) fallback requires `--insecure-ldap` for every credential type (password, `--nthash`, `--ccache`); a certificate logon never falls back, and only an anonymous scan falls back on its own. The same flag is the only thing that lets the `--profile full` LDAP signing probe send a credential over `389`, see below.
 
 | Source | Enabled by | Collects |
 | :--- | :--- | :--- |
@@ -41,6 +41,7 @@ Details behind the [README](../README.md): what is collected, how rules and path
 ### DC and CA probes (`--profile full`)
 
 - **LDAP:** signing, LDAPS channel binding and null-base RootDSE.
+- **LDAP signing:** only with `--insecure-ldap`, kad binds to every DC on plain LDAP (`389`) with the scan account's NTLM authentication (password or `--nthash` scans) and no signing; a DC that requires signing refuses it. That authentication crosses the network unencrypted and unsigned, so anyone on the path can relay it or crack it offline. When a DC refuses NTLM binds (Samba, or NTLM disabled), a password scan then tries a simple bind, which sends the password in clear. Without `--insecure-ldap` nothing is sent: kad reads `LDAPServerIntegrity` from each DC's registry (NTDS\Parameters, over remote registry), and where that is not read, from the GPOs that apply to the DC. A DC decided by none of these makes `kad-auth-012` NotEvaluable, never Secure. A `--ccache` or certificate scan never runs this probe.
 - **SMB:** signing, SMBv1, and Guest or null-session shares.
 - **ADCS:** `/certsrv/` for `ESC8`, and the CA's own security descriptor.
 - **Remote registry (MS-RRP):** CA, KDC, Schannel, Netlogon, NTDS, Lsa and LanmanServer settings, plus OS build and UBR on DCs and CA servers.
