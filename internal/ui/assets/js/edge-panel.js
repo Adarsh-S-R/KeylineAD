@@ -116,7 +116,7 @@ export function renderChecks(args, names) {
   const draw = () => {
     row.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.textContent === cur.tool)));
     look.textContent = cur.look;
-    paintCommand(box, cmd(), account ? [...names, account] : names);
+    paintCommand(box, cmd(), account ? [...names, fillPlaceholders("<user>", { user: account })] : names);
     user.classList.toggle("hidden", !cur.cmd.includes("<user>"));
     foot.textContent = "";
     const trust = cur.tool === "PowerShell" ? null : trustLine(checkStep(cur.cmd));
