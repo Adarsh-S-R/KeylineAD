@@ -657,7 +657,7 @@ type ObjectACL struct {
 	// ObjectGUID is the directory objectGUID, upper case without braces (empty when not collected).
 	ObjectGUID string `json:"objectGUID,omitempty"`
 	ObjectDN   string
-	ObjectType string // domain | ou | gpo | group | user | computer | ca | template | gmsa
+	ObjectType string // domain | ou | gpo | group | user | computer | ca | template | gmsa | container | kds | dfsr | schema | schemaobject
 	OwnerSID   string
 	OwnerName  string
 	ACEs       []ACE
@@ -1072,7 +1072,9 @@ type Coverage struct {
 	SysvolACLsCut    bool `json:"sysvolAclsCut,omitempty"`
 	// UnreadACLs lists the kinds of critical objects of which some permissions could not be read:
 	// "domain" (its root), "adminsdholder", "ou" (Domain Controllers), "schema", "pki" and "admins"
-	// (groups and users with adminCount=1). A rule that finds nothing in the rest is not Secure.
+	// (groups and users with adminCount=1), "containers" (Users and Computers), "kds" (KDS root key
+	// containers), "dfsr" (replication settings of SYSVOL) and "schemaobjects" (schema classes). A
+	// rule that finds nothing in the rest is not Secure.
 	UnreadACLs []string `json:"unreadAcls,omitempty"`
 	// DNSZones is true when the AD-integrated DNS zone searches succeeded (zones may be empty).
 	DNSZones bool `json:"dnsZones,omitempty"`

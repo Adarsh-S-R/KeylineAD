@@ -791,8 +791,9 @@ func Build(data *model.ScanData) *Graph {
 
 	// ObjectACLs (Domain root, AdminSDHolder, PKI containers, privileged users/groups)
 	for _, objACL := range data.ACLs {
-		if objACL.ObjectType == "pkiother" {
-			continue // judged by the ESC5 rule; control over it is not control of the domain
+		switch objACL.ObjectType {
+		case "pkiother", "schemaobject", "kds", "dfsr":
+			continue // judged by their own rules; no edge says what control over them leads to
 		}
 		tgtID := dnToID[strings.ToLower(objACL.ObjectDN)]
 		tgtName := objACL.ObjectDN

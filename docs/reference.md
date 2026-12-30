@@ -34,6 +34,7 @@ Details behind the [README](../README.md): what is collected, how rules and path
 - **GPO scope:** `gPLink` disabled/enforced options and link paths on the domain root, OUs and sites; GPO `flags`; Block Inheritance; site DACLs; the DC-to-site map; WMI filters and each GPO's `gPCWQLFilter`.
 - **GPO files:** `GptTmpl.inf` (including Restricted Groups), `Registry.pol`, and `Groups.xml` (`cpassword` and local groups).
 - **Replication metadata:** `msDS-ReplAttributeMetaData` for the domain root, AdminSDHolder, and sensitive accounts, groups, DCs and GPOs.
+- **Permissions:** the domain root, AdminSDHolder, privileged groups and accounts, OUs, the Users and Computers containers, PKI objects, the schema container and 15 of its classes and attributes, the KDS root key containers, and the DFSR settings that replicate SYSVOL. An ordinary user can read these by default.
 - **SCCM:** the `System Management` container, sites, management points and WDS PXE service connection points.
 - **Hybrid identity:** `mS-DS-ConsistencyGuid` presence, and the Entra Connect server named in the `MSOL_` account's description.
 - **SYSVOL permissions:** NTFS owner and DACL (`READ_CONTROL` only) of the SYSVOL root, Policies, NETLOGON scripts, GPO folders, policy files and GPO scripts.

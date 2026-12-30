@@ -1099,6 +1099,10 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	cov.UnreadACLs = unreadACLs
 	failed("ACLs", "Permissions on some critical directory objects could not be read ("+checks.ACLKindNames(unreadACLs)+"); rules that found nothing in the rest were not evaluated.", aclErr)
 	data.ACLs = acls
+	control, unreadControl, controlErr := c.CollectControlACLs()
+	cov.UnreadACLs = append(cov.UnreadACLs, unreadControl...)
+	failed("ACLs of containers and forest settings", "Permissions on some containers and settings could not be read ("+checks.ACLKindNames(unreadControl)+"); rules that found nothing in the rest were not evaluated.", controlErr)
+	data.ACLs = append(data.ACLs, control...)
 	if cfg != nil && cfg.AllACLs {
 		term.Printf("[*] Collecting DACLs for all users, groups and computers...\n")
 		more, moreErr := c.CollectAllObjectACLs(data.ACLs)
