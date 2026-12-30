@@ -115,18 +115,42 @@ func untrustedPrincipal(sid string, priv map[string]bool) bool {
 	return true // Key Admins (526/527) are judged by IsPrivilegedSIDIn above
 }
 
-// privilegedTargetDNs returns the DNs of groups/accounts that are actually privileged (default
-// admin-tier group, AdminCount>0, or a well-known privileged SID), plus every DC.
+// tier0Accounts returns the test the Tier-0 account rules share: a well-known privileged SID of
+// this forest (acl.IsPrivilegedSIDIn) or the IsPrivileged flag first, so a real admin is never
+// lost, then effective membership of a protected group (nested, member/memberOf, primary group),
+// the same membership kad-pam-034 counts as protected. adminCount alone does not count: SDProp
+// never clears it, and kad-pam-034 reports exactly those accounts as orphaned. Only when no group
+// was collected at all is adminCount the best sign left.
+func tier0Accounts(data *model.ScanData) func(model.Account) bool {
+	scope := acl.NewDomainScope(data)
+	if len(data.Groups) == 0 {
+		return func(a model.Account) bool {
+			return a.IsPrivileged || scope.IsPrivilegedSID(a.SID) || a.AdminCount > 0
+		}
+	}
+	member := r1PrivAccounts(data)
+	protected := r2AdminSDProtected(data)
+	return func(a model.Account) bool {
+		return a.IsPrivileged || scope.IsPrivilegedSID(a.SID) || member(a) || protected(a)
+	}
+}
+
+// privilegedTargetDNs returns the DNs of groups/accounts that are actually privileged (a
+// well-known privileged SID of this forest, a protected group or one nested in it, or an account
+// tier0Accounts accepts), plus every DC. adminCount alone is not used: see tier0Accounts.
 func privilegedTargetDNs(data *model.ScanData) map[string]bool {
 	set := map[string]bool{}
 	scope := acl.NewDomainScope(data)
+	nested := acl.PrivilegedGroupDNs(data)
 	for _, g := range data.Groups {
-		if g.IsPrivileged || g.AdminCount > 0 || scope.IsPrivilegedSID(g.SID) {
-			set[strings.ToLower(g.DN)] = true
+		dn := strings.ToLower(g.DN)
+		if g.IsPrivileged || nested[dn] || scope.IsPrivilegedSID(g.SID) {
+			set[dn] = true
 		}
 	}
+	tier0 := tier0Accounts(data)
 	for _, a := range data.Accounts {
-		if a.IsPrivileged || a.AdminCount > 0 || scope.IsPrivilegedSID(a.SID) {
+		if tier0(a) {
 			set[strings.ToLower(a.DN)] = true
 		}
 	}

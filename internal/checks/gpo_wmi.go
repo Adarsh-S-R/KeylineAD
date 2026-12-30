@@ -103,9 +103,12 @@ func wmCheckWritableFilters(data *model.ScanData) model.CheckResult {
 	return secure()
 }
 
-// wmCheckDCGPOsExcluded: a GPO linked where domain controllers would get it (their OU, the
-// domain root or their site) but whose WMI filter can never match a DC (ProductType 2). Usually a
-// workstation or member-server filter copied onto a DC baseline, so the DCs silently miss it.
+// wmCheckDCGPOsExcluded: a GPO aimed at domain controllers whose WMI filter can never match a DC
+// (ProductType 2). Usually a workstation or member-server filter copied onto a DC baseline, so
+// the DCs silently miss it. "Aimed at DCs" means every enabled link that brings the GPO to a DC
+// is on an OU that holds DCs and no other computer. A workstation or server baseline linked at
+// the domain root or a site and narrowed with ProductType = "1" (or "3") is the normal design,
+// and a mixed OU may hold servers the filter is meant for, so those are not reported.
 func wmCheckDCGPOsExcluded(data *model.ScanData) model.CheckResult {
 	if fromBloodHound(data) {
 		return notEvaluable("WMI filters are not in BloodHound data")
@@ -120,13 +123,15 @@ func wmCheckDCGPOsExcluded(data *model.ScanData) model.CheckResult {
 	for _, f := range data.WMIFilters {
 		filterName[f.ID] = f.Name
 	}
+	dcOnly := wmDCOnlyOUs(data)
 	seen := map[string]bool{}
 	var out []model.AffectedObject
 	for _, dc := range data.DCs {
 		if dc.DN == "" {
 			continue
 		}
-		gpos, ok := gposcope.EffectiveAt(data, dc.DN, gposcope.SiteOfDC(data, dc.DN))
+		site := gposcope.SiteOfDC(data, dc.DN)
+		gpos, ok := gposcope.EffectiveAt(data, dc.DN, site)
 		if !ok {
 			continue
 		}
@@ -135,13 +140,59 @@ func wmCheckDCGPOsExcluded(data *model.ScanData) model.CheckResult {
 			if seen[key] || !gposcope.WMIExcludes(data, g, true) {
 				continue
 			}
+			if !wmAimedAtDCs(gposcope.LinksAt(data, dc.DN, site, g.GUID), dcOnly) {
+				continue
+			}
 			seen[key] = true
 			out = append(out, model.AffectedObject{Type: "gpo", DN: g.DN,
-				DisplayName: fmt.Sprintf("%s: linked where DCs get it, but WMI filter %q never matches a domain controller", g.Name, filterName[g.WMIFilter])})
+				DisplayName: fmt.Sprintf("%s: linked for domain controllers, but WMI filter %q never matches a domain controller", g.Name, filterName[g.WMIFilter])})
 		}
 	}
 	if len(out) == 0 {
 		return secure()
 	}
 	return vulnerable(len(out), out...)
+}
+
+// wmDCOnlyOUs returns a test for "this OU (lower-case DN) holds no computer that is not a DC".
+func wmDCOnlyOUs(data *model.ScanData) func(string) bool {
+	dcDN := map[string]bool{}
+	for _, dc := range data.DCs {
+		dcDN[strings.ToLower(dc.DN)] = true
+	}
+	var others []string
+	for _, c := range data.Computers {
+		if dn := strings.ToLower(c.DN); dn != "" && !dcDN[dn] {
+			others = append(others, dn)
+		}
+	}
+	memo := map[string]bool{}
+	return func(ou string) bool {
+		if v, ok := memo[ou]; ok {
+			return v
+		}
+		only := true
+		for _, c := range others {
+			if strings.HasSuffix(c, ","+ou) {
+				only = false
+				break
+			}
+		}
+		memo[ou] = only
+		return only
+	}
+}
+
+// wmAimedAtDCs reports whether every link that brings a GPO to a DC is on an OU that holds only
+// DCs. A link on the domain root or a site (or no link found) is not aimed at DCs.
+func wmAimedAtDCs(links []gposcope.LinkSource, dcOnly func(string) bool) bool {
+	if len(links) == 0 {
+		return false
+	}
+	for _, l := range links {
+		if l.Kind != gposcope.LinkOU || !dcOnly(strings.ToLower(l.DN)) {
+			return false
+		}
+	}
+	return true
 }

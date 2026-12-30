@@ -118,27 +118,39 @@ func registerPolicyChecks() {
 			}
 			return secure()
 		}
+		// Without a probe, the GPO that wins for each DC decides: a higher-precedence GPO that
+		// turns signing off beats a lower one (often the Default Domain Controllers Policy) that
+		// turns it on.
 		if perDC, ok := dcEffectiveGPOs(data); ok {
 			all := len(data.DCs) > 0
-			for i := range data.DCs {
-				dcHas := false
-				for _, gpo := range perDC[i] {
-					if gpo.SMBSigningRequired {
-						dcHas = true
-						break
-					}
+			for i, dc := range data.DCs {
+				on, from, set := gposcope.Winning(perDC[i], smbSigningSetting)
+				if set && !on {
+					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DN: dc.DN,
+						DisplayName: dc.Hostname + " (GPO " + from.Name + " turns SMB signing off)"})
 				}
-				all = all && dcHas
+				all = all && set && on
+			}
+			if len(affected) > 0 {
+				return vulnerable(len(affected), affected...)
 			}
 			if all {
 				return secure()
 			}
 			return notEvaluable("SMB signing requires DC probe, or a GPO linked to every DC that requires it")
 		}
+		// Link order unknown: any GPO that turns signing off makes the answer unknown.
+		required := false
 		for _, gpo := range appliedGPOs(data) {
-			if gpo.SMBSigningRequired {
-				return secure()
+			if on, set := smbSigningSetting(gpo); set {
+				if !on {
+					return notEvaluable("SMB signing: GPOs both require and turn off SMB signing, and GPO link order was not collected")
+				}
+				required = true
 			}
+		}
+		if required {
+			return secure()
 		}
 		return notEvaluable("SMB signing requires DC probe or GPO/SYSVOL data")
 	}
@@ -459,4 +471,34 @@ func r1DCLinkedGPOs(data *model.ScanData) (gpos []model.GPO, known bool) {
 		}
 	}
 	return gpos, known
+}
+
+// smbSigningSetting reads "Microsoft network server: Digitally sign communications (always)"
+// (LanmanServer RequireSecuritySignature) from a GPO: GptTmpl.inf first, then Registry.pol,
+// then the SMBSigningRequired flag of data that kept only that. set=false when the GPO does
+// not define it.
+func smbSigningSetting(g model.GPO) (on, set bool) {
+	const secKey = `MACHINE\System\CurrentControlSet\Services\LanmanServer\Parameters\RequireSecuritySignature`
+	for k, v := range g.SecurityOptions {
+		if !strings.EqualFold(k, secKey) {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if i := strings.IndexByte(v, ','); i >= 0 {
+			v = strings.TrimSpace(v[i+1:])
+		}
+		switch strings.Trim(v, `"`) {
+		case "1":
+			return true, true
+		case "0":
+			return false, true
+		}
+	}
+	if v, ok := g.RegistrySettings[`system\currentcontrolset\services\lanmanserver\parameters\requiresecuritysignature`].(uint32); ok {
+		return v != 0, true
+	}
+	if g.SMBSigningRequired {
+		return true, true
+	}
+	return false, false
 }

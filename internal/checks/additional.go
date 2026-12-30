@@ -89,13 +89,16 @@ func registerAdditionalChecks() {
 		if len(data.Groups) == 0 {
 			return notEvaluable("group membership not collected")
 		}
-		members := protectedMembers(data.Groups)
+		// Tier 0 as the other privileged rules see it, not adminCount, which kad-pam-034 reports
+		// as orphaned once the account left the group. gMSAs (and dMSAs) have long random
+		// passwords that rotate, so their service tickets cannot be cracked (as in kad-auth-004).
+		tier0 := tier0Accounts(data)
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if !a.IsEnabled || len(a.SPNs) == 0 || strings.EqualFold(a.SAMAccountName, "krbtgt") {
+			if !a.IsEnabled || len(a.SPNs) == 0 || strings.EqualFold(a.SAMAccountName, "krbtgt") || r1IsGMSA(data, a) {
 				continue
 			}
-			if a.AdminCount == 1 || members[strings.ToLower(a.DN)] {
+			if tier0(a) {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -113,7 +116,7 @@ func registerAdditionalChecks() {
 		for _, dc := range data.DCs {
 			dcDN[strings.ToLower(dc.DN)] = true
 		}
-		members := protectedMembers(data.Groups)
+		tier0 := tier0Accounts(data)
 		var affected []model.AffectedObject
 		// A live LDAP scan keeps DC accounts out of data.Computers and stores their RBCD list on
 		// the DomainController; a BloodHound import can carry it on either. Report each DC once.
@@ -132,7 +135,7 @@ func registerAdditionalChecks() {
 			}
 		}
 		for _, a := range data.Accounts {
-			if len(a.AllowedToActPrincipals) > 0 && (a.AdminCount == 1 || members[strings.ToLower(a.DN)]) {
+			if len(a.AllowedToActPrincipals) > 0 && tier0(a) {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -205,10 +208,16 @@ func registerAdditionalChecks() {
 	}
 
 	Registry["kad-auth-025"] = func(data *model.ScanData) model.CheckResult {
+		// "Never authenticated" needs logon times: without lastLogonTimestamp every
+		// PASSWD_NOTREQD computer would look never used.
+		logons := r1HasLastLogon(data)
 		var affected []model.AffectedObject
 		for _, c := range data.Computers {
 			// WORKSTATION_TRUST_ACCOUNT + PASSWD_NOTREQD and never authenticated: matches pre-staged "pre-Windows 2000" accounts
-			if c.IsEnabled && c.UAC&0x20 != 0 && c.LastLogon == nil {
+			if c.IsEnabled && c.UAC&0x20 != 0 && (c.LastLogon == nil || c.LastLogon.IsZero()) {
+				if !logons {
+					return notEvaluable("lastLogonTimestamp not collected: cannot tell which PASSWD_NOTREQD computers never logged on")
+				}
 				affected = append(affected, computerObj(c))
 			}
 		}

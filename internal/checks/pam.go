@@ -294,7 +294,8 @@ func registerPAMChecks() {
 	// both DS-Replication-Get-Changes and DS-Replication-Get-Changes-All (or -In-Filtered-Set),
 	// or full control / all extended rights, which include both. Rights are combined per
 	// principal across the groups it belongs to. DCs, Enterprise DCs, Administrators, Domain
-	// Admins and Enterprise Admins hold this by design and are skipped.
+	// Admins and Enterprise Admins hold this by design and are skipped, as is every other Tier-0
+	// principal (a group nested in Domain Admins, an admin account).
 	Registry["kad-pam-012"] = func(data *model.ScanData) model.CheckResult {
 		root := r1DomainRootACL(data)
 		if root == nil {
@@ -996,6 +997,12 @@ func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	grants := map[string]*r1RepRights{}
 	names := map[string]string{}
 	member := acl.NewDomainScope(data).Membership
+	// Tier-0 principals (a group nested in Domain Admins, an admin account) already control the
+	// domain: replication rights give them nothing new, so they are not reported.
+	priv := privilegedSIDs(data)
+	trusted := func(sid string) bool {
+		return sid != "" && (r1DCSyncExcluded(sid, member) || !untrustedPrincipal(sid, priv))
+	}
 	for _, ace := range root.ACEs {
 		if !ace.IsAllow || ace.InheritOnly || ace.PrincipalSID == "" {
 			continue
@@ -1061,7 +1068,7 @@ func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	sort.Strings(sids)
 	for _, sid := range sids {
 		r := grants[sid]
-		if r1DCSyncExcluded(sid, member) {
+		if trusted(sid) {
 			continue
 		}
 		var grp *model.Group
@@ -1112,7 +1119,7 @@ func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	dcDNs := r1DCDNs(data)
 	for _, a := range data.Accounts {
 		mr := memberRights[strings.ToLower(a.DN)]
-		if mr == nil || reported[a.SID] || r1DCSyncExcluded(a.SID, member) {
+		if mr == nil || reported[a.SID] || trusted(a.SID) {
 			continue
 		}
 		combined := *mr
@@ -1133,7 +1140,7 @@ func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	}
 	for _, c := range data.Computers {
 		mr := memberRights[strings.ToLower(c.DN)]
-		if mr == nil || reported[c.SID] || r1IsDCComputer(dcDNs, c) {
+		if mr == nil || reported[c.SID] || r1IsDCComputer(dcDNs, c) || trusted(c.SID) {
 			continue
 		}
 		combined := *mr

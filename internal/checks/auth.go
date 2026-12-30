@@ -150,12 +150,14 @@ func registerAuthChecks() {
 	//   - msDS-SupportedEncryptionTypes set without the AES bits (0x8/0x10) but with RC4 (0x4);
 	//   - attribute unset on an account with an SPN: service tickets for it fall back to the
 	//     DC default, RC4-HMAC on every DC without the 2025+ AES-only default, which makes
-	//     Kerberoasting cheap.
+	//     Kerberoasting cheap. When every DC is known to default to AES (fpRC4Default, the
+	//     same test as kad-auth-027), this case does not apply.
 	// DES-only accounts are kad-auth-020's.
 	Registry["kad-auth-005"] = func(data *model.ScanData) model.CheckResult {
 		if !r1EncTypesCollected(data) {
 			return notEvaluable("msDS-SupportedEncryptionTypes not collected")
 		}
+		kdcAES := r1KDCsDefaultToAES(data)
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
 			if !a.IsEnabled || r1DomainRID(data, a.SID, 502) || r1IsGMSA(data, a) || r1DESOnly(a) {
@@ -167,7 +169,7 @@ func registerAuthChecks() {
 				if et&r1EncAES == 0 && et&r1EncRC4 != 0 {
 					affected = append(affected, r1Annotated(a, fmt.Sprintf("RC4 only, msDS-SupportedEncryptionTypes=0x%X", et)))
 				}
-			case len(a.SPNs) > 0:
+			case len(a.SPNs) > 0 && !kdcAES:
 				affected = append(affected, r1Annotated(a, "SPN, no msDS-SupportedEncryptionTypes: RC4 service tickets"))
 			}
 		}
@@ -548,4 +550,20 @@ func registerAuthChecks() {
 		}
 		return vulnerable(len(affected), affected...)
 	}
+}
+
+// r1KDCsDefaultToAES reports whether every DC (the Entra Kerberos object aside) is known to issue
+// AES tickets to accounts without msDS-SupportedEncryptionTypes. Any DC that is weak or unknown,
+// or no DC at all, gives false.
+func r1KDCsDefaultToAES(data *model.ScanData) bool {
+	dcs := model.RealDCs(data.DCs)
+	if len(dcs) == 0 {
+		return false
+	}
+	for _, dc := range dcs {
+		if weak, _, known := fpRC4Default(dc); weak || !known {
+			return false
+		}
+	}
+	return true
 }

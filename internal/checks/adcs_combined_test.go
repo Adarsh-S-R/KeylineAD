@@ -72,7 +72,8 @@ func TestOfflineRootDoesNotBlockCARules(t *testing.T) {
 func TestESC14SeesPublicInformationWrites(t *testing.T) {
 	const dom = "S-1-5-21-1-1-1"
 	data := esc1Lab()
-	data.Accounts = append(data.Accounts, model.Account{SID: dom + "-1900", SAMAccountName: "boss", DN: "CN=boss,DC=x", AdminCount: 1})
+	// boss is a real admin (adminCount alone no longer makes an account Tier 0).
+	data.Accounts = append(data.Accounts, model.Account{SID: dom + "-1900", SAMAccountName: "boss", DN: "CN=boss,DC=x", AdminCount: 1, IsPrivileged: true})
 	data.ACLs = append(data.ACLs, model.ObjectACL{ObjectDN: "CN=boss,DC=x", ObjectType: "user", ACEs: []model.ACE{
 		{PrincipalSID: dom + "-1901", IsAllow: true, AccessMask: 0x20, ObjectType: "Public-Information (e48d0154-bcf8-11d1-8702-00c04fb96050)"},
 	}})
