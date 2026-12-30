@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -30,28 +31,17 @@ func init() {
 	registerExtraChecks()
 }
 
-// privilegedSIDs returns the Tier-0 principals found in the data: privileged groups and every
-// group nested inside one, privileged accounts (acl.MarkPrivileged: transitive or primary-group
-// membership of a protected group) and domain controllers.
+// privilegedSIDs returns the Tier-0 principals of the scanned forest that are in the data
+// (acl.PrimaryForest): privileged groups and every group nested inside one, their members, and
+// domain controllers. The admins of a partner forest in a merged import are not among them; an
+// object of that forest is judged with privilegedSIDsOn.
 func privilegedSIDs(data *model.ScanData) map[string]bool {
-	m := map[string]bool{}
-	nested := acl.PrivilegedGroupDNs(data)
-	for _, g := range data.Groups {
-		if g.SID != "" && (g.IsPrivileged || nested[strings.ToLower(g.DN)]) {
-			m[g.SID] = true
-		}
-	}
-	for _, a := range data.Accounts {
-		if a.IsPrivileged && a.SID != "" {
-			m[a.SID] = true
-		}
-	}
-	for _, dc := range data.DCs {
-		if dc.SID != "" {
-			m[dc.SID] = true
-		}
-	}
-	markDomainScope(m, acl.NewDomainScope(data))
+	return privilegedMap(acl.PrimaryForest(data))
+}
+
+func privilegedMap(f *acl.Forest) map[string]bool {
+	m := maps.Clone(f.SIDs)
+	markDomainScope(m, f.Scope)
 	return m
 }
 
@@ -710,10 +700,11 @@ func registerExtraChecks() {
 			}
 			return notEvaluable("no gMSAs found")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		kind := r2PrincipalKinds(data)
 		var affected []model.AffectedObject
 		for _, g := range data.GMSAs {
+			priv := privOn(g.DN)
 			for _, sid := range g.PrincipalsAllowedToRetrieve {
 				bad := false
 				switch {

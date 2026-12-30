@@ -142,6 +142,8 @@ Tier-0 follows BloodHound CE's Tier Zero selectors and their expansion, not a st
 - GPOs linked to Tier-0 OUs and domain roots, and GPOs that apply to protected Tier-0 accounts (`GPOAppliesTo`)
 - enterprise CA hosts, RODCs (the computers, not the read-only DC groups, which hold no right that leads to Tier-0), Cert Publishers and the other default selectors
 
+An administrator counts in one forest only. No domain is a security boundary inside a forest, so the Domain Admins of a child domain are trusted on the objects of every domain of that forest, as its Enterprise Admins are. The admins of a partner forest are ordinary foreign principals: their rights on this forest's objects are findings and edges, also when a merged import holds both forests, and the other way round. They stay Tier-0 as targets in their own forest.
+
 Certificate templates stay ordinary nodes, because kad models `ESC1`, `ESC2` and `ESC3` as `Enroll` -> template -> `ESCn` -> CA. `ESC13` goes from the template to the linked group. `ESC4` goes straight from the principal that can change the template to the CA. `ESC8` and `ESC11` are relay attacks, so they show as `CoerceAndRelayNTLMToADCS` and `CoerceAndRelayNTLMToADCSRPC` edges to the computer that can be relayed. Unconstrained-delegation hosts are tagged high value and get a `CoerceToTGT` edge to their domain. A merged multi-domain export keeps every domain, with its own names, Tier-0 groups, GPO links and trusts, and rules that judge a domain as a whole (krbtgt age, DCSync rights, number of DCs and similar) run once for each domain.
 
 ## Path ranking

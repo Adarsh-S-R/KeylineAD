@@ -260,7 +260,7 @@ func registerADCSChecks() {
 		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		unknown := 0
 		var affected []model.AffectedObject
 		for _, ca := range adcs.EnterpriseCAs(data) {
@@ -270,6 +270,7 @@ func registerADCSChecks() {
 				unknown++
 				continue
 			}
+			priv := privOn(ca.DN)
 			hosts := r2CAHostSIDs(data, ca)
 			denied := map[string]uint32{}
 			for _, ace := range ca.CASecurityACEs {

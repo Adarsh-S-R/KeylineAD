@@ -1,7 +1,6 @@
 package checks
 
 import (
-	"maps"
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
@@ -93,7 +92,7 @@ func collectedDomains(data *model.ScanData) []*model.DomainInfo {
 // domainOfDN returns the collected domain a DN is in, or the primary domain when the DN names
 // none of them (as the importer files such objects).
 func domainOfDN(data *model.ScanData, dn string) *model.DomainInfo {
-	if name := dnDomain(dn); name != "" {
+	if name := acl.DNDomain(dn); name != "" {
 		for _, info := range collectedDomains(data) {
 			if info != nil && strings.EqualFold(info.FQDN, name) {
 				return info
@@ -114,9 +113,9 @@ func domainViews(data *model.ScanData) []*model.ScanData {
 		v.Domain, v.ExtraDomains = info, nil
 		if i > 0 {
 			v.DomainGPLinks = info.GPLinks
-			v.Trusts = trustsWithHolder(data)
+			v.Trusts = acl.TrustsWithHolder(data)
 		}
-		inDomain := func(dn string) bool { return strings.EqualFold(dnDomain(dn), info.FQDN) }
+		inDomain := func(dn string) bool { return strings.EqualFold(acl.DNDomain(dn), info.FQDN) }
 		v.DCs = keep(data.DCs, func(d model.DomainController) bool { return inDomain(d.DN) })
 		v.ACLs = keep(data.ACLs, func(a model.ObjectACL) bool { return inDomain(a.ObjectDN) })
 		v.Computers = keep(data.Computers, func(c model.Computer) bool { return inDomain(c.DN) })
@@ -124,7 +123,7 @@ func domainViews(data *model.ScanData) []*model.ScanData {
 		// A PSO sits in its own domain's Password Settings Container and applies only there; one
 		// whose DN names no domain is kept with the primary domain.
 		v.FGPPs = keep(data.FGPPs, func(f model.FineGrainedPasswordPolicy) bool {
-			return inDomain(f.DN) || (i == 0 && dnDomain(f.DN) == "")
+			return inDomain(f.DN) || (i == 0 && acl.DNDomain(f.DN) == "")
 		})
 		v.Groups = keep(data.Groups, func(g model.Group) bool {
 			return !strings.Contains(g.SID, "S-1-5-32-") || inDomain(g.DN)
@@ -134,60 +133,18 @@ func domainViews(data *model.ScanData) []*model.ScanData {
 	return views
 }
 
-// trustsWithHolder returns the trusts for a view that has another domain as its primary. A trust
-// with no source domain is the primary domain's, so its holder is named (acl.NewDomainScope reads
-// it).
-func trustsWithHolder(data *model.ScanData) []model.Trust {
-	if data.Domain == nil || data.Domain.SID == "" || data.Trusts == nil {
-		return data.Trusts
-	}
-	out := make([]model.Trust, len(data.Trusts))
-	for i, t := range data.Trusts {
-		if t.SourceDomainSID == "" {
-			t.SourceDomainSID, t.SourceDomain = data.Domain.SID, strings.ToLower(data.Domain.FQDN)
-		}
-		out[i] = t
-	}
-	return out
-}
-
 // privilegedSIDsOn returns, for the object with the given DN, the privileged-SID map to judge its
-// permissions with. It is privilegedSIDs, except on an object of another forest in a merged
-// import: there that forest's own well-known admins (its Enterprise Admins, say) hold their
-// default rights, also when the group itself was not collected.
+// permissions with: that of the object's own forest (acl.ForestsOf).
 func privilegedSIDsOn(data *model.ScanData) func(dn string) map[string]bool {
-	priv := privilegedSIDs(data)
-	if len(data.ExtraDomains) == 0 {
-		return func(string) map[string]bool { return priv }
-	}
-	domainSID := map[string]string{} // DNS name -> SID, of collected domains and trust partners
-	for _, t := range data.Trusts {
-		if t.PartnerSID != "" {
-			domainSID[strings.ToLower(t.TrustPartner)] = t.PartnerSID
-		}
-	}
-	for _, info := range collectedDomains(data) {
-		if info != nil && info.SID != "" {
-			domainSID[strings.ToLower(info.FQDN)] = info.SID
-		}
-	}
-	member := privMembership(priv)
-	onForeign := map[string]map[string]bool{} // domain SID -> map
+	forestOf := acl.ForestsOf(data)
+	maps := map[*acl.Forest]map[string]bool{}
 	return func(dn string) map[string]bool {
-		sid := domainSID[strings.ToLower(dnDomain(dn))]
-		if sid == "" || member(strings.ToUpper(sid)) != acl.DomainForeign {
-			return priv
+		f := forestOf(dn)
+		m, ok := maps[f]
+		if !ok {
+			m = privilegedMap(f)
+			maps[f] = m
 		}
-		if m, ok := onForeign[sid]; ok {
-			return m
-		}
-		view := *data
-		view.Domain, view.ExtraDomains, view.Trusts = &model.DomainInfo{SID: sid}, nil, trustsWithHolder(data)
-		m := maps.Clone(priv)
-		for d := range acl.NewDomainScope(&view).Forest {
-			m[scopeForestKey+d] = true
-		}
-		onForeign[sid] = m
 		return m
 	}
 }
@@ -200,15 +157,4 @@ func keep[T any](in []T, ok func(T) bool) []T {
 		}
 	}
 	return out
-}
-
-// dnDomain returns the DNS name of the domain a DN is in ("CN=x,DC=corp,DC=local" -> corp.local).
-func dnDomain(dn string) string {
-	var labels []string
-	for _, part := range strings.Split(dn, ",") {
-		if p := strings.TrimSpace(part); len(p) > 3 && strings.EqualFold(p[:3], "DC=") {
-			labels = append(labels, p[3:])
-		}
-	}
-	return strings.Join(labels, ".")
 }

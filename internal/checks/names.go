@@ -162,7 +162,7 @@ func (nd fdNameDomains) of(dn string) string {
 	if !nd.multi {
 		return ""
 	}
-	if d := strings.ToLower(dnDomain(dn)); d != "" {
+	if d := strings.ToLower(acl.DNDomain(dn)); d != "" {
 		return d
 	}
 	return nd.primary

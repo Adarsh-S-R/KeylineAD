@@ -296,21 +296,23 @@ func registerDirectoryChecks() {
 		if !haveACLs {
 			return notEvaluable("DNS zone container ACLs not collected")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
+		dnsAdmins := map[string]bool{} // full control on zones by design
 		for _, g := range data.Groups {
-			if strings.EqualFold(g.SAMAccountName, "DnsAdmins") && g.SID != "" { // full control on zones by design
-				priv[g.SID] = true
+			if strings.EqualFold(g.SAMAccountName, "DnsAdmins") && g.SID != "" {
+				dnsAdmins[g.SID] = true
 			}
 		}
 		var affected []model.AffectedObject
 		for _, z := range data.DNSZones {
 			var broad, other []string
+			priv := privOn(z.DN)
 			seen := map[string]bool{}
 			for _, ace := range z.ACEs {
 				if !ace.IsAllow || ace.InheritOnly || ace.AccessMask&0x1 == 0 || seen[ace.PrincipalSID] {
 					continue
 				}
-				if !untrustedPrincipal(ace.PrincipalSID, priv) {
+				if dnsAdmins[ace.PrincipalSID] || !untrustedPrincipal(ace.PrincipalSID, priv) {
 					continue
 				}
 				ot := strings.ToLower(ace.ObjectType)

@@ -196,7 +196,7 @@ func init() {
 				continue
 			}
 			collected = true
-			sv, ok := others[strings.ToLower(dnDomain(g.DN))]
+			sv, ok := others[strings.ToLower(acl.DNDomain(g.DN))]
 			if !ok {
 				sv = own
 			}
