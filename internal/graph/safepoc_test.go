@@ -174,20 +174,22 @@ func TestPoCCannotRunDirectoryNames(t *testing.T) {
 // A name that overlaps the start of another one must not shield it from being cleaned.
 func TestPoCOverlappingNames(t *testing.T) {
 	d := pocLab()
-	d.GPOs[0].Name = "x'|touch A|touch kadpwn|'"
-	d.GPOs = append(d.GPOs, model.GPO{GUID: "{22222222-1111-1111-1111-111111111111}", Name: "add genericAll 'x'|touch A",
-		DN: "CN={22222222-1111-1111-1111-111111111111},CN=Policies,CN=System,DC=corp,DC=local"})
+	d.Groups = append(d.Groups, model.Group{SAMAccountName: "x'|touch A|touch kadpwn|'", SID: fdDom + "-1900", DN: "CN=x,OU=Lab,DC=corp,DC=local"},
+		model.Group{SAMAccountName: "add groupMember 'x'|touch A", SID: fdDom + "-1901", DN: "CN=y,OU=Lab,DC=corp,DC=local"})
+	d.ACLs = append(d.ACLs, model.ObjectACL{ObjectDN: "CN=x,OU=Lab,DC=corp,DC=local", ObjectType: "group", ACEs: []model.ACE{
+		{PrincipalSID: fdDom + "-1901", PrincipalType: "Group", IsAllow: true, AccessMask: 0x20, ObjectType: "bf9679c0-0de6-11d0-a285-00aa003049e2"}}})
 	found := false
 	for _, e := range Build(d).Edges {
-		if e.Kind == "GenericAll" && strings.HasPrefix(e.Target, "GPO:") {
+		if e.Kind == "AddMember" && e.Target == fdDom+"-1900" {
 			found = true
-			if want := "add genericAll 'x__touch A_touch kadpwn__' ..."; !strings.HasSuffix(e.PoC, want) {
-				t.Errorf("got %s\nwant suffix %s", e.PoC, want)
+			who := "<a member of ADD GROUPMEMBER _X__TOUCH A>"
+			if want := renamedNote + "bloodyAD -d corp.local -u '" + who + "' -p '<pass>' --host <dc> add groupMember 'X__TOUCH A_TOUCH KADPWN__' '" + who + "'"; e.PoC != want {
+				t.Errorf("got  %s\nwant %s", e.PoC, want)
 			}
 		}
 	}
 	if !found {
-		t.Error("no GenericAll edge to the GPO")
+		t.Error("no AddMember edge to the group")
 	}
 }
 

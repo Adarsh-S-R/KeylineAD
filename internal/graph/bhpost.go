@@ -229,7 +229,7 @@ func (c *postCtx) standaloneMSAEdges() {
 			}
 			c.addEdge(src, tgt, "DumpSMSAPassword", false, false,
 				"Standalone MSA "+a.SAMAccountName+" is installed on "+c.nodeMap[src].Name+", which stores its password in LSA secrets",
-				cmdf("As a local administrator on the host: secretsdump.py <domain>/<user>@%s (LSA secret _SC_{262E99C9-6160-4871-ACEC-4E61736B6F21}_%s)", strings.ToLower(c.nodeMap[src].Name), a.SAMAccountName),
+				cmdf("# As a local administrator on the host; the password is the LSA secret _SC_{262E99C9-6160-4871-ACEC-4E61736B6F21}_%s\nimpacket-secretsdump '<domain>/<admin>:<pass>@%s'", a.SAMAccountName, strings.ToLower(c.nodeMap[src].Name)),
 				"Replace the standalone MSA with a gMSA, or remove its rights beyond this host")
 		}
 	}
@@ -247,7 +247,7 @@ func (c *postCtx) coerceToTGTEdges() {
 		name := c.nodeMap[src].Name
 		c.addEdge(src, dsid, "CoerceToTGT", false, false,
 			name+" is trusted for unconstrained delegation: a coerced DC authentication leaves the DC's TGT in its memory",
-			cmdf("Rubeus monitor /interval:5 on %s, then coerce a DC: coercer coerce -t <dc> -l %s, then Rubeus ptt + secretsdump", name, name),
+			coerceDCPoC(name, strings.ToLower(name), strings.ToLower(dom)),
 			"Remove unconstrained delegation from "+name+" (use constrained or resource-based delegation); add Tier-0 accounts to Protected Users")
 	}
 	for _, cp := range c.data.Computers {

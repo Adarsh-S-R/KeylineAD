@@ -134,7 +134,7 @@ func graphEdgeKinds(t *testing.T) []string {
 			case *ast.FuncDecl:
 				if strings.HasPrefix(n.Name.Name, "classifyACE") {
 					ast.Inspect(n, func(n ast.Node) bool {
-						if r, ok := n.(*ast.ReturnStmt); ok && len(r.Results) == 3 {
+						if r, ok := n.(*ast.ReturnStmt); ok && len(r.Results) == 2 {
 							add(r.Results[0])
 						}
 						return true

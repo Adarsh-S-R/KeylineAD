@@ -39,7 +39,7 @@ func TestClassifyACEOnlyWhereTheRightWorks(t *testing.T) {
 		{"group", "", 0x108, "AddSelf"},
 		{"group", member, 0x128, "AddMember"},
 	} {
-		if got, _, _ := classifyACE(c.target, "T", "S", model.ACE{IsAllow: true, AccessMask: c.mask, ObjectType: c.guid}); got != c.want {
+		if got, _ := classifyACE(c.target, "T", model.ACE{IsAllow: true, AccessMask: c.mask, ObjectType: c.guid}); got != c.want {
 			t.Errorf("%s with %q (%#x): got %q, want %q", c.target, c.guid, c.mask, got, c.want)
 		}
 	}

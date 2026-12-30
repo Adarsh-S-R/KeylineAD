@@ -176,7 +176,7 @@ func TestGraphFiltersFalsePositiveACEs(t *testing.T) {
 }
 
 func TestClassifyACEFullControlMaskIsGenericAll(t *testing.T) {
-	kind, _, _ := classifyACE("user", "schlop", "HelpDesk", model.ACE{AccessMask: 0xF01FF})
+	kind, _ := classifyACE("user", "schlop", model.ACE{AccessMask: 0xF01FF})
 	if kind != "GenericAll" {
 		t.Fatalf("full-control mask classified as %q", kind)
 	}

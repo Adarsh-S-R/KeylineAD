@@ -350,10 +350,9 @@ func fgEmitWriteGPLinkEdges(c *fgCtx, gpoByGUID map[string]string) {
 			}
 			seen[a.PrincipalSID] = true
 			src := c.ensure(a.PrincipalSID, a.PrincipalName, a.PrincipalType)
-			srcName := c.nodeMap[src].Name
 			c.addEdge(src, targetID, "WriteGPLink", true, a.IsInherited,
 				aceLabel(a.Rights, a.ObjectType, fmt.Sprintf("%s %s lets it change gPLink", where, targetName)),
-				cmdf("Link a GPO you control: bloodyAD -u '%s' -p <pass> set object '%s' gPLink -v '[LDAP://cn={<GPO-GUID>},cn=policies,cn=system,<domain DN>;0]' (or OUned.py with a fake GPO)", srcName, targetName),
+				"",
 				"Remove the gPLink write (Manage Group Policy links) from "+targetName+" for non-Tier-0 principals")
 		}
 	}
@@ -416,7 +415,7 @@ func fgEmitWriteGPLinkEdges(c *fgCtx, gpoByGUID map[string]string) {
 					proof += fmt.Sprintf(" (applies to the %d domain controller(s) in the site)", len(s.DCDNs))
 				}
 				c.addEdge(gpoID, id, "GPLink", false, false, proof,
-					"SharpGPOAbuse / pyGPOAbuse if principal controls GPO",
+					gpoLinkPoC(c.nodeMap[gpoID]),
 					"Restrict Edit/Write rights on site-linked GPOs to Tier-0 admins")
 			}
 		}
@@ -624,16 +623,13 @@ func fgEmitGPOAppliesToEdges(c *fgCtx, gpoByGUID map[string]string, protected ma
 			if h.enforced {
 				where += ", enforced"
 			}
-			var poc shellCmd
 			proof := fmt.Sprintf("GPO %s applies to %s (linked at %s); AdminSDHolder protection stops OU ACEs from reaching it, not Group Policy", g.Name, n.Name, where)
 			if n.Kind == "User" {
 				proof += ": a logon script or scheduled task in the GPO's user configuration runs as this account"
-				poc = cmdf("SharpGPOAbuse.exe --AddUserTask --TaskName upd --Author '%s' --Command cmd.exe --Arguments '/c <payload>' --GPOName '%s'", n.Name, g.Name)
 			} else {
 				proof += ": a scheduled task in the GPO's computer configuration runs as SYSTEM there"
-				poc = cmdf("SharpGPOAbuse.exe --AddComputerTask --TaskName upd --Author '%s' --Command cmd.exe --Arguments '/c <payload>' --GPOName '%s'", n.Name, g.Name)
 			}
-			c.addEdge(gpoID, id, "GPOAppliesTo", false, false, proof, poc,
+			c.addEdge(gpoID, id, "GPOAppliesTo", false, false, proof, gpoTaskPoC(g.Name, n.Kind == "User"),
 				"Let only Tier-0 admins edit GPO "+g.Name+", or keep protected accounts in an OU whose GPOs only Tier-0 admins can edit")
 		}
 	}
