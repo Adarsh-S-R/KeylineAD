@@ -6,7 +6,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
-// Rights on our domain held by another forest's admin groups (DAT-2). The same RID in a
+// Rights on our domain held by another forest's admin groups. The same RID in a
 // partner forest is an ordinary foreign principal here, so these must be reported, while this
 // forest's own admin groups (and a parent domain over a WITHIN_FOREST trust) stay trusted.
 func TestPrivScopeForeignForestAdmins(t *testing.T) {

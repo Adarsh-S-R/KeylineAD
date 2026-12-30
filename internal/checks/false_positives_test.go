@@ -20,7 +20,7 @@ func b6Names(r model.CheckResult) string {
 	return strings.Join(out, ",")
 }
 
-// CHK1-06: adminCount alone does not make an account Tier 0. kad-pam-035, kad-pam-036 and the
+// The adminCount flag alone does not make an account Tier 0. kad-pam-035, kad-pam-036 and the
 // privileged-target rules (kad-pam-001 here) agree with kad-pam-034 about who is privileged, and
 // gMSAs are not reported as Kerberoastable.
 func TestFPTier0NotFromAdminCount(t *testing.T) {
@@ -99,7 +99,7 @@ func TestFPTier0NotFromAdminCount(t *testing.T) {
 	r1tExpect(t, "no groups", "kad-pam-001", d, model.OutcomeVulnerable, 4) // the four with adminCount
 }
 
-// CHK2-07: "user must change password at next logon" writes pwdLastSet = 0 without touching
+// "User must change password at next logon" writes pwdLastSet = 0 without touching
 // unicodePwd. That is not a faked password change.
 func TestFPAuth029MustChangeAtNextLogon(t *testing.T) {
 	now := time.Now()
@@ -145,7 +145,7 @@ func TestFPAuth029MustChangeAtNextLogon(t *testing.T) {
 	r1tExpect(t, "pwdLastSet not read", "kad-auth-029", d, model.OutcomeVulnerable, 2)
 }
 
-// CHK2-08: replication rights held by a Tier-0 group (nested in Domain Admins) or its member
+// Replication rights held by a Tier-0 group (nested in Domain Admins) or its member
 // are not "DCSync for a non-privileged principal".
 func TestFPPam012Tier0Holders(t *testing.T) {
 	gc := "DS-Replication-Get-Changes (1131f6aa-9c07-11d1-f79f-00c04fc2dcd2)"
@@ -255,7 +255,7 @@ func TestPam012ReportsProtectedGroupsWithoutDefaultRights(t *testing.T) {
 	}
 }
 
-// CHK2-03: a workstation or server baseline linked at the domain root or a site and narrowed by
+// a workstation or server baseline linked at the domain root or a site and narrowed by
 // ProductType is the normal design. Only GPOs aimed at DCs (linked on OUs that hold only DCs) are
 // reported when their filter never matches a DC.
 func TestFPCfg070OnlyGPOsAimedAtDCs(t *testing.T) {
@@ -305,7 +305,7 @@ func TestFPCfg070OnlyGPOsAimedAtDCs(t *testing.T) {
 	}
 }
 
-// CHK2-09: without a DC probe, the GPO that wins for the DC decides SMB signing. A higher GPO
+// Without a DC probe, the GPO that wins for the DC decides SMB signing. A higher GPO
 // that turns it off is not hidden by a lower one that turns it on.
 func TestFPCfg007WinningGPO(t *testing.T) {
 	off := "{AAAAAAAA-0000-0000-0000-000000000001}"
@@ -372,7 +372,7 @@ func TestFPCfg007WinningGPO(t *testing.T) {
 	r1tExpect(t, "no link scope, only on", "kad-cfg-007", d, model.OutcomeSecure, 0)
 }
 
-// CHK1-09: an SPN account without msDS-SupportedEncryptionTypes gets RC4 service tickets only
+// An SPN account without msDS-SupportedEncryptionTypes gets RC4 service tickets only
 // when a KDC still defaults to RC4. When every DC defaults to AES (as kad-auth-027 says), that
 // case is not reported; an explicit RC4-only value still is.
 func TestFPAuth005KDCDefaultsToAES(t *testing.T) {
@@ -403,7 +403,7 @@ func TestFPAuth005KDCDefaultsToAES(t *testing.T) {
 	r1tExpect(t, "no DCs", "kad-auth-005", mk(), model.OutcomeVulnerable, 2)
 }
 
-// CHK1-12: kad-auth-025 ("never authenticated" PASSWD_NOTREQD computers) needs logon times.
+// Rule kad-auth-025 ("never authenticated" PASSWD_NOTREQD computers) needs logon times.
 func TestFPAuth025NeedsLogonTimes(t *testing.T) {
 	seen := time.Now().Add(-24 * time.Hour)
 	d := r1tLab()
