@@ -182,3 +182,41 @@ func TestMakePrivateLeavesLinksAndForeignFilesAlone(t *testing.T) {
 		t.Errorf("foreign file: %v, want it unchanged", got)
 	}
 }
+
+func TestCheckWritable(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "a.db")
+	st, err := Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckWritable(db); err != nil {
+		t.Errorf("writable database: %v", err)
+	}
+	if err := os.Chmod(db, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckWritable(db); err == nil && os.Geteuid() != 0 {
+		t.Error("a read-only database counts as writable")
+	}
+}
+
+// Another kad that is saving to the same database is no reason to refuse it.
+func TestCheckWritableWhileSaving(t *testing.T) {
+	t.Parallel() // it waits for the lock
+	db := filepath.Join(t.TempDir(), "a.db")
+	st, err := Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.db.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckWritable(db); err != nil {
+		t.Error(err)
+	}
+}

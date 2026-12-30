@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -8,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/output"
+	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -142,4 +145,43 @@ func isDatabase(path string) bool {
 	head := make([]byte, len(magic))
 	_, _ = io.ReadFull(f, head)
 	return string(head) == magic
+}
+
+// checkDestinations makes sure that the scan can be saved and exported before the command does its
+// work: a wrong path must not show only after an hour of collection.
+func checkDestinations(cmd *cobra.Command, args []string) error {
+	if db := flagValue(cmd, "db"); db != "" {
+		check := store.CheckWritable
+		if _, err := os.Stat(db); errors.Is(err, os.ErrNotExist) && !strings.ContainsAny(db, "?") {
+			check = output.CheckWritable // leaves no empty database behind if the command then fails
+		}
+		if strings.HasPrefix(db, ":") || strings.HasPrefix(db, "file:") {
+			check = func(string) error { return nil } // SQLite's own names, not a plain path
+		}
+		if err := check(db); err != nil {
+			return fmt.Errorf("--db %s: %w", db, err)
+		}
+	}
+	for _, out := range [][2]string{{"-o", exportPath(cmd, args)}, {"--save-scandata", flagValue(cmd, "save-scandata")}} {
+		if out[1] == "" {
+			continue
+		}
+		if err := output.CheckWritable(out[1]); err != nil {
+			return fmt.Errorf("%s: %w", out[0], err)
+		}
+	}
+	return nil
+}
+
+// notSaved is the error of a command that could not save its scan. The export is written all the
+// same (exportErr is how that went), because the collected data exists nowhere else.
+func notSaved(dbPath string, saveErr error, outFile string, exportErr error) error {
+	saveErr = fmt.Errorf("the scan was not saved to %s: %w", dbPath, saveErr)
+	switch {
+	case outFile == "":
+		return saveErr
+	case exportErr != nil:
+		return errors.Join(saveErr, fmt.Errorf("export: %w", exportErr))
+	}
+	return fmt.Errorf("%w; its export is in %s", saveErr, outFile)
 }

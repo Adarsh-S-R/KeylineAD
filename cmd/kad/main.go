@@ -195,6 +195,9 @@ func scanCmd() *cobra.Command {
 			if err := telemetry.Check(evtxPaths); err != nil {
 				return fmt.Errorf("--evtx: %w", err)
 			}
+			if err := checkDestinations(cmd, args); err != nil {
+				return err
+			}
 
 			term.Printf("[*] Connecting to %s...\n", cfg.Domain)
 			client, err := collector.Connect(cfg)
@@ -241,35 +244,7 @@ func scanCmd() *cobra.Command {
 			scoring.Apply(sr, g)
 			printSummary(sr, g)
 
-			if dbPath != "" {
-				st, err := store.Open(dbPath)
-				if err != nil {
-					return fmt.Errorf("open sqlite %s: %w", dbPath, err)
-				}
-				if err := st.SaveScan(sr, g, profile, "cli"); err != nil {
-					_ = st.Close()
-					return fmt.Errorf("save sqlite: %w", err)
-				}
-				_ = st.Close()
-				term.Printf("[+] Scan %s saved to %s\n", sr.ScanID, absPath(dbPath))
-				defer printNext(dbPath)
-			}
-
-			if outFile == "report.html" {
-				outFile = defaultOutput(format)
-			}
-			switch strings.ToLower(format) {
-			case "json":
-				return output.WriteJSON(sr, outFile)
-			case "pdf":
-				return output.WritePDF(sr, data, g, outFile)
-			case "bloodhound", "bh":
-				return output.WriteBloodHound(data, outFile)
-			case "sqlite", "none":
-				return nil
-			default:
-				return output.WriteHTML(sr, data, g, outFile)
-			}
+			return saveAndExport(sr, g, dbPath, profile, "cli", exportPath(cmd, args), format)
 		},
 	}
 
@@ -326,6 +301,9 @@ func analyzeCmd() *cobra.Command {
 			if err := checkFormat(format, reportFormats...); err != nil {
 				return err
 			}
+			if err := checkDestinations(cmd, args); err != nil {
+				return err
+			}
 			b, err := os.ReadFile(args[0])
 			if err != nil {
 				return err
@@ -340,10 +318,7 @@ func analyzeCmd() *cobra.Command {
 			if err := attachEvtx(&data, evtxPaths); err != nil {
 				return err
 			}
-			if outFile == "" && cmd.Flags().Changed("format") {
-				outFile = analysisOutput(format)
-			}
-			return analyzeScanData(&data, dbPath, outFile, format, "analyzed", "cli-analyze")
+			return analyzeScanData(&data, dbPath, exportPath(cmd, args), format, "analyzed", "cli-analyze")
 		},
 	}
 	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to skip storing; the export is then always written)")
@@ -397,8 +372,7 @@ func analysisOutput(format string) string {
 }
 
 // analyzeScanData runs rules, scoring and the graph on data, prints the summary, stores the
-// scan when dbPath is set and writes the requested export. With nothing stored and no output
-// named, it writes to analysisOutput.
+// scan when dbPath is set and writes the export when outFile is.
 func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, origin string) error {
 	acl.ResolveScanPrincipals(data)
 	results := checks.RunAll(data)
@@ -420,38 +394,44 @@ func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, orig
 	scoring.Apply(sr, g)
 	printSummary(sr, g)
 
-	if dbPath != "" {
-		st, err := store.Open(dbPath)
-		if err != nil {
-			return err
-		}
-		if err := st.SaveScan(sr, g, source, origin); err != nil {
-			_ = st.Close()
-			return err
-		}
-		_ = st.Close()
-		term.Printf("[+] Scan %s saved to %s\n", sr.ScanID, absPath(dbPath))
-		defer printNext(dbPath)
-	}
+	return saveAndExport(sr, g, dbPath, source, origin, outFile, format)
+}
 
-	if outFile == "" {
-		if dbPath != "" {
-			return nil
+// saveAndExport stores the scan when dbPath is set and writes the export when outFile is. A scan
+// that cannot be saved is still exported, and the command fails.
+func saveAndExport(sr *model.ScanResult, g *graph.Graph, dbPath, source, origin, outFile, format string) error {
+	var saveErr error
+	if dbPath != "" {
+		if saveErr = saveScan(sr, g, dbPath, source, origin); saveErr == nil {
+			term.Printf("[+] Scan %s saved to %s\n", sr.ScanID, absPath(dbPath))
+			defer printNext(dbPath)
 		}
-		// Nothing stored and no output named: write the export rather than silently discarding
-		// the analysis.
-		outFile = analysisOutput(format)
 	}
-	switch strings.ToLower(format) {
-	case "bloodhound", "bh":
-		return output.WriteBloodHound(data, outFile)
-	case "pdf":
-		return output.WritePDF(sr, data, g, outFile)
-	case "json":
-		return output.WriteJSON(sr, outFile)
+	var exportErr error
+	switch f := strings.ToLower(format); {
+	case outFile == "":
+	case f == "bloodhound" || f == "bh":
+		exportErr = output.WriteBloodHound(sr.ScanData, outFile)
+	case f == "pdf":
+		exportErr = output.WritePDF(sr, sr.ScanData, g, outFile)
+	case f == "json":
+		exportErr = output.WriteJSON(sr, outFile)
 	default:
-		return output.WriteHTML(sr, data, g, outFile)
+		exportErr = output.WriteHTML(sr, sr.ScanData, g, outFile)
 	}
+	if saveErr != nil {
+		return notSaved(dbPath, saveErr, outFile, exportErr)
+	}
+	return exportErr
+}
+
+func saveScan(sr *model.ScanResult, g *graph.Graph, dbPath, source, origin string) error {
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	return st.SaveScan(sr, g, source, origin)
 }
 
 // sysvolCapNote says how many files the SYSVOL copy left out at its size limit ("" for none).
@@ -534,6 +514,9 @@ func snapshotCmd() *cobra.Command {
 			if err := checkFormat(format, reportFormats...); err != nil {
 				return err
 			}
+			if err := checkDestinations(cmd, args); err != nil {
+				return err
+			}
 			snap, err := adexplorer.ReadFile(args[0])
 			if err != nil {
 				return err
@@ -569,10 +552,7 @@ func snapshotCmd() *cobra.Command {
 			if err := attachEvtx(data, evtxPaths); err != nil {
 				return err
 			}
-			if outFile == "" && cmd.Flags().Changed("format") {
-				outFile = analysisOutput(format)
-			}
-			return analyzeScanData(data, dbPath, outFile, format, "adexplorer", "cli-snapshot")
+			return analyzeScanData(data, dbPath, exportPath(cmd, args), format, "adexplorer", "cli-snapshot")
 		},
 	}
 	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to skip storing; the export is then always written)")
@@ -595,6 +575,9 @@ func importCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
+			if err := checkDestinations(cmd, args); err != nil {
+				return err
+			}
 			f, err := os.Open(args[0])
 			if err != nil {
 				return err

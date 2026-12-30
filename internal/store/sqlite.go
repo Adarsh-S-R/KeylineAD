@@ -13,7 +13,8 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // Store wraps SQLite persistence for scans, findings, custom crafted findings, and attack graphs.
@@ -117,6 +118,24 @@ func Open(dbPath string) (*Store, error) {
 		_ = s.markClean()
 	}
 	return s, nil
+}
+
+// CheckWritable reports whether a scan can be saved to the database at dbPath, so a command can say
+// no before its work instead of after it. Like Open, it creates a database that does not exist.
+func CheckWritable(dbPath string) error {
+	s, err := Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	// A write that changes nothing fails on a read-only file or folder all the same. Another kad
+	// that is saving right now is no reason to stop.
+	_, err = s.db.Exec("UPDATE scans SET scan_id = scan_id WHERE 0")
+	var se *sqlite.Error
+	if errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY {
+		return nil
+	}
+	return err
 }
 
 // createPrivate makes a new database file readable by its owner only (SQLite gives its -wal and

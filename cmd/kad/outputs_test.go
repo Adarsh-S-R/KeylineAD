@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/output"
 	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 )
 
@@ -112,4 +116,97 @@ func TestExportCannotReplaceItsOwnFiles(t *testing.T) {
 		t.Error(err)
 	}
 	t.Chdir(filepath.Dir(b8ExamplePath)) // lets Windows remove the folder
+}
+
+// A path that cannot be written fails before the domain is contacted, and a scan that then fails
+// leaves neither an empty database nor an empty report.
+func TestScanChecksItsDestinationsBeforeConnecting(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := l.Addr().String()
+	l.Close() // nothing answers there
+	dir := t.TempDir()
+	noDir := filepath.Join(dir, "missing")
+	notDB := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(notDB, []byte(strings.Repeat("not a database ", 100)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	good := func(name string) string { return filepath.Join(dir, name) }
+	for _, c := range []struct{ db, out, want string }{
+		{filepath.Join(noDir, "a.db"), good("r.html"), "--db "},
+		{notDB, good("r.html"), "--db "},
+		{dir, good("r.html"), "--db "},
+		{good("a.db"), filepath.Join(noDir, "r.html"), "-o: "},
+		{good("a.db"), dir, "-o: "},
+		{good("a.db"), good("r.html"), "connect: "},
+	} {
+		err := b8Run(t, "scan", "-d", "corp.local", "-s", server, "-u", "u", "-p", "p", "--db", c.db, "-o", c.out)
+		if err == nil || !strings.HasPrefix(err.Error(), c.want) {
+			t.Errorf("--db %s -o %s: %v, want %q", c.db, c.out, err, c.want)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+			t.Fatalf("--db %s -o %s left %v", c.db, c.out, entries)
+		}
+	}
+	for _, args := range [][]string{
+		{"analyze", "missing.json", "--db", filepath.Join(noDir, "a.db")},
+		{"import", "missing.zip", "--db", filepath.Join(noDir, "a.db")},
+		{"snapshot", "missing.dat", "--db", filepath.Join(noDir, "a.db")},
+	} {
+		if err := b8Run(t, args...); err == nil || !strings.HasPrefix(err.Error(), "--db ") {
+			t.Errorf("%v: %v, want the --db error first", args, err)
+		}
+	}
+}
+
+func TestReadOnlyDatabaseIsRefusedFirst(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a user whom file permissions stop")
+	}
+	dir := t.TempDir()
+	db, _ := analyzed(t, dir)
+	if err := os.Chmod(db, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := b8Run(t, "analyze", "missing.json", "--db", db); err == nil || !strings.HasPrefix(err.Error(), "--db ") {
+		t.Errorf("read-only database: %v", err)
+	}
+}
+
+// The database can still fail when the scan is saved, on a full disk for example. The export is
+// then all that is left of the scan, so it is written, and the command fails.
+func TestScanIsExportedWhenItCannotBeSaved(t *testing.T) {
+	t.Setenv("KEYLINEAD_AI_REPORT", "")
+	dir := t.TempDir()
+	db, id := analyzed(t, dir)
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr, g, _, err := st.GetScan(id)
+	st.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(dir, "missing", "a.db")
+	out := filepath.Join(dir, "r.json")
+	err = saveAndExport(sr, g, bad, "standard", "cli", out, "json")
+	if err == nil || !strings.Contains(err.Error(), "not saved") || !strings.Contains(err.Error(), out) || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("error: %v, want both that it was not saved and where the export is", err)
+	}
+	if err := output.ReRenderHTML(out, filepath.Join(dir, "again.html")); err != nil {
+		t.Errorf("the export does not hold the scan: %v", err)
+	}
+	err = saveAndExport(sr, g, bad, "standard", "cli", filepath.Join(dir, "missing", "r.json"), "json")
+	if err == nil || !strings.Contains(err.Error(), "not saved") || !strings.Contains(err.Error(), "export: ") {
+		t.Errorf("both failed: %v", err)
+	}
+	if err := saveAndExport(sr, g, bad, "standard", "cli", "", "html"); err == nil || strings.Contains(err.Error(), "export") {
+		t.Errorf("no export asked for: %v", err)
+	}
+	if err := saveAndExport(sr, g, db, "standard", "cli", "", "html"); err != nil {
+		t.Errorf("save only: %v", err)
+	}
 }
