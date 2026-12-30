@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -94,6 +95,39 @@ func TestBuiltinGroupInAnACEIsTheOneOfTheObjectsDomain(t *testing.T) {
 		}
 		if n.ID == "S-1-5-32-580" {
 			t.Error("the right was given to a group of a.lab")
+		}
+	}
+}
+
+// A delegation target with a short host name is the host in the account's own domain. With a DC01 in
+// each domain it was the one of the domain read last.
+func TestShortDelegationTargetIsInTheAccountsDomain(t *testing.T) {
+	doms := []string{"a.lab", "b.lab", "c.lab"}
+	sid := func(i, rid int) string { return fmt.Sprintf("S-1-5-21-%d-1-1-%d", i+1, rid) }
+	for _, dcs := range []bool{true, false} {
+		data := &model.ScanData{Domain: &model.DomainInfo{FQDN: doms[0], SID: "S-1-5-21-1-1-1"}}
+		for i, d := range doms {
+			dn := "DC=" + strings.ReplaceAll(d, ".", ",DC=")
+			if i > 0 {
+				data.ExtraDomains = append(data.ExtraDomains, model.DomainInfo{FQDN: d, SID: fmt.Sprintf("S-1-5-21-%d-1-1", i+1)})
+			}
+			data.Accounts = append(data.Accounts, model.Account{SAMAccountName: "svc", SID: sid(i, 1101), DN: "CN=svc," + dn, Domain: d, IsEnabled: true, AllowedToDelegateTo: []string{"cifs/HOST01"}})
+			if dcs {
+				data.DCs = append(data.DCs, model.DomainController{Hostname: "host01." + d, SID: sid(i, 1000), DN: "CN=HOST01,OU=Domain Controllers," + dn, Domain: d})
+			} else {
+				data.Computers = append(data.Computers, model.Computer{Name: "HOST01", SID: sid(i, 1000), DN: "CN=HOST01,CN=Computers," + dn, Domain: d, IsEnabled: true})
+			}
+		}
+		got := map[string]string{}
+		for _, e := range Build(data).Edges {
+			if e.Kind == "AllowedToDelegate" {
+				got[e.Source] = e.Target
+			}
+		}
+		for i, d := range doms {
+			if got[sid(i, 1101)] != sid(i, 1000) {
+				t.Errorf("DCs %v: the account of %s delegates to %s, want %s", dcs, d, got[sid(i, 1101)], sid(i, 1000))
+			}
 		}
 	}
 }

@@ -203,7 +203,11 @@ func Build(data *model.ScanData) *Graph {
 		if dc.Hostname != "" {
 			hostToID[strings.ToLower(dc.Hostname)] = id
 			short := strings.Split(strings.ToLower(dc.Hostname), ".")[0]
-			hostToID[short] = id
+			dom := objDomain(dc.Domain, dc.SID)
+			if _, taken := hostToID[short]; !taken || dom == domainFQDN {
+				hostToID[short] = id
+			}
+			hostToID[short+"."+strings.ToLower(dom)] = id
 		}
 	}
 
@@ -564,7 +568,7 @@ func Build(data *model.ScanData) *Graph {
 	}
 
 	// Delegation edges (Constrained + RBCD)
-	resolveSPNTarget := func(spn string) string {
+	resolveSPNTarget := func(spn, src string) string {
 		// BloodHound-style data may carry the target computer's SID instead of an SPN.
 		if strings.HasPrefix(strings.ToUpper(spn), "S-1-") {
 			if nodeMap[spn] == nil {
@@ -579,10 +583,16 @@ func Build(data *model.ScanData) *Graph {
 			return ""
 		}
 		host := strings.ToLower(strings.Split(parts[1], ":")[0])
-		if id, ok := hostToID[host]; ok {
+		if id, ok := hostToID[host]; ok && strings.Contains(host, ".") {
 			return id
 		}
 		short := strings.Split(host, ".")[0]
+		// Several domains can have a host of that name: the one in the account's own domain is meant.
+		if n := nodeMap[src]; n != nil {
+			if id, ok := hostToID[short+"."+strings.ToLower(n.Domain)]; ok {
+				return id
+			}
+		}
 		return hostToID[short]
 	}
 
@@ -593,7 +603,7 @@ func Build(data *model.ScanData) *Graph {
 			t2a4d = "Protocol Transition T2A4D"
 		}
 		for _, spn := range a.AllowedToDelegateTo {
-			if tgt := resolveSPNTarget(spn); tgt != "" {
+			if tgt := resolveSPNTarget(spn, src); tgt != "" {
 				addEdge(src, tgt, "AllowedToDelegate", false, false,
 					fmt.Sprintf("msDS-AllowedToDelegateTo=%s [%s]", spn, t2a4d),
 					delegatePoC(spn, nodeMap[src]),
@@ -618,7 +628,7 @@ func Build(data *model.ScanData) *Graph {
 			t2a4d = "Protocol Transition T2A4D"
 		}
 		for _, spn := range c.AllowedToDelegateTo {
-			if tgt := resolveSPNTarget(spn); tgt != "" {
+			if tgt := resolveSPNTarget(spn, src); tgt != "" {
 				addEdge(src, tgt, "AllowedToDelegate", false, false,
 					fmt.Sprintf("msDS-AllowedToDelegateTo=%s [%s]", spn, t2a4d),
 					delegatePoC(spn, nodeMap[src]),
