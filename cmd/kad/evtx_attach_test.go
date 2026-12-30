@@ -37,3 +37,13 @@ func TestAttachEvtxSkipsBadFileWithCoverageNote(t *testing.T) {
 		t.Fatalf("no coverage note naming the skipped file: %v", data.Coverage.Notes)
 	}
 }
+
+// A typo in --evtx fails before anything is sent to the domain, not after a long collection.
+func TestScanChecksEvtxPathsFirst(t *testing.T) {
+	dir := t.TempDir()
+	err := b8Run(t, "scan", "-d", "corp.local", "-s", "127.0.0.1", "-u", "u", "-p", "p",
+		"--db", filepath.Join(dir, "scans.db"), "-o", filepath.Join(dir, "report.html"), "--evtx", filepath.Join(dir, "missing.evtx"))
+	if err == nil || !strings.HasPrefix(err.Error(), "--evtx: ") || !strings.Contains(err.Error(), "missing.evtx") {
+		t.Fatalf("scan with a missing --evtx path: %v, want the --evtx error before connecting", err)
+	}
+}

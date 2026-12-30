@@ -265,3 +265,13 @@ func TestBloodHoundExportRoundTripKeepsADCSAndContainers(t *testing.T) {
 		}
 	}
 }
+
+// A scan that did not read the NTAuth store says nothing about it: an exported store with no
+// certificates would read as "no CA is trusted for logon".
+func TestBloodHoundExportLeavesOutUnreadNTAuthStore(t *testing.T) {
+	data := adcsScan()
+	data.NTAuthCollected, data.NTAuthThumbprints = false, nil
+	if stores := adcsRecords(t, adcsExport(t, data), "ntauthstores.json"); len(stores) != 0 {
+		t.Errorf("NTAuth store written although it was not read: %v", stores)
+	}
+}
