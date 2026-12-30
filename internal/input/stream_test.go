@@ -133,8 +133,8 @@ func TestImportSkipsOneBadRecordKeepsRest(t *testing.T) {
 	if sf == nil || sf.Records != 2 || sf.Skipped != 1 {
 		t.Fatalf("want users.json 2 records / 1 skipped, got %+v", sf)
 	}
-	if len(data.Coverage.ImportWarnings) != 0 {
-		t.Fatalf("a skipped record that meta.count accounts for is not a warning: %v", data.Coverage.ImportWarnings)
+	if w := data.Coverage.ImportWarnings; len(w) != 1 || !strings.Contains(w[0], "1 of 3 record(s) did not match the expected schema") {
+		t.Fatalf("want one warning about the skipped record, got %v", w)
 	}
 }
 
@@ -169,5 +169,61 @@ func TestImportLooseJSONMapAndBOM(t *testing.T) {
 	}
 	if _, err := ImportBloodHoundJSON([]byte(`{"hello":"world"}`)); err == nil {
 		t.Fatal("want an error for a loose file with no BloodHound data")
+	}
+}
+
+// What an import leaves out is said: a list under another name, a value of another type. A second
+// document in one file was left out too; now it is read.
+func TestImportSaysWhatItLeavesOut(t *testing.T) {
+	record := func(id, props string) string {
+		return `{"ObjectIdentifier":"S-1-5-21-1-2-3-` + id + `","Properties":{"name":"U` + id + `@CORP.LOCAL","domain":"CORP.LOCAL"` + props + `}}`
+	}
+	file := func(key string, records ...string) string {
+		return `{"` + key + `":[` + strings.Join(records, ",") + `],"meta":{"type":"users","count":` + itoa(len(records)) + `,"version":6}}`
+	}
+	one := file("data", record("1101", `,"enabled":true,"admincount":1,"pwdlastset":"1700000000"`))
+	for _, tc := range []struct {
+		name, users string
+		accounts    int
+		want        string
+	}{
+		{"plain", one, 1, ""},
+		{"spaces after it", one + "\r\n \n", 1, ""},
+		{"another key", file("Data", record("1101", "")), 0, `x_users.json says it holds users, but has no list named "data"`},
+		{"two documents", one + "\n" + file("data", record("1102", ""), record("1103", "")), 3, ""},
+		{"text after it", one + "\n-- end --", 1, "x_users.json holds something else after its JSON"},
+		{"zero bytes after it", one + "\x00\x00", 1, "x_users.json holds something else after its JSON"},
+		{"value of another type", file("data", record("1101", `,"enabled":"yes"`), record("1102", `,"pwdlastset":"never"`), record("1103", `,"enabled":true`)), 3,
+			`x_users.json: 2 record(s) hold a value of a type BloodHound does not write (the first: enabled is "yes" on "U1101@CORP.LOCAL")`},
+	} {
+		data, err := importZipBytes(t, map[string][]byte{"x_domains.json": []byte(stDomains), "x_users.json": []byte(tc.users)}, ImportOptions{})
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		warnings := data.Coverage.ImportWarnings
+		if len(data.Accounts) != tc.accounts || (tc.want == "") != (len(warnings) == 0) || !strings.Contains(strings.Join(warnings, "\n"), tc.want) {
+			t.Errorf("%s: %d accounts (want %d), warnings %q, want %q", tc.name, len(data.Accounts), tc.accounts, warnings, tc.want)
+		}
+	}
+	// A second document that is cut off stops the import like a first one.
+	cut := map[string][]byte{"x_domains.json": []byte(stDomains), "x_users.json": []byte(one + one[:len(one)/2])}
+	if _, err := importZipBytes(t, cut, ImportOptions{}); err == nil || !strings.Contains(err.Error(), "cut off") {
+		t.Errorf("cut second document: %v", err)
+	}
+	if data, err := importZipBytes(t, cut, ImportOptions{AllowPartial: true}); err != nil || len(data.Accounts) != 1 || len(data.Coverage.ImportWarnings) != 1 {
+		t.Errorf("cut second document with --allow-partial: %v %+v", err, data)
+	}
+}
+
+// A file with one kind of object has no domains, users or computers to take the domain from.
+func TestImportOfOneKindOfObject(t *testing.T) {
+	groups := `{"data":[{"ObjectIdentifier":"CORP.LOCAL-S-1-5-32-544","Properties":{"name":"ADMINISTRATORS@CORP.LOCAL","domain":"CORP.LOCAL","domainsid":"S-1-5-21-1-2-3"},"Members":[]}],"meta":{"type":"groups","count":1,"version":6}}`
+	data, err := ImportBloodHoundJSON([]byte(groups))
+	if err != nil {
+		t.Fatalf("groups.json alone: %v", err)
+	}
+	if len(data.Groups) != 1 || data.Domain.FQDN != "corp.local" || data.Domain.SID != "S-1-5-21-1-2-3" {
+		t.Errorf("groups %d, domain %+v", len(data.Groups), data.Domain)
 	}
 }
