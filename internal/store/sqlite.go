@@ -63,6 +63,8 @@ type ScanDiff struct {
 	PathCountDelta         int                 `json:"pathCountDelta"`
 	NewPaths               []string            `json:"newPaths"`
 	ResolvedPaths          []string            `json:"resolvedPaths"`
+	// PathsNote says that the two lists above are not complete.
+	PathsNote string `json:"pathsNote,omitempty"`
 }
 
 // ErrInvalidFinding marks a finding edit the store refuses (bad enum, built-in ID clash).
@@ -801,24 +803,42 @@ func (s *Store) DiffScans(oldID, newID string) (*ScanDiff, error) {
 		}
 	}
 
-	oldPaths := map[string]bool{}
-	for _, p := range oldG.Paths {
-		oldPaths[p.Summary] = true
-	}
-	newPaths := map[string]bool{}
-	for _, p := range newG.Paths {
-		newPaths[p.Summary] = true
-		if !oldPaths[p.Summary] {
-			diff.NewPaths = append(diff.NewPaths, p.Summary)
-		}
-	}
-	for _, p := range oldG.Paths {
-		if !newPaths[p.Summary] {
-			diff.ResolvedPaths = append(diff.ResolvedPaths, p.Summary)
-		}
+	var oldCut, newCut bool
+	diff.NewPaths, oldCut = routesNotIn(newG, oldG)
+	diff.ResolvedPaths, newCut = routesNotIn(oldG, newG)
+	if oldCut || newCut {
+		diff.PathsNote = "One of these scans keeps only its riskiest Tier-0 paths, so the lists of new and resolved paths are not complete."
 	}
 
 	return diff, nil
+}
+
+// routesNotIn lists the Tier-0 routes of g that other does not have, riskiest first. It compares
+// every stored route, not the 250 kept in full: a principal that moves in or out of those has not
+// gained or lost a path. cut is true when other holds only a part of its routes; a principal whose
+// route is missing there is then left out, unless it is new in the directory.
+func routesNotIn(g, other *graph.Graph) (out []string, cut bool) {
+	list := graph.ListRoutes(other, "", 0, 0)
+	cut = !list.Complete
+	routes, starts := make(map[string]bool, len(list.Paths)), make(map[string]bool, len(list.Paths))
+	for _, p := range list.Paths {
+		routes[p.Summary] = true
+		starts[p.StartID] = true
+	}
+	unknown := map[string]bool{}
+	if cut {
+		for i := range other.Nodes {
+			if id := other.Nodes[i].ID; !starts[id] {
+				unknown[id] = true
+			}
+		}
+	}
+	for _, p := range graph.ListRoutes(g, "", 0, 0).Paths {
+		if !routes[p.Summary] && !unknown[p.StartID] {
+			out = append(out, p.Summary)
+		}
+	}
+	return out, cut
 }
 
 // goTotalPaths is the uncapped Tier-0 path count, falling back to the kept paths for graphs

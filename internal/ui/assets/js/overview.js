@@ -547,6 +547,7 @@ export async function runDiff() {
     sec.appendChild(ul);
     box.appendChild(sec);
   }
+  if (diff.pathsNote) box.appendChild(el("div", "meta-sub", diff.pathsNote));
   if (!any) box.appendChild(el("div", "meta-sub", "No rule or path changes between these scans."));
 }
 
