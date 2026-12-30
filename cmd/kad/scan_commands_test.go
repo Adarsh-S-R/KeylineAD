@@ -242,6 +242,14 @@ func TestKerberoastUsesKadDB(t *testing.T) {
 	t.Chdir(filepath.Join("..", ".."))
 }
 
+// Tickets are asked for only when the hashes can be written: a wrong -o showed after the requests.
+func TestKerberoastChecksItsOutputFirst(t *testing.T) {
+	err := b8Run(t, "kerberoast", "-d", "corp.local", "-s", "127.0.0.1:1", "-u", "u", "-p", "p", "--spn", "http/web", "-o", filepath.Join(t.TempDir(), "missing", "h.txt"))
+	if err == nil || !strings.HasPrefix(err.Error(), "-o: ") {
+		t.Errorf("error: %v, want the -o error before any request", err)
+	}
+}
+
 // -u without a credential used to become an anonymous scan. It is refused before connecting; an
 // empty password that was asked for is not.
 func TestScanRefusesUserWithoutCredential(t *testing.T) {

@@ -415,6 +415,10 @@ func saveAndExport(sr *model.ScanResult, g *graph.Graph, dbPath, source, origin,
 			defer printNext(dbPath)
 		}
 	}
+	if saveErr != nil && outFile == "" && origin == "cli" {
+		// A live scan without an export: nothing else holds what it collected.
+		outFile, format = rescueFile(sr.ScanID), "json"
+	}
 	var exportErr error
 	switch f := strings.ToLower(format); {
 	case outFile == "":
@@ -431,6 +435,16 @@ func saveAndExport(sr *model.ScanResult, g *graph.Graph, dbPath, source, origin,
 		return notSaved(dbPath, saveErr, outFile, exportErr)
 	}
 	return exportErr
+}
+
+// rescueFile is where a scan that could not be saved goes: the current folder, or the folder for
+// temporary files when that takes no file either. kad analyze reads it.
+func rescueFile(scanID string) string {
+	name := scanID + ".json"
+	if output.CheckWritable(name) != nil {
+		return filepath.Join(os.TempDir(), name)
+	}
+	return name
 }
 
 func saveScan(sr *model.ScanResult, g *graph.Graph, dbPath, source, origin string) error {

@@ -197,10 +197,42 @@ func TestScanIsExportedWhenItCannotBeSaved(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not saved") || !strings.Contains(err.Error(), "export: ") {
 		t.Errorf("both failed: %v", err)
 	}
-	if err := saveAndExport(sr, g, bad, "standard", "cli", "", "html"); err == nil || strings.Contains(err.Error(), "export") {
+	// An analyzed file is still there. A live scan with -f sqlite or none has no export: it was lost.
+	t.Chdir(dir)
+	if err := saveAndExport(sr, g, bad, "analyzed", "cli-analyze", "", "html"); err == nil || strings.Contains(err.Error(), "export") {
 		t.Errorf("no export asked for: %v", err)
 	}
+	if err := saveAndExport(sr, g, bad, "standard", "cli", "", "sqlite"); err == nil || !strings.Contains(err.Error(), id+".json") {
+		t.Errorf("-f sqlite: %v, want the name of the file that holds the scan", err)
+	}
+	if err := b8Run(t, "analyze", id+".json", "--db", ""); err != nil {
+		t.Errorf("the scan cannot be read back: %v", err)
+	}
+	t.Chdir(filepath.Dir(b8ExamplePath)) // lets Windows remove the folder
 	if err := saveAndExport(sr, g, db, "standard", "cli", "", "html"); err != nil {
 		t.Errorf("save only: %v", err)
 	}
+}
+
+// "-o -" wrote a file called "-", and --db :memory: said that the scan was saved.
+func TestOutputsThatHoldNothingAreRefused(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for _, tc := range []struct{ args, want string }{
+		{"-o - --db", "-o: this command cannot write to the standard output"},
+		{"--db :memory:", "--db :memory:: a database in memory"},
+		{"--db file::memory:", "a database in memory"},
+	} {
+		args := append([]string{"analyze", b8ExamplePath}, strings.Fields(tc.args)...)
+		if strings.HasSuffix(tc.args, "--db") {
+			args = append(args, "")
+		}
+		if err := b8Run(t, args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.args, err, tc.want)
+		}
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("left %v", entries)
+	}
+	t.Chdir(filepath.Dir(b8ExamplePath)) // lets Windows remove the folder
 }

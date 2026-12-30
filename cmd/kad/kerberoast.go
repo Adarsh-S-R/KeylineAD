@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -57,6 +58,11 @@ func kerberoastCmd() *cobra.Command {
 			if as == "" {
 				as = "the user of the ticket"
 			}
+			if outFile != "" && outFile != "-" {
+				if err := output.CheckWritable(outFile); err != nil {
+					return fmt.Errorf("-o: %w", err)
+				}
+			}
 			term.Printf("[*] Requesting %d service ticket(s) from %s as %s...\n", len(targets), cfg.Domain, as)
 			hashes, fails := kerberoast.Roast(cfg, targets)
 			for _, f := range fails {
@@ -69,21 +75,22 @@ func kerberoastCmd() *cobra.Command {
 			if len(hashes) == 0 {
 				return fmt.Errorf("no hashes extracted (%d failure(s))", len(fails))
 			}
-			var out *os.File
-			if outFile == "" || outFile == "-" {
-				out = os.Stdout
-			} else {
-				f, err := output.CreatePrivate(outFile)
-				if err != nil {
-					return fmt.Errorf("create %s: %w", outFile, err)
+			print := func(w io.Writer) error {
+				for _, h := range hashes {
+					if _, err := fmt.Fprintln(w, h.Hashcat); err != nil {
+						return err
+					}
 				}
-				defer f.Close()
-				out = f
+				return nil
 			}
-			for _, h := range hashes {
-				if _, err := fmt.Fprintln(out, h.Hashcat); err != nil {
-					return fmt.Errorf("write %s: %w", outFile, err)
-				}
+			var err error
+			if outFile == "" || outFile == "-" {
+				err = print(os.Stdout)
+			} else {
+				err = output.WriteFile(outFile, print)
+			}
+			if err != nil {
+				return fmt.Errorf("write the hashes: %w", err)
 			}
 			term.Printf("[+] Extracted %d hash(es), %d failure(s)\n", len(hashes), len(fails))
 			return nil
