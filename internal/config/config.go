@@ -67,6 +67,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-auth-032", "Clients Bind to LDAP Without Signing or Channel Binding (Events 2889, 2887, 3039)", "Accounts and Sign-in", model.SeverityModerate, 3, 2, false},
 	{"kad-auth-033", "KDC Logged RC4 Kerberos Use or Accounts Without AES Keys (KDCSVC Events 201-209)", "Accounts and Sign-in", model.SeverityModerate, 3, 2, false},
 	{"kad-auth-034", "Built-in Guest Account Enabled", "Accounts and Sign-in", model.SeverityModerate, 3, 1, true},
+	{"kad-auth-035", "Built-in Administrator (RID 500) Not Restricted to Smart Card Logon", "Accounts and Sign-in", model.SeverityLow, 1, 2, false},
 	{"kad-dir-001", "Active Directory Recycle Bin Disabled", "Domain and Forest", model.SeverityLow, 1, 1, true},
 	{"kad-dir-002", "OUs Not Protected from Accidental Deletion", "Domain and Forest", model.SeverityLow, 1, 1, true},
 	{"kad-dir-003", "Outdated Domain Functional Level", "Domain and Forest", model.SeverityModerate, 3, 3, false},

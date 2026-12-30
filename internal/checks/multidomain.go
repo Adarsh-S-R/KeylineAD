@@ -13,7 +13,7 @@ import (
 // permissions, its number of DCs, its settings), so they run once per domain and the results are
 // combined. Without this they would describe only the domain that happened to be read first.
 var perDomainRules = map[string]bool{
-	"kad-auth-003": true, "kad-auth-006": true, "kad-auth-010": true, "kad-auth-011": true, "kad-auth-022": true, "kad-auth-034": true,
+	"kad-auth-003": true, "kad-auth-006": true, "kad-auth-010": true, "kad-auth-011": true, "kad-auth-022": true, "kad-auth-034": true, "kad-auth-035": true,
 	"kad-cfg-003": true, "kad-cfg-004": true, "kad-cfg-012": true, "kad-cfg-046": true,
 	"kad-dir-001": true, "kad-dir-003": true, "kad-dir-004": true, "kad-dir-005": true, "kad-dir-010": true, "kad-dir-011": true,
 	"kad-dir-022": true,

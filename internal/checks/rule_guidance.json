@@ -2974,5 +2974,19 @@
       "ANSSI AD security checklist: vuln1_primary_group_id_1000, vuln3_primary_group_id_nochange",
       "MITRE ATT&CK T1098: Account Manipulation"
     ]
+  },
+  {
+    "id": "kad-auth-035",
+    "name": "Built-in Administrator (RID 500) Not Restricted to Smart Card Logon",
+    "description": "The built-in Administrator of the domain is enabled and does not have 'Smart card is required for interactive logon' (userAccountControl 0x40000), so its password alone is enough to log on. Microsoft recommends the flag for this account, together with 'Account is sensitive and cannot be delegated' (kad-pam-009). It is not set by default. The account is found by its RID, also when it was renamed.",
+    "hacker_insight": "The built-in Administrator is never locked out for good and exists in every domain, which makes it the best target for password guessing and for reused passwords.",
+    "verification_cmd": "Get-ADUser -Identity \"$((Get-ADDomain).DomainSID)-500\" -Properties SmartcardLogonRequired,Enabled",
+    "remediation_summary": "Plan this together with your recovery procedure: the account is the last way in, so first make sure that a smart card or certificate logon for it works, or that forest recovery does not depend on its password. Then set the flag. Setting it replaces the account's password with a random one.",
+    "remediation_cli": "Set-ADUser -Identity \"$((Get-ADDomain).DomainSID)-500\" -SmartcardLogonRequired $true   # replaces the password with a random one: test the smart card logon first",
+    "remediation_gui": "1. In Active Directory Users and Computers open the built-in Administrator's Properties > Account. 2. Under Account options select 'Smart card is required for interactive logon' and 'Account is sensitive and cannot be delegated'. 3. Check that a password logon now asks for a smart card.",
+    "validation_cmd": "Get-ADUser -Identity \"$((Get-ADDomain).DomainSID)-500\" -Properties SmartcardLogonRequired",
+    "references": [
+      "Microsoft Learn: Appendix D: Securing Built-In Administrator Accounts in Active Directory"
+    ]
   }
 ]
