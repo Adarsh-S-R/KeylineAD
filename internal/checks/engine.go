@@ -70,11 +70,12 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 					result = notEvaluable(reason)
 				}
 			}
-			if result.Outcome == model.OutcomeSecure && covKnown(data) && data.Coverage.SysvolPolicyCut {
+			if result.Outcome != model.OutcomeNotEvaluable && covKnown(data) && data.Coverage.SysvolPolicyCut {
 				if gaps == nil {
 					gaps = newGPOFileGaps(data)
 				}
-				if gaps.matter(meta.TestID, fn) {
+				if result.Outcome == model.OutcomeSecure && gaps.matter(meta.TestID, fn) ||
+					result.Outcome == model.OutcomeVulnerable && gaps.couldFix(meta.TestID, fn) {
 					result = notEvaluable(sysvolCutReason(data))
 				}
 			}

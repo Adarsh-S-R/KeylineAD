@@ -243,3 +243,49 @@ func TestUnknownGPOSettingIsNotRuledOut(t *testing.T) {
 		t.Error("a rule that no worst setting touches was called safe")
 	}
 }
+
+// A missing setting is a finding only when every GPO that could make it was read.
+func TestMissingSettingMayBeInAnUnreadGPO(t *testing.T) {
+	const hidden = "{B}"
+	missing := []string{"kad-auth-028", "kad-cfg-010", "kad-cfg-018", "kad-cfg-024", "kad-cfg-030", "kad-dir-019"}
+	lab := func(link func(*model.ScanData), cut bool) *model.ScanData {
+		d := hardenedByGPO()
+		d.Computers = nil
+		d.GPOs = []model.GPO{{GUID: "{A}", Name: "Basis", SecurityOptions: map[string]string{}, AuditPolicy: map[string]int{},
+			AdvancedAudit: map[string]int{}, RegistrySettings: map[string]interface{}{"software\\x": uint32(1)}}, {GUID: hidden, Name: "Härtung"}}
+		link(d)
+		d.Coverage.SysvolPolicyCut = cut
+		if cut {
+			d.Coverage.SysvolCutGPOs = []string{hidden}
+		}
+		return d
+	}
+	onRoot := func(order int) func(*model.ScanData) {
+		return func(d *model.ScanData) {
+			d.DomainGPLinks = []model.GPLink{{GUID: "{A}", Order: 1}, {GUID: hidden, Order: order}}
+			d.DomainGPLinks[0].Order = 3 - order
+		}
+	}
+	for _, id := range missing {
+		if r := outcomes(lab(onRoot(1), false))[id]; r.Outcome != model.OutcomeVulnerable {
+			t.Errorf("%s, everything read: %s (%s), want Vulnerable", id, r.Outcome, r.NotEvaluableReason)
+		}
+		if r := outcomes(lab(onRoot(1), true))[id]; r.Outcome != model.OutcomeNotEvaluable || !strings.Contains(r.NotEvaluableReason, "Härtung") {
+			t.Errorf("%s, a GPO on the domain not read: %s (%s), want NotEvaluable naming it", id, r.Outcome, r.NotEvaluableReason)
+		}
+		if r := outcomes(lab(func(*model.ScanData) {}, true))[id]; r.Outcome != model.OutcomeVulnerable {
+			t.Errorf("%s, an unlinked GPO not read: %s, want Vulnerable", id, r.Outcome)
+		}
+		d := lab(onRoot(1), true) // files were cut, and it is not known of which GPOs
+		d.Coverage.SysvolCutGPOs = nil
+		if r := outcomes(d)[id]; r.Outcome != model.OutcomeNotEvaluable {
+			t.Errorf("%s, unknown GPOs not read: %s, want NotEvaluable", id, r.Outcome)
+		}
+	}
+	// The GPO that was read turns LLMNR on and wins over the other one.
+	d := lab(onRoot(2), true)
+	d.GPOs[0].RegistrySettings[r2LLMNRKey] = uint32(1)
+	if r := outcomes(d)["kad-cfg-010"]; r.Outcome != model.OutcomeVulnerable {
+		t.Errorf("LLMNR turned on by the winning GPO: %s (%s), want Vulnerable", r.Outcome, r.NotEvaluableReason)
+	}
+}

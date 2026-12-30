@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -46,14 +47,32 @@ type gpoFileGaps struct {
 	// fully read, and with the worst settings everywhere. worst is nil when it is not known which
 	// GPOs those are or where GPOs apply.
 	none, worst, all *model.ScanData
+	// best is the data with the wanted settings in the GPOs that were not fully read, or in a GPO
+	// that wins everywhere when it is not known which those are.
+	best *model.ScanData
+}
+
+// missingSettingRules are Vulnerable when no GPO makes a setting. A GPO that was not read may.
+var missingSettingRules = map[string]bool{
+	"kad-auth-028": true, "kad-cfg-010": true, "kad-cfg-018": true, "kad-cfg-024": true, "kad-cfg-030": true, "kad-dir-019": true,
 }
 
 func newGPOFileGaps(data *model.ScanData) *gpoFileGaps {
 	g := &gpoFileGaps{none: withoutGPOFiles(data)}
 	if cut := data.Coverage.SysvolCutGPOs; len(cut) > 0 && data.GPLinkScopeCollected {
 		g.worst, g.all = withWorstGPOs(data, cut, false), withWorstGPOs(data, nil, true)
+		g.best = replaceGPOs(data, cut, false, bestGPO)
+	} else {
+		g.best = replaceGPOs(data, nil, true, bestGPO)
 	}
 	return g
+}
+
+// couldFix reports whether a rule that is Vulnerable because a setting is missing rests on GPO files
+// that were not read. A host that no such GPO applies to, or where a GPO that was read wins with
+// the wrong value, keeps the finding.
+func (g *gpoFileGaps) couldFix(id string, fn CheckFn) bool {
+	return missingSettingRules[id] && evaluate(id, fn, g.best).Outcome != model.OutcomeVulnerable
 }
 
 // matter reports whether the missing files could turn a rule around that is Secure on the rest.
@@ -72,6 +91,10 @@ func (g *gpoFileGaps) matter(id string, fn CheckFn) bool {
 // withWorstGPOs is data with the worst settings in the GPOs named by cut, or in all of them and in
 // one more that wins everywhere.
 func withWorstGPOs(data *model.ScanData, cut []string, all bool) *model.ScanData {
+	return replaceGPOs(data, cut, all, worstGPO)
+}
+
+func replaceGPOs(data *model.ScanData, cut []string, all bool, with func(model.GPO) model.GPO) *model.ScanData {
 	d := *data
 	d.GPOs = slices.Clone(data.GPOs)
 	bad := map[string]bool{}
@@ -80,18 +103,18 @@ func withWorstGPOs(data *model.ScanData, cut []string, all bool) *model.ScanData
 	}
 	for i, g := range d.GPOs {
 		if all || bad[normGUID(g.GUID)] {
-			d.GPOs[i] = worstGPO(g)
+			d.GPOs[i] = with(g)
 			delete(bad, normGUID(g.GUID))
 		}
 	}
 	for _, guid := range cut { // one that AD does not show; the links still name it
 		if bad[normGUID(guid)] {
-			d.GPOs = append(d.GPOs, worstGPO(model.GPO{GUID: guid, Name: guid}))
+			d.GPOs = append(d.GPOs, with(model.GPO{GUID: guid, Name: guid}))
 		}
 	}
 	if all {
 		const guid = "{00000000-0000-0000-0000-000000000000}"
-		d.GPOs = append(d.GPOs, worstGPO(model.GPO{GUID: guid}))
+		d.GPOs = append(d.GPOs, with(model.GPO{GUID: guid}))
 		d.DomainGPLinks = append(slices.Clone(data.DomainGPLinks), model.GPLink{GUID: guid, Enforced: true, Order: 1})
 	}
 	return &d
@@ -125,5 +148,25 @@ func worstGPO(g model.GPO) model.GPO {
 		updates + "wuserver": "http://unknown", updates + "setproxybehaviorforupdatedetection": uint32(1),
 		r2HardenedPathsKey + `\\*\sysvol`: "RequireMutualAuthentication=0", r2HardenedPathsKey + `\\*\netlogon`: "RequireMutualAuthentication=0",
 	}
+	return g
+}
+
+// bestGPO is g with the setting that each of missingSettingRules wants, except where g was read and
+// sets it.
+func bestGPO(g model.GPO) model.GPO {
+	audit := map[string]int{"Audit Directory Service Changes": 3, "Audit Logon": 3, "Audit Credential Validation": 3}
+	maps.Copy(audit, g.AdvancedAudit)
+	g.AdvancedAudit = audit
+	const both = "RequireMutualAuthentication=1,RequireIntegrity=1"
+	reg := map[string]interface{}{
+		`software\policies\microsoft\windows nt\dnsclient\enablemulticast`:                           uint32(0),
+		`software\policies\microsoft\windows\powershell\scriptblocklogging\enablescriptblocklogging`: uint32(1),
+		fpArmorPolKey:                     uint32(1),
+		r2HardenedPathsKey + `\\*\sysvol`: both, r2HardenedPathsKey + `\\*\netlogon`: both,
+	}
+	for k, v := range g.RegistrySettings {
+		reg[strings.ToLower(k)] = v
+	}
+	g.RegistrySettings = reg
 	return g
 }
