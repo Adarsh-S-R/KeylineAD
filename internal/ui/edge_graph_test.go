@@ -65,6 +65,9 @@ const check = (what, src, tgt, proof, tpl) => {
   if (!r.linuxSteps.includes("-write-configuration '" + tpl + ".json'")) fail(what + ": the backup file has the wrong name: " + r.linuxSteps);
   return r;
 };
+const one = check("one template", { name: "BOB@CORP.LOCAL", kind: "User" }, { name: "CORP-CA", kind: "EnterpriseCA" }, "ESC4: BOB@CORP.LOCAL can modify template Web, published on an NTAuth CA, and reconfigure it into ESC1", "Web");
+const more = check("three templates", { name: "BOB@CORP.LOCAL", kind: "User" }, { name: "CORP-CA", kind: "EnterpriseCA" }, "ESC4: BOB@CORP.LOCAL can modify template Web, published on an NTAuth CA, and reconfigure it into ESC1; it can also modify Mail, VPN", "Web");
+if (one.notes.some((n) => /can also modify/.test(n)) || !more.notes.some((n) => /can also modify Mail, VPN/.test(n))) fail("the note about other templates is wrong: " + JSON.stringify([one.notes, more.notes]));
 const edges = g.edges.filter((e) => e.kind === "ESC4");
 if (edges.map((e) => node(e.source).kind).sort().join() !== "Group,User") fail("want an ESC4 edge from the user and from the group: " + JSON.stringify(edges));
 for (const e of edges) check(node(e.source).kind + " source", node(e.source), node(e.target), e.proof, "Web Server 2");

@@ -138,6 +138,9 @@ function esc4Template({ srcKind, srcName, proof }) {
   return m ? m[1] : "<template>";
 }
 
+// esc4More is the evidence's list of other templates the same account can rewrite, or "".
+const esc4More = (proof) => /, and reconfigure it into ESC1; it can also modify (.+)$/.exec(proof)?.[1] || "";
+
 // The blocks below are the steps for one kind of control over one kind of target. Several edges end in
 // the same control, so they share them. Each block names its tool in the title where there is a choice.
 
@@ -1970,6 +1973,8 @@ export function getEdgeIntel({
   const safeTpl = tpl === "<template>" ? tpl : commandSafe(tpl);
   const ctx = { kind, srcName: markName(safeSrc), srcSam, srcKind, tgtName: markName(safeTgt), tgtKind, tgtDN: markName(rawDN), rawDN, tplName: markName(safeTpl), dom, dc };
   const renamed = safeSrc !== String(srcName || "") || safeTgt !== String(tgtName || "") || safeTpl !== tpl;
+  const more = kind === "ESC4" ? commandSafe(esc4More(String(proof || ""))) : "";
+  if (more) idNote += `# The steps use template ${safeTpl}. This account can also modify ${more}: put one of those in its place if you prefer.\n`;
   const warn = (renamed ? "# Characters a shell would run were replaced with _ in the names below: check the real names first.\n" : "") + idNote;
 
   const base = EDGE_INTEL[kind] || {

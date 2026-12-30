@@ -128,6 +128,39 @@ func TestESC4OnlyFromTemplateWriters(t *testing.T) {
 	}
 }
 
+// One edge stands for every template the same account can rewrite at a CA: the evidence starts with
+// the first, which the UI reads for its steps, and then names the others.
+func TestESC4NamesEveryTemplate(t *testing.T) {
+	build := func(n int) *Graph {
+		d := b3Base()
+		for i := range n {
+			d.CertTemplates = append(d.CertTemplates, model.CertTemplate{Name: "App" + string(rune('A'+i)), DN: "CN=App,DC=corp,DC=local", EKUs: []string{"1.3.6.1.5.5.7.3.2"},
+				ACEs: []model.ACE{{PrincipalSID: b3D + "-1101", PrincipalName: "helpdesk", PrincipalType: "User", IsAllow: true, AccessMask: 0xF01FF}}, PublishedOnCAs: []string{"CORP-CA"}})
+		}
+		d.CAs = []model.CertificateAuthority{{Name: "CORP-CA", DNSName: "ca.corp.local", DN: "CN=CORP-CA,DC=corp,DC=local",
+			ACEs: []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: 0x100, ObjectType: "0e10c968-78fb-11d2-90d4-00c04f79dc55"}}}}
+		d.PublishedTemplatesCollected = true
+		return Build(d)
+	}
+	const first = "ESC4: HELPDESK@CORP.LOCAL can modify template AppA, published on an NTAuth CA, and reconfigure it into ESC1"
+	for n, want := range map[int]string{1: first, 2: first + "; it can also modify AppB", 3: first + "; it can also modify AppB, AppC",
+		8: first + "; it can also modify AppB, AppC, AppD, AppE, AppF and more"} {
+		g := build(n)
+		var got []Edge
+		for _, e := range g.Edges {
+			if e.Kind == "ESC4" {
+				got = append(got, e)
+			}
+		}
+		if len(got) != 1 || got[0].Proof != want {
+			t.Errorf("%d templates: got %+v, want one edge with %q", n, got, want)
+		}
+		if g.Stats.TotalPaths != build(1).Stats.TotalPaths {
+			t.Errorf("%d templates change the path count to %d", n, g.Stats.TotalPaths)
+		}
+	}
+}
+
 // b3NonTraversable gives bob GetChanges alone on the domain and helpdesk CreateChild on an OU
 // that holds a DC. Neither is an attack path, and the solver counts none.
 func b3NonTraversable() *model.ScanData {

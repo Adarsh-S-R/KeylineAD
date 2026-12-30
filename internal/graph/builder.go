@@ -1365,6 +1365,7 @@ func Build(data *model.ScanData) *Graph {
 	for _, tmpl := range data.CertTemplates {
 		forests[adcs.ForestOf(tmpl.DN)] = true
 	}
+	esc4At := map[string]*esc4Edge{}
 	for _, tmpl := range data.CertTemplates {
 		tmplID := "TMPL:" + strings.ToUpper(tmpl.Name)
 		if f := adcs.ForestOf(tmpl.DN); len(forests) > 1 && f != "" {
@@ -1421,6 +1422,11 @@ func Build(data *model.ScanData) *Graph {
 			}
 			srcID := ensurePrincipalNode(sid, controllers[sid], "")
 			for _, caID := range caIDsFor(cas, targetCAIDs) {
+				if e := esc4At[srcID+"|"+caID]; e != nil {
+					e.alsoRewrites(g, tmpl.Name)
+					continue
+				}
+				esc4At[srcID+"|"+caID] = &esc4Edge{at: len(g.Edges)}
 				addEdge(srcID, caID, "ESC4", true, false,
 					fmt.Sprintf("ESC4: %s can modify template %s, published on an NTAuth CA, and reconfigure it into ESC1", nodeMap[srcID].Name, tmpl.Name),
 					rewriteTemplatePoC(signInAs(nodeMap[srcID]), nodeMap[tmplID], request),
@@ -1557,6 +1563,25 @@ func Build(data *model.ScanData) *Graph {
 	// Solve Tier-0 shortest paths & choke points
 	Analyze(g)
 	return g
+}
+
+// esc4Edge is the one ESC4 edge a principal has to a CA. Its evidence and command name the first
+// template it can rewrite; the others are listed after it.
+type esc4Edge struct{ at, more int }
+
+func (e *esc4Edge) alsoRewrites(g *Graph, tmpl string) {
+	const maxListed = 5
+	sep := ", "
+	if e.more == 0 {
+		sep = "; it can also modify "
+	}
+	if e.more++; e.more > maxListed {
+		if e.more == maxListed+1 {
+			g.Edges[e.at].Proof += " and more"
+		}
+		return
+	}
+	g.Edges[e.at].Proof += sep + tmpl
 }
 
 // aceKindTargets lists the object kinds on which a property or extended right does anything. Any
