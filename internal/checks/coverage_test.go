@@ -77,9 +77,15 @@ func TestRulesOnCriticalPermissionsNeedAllOfThem(t *testing.T) {
 	}
 }
 
-// Rights to change the certificate mapping of an admin cannot be ruled out for an admin whose
-// permissions were not read, which is the case without --all-acls when adminCount is not set.
-func TestCertificateMappingRuleNeedsEveryAdminsPermissions(t *testing.T) {
+// Rights over an admin cannot be ruled out for an admin whose permissions were not read, which is
+// the case without --all-acls when adminCount is not set.
+func TestRulesOnAdminsNeedEveryAdminsPermissions(t *testing.T) {
+	for _, id := range []string{"kad-adcs-esc14", "kad-pam-001", "kad-pam-007", "kad-pam-013"} {
+		t.Run(id, func(t *testing.T) { needsEveryAdminsPermissions(t, id) })
+	}
+}
+
+func needsEveryAdminsPermissions(t *testing.T, id string) {
 	const second = "CN=admin2,CN=Users,DC=corp,DC=local"
 	lab := func() *model.ScanData {
 		d := cleanACLs()
@@ -87,25 +93,26 @@ func TestCertificateMappingRuleNeedsEveryAdminsPermissions(t *testing.T) {
 		d.Groups[0].Members = append(d.Groups[0].Members, second)
 		return d
 	}
-	esc14 := func(d *model.ScanData) model.CheckResult { return Registry["kad-adcs-esc14"](d) }
+	rule := func(d *model.ScanData) model.CheckResult { return Registry[id](d) }
 
-	r := esc14(lab())
+	r := rule(lab())
 	if r.Outcome != model.OutcomeNotEvaluable || !strings.Contains(r.NotEvaluableReason, "1 of 2 privileged accounts were not read (admin2)") {
 		t.Errorf("one admin not read: %s (%s)", r.Outcome, r.NotEvaluableReason)
 	}
 	d := lab()
 	d.ACLs = append(d.ACLs, model.ObjectACL{ObjectDN: strings.ToUpper(second), ObjectType: "user", ACEs: d.ACLs[0].ACEs})
-	if r := esc14(d); r.Outcome != model.OutcomeSecure {
+	if r := rule(d); r.Outcome != model.OutcomeSecure {
 		t.Errorf("both read: %s (%s)", r.Outcome, r.NotEvaluableReason)
 	}
 	d = lab()
 	d.Coverage.AllACLs = true // --all-acls and BloodHound data: an account without an entry has nothing unusual
-	if r := esc14(d); r.Outcome != model.OutcomeSecure {
+	if r := rule(d); r.Outcome != model.OutcomeSecure {
 		t.Errorf("--all-acls: %s (%s)", r.Outcome, r.NotEvaluableReason)
 	}
 	d = lab()
+	d.ACLs[3].OwnerSID = fdDom + "-1101"
 	d.ACLs[3].ACEs = []model.ACE{{PrincipalSID: fdDom + "-1101", IsAllow: true, AccessMask: 0x10000000}}
-	if r := esc14(d); r.Outcome != model.OutcomeVulnerable {
+	if r := rule(d); r.Outcome != model.OutcomeVulnerable {
 		t.Errorf("a finding on the admin that was read: %s", r.Outcome)
 	}
 }

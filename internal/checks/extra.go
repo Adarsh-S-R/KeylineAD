@@ -646,6 +646,9 @@ func registerExtraChecks() {
 			if !collected {
 				return notEvaluable("privileged object ACLs not collected")
 			}
+			if why := unreadAdminACLs(data); why != "" {
+				return notEvaluable(why)
+			}
 			return secure()
 		}
 		return vulnerable(len(affected), affected...)
@@ -674,6 +677,9 @@ func registerExtraChecks() {
 			if !collected {
 				return notEvaluable("privileged object ACLs not collected")
 			}
+			if why := unreadAdminACLs(data); why != "" {
+				return notEvaluable(why)
+			}
 			return secure()
 		}
 		return vulnerable(len(affected), affected...)
@@ -693,6 +699,9 @@ func registerExtraChecks() {
 		if len(affected) == 0 {
 			if !collected {
 				return notEvaluable("privileged object ACLs not collected")
+			}
+			if why := unreadAdminACLs(data); why != "" {
+				return notEvaluable(why)
 			}
 			return secure()
 		}
