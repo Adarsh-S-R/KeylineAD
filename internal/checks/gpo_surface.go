@@ -16,7 +16,7 @@ func init() {
 	// Non-Tier-0 principal can change gPLink (or gPOptions) on the domain root, an AD site that
 	// holds a DC, or an OU that holds a DC or a Tier-0 account (OUned / link-a-GPO takeover).
 	Registry["kad-cfg-063"] = func(data *model.ScanData) model.CheckResult {
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		tier0 := fgTier0ObjectDNs(data)
 		type container struct {
 			dn, name, kind string
@@ -66,6 +66,7 @@ func init() {
 		flagged := map[string][]string{} // principal SID -> container DNs already reported
 		var affected []model.AffectedObject
 		for _, c := range cs {
+			priv := privOn(c.dn)
 			seen := map[string]bool{}
 			for _, a := range c.aces {
 				if !a.IsAllow || a.InheritOnly || seen[a.PrincipalSID] || !untrustedPrincipal(a.PrincipalSID, priv) || !r2OUControl(a) {

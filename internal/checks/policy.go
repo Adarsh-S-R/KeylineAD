@@ -371,13 +371,14 @@ func registerPolicyChecks() {
 		if len(data.GPOs) == 0 {
 			return notEvaluable("GPOs not collected")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		anyACL := false
 		for _, gpo := range data.GPOs {
 			if len(gpo.ACEs) > 0 {
 				anyACL = true
 			}
+			priv := privOn(gpo.DN)
 			var who []string
 			seen := map[string]bool{}
 			for _, ace := range gpo.ACEs {

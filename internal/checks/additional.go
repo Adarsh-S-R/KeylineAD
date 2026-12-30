@@ -151,7 +151,7 @@ func registerAdditionalChecks() {
 	// sit beneath it. Grants inherited from a parent are reported on that parent.
 	Registry["kad-cfg-031"] = func(data *model.ScanData) model.CheckResult {
 		withACL := false
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		var dcDNs []string
 		for _, dc := range data.DCs {
 			if dc.DN != "" {
@@ -164,6 +164,7 @@ func registerAdditionalChecks() {
 				continue
 			}
 			withACL = true
+			priv := privOn(ou.DN)
 			ouDN := strings.ToLower(ou.DN)
 			holdsDC := false
 			for _, d := range dcDNs {

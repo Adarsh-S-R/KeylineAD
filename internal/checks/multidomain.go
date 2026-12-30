@@ -1,8 +1,10 @@
 package checks
 
 import (
+	"maps"
 	"strings"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -112,17 +114,7 @@ func domainViews(data *model.ScanData) []*model.ScanData {
 		v.Domain, v.ExtraDomains = info, nil
 		if i > 0 {
 			v.DomainGPLinks = info.GPLinks
-			// A trust with no source domain is the primary domain's. This view has another
-			// domain as its primary, so name the holder (acl.NewDomainScope reads it).
-			if data.Domain != nil && data.Domain.SID != "" && data.Trusts != nil {
-				v.Trusts = make([]model.Trust, len(data.Trusts))
-				for j, t := range data.Trusts {
-					if t.SourceDomainSID == "" {
-						t.SourceDomainSID, t.SourceDomain = data.Domain.SID, strings.ToLower(data.Domain.FQDN)
-					}
-					v.Trusts[j] = t
-				}
-			}
+			v.Trusts = trustsWithHolder(data)
 		}
 		inDomain := func(dn string) bool { return strings.EqualFold(dnDomain(dn), info.FQDN) }
 		v.DCs = keep(data.DCs, func(d model.DomainController) bool { return inDomain(d.DN) })
@@ -140,6 +132,64 @@ func domainViews(data *model.ScanData) []*model.ScanData {
 		views = append(views, &v)
 	}
 	return views
+}
+
+// trustsWithHolder returns the trusts for a view that has another domain as its primary. A trust
+// with no source domain is the primary domain's, so its holder is named (acl.NewDomainScope reads
+// it).
+func trustsWithHolder(data *model.ScanData) []model.Trust {
+	if data.Domain == nil || data.Domain.SID == "" || data.Trusts == nil {
+		return data.Trusts
+	}
+	out := make([]model.Trust, len(data.Trusts))
+	for i, t := range data.Trusts {
+		if t.SourceDomainSID == "" {
+			t.SourceDomainSID, t.SourceDomain = data.Domain.SID, strings.ToLower(data.Domain.FQDN)
+		}
+		out[i] = t
+	}
+	return out
+}
+
+// privilegedSIDsOn returns, for the object with the given DN, the privileged-SID map to judge its
+// permissions with. It is privilegedSIDs, except on an object of another forest in a merged
+// import: there that forest's own well-known admins (its Enterprise Admins, say) hold their
+// default rights, also when the group itself was not collected.
+func privilegedSIDsOn(data *model.ScanData) func(dn string) map[string]bool {
+	priv := privilegedSIDs(data)
+	if len(data.ExtraDomains) == 0 {
+		return func(string) map[string]bool { return priv }
+	}
+	domainSID := map[string]string{} // DNS name -> SID, of collected domains and trust partners
+	for _, t := range data.Trusts {
+		if t.PartnerSID != "" {
+			domainSID[strings.ToLower(t.TrustPartner)] = t.PartnerSID
+		}
+	}
+	for _, info := range collectedDomains(data) {
+		if info != nil && info.SID != "" {
+			domainSID[strings.ToLower(info.FQDN)] = info.SID
+		}
+	}
+	member := privMembership(priv)
+	onForeign := map[string]map[string]bool{} // domain SID -> map
+	return func(dn string) map[string]bool {
+		sid := domainSID[strings.ToLower(dnDomain(dn))]
+		if sid == "" || member(strings.ToUpper(sid)) != acl.DomainForeign {
+			return priv
+		}
+		if m, ok := onForeign[sid]; ok {
+			return m
+		}
+		view := *data
+		view.Domain, view.ExtraDomains, view.Trusts = &model.DomainInfo{SID: sid}, nil, trustsWithHolder(data)
+		m := maps.Clone(priv)
+		for d := range acl.NewDomainScope(&view).Forest {
+			m[scopeForestKey+d] = true
+		}
+		onForeign[sid] = m
+		return m
+	}
 }
 
 func keep[T any](in []T, ok func(T) bool) []T {

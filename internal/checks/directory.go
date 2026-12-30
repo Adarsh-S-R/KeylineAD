@@ -14,7 +14,7 @@ func registerDirectoryChecks() {
 	// AdminSDHolder, which SDProp copies to every protected account and group within the hour.
 	// A merged multi-domain import holds one AdminSDHolder per domain, so every one is checked.
 	Registry["kad-dir-027"] = func(data *model.ScanData) model.CheckResult {
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		collected := false
 		seen := map[string]bool{}
@@ -23,6 +23,7 @@ func registerDirectoryChecks() {
 				continue
 			}
 			collected = true
+			priv := privOn(a.ObjectDN)
 			for _, ace := range a.ACEs {
 				key := strings.ToLower(a.ObjectDN) + "|" + ace.PrincipalSID
 				if !ace.IsAllow || ace.InheritOnly || seen[key] || !untrustedPrincipal(ace.PrincipalSID, priv) {

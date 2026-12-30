@@ -551,10 +551,10 @@ func registerExtraChecks() {
 		if len(objs) == 0 {
 			return notEvaluable("privileged object ACLs not collected")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		for _, o := range objs {
-			affected = append(affected, aclHolders(o, priv, r2DangerousControl)...)
+			affected = append(affected, aclHolders(o, privOn(o.ObjectDN), r2DangerousControl)...)
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -568,11 +568,11 @@ func registerExtraChecks() {
 		if len(objs) == 0 {
 			return notEvaluable("privileged object ACLs not collected")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		blockOwner := acl.BlockOwnerImplicitRights(data.DSHeuristics)
 		for _, o := range objs {
-			if o.OwnerSID == "" || !untrustedPrincipal(o.OwnerSID, priv) || o.OwnerSID == acl.OwnerRightsSID {
+			if o.OwnerSID == "" || !untrustedPrincipal(o.OwnerSID, privOn(o.ObjectDN)) || o.OwnerSID == acl.OwnerRightsSID {
 				continue
 			}
 			// An owner whose implicit rights are blocked (BlockOwnerImplicitRights
@@ -596,10 +596,10 @@ func registerExtraChecks() {
 		if len(objs) == 0 {
 			return notEvaluable("privileged object ACLs not collected")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		for _, o := range objs {
-			affected = append(affected, aclHolders(o, priv, func(a model.ACE) bool {
+			affected = append(affected, aclHolders(o, privOn(o.ObjectDN), func(a model.ACE) bool {
 				canWriteKCL := a.AccessMask&aceWriteProp != 0 && (a.ObjectType == "" || strings.Contains(a.ObjectType, kclGUID))
 				return a.AccessMask&(aceGenericAll|aceGenericWrit) != 0 || canWriteKCL
 			})...)

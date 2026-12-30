@@ -203,3 +203,74 @@ func TestPartnerViewKnowsThePrimaryTrust(t *testing.T) {
 		t.Errorf("view trusts: %+v, data trusts: %+v", views[1].Trusts, d.Trusts)
 	}
 }
+
+// A merged import that lacks the partner forest's Enterprise Admins group: either only the
+// partner's users and domain were read, or only a child domain of that forest, whose root holds
+// the group. Its default rights on the partner's own objects are not a finding, on ours they are.
+func TestPartnerForestDefaultsOnItsOwnObjects(t *testing.T) {
+	const (
+		corp    = "S-1-5-21-1-2-3"
+		partner = "S-1-5-21-9-9-9"
+		child   = "S-1-5-21-8-8-8"
+	)
+	// objects adds one object of every kind the rules look at to d, each owned and controlled by
+	// the given principal.
+	objects := func(d *model.ScanData, dom, base, configBase, holder string) {
+		full := []model.ACE{{PrincipalSID: holder, IsAllow: true, AccessMask: 0xF01FF, Inheritable: true}}
+		admin, sync := "CN=Administrator,CN=Users,"+base, "CN=MSOL_"+dom[9:14]+",CN=Users,"+base
+		d.Accounts = append(d.Accounts, model.Account{SAMAccountName: "Administrator", SID: dom + "-500", DN: admin, IsEnabled: true},
+			model.Account{SAMAccountName: "MSOL_0a1b", SID: dom + "-1700", DN: sync, IsEnabled: true})
+		d.Groups = append(d.Groups, model.Group{SAMAccountName: "Domain Admins", SID: dom + "-512", DN: "CN=Domain Admins,CN=Users," + base, Members: []string{admin}})
+		for dn, typ := range map[string]string{base: "domain", admin: "user", sync: "user", "CN=AdminSDHolder,CN=System," + base: "adminsdholder",
+			"CN=NTAuthCertificates,CN=Public Key Services,CN=Services,CN=Configuration," + configBase: "pki"} {
+			d.ACLs = append(d.ACLs, model.ObjectACL{ObjectDN: dn, ObjectType: typ, OwnerSID: holder, ACEs: full})
+		}
+		d.OUs = append(d.OUs, model.OU{Name: "Domain Controllers", DN: "OU=Domain Controllers," + base, ACEs: full, InheritableACEs: full})
+		d.DCs = append(d.DCs, model.DomainController{Hostname: "dc1", SID: dom + "-1000", DN: "CN=DC1,OU=Domain Controllers," + base})
+		d.GPOs = append(d.GPOs, model.GPO{Name: "DDP", GUID: "{" + dom + "}", DN: "CN={" + dom + "},CN=Policies,CN=System," + base, ACEs: full})
+		d.CAs = append(d.CAs, model.CertificateAuthority{Name: "CA-" + dom, DN: "CN=CA-" + dom + ",CN=Enrollment Services,CN=Public Key Services,CN=Services,CN=Configuration," + configBase})
+		d.CertTemplates = append(d.CertTemplates, model.CertTemplate{Name: "SubCA", DN: "CN=SubCA,CN=Certificate Templates,CN=Public Key Services,CN=Services,CN=Configuration," + configBase,
+			OwnerSID: holder, ACEs: full, EnrolleeSuppliesSubject: true, EKUs: []string{ekuClientAuth}, PublishedOnCAs: []string{"CA-" + dom}})
+	}
+	mk := func(viaChild bool, corpHolder string) *model.ScanData {
+		d := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: corp}, PublishedTemplatesCollected: true,
+			Trusts: []model.Trust{{TrustPartner: "partner.local", PartnerSID: partner, TrustType: 2, TrustDirection: 3, TrustAttributes: 0x8, IsActive: true}}}
+		objects(d, corp, "DC=corp,DC=local", "DC=corp,DC=local", corpHolder)
+		if viaChild {
+			d.ExtraDomains = []model.DomainInfo{{FQDN: "sub.partner.local", SID: child}}
+			d.Trusts = append(d.Trusts, model.Trust{TrustPartner: "partner.local", PartnerSID: partner, TrustType: 2, TrustDirection: 3,
+				TrustAttributes: 0x20, IsActive: true, SourceDomain: "sub.partner.local", SourceDomainSID: child})
+			objects(d, child, "DC=sub,DC=partner,DC=local", "DC=partner,DC=local", partner+"-519")
+		} else {
+			d.ExtraDomains = []model.DomainInfo{{FQDN: "partner.local", SID: partner}}
+			objects(d, partner, "DC=partner,DC=local", "DC=partner,DC=local", partner+"-519")
+		}
+		acl.MarkPrivileged(d) // as the import does
+		return d
+	}
+	rules := []string{"kad-pam-001", "kad-pam-007", "kad-pam-013", "kad-dir-027", "kad-cfg-014", "kad-cfg-031", "kad-cfg-063",
+		"kad-auth-031", "kad-adcs-esc1", "kad-adcs-esc4", "kad-adcs-esc5", "kad-adcs-esc14"}
+	for _, viaChild := range []bool{false, true} {
+		healthy, open := map[string]model.CheckResult{}, map[string]model.CheckResult{}
+		for _, r := range RunAll(mk(viaChild, corp+"-519")) {
+			healthy[r.TestID] = r
+		}
+		for _, r := range RunAll(mk(viaChild, partner+"-519")) { // the partner's admins on our objects
+			open[r.TestID] = r
+		}
+		for _, id := range rules {
+			if r := healthy[id]; r.Outcome != model.OutcomeSecure {
+				t.Errorf("child=%v %s: default rights give %s %+v (%s)", viaChild, id, r.Outcome, r.AffectedObjects, r.NotEvaluableReason)
+			}
+			r := open[id]
+			if r.Outcome != model.OutcomeVulnerable {
+				t.Errorf("child=%v %s: partner admins on our objects give %s (%s)", viaChild, id, r.Outcome, r.NotEvaluableReason)
+			}
+			for _, o := range r.AffectedObjects {
+				if strings.Contains(o.DN, "DC=partner,") {
+					t.Errorf("child=%v %s reports the partner's own object: %+v", viaChild, id, o)
+				}
+			}
+		}
+	}
+}

@@ -29,7 +29,7 @@ func enrollerIsLowPriv(sid string, priv map[string]bool) bool {
 // hold an enrollment right on the template. A Deny-Enroll ACE on the principal
 // itself, or on a group it belongs to, removes it.
 func templateLowPrivEnrollers(data *model.ScanData, t model.CertTemplate) map[string]string {
-	priv := cachedPrivilegedSIDs(data)
+	priv := cachedPrivilegedSIDsOn(data, t.DN)
 	denied := map[string]bool{}
 	for _, a := range t.ACEs {
 		if adcs.DenyEnroll(a) {

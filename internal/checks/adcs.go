@@ -124,12 +124,13 @@ func registerADCSChecks() {
 		if !templateACLsCollected(data) {
 			return notEvaluable("certificate template ACLs not collected")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
 			if len(t.ACEs) == 0 {
 				continue // this template's DACL was not read
 			}
+			priv := privOn(t.DN)
 			var who []string
 			seen := map[string]bool{}
 			for _, ace := range t.ACEs {
@@ -183,7 +184,7 @@ func registerADCSChecks() {
 		if len(objs) == 0 {
 			return notEvaluable("PKI object ACLs not collected")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		hosts := map[string]bool{}
 		for _, ca := range data.CAs {
 			for sid := range r2CAHostSIDs(data, ca) {
@@ -197,6 +198,7 @@ func registerADCSChecks() {
 		seen := map[string]bool{}
 		var affected []model.AffectedObject
 		for _, o := range objs {
+			priv := privOn(o.dn)
 			cdpHost := r2CDPHost(o.dn)
 			for _, ace := range o.aces {
 				sid := ace.PrincipalSID
@@ -495,7 +497,7 @@ func registerADCSChecks() {
 			return notEvaluable("ACLs not collected")
 		}
 		const altSecGUID = "00fbf30c-91fe-11d1-aebc-0000f80367c1" // altSecurityIdentities
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		targets := privilegedTargetDNs(data)
 		seen := map[string]bool{}
 		var affected []model.AffectedObject
@@ -508,6 +510,7 @@ func registerADCSChecks() {
 			if !targets[strings.ToLower(objectACL.ObjectDN)] {
 				continue // write access to an ordinary account is routine delegation
 			}
+			priv := privOn(objectACL.ObjectDN)
 			for _, ace := range objectACL.ACEs {
 				if !ace.IsAllow || !enrollerIsLowPriv(ace.PrincipalSID, priv) {
 					continue

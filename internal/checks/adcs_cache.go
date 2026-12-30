@@ -36,7 +36,7 @@ type enrollAnswer struct {
 
 type runCache struct {
 	mu       sync.Mutex
-	priv     map[string]bool
+	privOn   func(dn string) map[string]bool
 	groupsOf func(string) map[string]bool
 	enroll   map[enrollKey]enrollAnswer
 	// templates counts the templates per identity: an answer is kept only for one that is unique.
@@ -86,18 +86,19 @@ func cacheFor(data *model.ScanData) *runCache {
 	return c
 }
 
-// cachedPrivilegedSIDs is privilegedSIDs, built once per run. Callers must not change the map.
-func cachedPrivilegedSIDs(data *model.ScanData) map[string]bool {
+// cachedPrivilegedSIDsOn is privilegedSIDsOn for one object, built once per run. Callers must not
+// change the map.
+func cachedPrivilegedSIDsOn(data *model.ScanData, dn string) map[string]bool {
 	c := cacheFor(data)
 	if c == nil {
-		return privilegedSIDs(data)
+		return privilegedSIDsOn(data)(dn)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.priv == nil {
-		c.priv = privilegedSIDs(data)
+	if c.privOn == nil {
+		c.privOn = privilegedSIDsOn(data)
 	}
-	return c.priv
+	return c.privOn(dn)
 }
 
 // cachedGroupClosure is adcs.GroupClosure, built once per run. The closure keeps its own memo,

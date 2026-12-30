@@ -220,7 +220,7 @@ func hyCheckEntraConnectControl(data *model.ScanData) model.CheckResult {
 	if len(connectors) == 0 {
 		return notEvaluable("no Entra Connect connector account (MSOL_ or Sync_) found")
 	}
-	priv := privilegedSIDs(data)
+	privOn := privilegedSIDsOn(data)
 	hybrid := hyHybridSIDs(data)
 	aclByDN := map[string]model.ObjectACL{}
 	for _, o := range data.ACLs {
@@ -235,6 +235,7 @@ func hyCheckEntraConnectControl(data *model.ScanData) model.CheckResult {
 			return
 		}
 		evaluated = true
+		priv := privOn(dn)
 		for _, ace := range o.ACEs {
 			if !ace.IsAllow || !r2DangerousControl(ace) || !untrustedPrincipal(ace.PrincipalSID, priv) || hybrid[ace.PrincipalSID] {
 				continue
@@ -264,6 +265,7 @@ func hyCheckEntraConnectControl(data *model.ScanData) model.CheckResult {
 		check(c.DN, label)
 		if c.LocalAdmins != nil {
 			evaluated = true
+			priv := privOn(c.DN)
 			for _, sid := range c.LocalAdmins {
 				if !untrustedPrincipal(sid, priv) || hybrid[sid] {
 					continue
