@@ -698,7 +698,7 @@ func (c *Client) CollectGroups() ([]model.Group, error) {
 	entries, err := c.search(
 		c.baseDN,
 		"(objectClass=group)",
-		[]string{"distinguishedName", "sAMAccountName", "objectSid", "member", "adminCount"},
+		[]string{"distinguishedName", "sAMAccountName", "objectSid", "member", "adminCount", "managedBy"},
 	)
 	if err != nil {
 		return nil, err
@@ -717,6 +717,7 @@ func (c *Client) CollectGroups() ([]model.Group, error) {
 			SAMAccountName: e.GetAttributeValue("sAMAccountName"),
 			Members:        members,
 			AdminCount:     attrInt(e, "adminCount"),
+			ManagedBy:      e.GetAttributeValue("managedBy"),
 		}
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
 			g.SID = formatSID(sidBytes)

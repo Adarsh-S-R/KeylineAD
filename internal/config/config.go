@@ -235,6 +235,9 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-047", "Privileged Rights Held Through Shadow Principals (PAM Trust)", "Tier-0 and Delegation", model.SeverityHigh, 6, 2, false},
 	{"kad-pam-048", "Tier-0 Users Not Restricted by an Authentication Policy or Silo", "Tier-0 and Delegation", model.SeverityLow, 1, 4, false},
 	{"kad-pam-049", "Non-Administrators Can Log On to Domain Controllers", "Tier-0 and Delegation", model.SeverityHigh, 6, 2, true},
+	{"kad-pam-057", "Everyone Can Take Over Users, Computers or Groups", "Tier-0 and Delegation", model.SeverityHigh, 6, 2, true},
+	{"kad-pam-058", "Groups That Hold Rights Can Be Taken Over by Non-Tier-0 Principals", "Tier-0 and Delegation", model.SeverityHigh, 6, 2, false},
+	{"kad-pam-059", "Single Accounts Hold Takeover Rights over Other Accounts", "Tier-0 and Delegation", model.SeverityModerate, 3, 3, false},
 }
 
 // AllChecks returns every rule in the catalog.

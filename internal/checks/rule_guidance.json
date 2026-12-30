@@ -2954,5 +2954,54 @@
       "MITRE ATT&CK T1552.001: Credentials In Files",
       "MITRE ATT&CK T1135: Network Share Discovery"
     ]
+  },
+  {
+    "id": "kad-pam-057",
+    "name": "Everyone Can Take Over Users, Computers or Groups",
+    "description": "A group that every user or every computer is in (Everyone, Authenticated Users, Domain Users, Domain Computers, Domain Guests, Pre-Windows 2000 Compatible Access, or an ordinary group with one of these as a member) holds a right that takes over users, computers or groups outside Tier 0: full control, generic write, WriteDacl, WriteOwner, a password reset, all extended rights, or a write to the group members, key credentials, servicePrincipalName, altSecurityIdentities, scriptPath or RBCD attribute. There is one line per holder and right with the number of objects and the place they are in, for grants on the domain root, OUs and the Users and Computers containers as well as on the objects themselves. Windows gives none of these rights by default.",
+    "hacker_insight": "Any stolen account will do, and any user can usually create a computer account that is in Domain Computers. Write access to a computer gives administrator access to it through resource-based constrained delegation or a key credential; write access to a user gives a password reset, a key credential or a targeted Kerberoast.",
+    "verification_cmd": "(Get-Acl 'AD:\\<DN>').Access | ? { $_.IdentityReference -match 'Everyone|Authenticated Users|Domain Users|Domain Computers' -and $_.ActiveDirectoryRights -match 'GenericAll|Write|ExtendedRight' }",
+    "remediation_summary": "Remove the write permission from the broad group. Where a process needs it, give it to a group made for that process, on the OU it works in and for one object class only.",
+    "remediation_cli": "dsacls \"<DN>\" /R \"<DOMAIN>\\<group>\"",
+    "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Open Properties > Security > Advanced on the OU or object that is named. 3. Remove the entry of the broad group. An inherited entry names the parent it comes from.",
+    "validation_cmd": "Rescan with --all-acls and confirm kad-pam-057 is Secure",
+    "references": [
+      "ASD: Detecting and mitigating Active Directory compromises (remove write permissions on objects from Domain Computers)",
+      "BloodHound: GenericWrite, WriteSPN and AddKeyCredentialLink edges",
+      "SpecterOps: An ACE Up the Sleeve"
+    ]
+  },
+  {
+    "id": "kad-pam-058",
+    "name": "Groups That Hold Rights Can Be Taken Over by Non-Tier-0 Principals",
+    "description": "A principal outside Tier 0 can add members to, own, or rewrite the permissions of a group that is sensitive or holds rights itself, and so gets what the group has. Sensitive groups are those that Microsoft Defender for Identity treats as sensitive and that are not Tier 0 already (Group Policy Creator Owners, the read-only DC groups, Network Configuration Operators, Incoming Forest Trust Builders, Exchange's own groups) and DnsAdmins. The other groups are those that kad finds with control of a Tier-0 object, OU, GPO, account or group, a gMSA password, a LAPS password or local administrator access. Each line says what the group can do. Not listed: an ordinary group that inherits its right over an ordinary group from an OU (delegated group administration), the manager in managedBy who may edit the member list, and the group's own members. Certificate template rights are not counted among what a group holds.",
+    "hacker_insight": "Adding an account to the group is quiet and gives every right the group has at the next logon. A group that is not in the usual list of admin groups is rarely watched.",
+    "verification_cmd": "$g = Get-ADGroup '<group>' -Properties managedBy; (Get-Acl \"AD:$($g.DistinguishedName)\") | Select-Object Owner -ExpandProperty Access",
+    "remediation_summary": "Decide who runs the group, give that right to administrators of the same tier as what the group controls, remove the other entries and set the owner to Domain Admins.",
+    "remediation_cli": "dsacls \"<group DN>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Open the group > Properties > Security > Advanced. 3. Remove the entry of the principal that is named and check the owner. 4. Check Managed By.",
+    "validation_cmd": "Rescan and confirm kad-pam-058 is Secure",
+    "references": [
+      "Microsoft Defender for Identity: Ensure non-admin identities cannot have WriteDACL permissions on sensitive groups",
+      "Microsoft Defender for Identity: entity tags (groups sensitive by default)",
+      "SpecterOps: An ACE Up the Sleeve"
+    ]
+  },
+  {
+    "id": "kad-pam-059",
+    "name": "Single Accounts Hold Takeover Rights over Other Accounts",
+    "description": "One ordinary user, computer or service account, not a group, holds a right that takes over other users or computers outside Tier 0: full control, generic write, WriteDacl, WriteOwner, a password reset on users, or a write to key credentials, servicePrincipalName, altSecurityIdentities, scriptPath or the RBCD attribute. There is one line per holder and right with the number of objects. Not listed because Windows or Microsoft's own setup steps give them: what the creator of a computer account gets, a password reset and account restriction writes on computers (domain join accounts), full control of failover cluster computer objects, and Entra Connect accounts. A single account's control of a whole OU is kad-cfg-031, and over groups kad-pam-058. Rights that ordinary groups hold are in the attack graph only.",
+    "hacker_insight": "A right given to one account is easy to forget: it stays when the person changes jobs and shows up in no group review. A write to servicePrincipalName allows a targeted Kerberoast of a user, or SPN-jacking of a computer when another host has constrained delegation to one of its services.",
+    "verification_cmd": "(Get-Acl 'AD:\\<DN>').Access | ? { -not $_.IsInherited } | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType",
+    "remediation_summary": "Remove rights that nobody can explain. Where the account needs the right (a provisioning service, say), give it through a group, on one OU and one object class, and protect the account like the accounts it controls.",
+    "remediation_cli": "dsacls \"<DN>\" /R \"<DOMAIN>\\<account>\"",
+    "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Open Properties > Security > Advanced on the object or OU that is named. 3. Remove the entry of the account, or replace it with a group.",
+    "validation_cmd": "Rescan with --all-acls and confirm kad-pam-059 is Secure",
+    "references": [
+      "SpecterOps: An ACE Up the Sleeve",
+      "Semperis: SPN-jacking, an edge case in WriteSPN abuse",
+      "Microsoft Learn: Active Directory domain join permissions",
+      "Microsoft Learn: Prestage cluster computer objects in AD DS"
+    ]
   }
 ]

@@ -11,8 +11,8 @@ import (
 )
 
 // Permissions of objects that are not privileged accounts themselves but lead to them: the schema,
-// the KDS root key containers, the DFSR settings that replicate SYSVOL and the default
-// Users and Computers containers. Authenticated Users can read all of them by
+// the KDS root key containers, the DFSR settings that replicate SYSVOL, the default Users and
+// Computers containers, and groups that hold rights. Authenticated Users can read all of them by
 // default, so an ordinary scan account is enough.
 
 // schemaObjects are the schema objects that decide who controls new or secret data: classes whose
@@ -113,4 +113,42 @@ func sysvolDFSRObject(dn string) bool {
 	l := strings.ToLower(dn)
 	return strings.HasPrefix(l, "cn=dfsr-localsettings,") || strings.HasPrefix(l, "cn=domain system volume,") ||
 		strings.Contains(l, ",cn=domain system volume,")
+}
+
+// groupACLBatch is how many groups one search asks for.
+const groupACLBatch = 100
+
+// CollectGroupACLs reads the permissions of the groups with these SIDs, skipping DNs already in
+// have. A group whose permissions the account may not read is left out.
+func (c *Client) CollectGroupACLs(sids []string, have []model.ObjectACL) ([]model.ObjectACL, error) {
+	if len(sids) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(have))
+	for _, o := range have {
+		seen[strings.ToLower(o.ObjectDN)] = true
+	}
+	var out []model.ObjectACL
+	for len(sids) > 0 {
+		n := min(groupACLBatch, len(sids))
+		var f strings.Builder
+		for _, s := range sids[:n] {
+			f.WriteString("(objectSid=" + ldap.EscapeFilter(s) + ")")
+		}
+		sids = sids[n:]
+		entries, err := c.searchWithSDFlags(c.baseDN, "(|"+f.String()+")", []string{"distinguishedName", "nTSecurityDescriptor"})
+		if err != nil {
+			return out, err
+		}
+		for _, e := range entries {
+			dn := e.GetAttributeValue("distinguishedName")
+			owner, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+			if dn == "" || seen[strings.ToLower(dn)] || owner == "" && aces == nil {
+				continue
+			}
+			seen[strings.ToLower(dn)] = true
+			out = append(out, model.ObjectACL{ObjectDN: dn, ObjectType: "group", OwnerSID: owner, OwnerName: acl.WellKnownSIDName(owner), ACEs: aces})
+		}
+	}
+	return out, nil
 }

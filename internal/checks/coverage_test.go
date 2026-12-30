@@ -22,6 +22,13 @@ func cleanACLs() *model.ScanData {
 		obj(d.Accounts[0].DN, "user"), obj(d.Groups[0].DN, "group")}
 	d.CAs = []model.CertificateAuthority{{Name: "corp-CA", DN: "CN=corp-CA,CN=Enrollment Services,CN=Public Key Services,CN=Services,CN=Configuration,DC=corp,DC=local", ACEs: aces}}
 	d.Groups = append(d.Groups, model.Group{SAMAccountName: "Exchange Windows Permissions", SID: fdDom + "-1200", DN: "CN=Exchange Windows Permissions,DC=corp,DC=local"})
+	d.ACLs = append(d.ACLs, obj("CN=Computers,DC=corp,DC=local", "container"),
+		obj("CN=Schema,CN=Configuration,DC=corp,DC=local", "schema"), obj("CN=User,CN=Schema,CN=Configuration,DC=corp,DC=local", "schemaobject"),
+		obj("CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services,CN=Configuration,DC=corp,DC=local", "kds"),
+		obj("CN=DFSR-GlobalSettings,CN=System,DC=corp,DC=local", "dfsr"), obj("CN=Domain System Volume,CN=DFSR-GlobalSettings,CN=System,DC=corp,DC=local", "dfsr"))
+	d.KDSRootKeys = []model.KDSRootKey{{DN: "CN=k1,CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services,CN=Configuration,DC=corp,DC=local", ACEs: aces}}
+	d.KDSRootKeysCollected = true
+	d.ACLs = append(d.ACLs, obj(d.Accounts[1].DN, "user"), obj(d.Computers[0].DN, "computer"), obj(d.Groups[1].DN, "group"))
 	d.Computers[0].HasLAPS = true
 	d.OUs[0].ACEs = aces
 	return d
@@ -32,7 +39,7 @@ func cleanACLs() *model.ScanData {
 func TestRulesOnCriticalPermissionsNeedAllOfThem(t *testing.T) {
 	run := func(unread []string, edit func(*model.ScanData)) map[string]model.CheckResult {
 		d := cleanACLs()
-		d.Coverage.UnreadACLs = unread
+		d.Coverage.UnreadACLs, d.Coverage.AllACLs = unread, true
 		if edit != nil {
 			edit(d)
 		}
@@ -49,12 +56,16 @@ func TestRulesOnCriticalPermissionsNeedAllOfThem(t *testing.T) {
 		}
 	}
 	for kind, want := range map[string][]string{
-		"domain":        {"kad-cfg-004", "kad-cfg-063", "kad-pam-001", "kad-pam-007", "kad-pam-012", "kad-pam-013", "kad-pam-026"},
+		"domain":        {"kad-cfg-004", "kad-cfg-063", "kad-pam-001", "kad-pam-007", "kad-pam-012", "kad-pam-013", "kad-pam-026", "kad-pam-057", "kad-pam-059"},
 		"adminsdholder": {"kad-dir-027", "kad-pam-001", "kad-pam-007", "kad-pam-013"},
 		"admins":        {"kad-adcs-esc14", "kad-pam-001", "kad-pam-007", "kad-pam-013"},
 		"pki":           {"kad-adcs-esc5"},
 		"ou":            nil,
 		"schema":        nil,
+		"schemaobjects": nil,
+		"containers":    {"kad-pam-057", "kad-pam-059"},
+		"kds":           nil,
+		"dfsr":          nil,
 	} {
 		var got []string
 		for id, r := range run([]string{kind}, nil) {

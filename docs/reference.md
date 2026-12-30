@@ -34,7 +34,7 @@ Details behind the [README](../README.md): what is collected, how rules and path
 - **GPO scope:** `gPLink` disabled/enforced options and link paths on the domain root, OUs and sites; GPO `flags`; Block Inheritance; site DACLs; the DC-to-site map; WMI filters and each GPO's `gPCWQLFilter`.
 - **GPO files:** `GptTmpl.inf` (including Restricted Groups), `Registry.pol`, and `Groups.xml` (`cpassword` and local groups).
 - **Replication metadata:** `msDS-ReplAttributeMetaData` for the domain root, AdminSDHolder, and sensitive accounts, groups, DCs and GPOs.
-- **Permissions:** the domain root, AdminSDHolder, privileged groups and accounts, OUs, the Users and Computers containers, PKI objects, the schema container and 15 of its classes and attributes, the KDS root key containers, and the DFSR settings that replicate SYSVOL. An ordinary user can read these by default.
+- **Permissions:** the domain root, AdminSDHolder, privileged groups and accounts, OUs, the Users and Computers containers, groups that hold rights, PKI objects, the schema container and 15 of its classes and attributes, the KDS root key containers, and the DFSR settings that replicate SYSVOL. An ordinary user can read these by default.
 - **SCCM:** the `System Management` container, sites, management points and WDS PXE service connection points.
 - **Hybrid identity:** `mS-DS-ConsistencyGuid` presence, and the Entra Connect server named in the `MSOL_` account's description.
 - **SYSVOL permissions:** NTFS owner and DACL (`READ_CONTROL` only) of the SYSVOL root, Policies, NETLOGON scripts, GPO folders, policy files and GPO scripts.
@@ -85,7 +85,7 @@ Rules have stable `kad-<area>-<nnn>` IDs, easy-win flags, and pentest and remedi
 | :--- | :--- |
 | **Authentication and Kerberos** | Roastable accounts, RC4 defaults (KB5073381), Kerberos armoring, SPN/UPN hygiene (UPN collisions, invisible-Unicode names, possible ghost SPNs), credential roaming |
 | **ADCS** | `ESC1`-`ESC11` and `ESC13`-`ESC17`, certificate mapping (`StrongCertificateBindingEnforcement`, `CertificateMappingMethods`, `altSecurityIdentities`), Certighost, CA audit settings |
-| **Privileged access** | Delegation, PAM, owner implicit rights, dMSA abuse (BadSuccessor, migrated dMSAs, KDS root key readers), PAM shadow principals, authentication policy and silo coverage of Tier-0 users |
+| **Privileged access** | Delegation, PAM, owner implicit rights, dMSA abuse (BadSuccessor, migrated dMSAs, KDS root key readers), takeover rights of everyone, of single accounts and over groups that hold rights, PAM shadow principals, authentication policy and silo coverage of Tier-0 users |
 | **Group Policy and SYSVOL** | Link and path tampering, GPOs that apply nowhere, WMI filters, NTFS permissions on GPO files and scripts, RODC write access, off-SYSVOL logon scripts, cleartext credentials in NETLOGON scripts |
 | **NTLM and network** | Coercion, coerce-and-relay, DNS zone transfers, exposed FTP/Telnet/SSH/Redis/MongoDB |
 | **Patching and lifecycle** | DC and CA builds against a reviewed table of AD-relevant CVEs (`internal/patchlevel`); end-of-support DCs, CA servers and member computers |
@@ -106,6 +106,7 @@ Rules have stable `kad-<area>-<nnn>` IDs, easy-win flags, and pentest and remedi
 - GPO tampering covers `gPLink` writes on Tier-0 scope, OUned-style foreign or dangling links, GPOddity-style redirected `gPCFileSysPath`, and GPO/SYSVOL folder mismatches.
 - Hybrid checks look at writes on synced accounts' source anchor or UPN, and read the Seamless SSO key age from `unicodePwd` metadata.
 - WMI filter rules cover writable filters and DC GPOs excluded by their own filter.
+- Rights over ordinary users, computers and groups are findings in three cases only, one line per holder with counts: the holder is a group that everyone is in (`kad-pam-057`), the target is a group that is sensitive or holds rights itself (`kad-pam-058`), or the holder is a single account (`kad-pam-059`). Other delegations to groups are in the attack graph only. What Windows gives the creator of a computer account, the documented domain join and failover cluster permissions, and the rights of Exchange's own groups and Entra Connect are left out. `kad-pam-057` and `kad-pam-059` are Secure only with `--all-acls`; without it they still report grants on the domain root, OUs and the Users and Computers containers.
 
 ## Attack graph
 

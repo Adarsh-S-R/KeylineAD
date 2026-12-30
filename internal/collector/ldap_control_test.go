@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/go-ldap/ldap/v3"
 )
 
@@ -70,5 +71,33 @@ func TestControlACLsReportWhatWasNotRead(t *testing.T) {
 				t.Errorf("%s: read another replication group: %s", c.name, a.ObjectDN)
 			}
 		}
+	}
+}
+
+// The groups are asked for by SID, a few searches for many groups, and never twice.
+func TestGroupACLsAreReadInBatches(t *testing.T) {
+	var filters []string
+	dir := searchFunc(func(r *ldap.SearchRequest) (*ldap.SearchResult, error) {
+		filters = append(filters, r.Filter)
+		dn := "CN=g" + string(rune('0'+len(filters))) + ",DC=corp,DC=local"
+		return &ldap.SearchResult{Entries: []*ldap.Entry{
+			ldap.NewEntry(dn, map[string][]string{"distinguishedName": {dn}, "nTSecurityDescriptor": {string(fdTestSD(512))}}),
+			ldap.NewEntry("CN=known,DC=corp,DC=local", map[string][]string{"distinguishedName": {"CN=known,DC=corp,DC=local"}, "nTSecurityDescriptor": {string(fdTestSD(512))}}),
+			ldap.NewEntry("CN=hidden,DC=corp,DC=local", map[string][]string{"distinguishedName": {"CN=hidden,DC=corp,DC=local"}}),
+		}}, nil
+	})
+	sids := make([]string, 250)
+	for i := range sids {
+		sids[i] = "S-1-5-32-556"
+	}
+	acls, err := (&Client{conn: dir, baseDN: "DC=corp,DC=local"}).CollectGroupACLs(sids, []model.ObjectACL{{ObjectDN: "cn=KNOWN,DC=corp,DC=local"}})
+	if err != nil || len(filters) != 3 || !strings.HasPrefix(filters[0], "(|(objectSid=S-1-5-32-556)") {
+		t.Fatalf("%d searches, err %v", len(filters), err)
+	}
+	if len(acls) != 3 || acls[0].ObjectType != "group" || acls[0].OwnerSID == "" {
+		t.Errorf("got %+v", acls)
+	}
+	if more, err := (&Client{conn: dir}).CollectGroupACLs(nil, nil); more != nil || err != nil || len(filters) != 3 {
+		t.Error("a search without groups")
 	}
 }
