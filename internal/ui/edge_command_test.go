@@ -125,3 +125,67 @@ if (tools({ tgtName: "Servers", tgtKind: "OU", tgtDN: "OU=Servers,DC=corp,DC=loc
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// A cleanup step has to put back what was there before, so the steps read the old value first and
+// never wipe entries that somebody else made.
+func TestCleanupRestoresTheOldState(t *testing.T) {
+	runEdgeJS(t, intelHelpers+`
+// before checks that a line that reads or restores a value is there, and comes before or after another.
+const order = (what, text, ...res) => {
+  const all = lines(text);
+  let at = -1;
+  for (const re of res) {
+    const i = all.findIndex((l, n) => n > at && re.test(l));
+    if (i < 0) { fail(what + " lacks " + re + " in this order: " + all.join("\n")); return; }
+    at = i;
+  }
+};
+const pki = ",CN=Public Key Services,CN=Services,CN=Configuration,DC=corp,DC=local";
+const bob = ["User", "bob@CORP.LOCAL"];
+const ws = ["Computer", "WS01.CORP.LOCAL"];
+
+order("RBCD on Windows", steps("GenericAll", ...bob, ...ws).windowsSteps, /^Get-ADComputer 'WS01' -Properties PrincipalsAllowedToDelegateToAccount$/,
+  /^Set-ADComputer 'WS01' -PrincipalsAllowedToDelegateToAccount \(Get-ADComputer/, /^Set-ADComputer 'WS01' -PrincipalsAllowedToDelegateToAccount '<old_account>'$/, /^Set-ADComputer 'WS01' -Clear /);
+
+const read = /^Get-DomainObject -Identity 'IT' -SecurityMasks Owner$/, take = /^Set-DomainObjectOwner -Identity 'IT' -OwnerIdentity 'bob'$/, give = /^Set-DomainObjectOwner -Identity 'IT' -OwnerIdentity '<original_owner>'$/;
+for (const kind of ["WriteOwner", "WriteOwnerLimitedRights"]) {
+  const r = steps(kind, ...bob, "Group", "IT@CORP.LOCAL");
+  order(kind + " on Windows", r.windowsSteps, read, take, give);
+  order(kind + " on Linux", r.linuxSteps, / set owner 'IT' 'bob'$/, / set owner 'IT' '<original_owner>'$/);
+}
+
+for (const kind of ["ESC9", "ESC10", "ESC16"]) {
+  const r = steps(kind, ...bob, "EnterpriseCA", "corp-CA");
+  order(kind + " on Linux", r.linuxSteps, /^certipy account read .* -user '<victim>'$/, /-user '<victim>' -upn Administrator$/, /^certipy req /, /-user '<victim>' -upn '<old_upn>'$/, /^certipy auth /);
+  order(kind + " on Windows", r.windowsSteps, /^Get-DomainObject -Identity '<victim>' -Properties userprincipalname$/, /userprincipalname='Administrator'/, /^Certify\.exe request /, /userprincipalname='<old_upn>'/, /^Rubeus\.exe asktgt \/user:Administrator /);
+}
+
+order("ESC7 on Windows", steps("ESC7", ...bob, "EnterpriseCA", "corp-CA").windowsSteps, / --esc6$/, / --officer /, / --template SubCA$/, / --esc6$/);
+
+for (const kind of ["CoerceAndRelayNTLMToLDAP", "CoerceAndRelayNTLMToLDAPS"]) {
+  const r = steps(kind, "Group", "Authenticated Users", ...ws).linuxSteps;
+  order(kind, r, /--delegate-access$/, / -u '<admin>' .* remove rbcd 'WS01\$' '<new_computer\$>'$/, / -u '<admin>' .* remove object 'CN=<new_computer>,CN=Computers,DC=corp,DC=local'$/);
+  order(kind, r, /--shadow-credentials /, /^pywhisker\.py .* -u '<admin>' .*--target 'WS01\$' --action list$/, /^pywhisker\.py .* -u '<admin>' .*--target 'WS01\$' --action remove --device-id <device_id>$/);
+}
+
+for (const [name, tgtKind, dn, change, undo] of [
+  ["NTAuthCertificates", "Container", "CN=NTAuthCertificates" + pki, / cACertificate --raw --b64 .*<your_ca_certificate_b64>/, / cACertificate --raw --b64 -v '<certificate_there_now_b64>'$/],
+  ["Root", "Container", "CN=Root,CN=Certification Authorities" + pki, / cACertificate --raw --b64 .*<your_ca_certificate_b64>/, / cACertificate --raw --b64 -v '<certificate_there_now_b64>'$/],
+  ["corp-CA", "EnterpriseCA", "CN=corp-CA,CN=Enrollment Services" + pki, / certificateTemplates .*'<template>'$/, / certificateTemplates -v '<template_there_now>'$/],
+  ["1.2.3", "Container", "CN=1.2.3,CN=OID" + pki, / msDS-OIDToGroupLink -v /, / msDS-OIDToGroupLink$/]
+]) {
+  order(name + " on Linux", steps("GenericAll", ...bob, tgtKind, name, { tgtDN: dn }).linuxSteps, / get object /, change, undo);
+}
+for (const name of ["NTAuthCertificates", "Root,CN=Certification Authorities"]) {
+  const dn = "CN=" + name + pki;
+  order(name + " on Windows", steps("GenericAll", ...bob, "Container", "x", { tgtDN: dn }).windowsSteps, /^certutil -dspublish /, /^certutil -viewdelstore "ldap:\/\/\/CN=.*\?cACertificate\?base\?objectClass=certificationAuthority"$/);
+}
+const oid = steps("GenericAll", ...bob, "Container", "1.2.3", { tgtDN: "CN=1.2.3,CN=OID" + pki }).windowsSteps;
+order("issuance policy on Windows", oid, /^Get-ADObject .* -Properties msDS-OIDToGroupLink$/, / -Replace /, / -Clear msDS-OIDToGroupLink$/);
+if (!/old value/.test(oid)) fail("issuance policy on Windows: a link that was there is wiped");
+
+const link = steps("WriteGPLink", ...bob, "OU", "Servers", { tgtDN: "OU=Servers,DC=corp,DC=local" }).windowsSteps;
+order("GPO link on Windows", link, /^SharpGPOAbuse/, /^New-GPLink/, /^Remove-GPLink/, /^gpmc\.msc$/);
+process.exit(bad ? 1 : 0);
+`)
+}
