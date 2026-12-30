@@ -31,13 +31,24 @@ func TestImportUploadLimit(t *testing.T) {
 	}
 	defer st.Close()
 	h := NewServer(st).Handler()
-	body := io.LimitReader(spaces{}, maxImportUpload+1)
-	req := httptest.NewRequest("POST", "http://127.0.0.1:8080/api/v1/import/bloodhound", body)
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "too large") {
-		t.Fatalf("upload of %d bytes: %d %s", maxImportUpload+1, rec.Code, rec.Body)
+	form := "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"bh.zip\"\r\n\r\n"
+	for contentType, body := range map[string]io.Reader{
+		"application/json":                io.LimitReader(spaces{}, maxImportUpload+1),
+		"multipart/form-data; boundary=b": io.MultiReader(strings.NewReader(form), io.LimitReader(spaces{}, maxImportUpload)),
+	} {
+		req := httptest.NewRequest("POST", "http://127.0.0.1:8080/api/v1/import/bloodhound", body)
+		req.Header.Set("Content-Type", contentType)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s upload over the limit: %d %s", contentType, rec.Code, rec.Body)
+		}
+		// The message says the limit and the way around it.
+		for _, want := range []string{"too large", "128 MB", "kad import"} {
+			if !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("%s upload over the limit: %s, want %q in it", contentType, rec.Body, want)
+			}
+		}
 	}
 	if maxImportUpload > 128<<20 {
 		t.Fatalf("upload limit %d MiB, want at most 128 MiB", maxImportUpload>>20)

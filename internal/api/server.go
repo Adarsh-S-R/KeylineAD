@@ -920,6 +920,16 @@ func (s *Server) handleNodeTag(w http.ResponseWriter, r *http.Request) {
 // command line (kad import).
 const maxImportUpload = 128 << 20
 
+// uploadError is the message for a failed import upload. An upload over the cap says what the cap
+// is and how to import the file anyway; any other error keeps its own text after prefix.
+func uploadError(prefix string, err error) string {
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		return fmt.Sprintf("the upload is too large: the web UI and the API take up to %d MB. Import bigger files on the command line: kad import <file>", maxImportUpload>>20)
+	}
+	return prefix + err.Error()
+}
+
 func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxImportUpload)
 	defer r.Body.Close()
@@ -929,7 +939,7 @@ func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) 
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.Contains(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(maxImportUpload); err != nil {
-			writeErr(w, http.StatusBadRequest, "multipart parse failed: "+err.Error())
+			writeErr(w, http.StatusBadRequest, uploadError("multipart parse failed: ", err))
 			return
 		}
 		f, _, err := r.FormFile("file")
@@ -946,7 +956,7 @@ func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) 
 	} else {
 		raw, err = io.ReadAll(r.Body)
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
+			writeErr(w, http.StatusBadRequest, uploadError("", err))
 			return
 		}
 	}
