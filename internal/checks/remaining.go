@@ -251,16 +251,40 @@ func rodcs(data *model.ScanData) []model.DomainController {
 	return out
 }
 
+// replicationPolicyUnread reports whether neither list of the RODC's password replication policy
+// was read. A new RODC has default groups in both. The Entra Kerberos object is no host.
+func replicationPolicyUnread(dc model.DomainController) bool {
+	return len(dc.RevealOnDemand) == 0 && len(dc.NeverReveal) == 0 && !dc.IsEntraKerberos()
+}
+
+func replicationPolicyReason(unread []string) string {
+	sort.Strings(unread)
+	return "the password replication policy of " + strings.Join(unread, ", ") + " (msDS-RevealOnDemandGroup, msDS-NeverRevealGroup) came back empty; an RODC has default entries in both, so it was not read"
+}
+
+// deniedRODCGroup returns the Denied RODC Password Replication Group (RID 572) of the domain the
+// RODC with the given DN is in, or nil.
+func deniedRODCGroup(data *model.ScanData, rodcDN string) *model.Group {
+	for i, g := range data.Groups {
+		if strings.HasSuffix(g.SID, "-572") && sameDomain(data, g.DN, rodcDN) {
+			return &data.Groups[i]
+		}
+	}
+	return nil
+}
+
+// sameDomain reports whether two objects are in one domain. Data of one domain is not compared.
+func sameDomain(data *model.ScanData, dn, other string) bool {
+	return len(data.ExtraDomains) == 0 || strings.EqualFold(acl.DNDomain(dn), acl.DNDomain(other))
+}
+
 // rodcDenied returns the test for whether the RODC may not cache the account or group with the
 // given DN: it is, directly or nested, in the RODC's msDS-NeverRevealGroup or in the Denied RODC
 // Password Replication Group. Deny wins over the allowed list.
 func rodcDenied(data *model.ScanData, dc model.DomainController) func(dn string) bool {
 	deny := append([]string(nil), dc.NeverReveal...)
-	for _, g := range data.Groups {
-		if strings.HasSuffix(g.SID, "-572") {
-			deny = append(deny, g.DN)
-			break
-		}
+	if g := deniedRODCGroup(data, dc.DN); g != nil {
+		deny = append(deny, g.DN)
 	}
 	dGroups, dMembers := r2Expand(data, deny)
 	memberOf := map[string][]string{}
@@ -443,7 +467,12 @@ func registerRemainingChecks() {
 		}
 		privGroups, privMembers := privScope(data)
 		var affected []model.AffectedObject
+		var unread []string
 		for _, dc := range rs {
+			if replicationPolicyUnread(dc) {
+				unread = append(unread, dcName(dc))
+				continue
+			}
 			denied := rodcDenied(data, dc)
 			for _, entry := range dc.RevealOnDemand {
 				aGroups, aMembers := r2Expand(data, []string{entry})
@@ -464,10 +493,13 @@ func registerRemainingChecks() {
 				}
 			}
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		return vulnerable(len(affected), affected...)
+		if len(unread) > 0 {
+			return notEvaluable(replicationPolicyReason(unread))
+		}
+		return secure()
 	}
 
 	// Privileged Credentials Cached on RODC. The deny list does not matter here: an account added to
@@ -526,53 +558,84 @@ func registerRemainingChecks() {
 		if len(rs) == 0 {
 			return notEvaluable("no RODCs in domain")
 		}
-		var denied *model.Group
-		for i, g := range data.Groups {
-			if strings.HasSuffix(g.SID, "-572") {
-				denied = &data.Groups[i]
-				break
+		// An RODC caches only accounts of its own domain, so each domain with an RODC is judged by
+		// its own Denied group and its own RODCs.
+		var affected []model.AffectedObject
+		var noGroup, unread []string
+		done := map[string]bool{}
+		for _, first := range rs {
+			dom := ""
+			if len(data.ExtraDomains) > 0 {
+				dom = strings.ToLower(acl.DNDomain(first.DN))
 			}
-		}
-		if denied == nil {
-			return notEvaluable("Denied RODC Password Replication Group not found")
-		}
-		inDenied, _ := r2Expand(data, append([]string{denied.DN}, denied.Members...))
-		var neverAll map[string]bool
-		for _, dc := range rs {
-			g, _ := r2Expand(data, dc.NeverReveal)
-			if neverAll == nil {
-				neverAll = g
+			if done[dom] {
 				continue
 			}
-			for dn := range neverAll {
-				if !g[dn] {
-					delete(neverAll, dn)
+			done[dom] = true
+			denied := deniedRODCGroup(data, first.DN)
+			if denied == nil {
+				noGroup = append(noGroup, dcName(first))
+				continue
+			}
+			inDenied, _ := r2Expand(data, append([]string{denied.DN}, denied.Members...))
+			var neverAll map[string]bool
+			var notRead []string
+			for _, dc := range rs {
+				if !sameDomain(data, dc.DN, first.DN) {
+					continue
+				}
+				if replicationPolicyUnread(dc) {
+					notRead = append(notRead, dcName(dc))
+					continue
+				}
+				g, _ := r2Expand(data, dc.NeverReveal)
+				if neverAll == nil {
+					neverAll = g
+					continue
+				}
+				for dn := range neverAll {
+					if !g[dn] {
+						delete(neverAll, dn)
+					}
 				}
 			}
-		}
-		var affected []model.AffectedObject
-		for _, g := range data.Groups {
-			if !protectedGroup(g.SID) {
-				continue
+			for _, g := range data.Groups {
+				if !protectedGroup(g.SID) || !sameDomain(data, g.DN, first.DN) {
+					continue
+				}
+				switch {
+				case strings.HasSuffix(g.SID, "-516"), strings.HasSuffix(g.SID, "-521"),
+					g.SID == "S-1-5-32-550", g.SID == "S-1-5-32-552",
+					// Key Admins / Enterprise Key Admins are not on the default deny lists and are
+					// usually empty; their members are still covered by kad-pam-024.
+					strings.HasSuffix(g.SID, "-526"), strings.HasSuffix(g.SID, "-527"):
+					continue
+				}
+				dn := strings.ToLower(g.DN)
+				if dn != "" && (inDenied[dn] || neverAll[dn]) {
+					continue
+				}
+				if neverAll == nil && len(notRead) > 0 {
+					unread = append(unread, notRead...) // their own deny lists may hold the group
+					break
+				}
+				affected = append(affected, groupObj(g))
 			}
-			switch {
-			case strings.HasSuffix(g.SID, "-516"), strings.HasSuffix(g.SID, "-521"),
-				g.SID == "S-1-5-32-550", g.SID == "S-1-5-32-552",
-				// Key Admins / Enterprise Key Admins are not on the default deny lists and are
-				// usually empty; their members are still covered by kad-pam-024.
-				strings.HasSuffix(g.SID, "-526"), strings.HasSuffix(g.SID, "-527"):
-				continue
-			}
-			dn := strings.ToLower(g.DN)
-			if dn != "" && (inDenied[dn] || neverAll[dn]) {
-				continue
-			}
-			affected = append(affected, groupObj(g))
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		return vulnerable(len(affected), affected...)
+		if len(noGroup) > 0 {
+			reason := "Denied RODC Password Replication Group not found"
+			if len(data.ExtraDomains) > 0 {
+				reason += " in the domain of " + strings.Join(noGroup, ", ")
+			}
+			return notEvaluable(reason)
+		}
+		if len(unread) > 0 {
+			return notEvaluable(replicationPolicyReason(unread))
+		}
+		return secure()
 	}
 
 	// Exchange Groups Hold WriteDACL on the Domain (Exchange groups hold WriteDacl on the domain root)

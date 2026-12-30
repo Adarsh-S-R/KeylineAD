@@ -72,3 +72,35 @@ func TestAllowedButDeniedAdminsOnRODC(t *testing.T) {
 		t.Errorf("kad-dir-017: %s %+v", r.Outcome, r.AffectedObjects)
 	}
 }
+
+// The replication policy of an RODC has default entries in both of its lists, so two empty lists
+// were not read. The Entra Kerberos object is no host and is left out.
+func TestUnreadReplicationPolicyOfAnRODC(t *testing.T) {
+	d := r2RODCLab()
+	d.DCs[0].Hostname = "filiale1"
+	expectReason(t, "read", "kad-pam-024", d, model.OutcomeSecure, "")
+	d.DCs = append(d.DCs, model.DomainController{DN: "CN=AzureADKerberos,OU=Domain Controllers,DC=corp,DC=local", IsRODC: true})
+	expectReason(t, "with the Entra Kerberos object", "kad-pam-024", d, model.OutcomeSecure, "")
+	d.DCs = append(d.DCs, model.DomainController{Hostname: "filiale2", DN: "CN=filiale2,OU=Domain Controllers,DC=corp,DC=local", IsRODC: true})
+	expectReason(t, "one not read", "kad-pam-024", d, model.OutcomeNotEvaluable, "filiale2")
+	d.DCs[0].ManagedBy, d.DCs[2].ManagedBy = "CN=team", "CN=team"
+	expectReason(t, "one not read", "kad-dir-017", d, model.OutcomeNotEvaluable, "filiale2")
+}
+
+// Each domain has its own Denied RODC Password Replication Group.
+func TestDeniedGroupOfTheRODCsOwnDomain(t *testing.T) {
+	d := mergedForests()
+	denied := func(sid, root string, members ...string) model.Group {
+		return model.Group{SAMAccountName: "Abgelehnt", SID: sid + "-572", DN: "CN=Abgelehnt,CN=Users," + root, Members: members}
+	}
+	childAdmins, rootAdmins := "CN=Domänen-Admins,CN=Users,"+childDN, "CN=Domänen-Admins,CN=Users,"+forestRootDN
+	d.Groups = append(d.Groups, denied(forestRootSID, forestRootDN, rootAdmins), denied(childSID, childDN, childAdmins))
+	d.DCs = append(d.DCs, model.DomainController{Hostname: "filiale", SID: childSID + "-1300", DN: "CN=filiale,OU=Domain Controllers," + childDN, IsRODC: true,
+		RevealOnDemand: []string{childAdmins}, NeverReveal: []string{"CN=Abgelehnt,CN=Users," + childDN}})
+	expectReason(t, "denied in its own domain", "kad-pam-024", d, model.OutcomeSecure, "")
+	expectReason(t, "denied in its own domain", "kad-pam-022", d, model.OutcomeSecure, "")
+	d.Groups[len(d.Groups)-1].Members = nil // the child domain's group no longer holds its admins
+	d.Groups[len(d.Groups)-2].Members = append(d.Groups[len(d.Groups)-2].Members, childAdmins)
+	expectReason(t, "denied in the root only", "kad-pam-024", d, model.OutcomeVulnerable, "filiale")
+	expectReason(t, "denied in the root only", "kad-pam-022", d, model.OutcomeVulnerable, "Domänen-Admins")
+}

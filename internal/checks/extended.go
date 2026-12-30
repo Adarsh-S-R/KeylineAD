@@ -128,9 +128,13 @@ func registerExtendedChecks() {
 		}
 		privGroups, privMembers := privScope(data)
 		var affected []model.AffectedObject
+		var unread []string
 		for _, dc := range rs {
 			var reasons []string
-			if len(dc.NeverReveal) == 0 {
+			switch {
+			case replicationPolicyUnread(dc):
+				unread = append(unread, dcName(dc))
+			case len(dc.NeverReveal) == 0 && len(dc.RevealOnDemand) > 0:
 				reasons = append(reasons, "no NeverReveal deny list")
 			}
 			for _, allowed := range dc.RevealOnDemand {
@@ -147,22 +151,25 @@ func registerExtendedChecks() {
 					reasons = append(reasons, r1MemberName(data, allowed)+" is on the allowed list, and only the denied list keeps its passwords from being cached")
 				}
 			}
-			if strings.TrimSpace(dc.ManagedBy) == "" {
+			if strings.TrimSpace(dc.ManagedBy) == "" && !dc.IsEntraKerberos() {
 				reasons = append(reasons, "no ManagedBy delegation")
 			}
 			if len(reasons) > 0 {
 				affected = append(affected, model.AffectedObject{
 					ID:          dc.SID,
 					Type:        "dc",
-					DisplayName: fmt.Sprintf("%s (%s)", dc.Hostname, strings.Join(reasons, "; ")),
+					DisplayName: fmt.Sprintf("%s (%s)", dcName(dc), strings.Join(reasons, "; ")),
 					DN:          dc.DN,
 				})
 			}
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		return vulnerable(len(affected), affected...)
+		if len(unread) > 0 {
+			return notEvaluable(replicationPolicyReason(unread))
+		}
+		return secure()
 	}
 
 	// Insecure Dynamic DNS Updates Allowed (MS-DNSP DSPROPERTY_ZONE_ALLOW_UPDATE == 1).
