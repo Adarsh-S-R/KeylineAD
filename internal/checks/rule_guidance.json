@@ -1688,7 +1688,7 @@
   {
     "id": "kad-pam-013",
     "name": "Shadow Credentials Attack Possible on Tier-0 Objects",
-    "description": "Users with write access to the msDS-KeyCredentialLink attribute can add their own public keys to an account, allowing them to authenticate as that account. This is a powerful privilege escalation vector. Secure state requires removing write access to this attribute for all non-privileged users.",
+    "description": "Users with write access to the msDS-KeyCredentialLink attribute can add their own public keys to an account, allowing them to authenticate as that account. This is a powerful privilege escalation vector. Only user and computer accounts (managed service accounts included) can hold such a key, so rights on groups are not listed here. A right on AdminSDHolder is listed because SDProp copies it to every protected account within the hour. Secure state requires removing write access to this attribute for all non-privileged users.",
     "hacker_insight": "Attackers use this to perform 'Shadow Credentials' attacks, gaining persistent access to high-value accounts without needing the original password.",
     "verification_cmd": "(Get-Acl 'AD:\\<object DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "remediation_summary": "Remove write access to msDS-KeyCredentialLink for non-privileged users.",

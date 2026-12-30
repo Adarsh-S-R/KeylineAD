@@ -159,7 +159,11 @@ func TestPartnerForestAdminsInMergedImport(t *testing.T) {
 				if tc.want == model.OutcomeVulnerable {
 					want = 1
 				}
-				r := evaluate(id, Registry[id], mk(tc.sid, partnerRecord))
+				d := mk(tc.sid, partnerRecord)
+				if id == "kad-pam-013" { // a domain root holds no key credential, AdminSDHolder passes the right on
+					d.ACLs[0].ObjectDN, d.ACLs[0].ObjectType = "CN=AdminSDHolder,CN=System,"+root, "adminsdholder"
+				}
+				r := evaluate(id, Registry[id], d)
 				if r.Outcome != tc.want || r.AffectedCount != want {
 					t.Errorf("partner record=%v %s %s: got %s %d, want %s %d", partnerRecord, tc.label, id, r.Outcome, r.AffectedCount, tc.want, want)
 				}

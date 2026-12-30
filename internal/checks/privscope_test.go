@@ -34,6 +34,14 @@ func TestPrivScopeForeignForestAdmins(t *testing.T) {
 			}}},
 		}
 	}
+	// A domain root holds no key credential; AdminSDHolder passes the right on to accounts.
+	on := func(id string, d *model.ScanData) *model.ScanData {
+		d.ACLs[0].ObjectDN, d.ACLs[0].ObjectType = root, "domain"
+		if id == "kad-pam-013" {
+			d.ACLs[0].ObjectDN, d.ACLs[0].ObjectType = "CN=AdminSDHolder,CN=System,"+root, "adminsdholder"
+		}
+		return d
+	}
 	rules := []string{"kad-pam-001", "kad-pam-012", "kad-pam-013", "kad-cfg-063"}
 	for _, tc := range []struct {
 		label, sid string
@@ -54,7 +62,7 @@ func TestPrivScopeForeignForestAdmins(t *testing.T) {
 			if tc.want == model.OutcomeVulnerable {
 				want = 1
 			}
-			r1tExpect(t, tc.label, id, mk(tc.sid), tc.want, want)
+			r1tExpect(t, tc.label, id, on(id, mk(tc.sid)), tc.want, want)
 		}
 	}
 
@@ -63,6 +71,6 @@ func TestPrivScopeForeignForestAdmins(t *testing.T) {
 	d.Domain.SID = ""
 	d.Groups = nil
 	for _, id := range rules {
-		r1tExpect(t, "no domain SID", id, d, model.OutcomeSecure, 0)
+		r1tExpect(t, "no domain SID", id, on(id, d), model.OutcomeSecure, 0)
 	}
 }

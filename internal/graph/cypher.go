@@ -96,7 +96,7 @@ func BuiltinQueries() []SavedQuery {
 			Category:    "Credentials",
 			Name:        "Shadow Credentials & KeyCredentialLink Abuse",
 			Description: "Principals holding AddKeyCredentialLink or GenericWrite privilege on accounts or hosts",
-			Cypher:      "MATCH p = (s)-[r:AddKeyCredentialLink|GenericWrite]->(t) WHERE s.isTier0 = false RETURN p LIMIT 100",
+			Cypher:      "MATCH p = (s)-[r:AddKeyCredentialLink|GenericWrite]->(t) WHERE s.isTier0 = false AND t.kind =~ 'User|Computer|GMSA' RETURN p LIMIT 100",
 		},
 		{
 			ID:          "owned-principals",

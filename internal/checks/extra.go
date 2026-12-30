@@ -686,16 +686,33 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Shadow Credentials Attack Possible on Tier-0 Objects
+	// Shadow Credentials Attack Possible on Tier-0 Objects. In the schema only the user class (with
+	// computer, gMSA and dMSA below it) and msDS-Device hold msDS-KeyCredentialLink, so a right on a
+	// group or on the domain root is no way in here. AdminSDHolder cannot hold a key either, but
+	// SDProp copies its permissions to every protected account.
 	Registry["kad-pam-013"] = func(data *model.ScanData) model.CheckResult {
-		objs, collected := privilegedObjectACLs(data)
+		objs, _ := privilegedObjectACLs(data)
+		listed := len(objs) - len(dcObjectACLs(data)) // the DCs' own copies come after the ACL list
 		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
-		for _, o := range objs {
-			affected = append(affected, aclHolders(o, privOn(o.ObjectDN), func(a model.ACE) bool {
+		collected := false
+		for i, o := range objs {
+			note := ""
+			switch o.ObjectType {
+			case "user", "computer", "dc":
+			case "adminsdholder":
+				note = " (SDProp copies this right to every protected account)"
+			default:
+				continue
+			}
+			collected = collected || i < listed
+			for _, h := range aclHolders(o, privOn(o.ObjectDN), func(a model.ACE) bool {
 				canWriteKCL := a.AccessMask&aceWriteProp != 0 && (a.ObjectType == "" || strings.Contains(a.ObjectType, kclGUID))
 				return a.AccessMask&(aceGenericAll|aceGenericWrit) != 0 || canWriteKCL
-			})...)
+			}) {
+				h.DisplayName += note
+				affected = append(affected, h)
+			}
 		}
 		if len(affected) == 0 {
 			if !collected {

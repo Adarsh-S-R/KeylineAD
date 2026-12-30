@@ -202,3 +202,33 @@ func TestCypherCount(t *testing.T) {
 		}
 	}
 }
+
+// Only accounts hold a key credential: the preset must not list GenericWrite on groups or GPOs.
+func TestShadowCredentialPresetListsAccountsOnly(t *testing.T) {
+	g := &Graph{Nodes: []Node{
+		{ID: "u", Kind: "User", Name: "U", Enabled: true}, {ID: "t1", Kind: "User", Name: "T1", Enabled: true},
+		{ID: "t2", Kind: "Computer", Name: "T2", Enabled: true}, {ID: "t3", Kind: "Group", Name: "T3", Enabled: true},
+		{ID: "t4", Kind: "GPO", Name: "T4", Enabled: true},
+	}}
+	for _, id := range []string{"t1", "t2", "t3", "t4"} {
+		g.Edges = append(g.Edges, Edge{ID: "e" + id, Source: "u", Target: id, Kind: "GenericWrite", IsACL: true})
+	}
+	for _, q := range BuiltinQueries() {
+		if q.ID != "shadow-creds-acl" {
+			continue
+		}
+		res, err := ExecuteCypher(g, q.Cypher)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]bool{}
+		for _, e := range res.View.Edges {
+			got[e.Target] = true
+		}
+		if len(got) != 2 || !got["t1"] || !got["t2"] {
+			t.Fatalf("targets %v, want the user and the computer", got)
+		}
+		return
+	}
+	t.Fatal("preset not found")
+}
