@@ -163,7 +163,7 @@ func TestPoCCannotRunDirectoryNames(t *testing.T) {
 			run(k, string(poc))
 		}
 	}
-	for _, k := range []string{"GenericAll", "ReadBitLockerRecovery", "BadSuccessor", "WriteGPLink", "AdminTo", "AllowedToDelegate", "AllowedToAct", "Owns", "ReadGMSAPassword", "ESC1", "ESC4", "ESC6", "ESC7", "ESC9", "ESC10", "ESC11", "ESC13", "ESC16", "GoldenCert", relay.KindSMB, relay.KindADCSRPC} {
+	for _, k := range []string{"GenericAll", "ReadBitLockerRecovery", "BadSuccessor", "WriteGPLink", "AdminTo", "AllowedToDelegate", "AllowedToAct", "Owns", "ReadGMSAPassword", "ESC1", "ESC4", "ESC6", "ESC7", "ESC9", "ESC10", "ESC13", "ESC16", "GoldenCert", relay.KindSMB, relay.KindADCSRPC} {
 		if !kinds[k] {
 			t.Errorf("no %s command carried the payload: the lab no longer covers it", k)
 		}

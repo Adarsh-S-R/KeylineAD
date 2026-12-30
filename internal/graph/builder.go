@@ -2,6 +2,7 @@ package graph
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -923,13 +924,21 @@ func Build(data *model.ScanData) *Graph {
 		emitHostAccess(id, hostLabel, c.LocalAdmins, c.CanRDP, c.CanPSRemote, c.ExecuteDCOM, c.ActiveSessions)
 	}
 	emitShareCredentialEdges(data, samToAccountID, isPriv, func(sid string) string { return ensurePrincipalNode(sid, "", "") }, addEdge)
+	// A BloodHound import records OU and GPO owners in data.ACLs; a live LDAP scan stores them on
+	// the OU and GPO themselves. Use whichever is there.
+	ownerOf := func(dn, own string) string {
+		if o := ownerByDN[strings.ToLower(dn)]; o != "" {
+			return o
+		}
+		return own
+	}
 	for _, ou := range data.OUs {
 		id := "OU:" + strings.ToUpper(ou.DN)
-		emitACLAttackEdges(id, ou.Name, "ou", ou.ACEs, ownerByDN[strings.ToLower(ou.DN)])
+		emitACLAttackEdges(id, ou.Name, "ou", ou.ACEs, ownerOf(ou.DN, ou.OwnerSID))
 	}
 	for _, gpo := range data.GPOs {
 		id := "GPO:" + strings.Trim(strings.ToUpper(gpo.GUID), "{}")
-		emitACLAttackEdges(id, gpo.Name, "gpo", gpo.ACEs, ownerByDN[strings.ToLower(gpo.DN)])
+		emitACLAttackEdges(id, gpo.Name, "gpo", gpo.ACEs, ownerOf(gpo.DN, gpo.OwnerSID))
 	}
 
 	// GPO-derived edges: WriteGPLink (OUs, domain root, sites), site GPLink edges, and local
@@ -944,6 +953,7 @@ func Build(data *model.ScanData) *Graph {
 	}
 	fgEmitWriteGPLinkEdges(fgc, gpoByGUID)
 	fgEmitGPOLocalGroupEdges(fgc)
+	fgEmitGPOAppliesToEdges(fgc, gpoByGUID, protectedIDs)
 
 	// Inheritable delegations on OUs and the domain root (often inherit-only, so absent from the
 	// container's own effective ACEs). An unscoped
@@ -1049,20 +1059,48 @@ func Build(data *model.ScanData) *Graph {
 		} else if n := nodeMap[tgtID]; n != nil {
 			tgtName = n.Name
 		}
+		// msFVE-RecoveryPassword is a confidential attribute: reading it takes ReadProperty and
+		// Control Access on it (or on the whole object), possibly from two ACEs, or full control.
+		// This is the test kad-cfg-034 uses. 43061ac1-... is the attribute; the
+		// msFVE-RecoveryInformation class GUID (ea715d30-...) only appears as the inherited
+		// object type.
+		type blGrant struct {
+			read, ctrl, full bool
+			ace              model.ACE // the first ACE seen, for the node's name and type
+			explicit         bool      // some ACE that grants it is not inherited
+		}
+		grants := map[string]*blGrant{}
+		var order []string
 		for _, ace := range bl.ACEs {
 			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPriv(ace.PrincipalSID) {
 				continue
 			}
 			m := ace.AccessMask
 			ot := strings.ToLower(ace.ObjectType)
-			// 43061ac1-... is the msFVE-RecoveryPassword attribute; the msFVE-RecoveryInformation
-			// class GUID (ea715d30-...) only appears as the inherited object type.
-			readRecovery := m&0x10 != 0 && (ot == "" || strings.Contains(ot, "43061ac1-c8ad-4ccc-b785-2bfac20fc60a"))
-			if m&(0x10000000|0x80000000) == 0 && !readRecovery && !(m&0x100 != 0 && ot == "") {
+			onAttr := ot == "" || strings.Contains(ot, "43061ac1-c8ad-4ccc-b785-2bfac20fc60a")
+			full := m&0x10000000 != 0 || m&0xF01FF == 0xF01FF
+			read := onAttr && m&(0x10|0x80000000) != 0
+			ctrl := onAttr && m&0x100 != 0
+			if !full && !read && !ctrl {
 				continue
 			}
+			g := grants[ace.PrincipalSID]
+			if g == nil {
+				g = &blGrant{ace: ace}
+				grants[ace.PrincipalSID] = g
+				order = append(order, ace.PrincipalSID)
+			}
+			g.full, g.read, g.ctrl = g.full || full, g.read || read, g.ctrl || ctrl
+			g.explicit = g.explicit || !ace.IsInherited
+		}
+		for _, sid := range order {
+			g := grants[sid]
+			if !g.full && !(g.read && g.ctrl) {
+				continue
+			}
+			ace := g.ace
 			srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
-			addEdge(srcID, tgtID, "ReadBitLockerRecovery", true, ace.IsInherited,
+			addEdge(srcID, tgtID, "ReadBitLockerRecovery", true, !g.explicit,
 				"Readable msFVE-RecoveryInformation password for "+tgtName,
 				cmdf("bloodyAD -u '%s' -p <pass> get search --base '%s' --filter '(objectClass=msFVE-RecoveryInformation)' --attr msFVE-RecoveryPassword", nodeMap[srcID].Name, dnArg(compDN)),
 				"Restrict ReadProperty on msFVE-RecoveryInformation objects to Tier-0 administrators only")
@@ -1302,9 +1340,7 @@ func Build(data *model.ScanData) *Graph {
 
 		// CA-level ESCs end in domain logon with the issued certificate, which
 		// DCs only accept from CAs in the NTAuth store.
-		// A CA that holds every request for a manager gives a relayed request nothing.
 		ntauth := adcs.NTAuthTrusted(data, ca)
-		relayable := ntauth && !adcs.CAPendsAll(ca)
 		if ca.ArbitrarySANAllowed && ntauth && domTargetID != "" {
 			for _, sid := range esc6Enrollers(ca) {
 				srcID := ensurePrincipalNode(sid, "", "")
@@ -1314,20 +1350,11 @@ func Build(data *model.ScanData) *Graph {
 					"Disable EDITF_ATTRIBUTESUBJECTALTNAME2 on CA policy EditFlags")
 			}
 		}
-		if ca.WebEnrollmentNTLMNoBinding != nil && *ca.WebEnrollmentNTLMNoBinding && relayable && domTargetID != "" {
-			lowPriv := firstLowPrivGroup(domainSID)
-			addEdge(lowPriv, caID, "ESC8", false, false,
-				"HTTP/HTTPS /certsrv/ allows NTLM without EPA",
-				cmdf("impacket-ntlmrelayx -t http://%s/certsrv/certfnsh.asp -smb2support --adcs", ca.DNSName),
-				"Disable Web Enrollment or enforce HTTPS + EPA")
-		}
-		if ca.RPCInterfaceUnencrypted != nil && *ca.RPCInterfaceUnencrypted && relayable && domTargetID != "" {
-			lowPriv := firstLowPrivGroup(domainSID)
-			addEdge(lowPriv, caID, "ESC11", false, false,
-				"CA ICPR RPC interface allows unencrypted requests (IF_ENFORCEENCRYPTICERTREQUEST disabled)",
-				cmdf("certipy relay -target 'rpc://%s' -ca '%s' -template DomainController", ca.DNSName, ca.Name),
-				"Enable IF_ENFORCEENCRYPTICERTREQUEST on CA InterfaceFlags and restart certsvc")
-		}
+		// ESC8 (web enrollment) and ESC11 (RPC) are relay attacks: they need a computer that can
+		// be coerced, NTLM that is not refused and a template that computer can enroll in. The
+		// relay package checks all of that and emits CoerceAndRelayNTLMToADCS(RPC) edges below;
+		// a blanket Domain Users -> CA edge here gave every user a Tier-0 path even where
+		// nothing could be relayed. The ESC8/ESC11 rules still report the CA setting itself.
 	}
 
 	forests := map[string]bool{}
@@ -1377,16 +1404,22 @@ func Build(data *model.ScanData) *Graph {
 		}
 
 		// ESC4: a non-privileged principal can rewrite this published template into ESC1. It
-		// still has to enroll at a publishing CA that is in NTAuth, so gate it like ESC1.
-		if controllers := templateControllers(tmpl); len(controllers) > 0 {
-			allowed, cas := adcs.Enrollment(data, tmpl, true, controllers, groupsOf)
-			if len(allowed) > 0 {
-				for _, caID := range caIDsFor(cas, targetCAIDs) {
-					addEdge(tmplID, caID, "ESC4", false, false,
-						fmt.Sprintf("ESC4: modifiable template %s published on an NTAuth CA can be reconfigured into ESC1", tmpl.Name),
-						cmdf("certipy template -u user@%s -p pass -template '%s' -save-old && certipy req -u user@%s -p pass -ca %s -template '%s'%s -upn Administrator@%s", domainFQDN, tmpl.Name, domainFQDN, caNameArg, tmpl.Name, keySizeFlag, domainFQDN),
-						"Restrict WriteDacl/WriteOwner/WriteProperty/GenericAll on template "+tmpl.Name+" to Tier-0")
-				}
+		// still has to enroll at a publishing CA that is in NTAuth, so gate it like ESC1. The
+		// edge runs from each such principal straight to the CA, as BloodHound's ADCSESC4 does:
+		// hung on the template node, it was also open to everyone with an Enroll edge into that
+		// node, though enrolling does not let anyone rewrite the template.
+		controllers := templateControllers(tmpl)
+		for _, sid := range slices.Sorted(maps.Keys(controllers)) {
+			allowed, cas := adcs.Enrollment(data, tmpl, true, map[string]string{sid: controllers[sid]}, groupsOf)
+			if len(allowed) == 0 {
+				continue
+			}
+			srcID := ensurePrincipalNode(sid, controllers[sid], "")
+			for _, caID := range caIDsFor(cas, targetCAIDs) {
+				addEdge(srcID, caID, "ESC4", true, false,
+					fmt.Sprintf("ESC4: %s can modify template %s, published on an NTAuth CA, and reconfigure it into ESC1", nodeMap[srcID].Name, tmpl.Name),
+					cmdf("certipy template -u user@%s -p pass -template '%s' -save-old && certipy req -u user@%s -p pass -ca %s -template '%s'%s -upn Administrator@%s", domainFQDN, tmpl.Name, domainFQDN, caNameArg, tmpl.Name, keySizeFlag, domainFQDN),
+					"Restrict WriteDacl/WriteOwner/WriteProperty/GenericAll on template "+tmpl.Name+" to Tier-0")
 			}
 		}
 
@@ -1869,13 +1902,6 @@ func goEdgeNum(id string) int {
 		return 1 << 30
 	}
 	return n
-}
-
-func firstLowPrivGroup(domainSID string) string {
-	if domainSID != "" {
-		return domainSID + "-513"
-	}
-	return "S-1-5-11"
 }
 
 // aceLabel renders "<rights> ACE (<objectType>) on <suffix>", dropping the

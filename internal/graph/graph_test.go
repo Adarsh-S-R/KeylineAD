@@ -329,7 +329,7 @@ func TestWriteupsGraphEdgesCoverage(t *testing.T) {
 				ObjectDN:   "CN=2026{guid},CN=FIN-FS01,OU=Servers,DC=avenford,DC=hsm",
 				ObjectType: "bitlocker",
 				ACEs: []model.ACE{
-					{PrincipalSID: "S-1-5-21-1-2-3-1102", PrincipalType: "User", IsAllow: true, AccessMask: 0x10},
+					{PrincipalSID: "S-1-5-21-1-2-3-1102", PrincipalType: "User", IsAllow: true, AccessMask: 0x10 | 0x100},
 				},
 			},
 		},
@@ -449,10 +449,15 @@ func TestGOADGraphEdgesAddSelfESC4ESC11AndAltSec(t *testing.T) {
 	for _, e := range g.Edges {
 		seen[e.Kind] = true
 	}
-	for _, want := range []string{"AddSelf", "ESC4", "ESC11", "WriteAltSecurityIdentities"} {
+	for _, want := range []string{"AddSelf", "ESC4", "WriteAltSecurityIdentities"} {
 		if !seen[want] {
 			t.Fatalf("expected edge kind %q in graph, got %v", want, seen)
 		}
+	}
+	// ESC11 is a relay: with no computer that could be coerced and relayed to the CA there is no
+	// path, only the CA setting (the ESC11 rule reports it).
+	if seen["ESC11"] || seen["CoerceAndRelayNTLMToADCSRPC"] {
+		t.Fatalf("ESC11 edge without a relay victim: %v", seen)
 	}
 	if g.Stats.PathCount == 0 {
 		t.Fatalf("expected Tier-0 shortest path via AddSelf / ESC4 / WriteAltSecurityIdentities")

@@ -16,14 +16,14 @@ func BuiltinQueries() []SavedQuery {
 			ID:          "tier0-shortest",
 			Category:    "Privilege Escalation",
 			Name:        "Shortest Paths to Tier-0",
-			Description: "All shortest privilege escalation paths from non-privileged principals to Tier-0 assets",
+			Description: "All shortest privilege escalation paths from non-privileged principals to Tier-0 assets (attack edges only, as in the path count)",
 			Cypher:      "MATCH p = shortestPath((s)-[*1..]->(t {isTier0:true})) WHERE s.isTier0 = false RETURN p LIMIT 100",
 		},
 		{
 			ID:          "owned-to-tier0",
 			Category:    "Owned Foothold",
 			Name:        "Shortest Paths from Owned Principals to Tier-0",
-			Description: "Attack chains starting from compromised (Owned) principals to Tier-0 targets",
+			Description: "Attack chains starting from compromised (Owned) principals to Tier-0 targets (attack edges only, as in the path count)",
 			Cypher:      "MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p LIMIT 100",
 		},
 		{
@@ -51,8 +51,8 @@ func BuiltinQueries() []SavedQuery {
 			ID:          "adcs-esc",
 			Category:    "ADCS",
 			Name:        "ADCS Escalation Paths (ESC1-ESC13)",
-			Description: "Certificate template enrollment, CA misconfigurations, and privilege escalation chains",
-			Cypher:      "MATCH p = (s)-[r:Enroll|ESC1|ESC2|ESC3|ESC4|ESC6|ESC7|ESC8|ESC9|ESC10|ESC11|ESC13|ESC16|GoldenCert|WriteProperty*1..3]->(t) RETURN p LIMIT 100",
+			Description: "Certificate template enrollment, CA misconfigurations, relay to AD CS (ESC8/ESC11), and privilege escalation chains",
+			Cypher:      "MATCH p = (s)-[r:Enroll|ESC1|ESC2|ESC3|ESC4|ESC6|ESC7|ESC9|ESC10|ESC13|ESC16|CoerceAndRelayNTLMToADCS|CoerceAndRelayNTLMToADCSRPC|GoldenCert|WriteProperty*1..3]->(t) RETURN p LIMIT 100",
 		},
 		{
 			ID:          "delegation-paths",
@@ -154,6 +154,10 @@ type parsedMatch struct {
 	// countCol is set when RETURN is a single count(...) aggregate; it holds
 	// the result column name.
 	countCol string
+	// attackOnly is set for a directed search to {isTier0:true} with no relationship types:
+	// it follows the solver's rules (see tier0Search), so it lists the same routes the path
+	// count does.
+	attackOnly bool
 }
 
 // maxCountRows bounds how many matches a count() query will enumerate.
@@ -311,6 +315,9 @@ func ExecuteCypherContext(ctx context.Context, g *Graph, query string) (CypherRe
 			if _, ok := reach[n.ID]; !ok {
 				continue
 			}
+			if pm.attackOnly && (!goStartKind(n.Kind) || !goTraversable(n)) {
+				continue // the solver starts only from enabled users, computers, groups and gMSAs
+			}
 			if matchNodeSpec(n, pm.left) && (pm.left.alias == pm.right.alias || pm.where.couldMatch(pm.left.alias, &n)) {
 				starts = append(starts, n)
 			}
@@ -431,7 +438,7 @@ func cypherReach(g *Graph, adj map[string][]Edge, pm parsedMatch) map[string]int
 	radj := map[string][]string{}
 	for src, es := range adj {
 		for _, e := range es {
-			if matchRelKinds(e.Kind, pm.rel.kinds) {
+			if matchRelKinds(e.Kind, pm.rel.kinds) && (!pm.attackOnly || Traversable(e.Kind)) {
 				radj[e.Target] = append(radj[e.Target], src)
 			}
 		}
@@ -497,7 +504,7 @@ func bfsCypherPaths(
 			if budget.spend() {
 				return
 			}
-			if !matchRelKinds(e.Kind, pm.rel.kinds) {
+			if !matchRelKinds(e.Kind, pm.rel.kinds) || (pm.attackOnly && !Traversable(e.Kind)) {
 				continue
 			}
 			if containsStr(cur.nodes, e.Target) {
@@ -529,6 +536,9 @@ func bfsCypherPaths(
 
 			if d, ok := reach[e.Target]; !ok || nextDepth+d > pm.rel.maxHops {
 				continue // no matching end node within the hop bound from here
+			}
+			if pm.attackOnly && !goEntersAsHop(e, nextNode) {
+				continue // an attack path does not pass through here
 			}
 			if !visited[e.Target] && nextDepth < pm.rel.maxHops {
 				visited[e.Target] = true
@@ -566,6 +576,7 @@ func parseCypher(raw string) (parsedMatch, error) {
 		return pm, err
 	}
 	pm.where = where
+	pm.attackOnly = tier0Search(pm)
 	if pm.pathVar != "" {
 		aliases[pm.pathVar] = true
 	}
@@ -592,6 +603,25 @@ func parseCypher(raw string) (parsedMatch, error) {
 		}
 	}
 	return pm, nil
+}
+
+// tier0Search reports whether a pattern asks for attack paths to Tier-0: a directed relationship
+// with no types listed, ending on a node that must be Tier-0 ({isTier0:true} or
+// {highvalue:true}). Such a search follows what the attack-path solver follows: no
+// informational edge (GetChanges or CreateChild alone), no disabled account as a hop, and starts
+// only from the principals the solver starts from (enabled users, computers, groups and gMSAs).
+// Without that, the Tier-0 presets listed routes that the path count and the report leave out.
+// A query that lists its relationship types, or is undirected, is taken as written.
+func tier0Search(pm parsedMatch) bool {
+	if pm.rel == nil || pm.right == nil || pm.rel.bidirectional || len(pm.rel.kinds) > 0 {
+		return false
+	}
+	for k, v := range pm.right.props {
+		if (strings.EqualFold(k, "isTier0") || strings.EqualFold(k, "highvalue")) && valuesEqual(v, true) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseCypherPattern(raw string) (parsedMatch, error) {

@@ -21,7 +21,8 @@ import (
 //   - DCSync only for principals that hold both GetChanges and GetChangesAll (through groups);
 //   - Tier-0 tagging from BloodHound's Tier Zero selectors plus its expansion: members of
 //     Tier-0 groups, OU ancestors of Tier-0 objects, container ancestors of Tier-0 objects that
-//     inherit ACEs, and GPOs linked to Tier-0 OUs or domains.
+//     inherit ACEs, GPOs linked to Tier-0 OUs or domains, and GPOs that apply to protected
+//     Tier-0 accounts (GPOAppliesTo).
 
 // nonTraversableKinds are informational edges: they are drawn and queryable but an attack path
 // never follows them (BloodHound treats them the same way). GetChanges / GetChangesAll alone
@@ -455,6 +456,7 @@ func (c *postCtx) tierZero() {
 	containsDown := map[string][]string{}
 	containsUp := map[string][]string{}
 	gplinkUp := map[string][]string{}
+	appliesUp := map[string][]string{} // protected object -> GPOs that apply to it
 	for _, e := range c.g.Edges {
 		switch e.Kind {
 		case "MemberOf":
@@ -469,6 +471,8 @@ func (c *postCtx) tierZero() {
 			containsUp[e.Target] = append(containsUp[e.Target], e.Source)
 		case "GPLink":
 			gplinkUp[e.Target] = append(gplinkUp[e.Target], e.Source)
+		case "GPOAppliesTo":
+			appliesUp[e.Target] = append(appliesUp[e.Target], e.Source)
 		}
 	}
 	// Children: members of Tier-0 groups (transitively) and objects inside Tier-0 OUs/containers.
@@ -514,6 +518,11 @@ func (c *postCtx) tierZero() {
 		}
 		if n.Kind == "Domain" || n.Kind == "OU" {
 			linked(id)
+		}
+		// A GPO that applies to a protected Tier-0 account is Tier-0, as BloodHound tags the
+		// GPOs linked above it; the account's missing Contains edge must not hide it.
+		for _, gpo := range appliesUp[id] {
+			parents[gpo] = true
 		}
 		seen := map[string]bool{id: true}
 		frontier := []string{id}
