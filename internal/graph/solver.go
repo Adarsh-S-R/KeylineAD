@@ -883,9 +883,9 @@ func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView
 	return view
 }
 
-// ResolveNode resolves a node by exact ID or name, then by unique account name (the part before
-// "@"), then by a unique name prefix or substring (case-insensitive). An ambiguous query
-// resolves to nothing; ResolveNodeQuery says why.
+// ResolveNode resolves a node by exact ID, then by exact name, then by unique account name (the
+// part before "@"), then by a unique name prefix or substring (case-insensitive). An ambiguous
+// query resolves to nothing; ResolveNodeQuery says why.
 func ResolveNode(g *Graph, query string) (Node, bool) {
 	n, err := ResolveNodeQuery(g, query)
 	return n, err == nil
@@ -897,10 +897,19 @@ func ResolveNodeQuery(g *Graph, query string) (Node, error) {
 	if q == "" || g == nil {
 		return Node{}, fmt.Errorf("empty node query")
 	}
-	for _, n := range g.Nodes {
-		if strings.ToLower(n.ID) == q || strings.ToLower(n.Name) == q {
+	// An ID is exact. A name can belong to two nodes: an Enterprise CA, for one, shares its name with
+	// the CA's container in the directory, and the CA is the one that has the attack edges.
+	named := -1
+	for i, n := range g.Nodes {
+		if strings.ToLower(n.ID) == q {
 			return n, nil
 		}
+		if strings.ToLower(n.Name) == q && (named < 0 || (g.Nodes[named].Kind == "Container" && n.Kind != "Container")) {
+			named = i
+		}
+	}
+	if named >= 0 {
+		return g.Nodes[named], nil
 	}
 	tiers := []func(name string) bool{
 		func(name string) bool { return strings.SplitN(name, "@", 2)[0] == q },

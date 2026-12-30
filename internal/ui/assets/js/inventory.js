@@ -1,4 +1,4 @@
-import { state, hooks, qs, el, api, buildEmptyNotice, showToast, setContainerLoader } from "./state.js";
+import { state, hooks, qs, setNodeField, el, api, buildEmptyNotice, showToast, setContainerLoader } from "./state.js";
 
 const INV_COLUMNS = {
   accounts: ["SAMAccountName", "DisplayName", "UPN", "IsEnabled", "AdminCount", "DelegationType", "SPNs", "SID"],
@@ -126,6 +126,16 @@ function graphFocusTarget(row) {
   if (state.invType === "sites") return row.Name ? `Site ${row.Name}` : "";
   if (state.invType === "msas") return row.SID || row.SAMAccountName || "";
   return row.SID || row.Name || row.SAMAccountName || row.Hostname || row.PartnerDN || "";
+}
+
+// graphNodeId is the graph's own ID for an object without a SID. Many GPOs and OUs share a name.
+function graphNodeId(row) {
+  if (row.SID) return row.SID;
+  if (state.invType === "gpos" && row.GUID) return `GPO:${row.GUID.replace(/[{}]/g, "")}`;
+  if (state.invType === "cas" && row.Name) return `CA:${row.Name}`;
+  if (state.invType === "ous" && row.DN) return `OU:${row.DN}`;
+  if (state.invType === "sites" && row.DN) return `SITE:${row.DN}`;
+  return "";
 }
 
 const INV_TYPE_LABELS = {
@@ -324,7 +334,7 @@ export function openInvInspector(row) {
       state.graphMode = "node";
       hooks.syncGraphModeBtns();
       const inp = qs("graphFocusInput");
-      if (inp) inp.value = target;
+      if (inp) setNodeField(inp, target, graphNodeId(row));
       document.querySelector('.nav-item[data-tab="graph"]')?.click();
     };
   }

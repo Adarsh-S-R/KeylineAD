@@ -47,6 +47,19 @@ export const TAB_TITLES = {
 
 export const qs = (id) => document.getElementById(id);
 
+// Two objects can share a name (a CA and its container in the directory), so a field filled with a
+// picked object also remembers its ID. nodeQuery gives that ID for as long as the name stands there
+// untouched, and otherwise what the reader typed.
+export function setNodeField(field, name, id) {
+  field.value = name || id || "";
+  Object.assign(field.dataset, { nodeName: field.value.trim(), nodeId: id || "", nodeScan: state.activeScanId || "" });
+}
+export function nodeQuery(field) {
+  const typed = field.value.trim();
+  const d = field.dataset;
+  return typed && d.nodeId && d.nodeName === typed && d.nodeScan === state.activeScanId ? d.nodeId : typed;
+}
+
 // outcomeLabel renders a rule outcome as plain text with a small mark. Severity is the coloured
 // pill in tables; the outcome stays quiet so a row never shows two red pills.
 export function outcomeLabel(outcome) {

@@ -197,6 +197,24 @@ func TestHardenResolveNodeAmbiguous(t *testing.T) {
 	}
 }
 
+// A SharpHound import holds a CA twice under one name: the CA and its container in the directory.
+func TestResolveNodeWithSharedName(t *testing.T) {
+	container := Node{ID: "ACL:CN=CORP-CA,CN=ENROLLMENT SERVICES", Kind: "Container", Name: "corp-ca"}
+	ca, user := Node{ID: "CA:CORP-CA", Kind: "EnterpriseCA", Name: "CORP-CA"}, Node{ID: "U1", Kind: "User", Name: "BOB@CORP.LOCAL"}
+	odd := Node{ID: "U2", Kind: "User", Name: "CA:CORP-CA"} // a name that is another node's ID
+	for _, nodes := range [][]Node{{container, odd, ca, user}, {user, ca, odd, container}} {
+		g := &Graph{Nodes: nodes, Edges: []Edge{{ID: "e1", Source: "U1", Target: ca.ID, Kind: "ESC4"}}}
+		for q, want := range map[string]string{"CORP-CA": ca.ID, "ca:corp-ca": ca.ID, container.ID: container.ID} {
+			if n, ok := ResolveNode(g, q); !ok || n.ID != want {
+				t.Errorf("%q gives %q, want %q", q, n.ID, want)
+			}
+		}
+		if v := FindPath(g, "bob", "CORP-CA", "all", 6); len(v.Paths) != 1 {
+			t.Errorf("no path to the CA by its name: %+v", v)
+		}
+	}
+}
+
 func TestHardenTier0Rules(t *testing.T) {
 	d := hdDomain()
 	stale := hdUser("exadmin", 1600)

@@ -1,4 +1,4 @@
-import { state, qs, el, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
+import { state, qs, setNodeField, nodeQuery, el, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
 import { getEdgeIntel } from "./edge-intel.js";
 import { renderChecks, renderSteps, renderNotes } from "./edge-panel.js";
 import { EDGE_FAMILIES, EDGE_FAMILY_COLORS, NODE_COLORS, edgeFamily, isDangerEdge, shortEdgeLabel, nodeDisplayKind, propLabel, formatPropValue } from "./ad-meta.js";
@@ -195,7 +195,8 @@ export async function loadGraph() {
   setContainerLoader(wrap, true, "Mapping attack graph...", GRAPH_MODE_LABELS[state.graphMode] || state.graphMode);
   try {
     const params = new URLSearchParams({ mode: state.graphMode });
-    if (qs("graphFocusInput").value) params.set("node", qs("graphFocusInput").value.trim());
+    const focus = nodeQuery(qs("graphFocusInput"));
+    if (focus) params.set("node", focus);
     const [view] = await Promise.all([
       api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/graph?${params}`),
       loadGraphSummary()
@@ -228,6 +229,8 @@ const GRAPH_MODE_LABELS = {
 };
 
 let graphLoadError = null;
+
+const pathToTier0 = (n) => `MATCH p = shortestPath((s {id:${JSON.stringify(n.id)}})-[*1..]->(t {isTier0:true})) RETURN p`;
 
 export async function runCypher(query) {
   if (!state.activeScanId || !query || !query.trim()) return;
@@ -269,7 +272,8 @@ export async function runPathfind(mode) {
   await withBusy(btn, "Searching...", async () => {
     try {
       // Shortest paths have no depth limit; enumerating every path stays bounded at 6 hops.
-      const params = new URLSearchParams(mode === "all" ? { from, to, mode, depth: "6" } : { from, to, mode });
+      const ends = { from: nodeQuery(qs("pfFrom")), to: nodeQuery(qs("pfTo")), mode };
+      const params = new URLSearchParams(mode === "all" ? { ...ends, depth: "6" } : ends);
       const view = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/pathfind?${params}`);
       if (view.error) showToast(view.error, true);
       const n = (view.paths || []).length;
@@ -579,8 +583,8 @@ async function showAlternative(p, alt, item) {
     selectPathEdges(route, item);
     return;
   }
-  qs("pfFrom").value = p.startName;
-  qs("pfTo").value = alt.endName;
+  setNodeField(qs("pfFrom"), p.startName, p.startId);
+  setNodeField(qs("pfTo"), alt.endName, alt.endId);
   await runPathfind("all");
   const want = (alt.edgeIds || []).join("|");
   const match = (state.graphView?.paths || []).find((x) => (x.edgeIds || []).join("|") === want);
@@ -716,15 +720,17 @@ async function openRoute(p, item) {
     selectPathEdges(p, item);
     return;
   }
-  qs("pfFrom").value = p.startName;
-  qs("pfTo").value = p.endName;
-  await runPathfind("shortest");
+  setNodeField(qs("pfFrom"), p.startName, p.startId);
+  setNodeField(qs("pfTo"), p.endName, p.endId);
   const want = (p.edgeIds || []).join("|");
-  const list = state.graphView?.paths || [];
-  const match = list.find((x) => (x.edgeIds || []).join("|") === want) || list[0];
+  const exact = () => (state.graphView?.paths || []).find((x) => (x.edgeIds || []).join("|") === want);
+  await runPathfind("shortest");
+  // The listed route is the most likely one, which can be longer than the shortest.
+  if (!exact() && p.length <= 6) await runPathfind("all");
+  const match = exact() || state.graphView?.paths?.[0];
   if (match) {
     const btn = document.querySelector(`.path-item[data-path-id="${CSS.escape(match.id)}"]`);
-    selectPathEdges({ ...match, likelihood: match.likelihood || p.likelihood }, btn);
+    selectPathEdges({ ...match, likelihood: match.likelihood || (match === exact() ? p.likelihood : 0) }, btn);
   }
 }
 
@@ -1827,25 +1833,25 @@ export function setupCanvasEvents() {
       hideContextMenu();
       if (!n) return;
       if (action === "set-from") {
-        qs("pfFrom").value = n.name;
+        setNodeField(qs("pfFrom"), n.name, n.id);
         showToast(`Pathfinder source: ${n.name}`);
       } else if (action === "set-to") {
-        qs("pfTo").value = n.name;
+        setNodeField(qs("pfTo"), n.name, n.id);
         showToast(`Pathfinder target: ${n.name}`);
       } else if (action === "path-tier0") {
-        runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..]->(t {isTier0:true})) RETURN p`);
+        runCypher(pathToTier0(n));
       } else if (action === "expand-node") {
-        qs("graphFocusInput").value = n.name;
+        setNodeField(qs("graphFocusInput"), n.name, n.id);
         state.graphMode = "node";
         syncGraphModeBtns();
         loadGraph();
       } else if (action === "outbound") {
-        qs("graphFocusInput").value = n.name;
+        setNodeField(qs("graphFocusInput"), n.name, n.id);
         state.graphMode = "outbound";
         syncGraphModeBtns();
         loadGraph();
       } else if (action === "inbound") {
-        qs("graphFocusInput").value = n.name;
+        setNodeField(qs("graphFocusInput"), n.name, n.id);
         state.graphMode = "inbound";
         syncGraphModeBtns();
         loadGraph();
@@ -1977,7 +1983,7 @@ export function setupCanvasEvents() {
     const pt = canvasToWorld(ev.clientX, ev.clientY);
     const hit = hitNode(pt);
     if (hit) {
-      qs("graphFocusInput").value = hit.name;
+      setNodeField(qs("graphFocusInput"), hit.name, hit.id);
       state.graphMode = "node";
       syncGraphModeBtns();
       loadGraph();
@@ -2145,7 +2151,7 @@ export function setupCanvasEvents() {
             setOpen(false);
             searchInput.value = n.name;
             state.selectedNodeId = n.id;
-            qs("graphFocusInput").value = n.name;
+            setNodeField(qs("graphFocusInput"), n.name, n.id);
             state.graphMode = "node";
             syncGraphModeBtns();
             loadGraph();
@@ -2354,12 +2360,12 @@ function renderNodeDetails(details) {
   t0Btn.addEventListener("click", () => toggleNodeTag(n.id, { isTier0: !n.isTier0 }));
   const startBtn = el("button", "btn btn-sm", "Set Start");
   startBtn.addEventListener("click", () => {
-    qs("pfFrom").value = n.name;
+    setNodeField(qs("pfFrom"), n.name, n.id);
     showToast(`Pathfinder source: ${n.name}`);
   });
   const tier0Btn = el("button", "btn btn-primary btn-sm", "Path to Tier-0");
   tier0Btn.addEventListener("click", () => {
-    runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..]->(t {isTier0:true})) RETURN p`);
+    runCypher(pathToTier0(n));
   });
   actRow.append(ownBtn, t0Btn, startBtn, tier0Btn);
   head.appendChild(actRow);
@@ -2369,25 +2375,25 @@ function renderNodeDetails(details) {
   const metrics = el("div", "bh-metrics-grid");
   [
     ["Transitive Inbound", String(m.transitiveInbound ?? 0), () => {
-      qs("graphFocusInput").value = n.name;
+      setNodeField(qs("graphFocusInput"), n.name, n.id);
       state.graphMode = "inbound";
       syncGraphModeBtns();
       loadGraph();
     }],
     ["Direct Inbound", String(m.directInbound ?? 0), () => {
-      qs("graphFocusInput").value = n.name;
+      setNodeField(qs("graphFocusInput"), n.name, n.id);
       state.graphMode = "node";
       syncGraphModeBtns();
       loadGraph();
     }],
     ["Direct Outbound", String(m.directOutbound ?? 0), () => {
-      qs("graphFocusInput").value = n.name;
+      setNodeField(qs("graphFocusInput"), n.name, n.id);
       state.graphMode = "outbound";
       syncGraphModeBtns();
       loadGraph();
     }],
     ["Tier-0 Reachable", m.tier0Targets ? `${m.tier0Targets} (${m.shortestHops}h)` : "0", () => {
-      runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..]->(t {isTier0:true})) RETURN p`);
+      runCypher(pathToTier0(n));
     }]
   ].forEach(([k, v, fn]) => {
     const t = el("button", "bh-metric-tile");

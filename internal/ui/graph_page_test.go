@@ -121,3 +121,46 @@ for (const [i, tab, want, never] of [
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// A CA and its container in the directory have the same name. What the reader picked is sent by its
+// ID, and only text they typed is looked up by name.
+func TestPickedObjectsAreSentByID(t *testing.T) {
+	runEdgeJS(t, pageStub+`
+globalThis.CSS = { escape: String };
+const plain = globalThis.fetch;
+let urls = [];
+globalThis.fetch = (path, opts) => { urls.push(decodeURIComponent(path) + (opts?.body || "")); return plain(path, opts); };
+const wait = () => new Promise((r) => setTimeout(r, 5));
+const ca = { id: "CA:CORP-CA", name: "CORP-CA", kind: "EnterpriseCA", enabled: true };
+const route = (id, edgeIds, summary) => ({ id, startId: "U1", startName: "BOB@CORP.LOCAL", endId: ca.id, endName: ca.name, length: edgeIds.length, edgeIds, summary });
+answers = {
+  "/details": { node: ca, metrics: {}, inbound: [], outbound: [] },
+  "/nodes?q=": { nodes: [ca] },
+  "/graph?": { nodes: [], edges: [], paths: [{ ...route("p1", ["e1"], "first"), alternatives: [route("", ["e2", "e3"], "other")] }] }
+};
+const { setupCanvasEvents, loadGraph, runPathfind } = await import("./graph.js");
+setupCanvasEvents();
+const field = (id) => document.getElementById(id);
+const sent = async (what, want, act) => {
+  urls = [];
+  await act();
+  await wait();
+  if (!urls.some((u) => u.includes(want))) fail(what + ": " + want + " was not sent: " + urls.join(" "));
+};
+await sent("a search result", "/graph?mode=node&node=CA:CORP-CA", async () => {
+  for (const f of field("bhNodeSearch").on.focus) await f();
+  field("bhSearchResults").kids[0].click();
+});
+if (field("graphFocusInput").value !== "CORP-CA") fail("the focus shows " + field("graphFocusInput").value);
+const button = (text) => field("graphSelectionInfo").all().find((e) => e.tagName === "button" && e.textContent === text);
+await sent("Path to Tier-0", 'shortestPath((s {id:\\"CA:CORP-CA\\"})', () => button("Path to Tier-0").click());
+await sent("another route", "/pathfind?from=U1&to=CA:CORP-CA&mode=all", async () => {
+  await loadGraph();
+  field("pathList").all().find((e) => e.className === "path-item path-alt").click();
+});
+await sent("a typed name", "/pathfind?from=U1&to=OTHER-CA&", () => { field("pfTo").value = "OTHER-CA"; return runPathfind("shortest"); });
+state.activeScanId = "s2";
+await sent("the same names in another scan", "/pathfind?from=BOB@CORP.LOCAL&", () => runPathfind("shortest"));
+process.exit(bad ? 1 : 0);
+`)
+}
