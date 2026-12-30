@@ -87,6 +87,45 @@ type RegistryPolEntry struct {
 // It fails when sysvolRoot has no Policies folder, so a wrong --sysvol path is never read as
 // "SYSVOL collected, nothing configured".
 func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
+	return WalkSYSVOLAs(sysvolRoot, "", gpos)
+}
+
+// WalkSYSVOLAs is WalkSYSVOL for a local copy of SYSVOL: when displayRoot is set (for example
+// \\corp.local\SYSVOL\corp.local), file names in findings and errors name the file under
+// displayRoot instead of the local copy, which is deleted after the scan.
+func WalkSYSVOLAs(sysvolRoot, displayRoot string, gpos []model.GPO) (*SysvolResult, error) {
+	result, err := walkSYSVOL(sysvolRoot, gpos)
+	if err != nil || displayRoot == "" {
+		return result, err
+	}
+	for i := range result.Cpasswords {
+		result.Cpasswords[i].File = sysvolDisplayPath(sysvolRoot, displayRoot, result.Cpasswords[i].File)
+	}
+	for i := range result.ScriptPasswords {
+		result.ScriptPasswords[i].File = sysvolDisplayPath(sysvolRoot, displayRoot, result.ScriptPasswords[i].File)
+	}
+	for i, e := range result.Errors {
+		result.Errors[i] = strings.ReplaceAll(e, sysvolRoot, displayRoot)
+	}
+	for _, s := range result.GPOSettings {
+		if s.RegistryPolErr != "" {
+			s.RegistryPolErr = strings.ReplaceAll(s.RegistryPolErr, sysvolRoot, displayRoot)
+		}
+	}
+	return result, nil
+}
+
+// sysvolDisplayPath turns a path under the local root into the same path under displayRoot,
+// with Windows separators. A path outside root is returned unchanged.
+func sysvolDisplayPath(root, displayRoot, p string) string {
+	rel, err := filepath.Rel(root, p)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return p
+	}
+	return strings.TrimRight(displayRoot, `\`) + `\` + strings.ReplaceAll(filepath.ToSlash(rel), "/", `\`)
+}
+
+func walkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 	result := &SysvolResult{
 		GPOSettings: map[string]*GPOSettings{},
 	}
@@ -134,12 +173,13 @@ func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 
 		// Machine GPT template: GptTmpl.inf
 		if p, ok := colResolveCI(gpoDir, "Machine", "Microsoft", "Windows NT", "SecEdit", "GptTmpl.inf"); ok {
-			if data, err := readFileUTF16(p); err == nil {
-				parseGptTmpl(data, settings)
+			if data, err := readFileUTF16(p); err != nil {
+				result.Errors = append(result.Errors, err.Error())
+			} else if err := parseGptTmpl(data, settings); err != nil {
+				result.Errors = append(result.Errors, p+": "+err.Error())
+			} else {
 				settings.GptTmplRead = true
 				result.FilesParsed++
-			} else {
-				result.Errors = append(result.Errors, err.Error())
 			}
 		}
 
@@ -410,9 +450,13 @@ func colRegValue(e RegistryPolEntry) (interface{}, bool) {
 	return nil, false
 }
 
-// GptTmpl.inf parser
-func parseGptTmpl(data []byte, s *GPOSettings) {
+// GptTmpl.inf parser. A [Privilege Rights] or [Group Membership] line lists every SID on one
+// line and can pass bufio's 64 KB default, which used to end the parse there silently; lines up
+// to the whole file are read now (the file itself is size-capped when read). It returns the
+// scanner's error, if any, so the caller does not count the file as read.
+func parseGptTmpl(data []byte, s *GPOSettings) error {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 64*1024), len(data)+1)
 	var section string
 	pp := &model.PasswordPolicy{}
 	lp := &model.LockoutPolicy{}
@@ -500,6 +544,7 @@ func parseGptTmpl(data []byte, s *GPOSettings) {
 	if hasLP {
 		s.LockoutPolicy = lp
 	}
+	return scanner.Err()
 }
 
 // Registry.pol parser (PReg format, see "Registry Policy File Format" in the Group Policy docs):

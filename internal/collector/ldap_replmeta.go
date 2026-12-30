@@ -193,13 +193,13 @@ func ReplMetadataTargets(data *model.ScanData, baseDN string) []ReplTarget {
 			add(ReplTarget{DN: a.DN, SID: a.SID, Kind: "account", Name: a.SAMAccountName, Tier0: a.IsPrivileged || sam == "KRBTGT" || strings.HasSuffix(a.SID, "-502") || hybrid})
 		}
 	}
-	dcDN := map[string]bool{}
-	for _, dc := range data.DCs {
-		dcDN[strings.ToLower(dc.DN)] = true
+	// DC accounts come from data.DCs: CollectComputers leaves DCs out of data.Computers. The Entra
+	// Kerberos object (CN=AzureADKerberos) is RODC-shaped but is not a DC.
+	for _, dc := range model.RealDCs(data.DCs) {
+		add(ReplTarget{DN: dc.DN, SID: dc.SID, Kind: "computer", Name: replDCName(dc), Tier0: true})
 	}
 	for _, c := range data.Computers {
-		name := strings.ToUpper(strings.TrimSuffix(c.Name, "$"))
-		if dcDN[strings.ToLower(c.DN)] || name == "AZUREADSSOACC" {
+		if strings.EqualFold(strings.TrimSuffix(c.Name, "$"), "AZUREADSSOACC") {
 			add(ReplTarget{DN: c.DN, SID: c.SID, Kind: "computer", Name: c.Name, Tier0: true})
 		}
 	}
@@ -212,4 +212,16 @@ func ReplMetadataTargets(data *model.ScanData, baseDN string) []ReplTarget {
 		add(ReplTarget{DN: g.DN, Kind: "gpo", Name: g.Name})
 	}
 	return out
+}
+
+// replDCName names a DC target by its DNS host name, or by the CN of its DN when that is empty.
+func replDCName(dc model.DomainController) string {
+	if dc.Hostname != "" {
+		return dc.Hostname
+	}
+	rdn, _, _ := strings.Cut(dc.DN, ",")
+	if k, v, ok := strings.Cut(rdn, "="); ok && strings.EqualFold(strings.TrimSpace(k), "CN") {
+		return v
+	}
+	return dc.DN
 }

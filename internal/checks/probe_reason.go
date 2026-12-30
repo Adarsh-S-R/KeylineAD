@@ -11,7 +11,7 @@ import (
 const (
 	registryDenied = "the DC did not return it over remote registry, which usually needs an administrator account"
 	ldapsSilent    = "no DC completed a TLS connection on port 636, so LDAPS is probably not set up"
-	guestRefused   = "no DC let an anonymous or Guest session list its shares, so there was nothing to test"
+	guestRefused   = "no DC answered over SMB: not reached, the anonymous or Guest session failed for a reason other than a refused logon, or it could not list the shares"
 )
 
 // notProbed is the NotEvaluable result for a value only the --profile full DC probes read. When

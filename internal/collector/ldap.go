@@ -54,10 +54,8 @@ func (c *Client) now() time.Time {
 // Connect establishes an LDAP connection and authenticates with the credential type in cfg.
 // LDAPS (636) is tried first, with certificate verification unless --tls-verify=false. A TLS
 // handshake/certificate failure always fails closed (never falls back). Plaintext LDAP (389) is
-// used as a fallback only when LDAPS itself cannot be reached (port closed/filtered): for a
-// password bind that also requires --insecure-ldap, since the password would then cross the
-// network unencrypted; a Kerberos ccache bind (no reusable cleartext secret) falls back
-// automatically, with a warning.
+// used as a fallback only when LDAPS itself cannot be reached (port closed/filtered), and for
+// any credential only with --insecure-ldap (see plaintextFallbackErr).
 func Connect(cfg *model.ScanConfig) (*Client, error) {
 	if err := validateAuth(cfg); err != nil {
 		return nil, err
@@ -69,14 +67,8 @@ func Connect(cfg *model.ScanConfig) (*Client, error) {
 
 	conn, err := dialAndBind(cfg, server, true)
 	if err != nil && errors.Is(err, errDial) {
-		if hasCertCred(cfg) {
-			return nil, fmt.Errorf("certificate logon needs LDAPS (636), which is unreachable on %s: %w", server, err)
-		}
-		if hasPasswordCred(cfg) && !cfg.InsecureLDAP {
-			return nil, fmt.Errorf(
-				"LDAPS (636) unreachable on %s, and a plaintext LDAP (389) fallback would send the "+
-					"bind password over the network unencrypted; pass --insecure-ldap if you accept "+
-					"that risk: %w", server, err)
+		if ferr := plaintextFallbackErr(cfg, server, err); ferr != nil {
+			return nil, ferr
 		}
 		term.Printf("[!] LDAPS (636) unreachable on %s; falling back to plaintext LDAP (389) - the bind credential will cross the network unencrypted\n", server)
 		var plainErr error
@@ -109,6 +101,34 @@ func Connect(cfg *model.ScanConfig) (*Client, error) {
 
 		forestRootDN: root.GetAttributeValue("rootDomainNamingContext"),
 	}, nil
+}
+
+// plaintextFallbackErr says why Connect may not fall back to plaintext LDAP (389) after LDAPS
+// (636) could not be reached, or nil when it may. A certificate logon never falls back. Every
+// other credential needs --insecure-ldap: a password would cross the network in clear, an NT
+// hash bind is an unsigned NTLM authentication an on-path attacker can relay (often of a
+// privileged auditor account), and with a ccache the whole directory read is unsigned and
+// unencrypted. Only an anonymous scan, which sends no credential, falls back on its own.
+func plaintextFallbackErr(cfg *model.ScanConfig, server string, dialErr error) error {
+	if hasCertCred(cfg) {
+		return fmt.Errorf("certificate logon needs LDAPS (636), which is unreachable on %s: %w", server, dialErr)
+	}
+	if cfg.InsecureLDAP {
+		return nil
+	}
+	var risk string
+	switch {
+	case hasPasswordCred(cfg):
+		risk = "would send the bind password over the network unencrypted"
+	case cfg.NTHash != "":
+		risk = "would send an unsigned NTLM authentication that an on-path attacker can relay to other services, and the directory data in clear"
+	case cfg.CCachePath != "":
+		risk = "would read the whole directory over an unsigned, unencrypted connection"
+	default:
+		return nil
+	}
+	return fmt.Errorf("LDAPS (636) unreachable on %s, and a plaintext LDAP (389) fallback %s; "+
+		"pass --insecure-ldap if you accept that risk: %w", server, risk, dialErr)
 }
 
 func (c *Client) Close() { c.conn.Close() }
@@ -1319,17 +1339,28 @@ func (c *Client) CollectBitLockerRecovery() ([]model.ObjectACL, error) {
 	}
 	acls := make([]model.ObjectACL, 0, len(entries))
 	for _, e := range entries {
-		dn := e.GetAttributeValue("distinguishedName")
-		owner, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-		acls = append(acls, model.ObjectACL{
-			ObjectDN:   dn,
-			ObjectType: "bitlocker",
-			OwnerSID:   owner,
-			OwnerName:  acl.WellKnownSIDName(owner),
-			ACEs:       aces,
-		})
+		acls = append(acls, parseBitLockerEntry(e))
 	}
 	return acls, nil
+}
+
+// parseBitLockerEntry reads one msFVE-RecoveryInformation entry. A scan account that may read
+// the security descriptor but not distinguishedName gets that attribute empty, so the entry's
+// own DN is used then (as ParseWMIFilterEntry does): without it the finding names no object
+// and the graph cannot find the computer the recovery object belongs to.
+func parseBitLockerEntry(e *ldap.Entry) model.ObjectACL {
+	dn := e.GetAttributeValue("distinguishedName")
+	if dn == "" {
+		dn = e.DN
+	}
+	owner, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+	return model.ObjectACL{
+		ObjectDN:   dn,
+		ObjectType: "bitlocker",
+		OwnerSID:   owner,
+		OwnerName:  acl.WellKnownSIDName(owner),
+		ACEs:       aces,
+	}
 }
 
 // dSHeuristics

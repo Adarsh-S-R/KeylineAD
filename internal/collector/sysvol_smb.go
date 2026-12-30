@@ -51,39 +51,75 @@ var sysvolFiles = []string{
 
 var sysvolScriptDirs = []string{"Machine/Scripts", "User/Scripts"}
 
+// SysvolCopy is the private local copy of SYSVOL\<domain> that FetchSYSVOLWithACLs writes.
+// The caller must call Cleanup, because the files can hold cpassword values.
+type SysvolCopy struct {
+	Root string // local temp folder holding Policies and scripts
+	// UNCRoot is the SYSVOL\<domain> folder the copy came from (\\<domain>\SYSVOL\<domain>);
+	// pass it to WalkSYSVOLAs so findings name the real file, not the temp copy.
+	UNCRoot string
+	ACLs    []model.SysvolACL
+	ACLsOK  bool // false when no SYSVOL permission could be read
+	// CapSkipped counts files that were not fetched because the copy reached its total size
+	// limit; PolicyCapSkipped is how many of them were GPO policy files (not scripts).
+	CapSkipped       int
+	PolicyCapSkipped int
+	cleanup          func()
+}
+
+// newSysvolCopy wraps a fresh temp folder. Until Cleanup runs, an interrupt (Ctrl-C) or SIGTERM
+// removes the folder too, so its cpassword files and scripts are not left behind.
+func newSysvolCopy(dir string) *SysvolCopy {
+	untrack := trackTempDir(dir)
+	return &SysvolCopy{Root: dir, cleanup: func() {
+		_ = os.RemoveAll(dir)
+		untrack()
+	}}
+}
+
+// Cleanup deletes the local copy. It is safe to call more than once.
+func (c *SysvolCopy) Cleanup() {
+	if c != nil && c.cleanup != nil {
+		c.cleanup()
+		c.cleanup = nil
+	}
+}
+
 // FetchSYSVOL downloads the policy files KeylineAD parses from \\host\SYSVOL into a private temp directory.
 // The caller must invoke cleanup, because the files can hold cpassword values.
 func FetchSYSVOL(cfg *model.ScanConfig, host string, gpos []model.GPO) (root string, cleanup func(), err error) {
-	root, _, _, cleanup, err = FetchSYSVOLWithACLs(cfg, host, gpos)
-	return root, cleanup, err
+	cp, err := FetchSYSVOLWithACLs(cfg, host, gpos)
+	if err != nil {
+		return "", nil, err
+	}
+	return cp.Root, cp.Cleanup, nil
 }
 
 // FetchSYSVOLWithACLs is FetchSYSVOL that also reads the NTFS owner and DACL of SYSVOL folders,
-// GPO files and scripts (read-only, see sysvol_acl.go). aclsOK is false when none could be read.
-func FetchSYSVOLWithACLs(cfg *model.ScanConfig, host string, gpos []model.GPO) (root string, acls []model.SysvolACL, aclsOK bool, cleanup func(), err error) {
-	root, cleanup, acls, aclsOK, err = fetchSYSVOLSession(cfg, host, gpos)
-	return root, acls, aclsOK, cleanup, err
+// GPO files and scripts (read-only, see sysvol_acl.go), and reports files cut by the size limit.
+func FetchSYSVOLWithACLs(cfg *model.ScanConfig, host string, gpos []model.GPO) (*SysvolCopy, error) {
+	return fetchSYSVOLSession(cfg, host, gpos)
 }
 
-func fetchSYSVOLSession(cfg *model.ScanConfig, host string, gpos []model.GPO) (root string, cleanup func(), acls []model.SysvolACL, aclsOK bool, err error) {
+func fetchSYSVOLSession(cfg *model.ScanConfig, host string, gpos []model.GPO) (*SysvolCopy, error) {
 	if cfg.CCachePath != "" {
-		return "", nil, nil, false, errors.New("SMB SYSVOL fetch supports password or --nthash; use --sysvol with a mounted copy for Kerberos-only access")
+		return nil, errors.New("SMB SYSVOL fetch supports password or --nthash; use --sysvol with a mounted copy for Kerberos-only access")
 	}
 	if cfg.Username == "" || (!cfg.PasswordSet && cfg.Password == "" && cfg.NTHash == "") {
-		return "", nil, nil, false, errors.New("SMB SYSVOL fetch needs --username with --password or --nthash")
+		return nil, errors.New("SMB SYSVOL fetch needs --username with --password or --nthash")
 	}
 	init := &smb2.NTLMInitiator{User: splitUser(cfg.Username), Password: cfg.Password, Domain: netbiosDomain(cfg)}
 	if cfg.NTHash != "" {
 		h, err := normalizeNTHash(cfg.NTHash)
 		if err != nil {
-			return "", nil, nil, false, err
+			return nil, err
 		}
 		init.Hash = hexDecode(h)
 		init.Password = ""
 	}
 	raw, err := net.DialTimeout("tcp", net.JoinHostPort(host, "445"), 10*time.Second)
 	if err != nil {
-		return "", nil, nil, false, fmt.Errorf("SMB connect: %w", err)
+		return nil, fmt.Errorf("SMB connect: %w", err)
 	}
 	// Each read/write must finish within 60s and the whole fetch within 20 minutes, so a DC
 	// that stalls mid-transfer cannot hang the scan.
@@ -93,35 +129,37 @@ func fetchSYSVOLSession(cfg *model.ScanConfig, host string, gpos []model.GPO) (r
 	sess, err := (&smb2.Dialer{Initiator: init}).DialConn(ctx, conn, net.JoinHostPort(host, "445"))
 	if err != nil {
 		conn.Close()
-		return "", nil, nil, false, fmt.Errorf("SMB session: %w (if NTLM is disabled on this host, SMB session setup always fails here - mount SYSVOL with Kerberos instead, e.g. 'sudo mount -t cifs //%s/SYSVOL /mnt/sysvol -o sec=krb5,cruid=$(id -u)' or impacket's smbclient.py -k, then rerun with --sysvol <path>)", err, host)
+		return nil, fmt.Errorf("SMB session: %w (if NTLM is disabled on this host, SMB session setup always fails here - mount SYSVOL with Kerberos instead, e.g. 'sudo mount -t cifs //%s/SYSVOL /mnt/sysvol -o sec=krb5,cruid=$(id -u)' or impacket's smbclient.py -k, then rerun with --sysvol <path>)", err, host)
 	}
 	share, err := sess.Mount(`\\` + host + `\SYSVOL`)
 	if err != nil {
 		sess.Logoff()
-		return "", nil, nil, false, fmt.Errorf("mount SYSVOL: %w (a low-level SMB I/O error here - e.g. \"Still Busy\"/\"request is not supported\" - usually means this NTLM session cannot actually perform IO on a hardened DC even though it connected; mount SYSVOL with Kerberos instead, e.g. 'sudo mount -t cifs //%s/SYSVOL /mnt/sysvol -o sec=krb5,cruid=$(id -u)' or impacket's smbclient.py -k, then rerun with --sysvol <path>)", err, host)
+		return nil, fmt.Errorf("mount SYSVOL: %w (a low-level SMB I/O error here - e.g. \"Still Busy\"/\"request is not supported\" - usually means this NTLM session cannot actually perform IO on a hardened DC even though it connected; mount SYSVOL with Kerberos instead, e.g. 'sudo mount -t cifs //%s/SYSVOL /mnt/sysvol -o sec=krb5,cruid=$(id -u)' or impacket's smbclient.py -k, then rerun with --sysvol <path>)", err, host)
 	}
 	closeAll := func() { share.Umount(); sess.Logoff() }
 
 	dest, err := os.MkdirTemp("", "kad-sysvol-")
 	if err != nil {
 		closeAll()
-		return "", nil, nil, false, err
+		return nil, err
 	}
-	cleanup = func() { os.RemoveAll(dest) }
-	n, ferr := fetchSYSVOLFrom(share, cfg.Domain, gpos, dest)
+	cp := newSysvolCopy(dest)
+	st, ferr := fetchSYSVOLStats(share, cfg.Domain, gpos, dest, maxSysvolTotal)
 	if ferr == nil {
-		acls, aclsOK = collectSysvolACLs(smbShareFS{share}, cfg.Domain, gpos)
+		cp.ACLs, cp.ACLsOK = collectSysvolACLs(smbShareFS{share}, cfg.Domain, gpos)
 	}
 	closeAll()
 	if ferr != nil {
-		cleanup()
-		return "", nil, nil, false, ferr
+		cp.Cleanup()
+		return nil, ferr
 	}
-	if n == 0 {
-		cleanup()
-		return "", nil, nil, false, errors.New("SYSVOL reachable but no policy files could be read")
+	if st.Files == 0 {
+		cp.Cleanup()
+		return nil, errors.New("SYSVOL reachable but no policy files could be read")
 	}
-	return dest, cleanup, acls, aclsOK, nil
+	cp.CapSkipped, cp.PolicyCapSkipped = st.CapSkipped, st.PolicyCapSkipped
+	cp.UNCRoot = sysvolUNCRoot(cfg.Domain, st.DomainDir)
+	return cp, nil
 }
 
 func hexDecode(h string) []byte {
@@ -142,18 +180,43 @@ func unhex(c byte) byte {
 	return c - 'A' + 10
 }
 
+// sysvolFetchStats counts what fetchSYSVOLStats wrote and what the total size limit cut.
+type sysvolFetchStats struct {
+	DomainDir        string // the <domain> folder's name on the share
+	Files            int
+	CapSkipped       int
+	PolicyCapSkipped int
+}
+
 // fetchSYSVOLFrom copies the wanted files for every GPO and returns how many files were written.
 func fetchSYSVOLFrom(fs remoteFS, domain string, gpos []model.GPO, dest string) (int, error) {
+	st, err := fetchSYSVOLStats(fs, domain, gpos, dest, maxSysvolTotal)
+	return st.Files, err
+}
+
+// fetchSYSVOLStats copies the wanted files, at most totalCap bytes in all. GPO policy files
+// (GptTmpl.inf, Registry.pol, GPP XML) come first, then GPO scripts, then NETLOGON scripts, so
+// large script folders cannot crowd out a Groups.xml with a cpassword. Files that the limit cuts
+// are counted, never dropped silently.
+func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string, totalCap int) (sysvolFetchStats, error) {
+	var st sysvolFetchStats
 	base, err := findDomainDir(fs, domain)
 	if err != nil {
-		return 0, err
+		return st, err
 	}
-	total, files := 0, 0
+	st.DomainDir = base
+	total := 0
+	policyFile := false
 	save := func(remote, local string) {
-		if total >= maxSysvolTotal {
+		fi, err := fs.Stat(remote)
+		if err != nil || fi.IsDir() || fi.Size() > maxSysvolFile {
 			return
 		}
-		if fi, err := fs.Stat(remote); err != nil || fi.IsDir() || fi.Size() > maxSysvolFile {
+		if total >= totalCap || total+int(fi.Size()) > totalCap {
+			st.CapSkipped++
+			if policyFile {
+				st.PolicyCapSkipped++
+			}
 			return
 		}
 		data, err := fs.ReadFile(remote)
@@ -165,7 +228,7 @@ func fetchSYSVOLFrom(fs remoteFS, domain string, gpos []model.GPO, dest string) 
 		}
 		if os.WriteFile(local, data, 0o600) == nil {
 			total += len(data)
-			files++
+			st.Files++
 		}
 	}
 	// Mirror the names of {GUID} folders that belong to no GPO in AD (no files), so the walker
@@ -181,31 +244,39 @@ func fetchSYSVOLFrom(fs remoteFS, domain string, gpos []model.GPO, dest string) 
 			}
 		}
 	}
-	// NETLOGON: SYSVOL\<domain>\scripts holds the logon scripts users' scriptPath points at.
-	if _, err := fs.ReadDir(path.Join(base, "scripts")); err == nil {
-		_ = os.MkdirAll(filepath.Join(dest, "scripts"), 0o700)
-		fetchScriptsDepth(fs, path.Join(base, "scripts"), filepath.Join(dest, "scripts"), 0, netlogonMaxDepth, save)
-	}
+	type gpoDir struct{ remote, local string }
+	var dirs []gpoDir
 	for _, g := range gpos {
 		guid := "{" + strings.Trim(g.GUID, "{}") + "}"
 		if !guidDirRe.MatchString(guid) {
 			continue
 		}
-		rBase := path.Join(base, "Policies", guid)
-		lBase := filepath.Join(dest, "Policies", guid)
-		// Record that the GPO folder exists even when it holds none of the wanted files, so the
-		// walker can tell "GPO sets nothing we parse" from "GPO folder missing".
-		if infos, err := fs.ReadDir(rBase); err == nil && len(infos) > 0 {
-			_ = os.MkdirAll(lBase, 0o700)
+		dirs = append(dirs, gpoDir{path.Join(base, "Policies", guid), filepath.Join(dest, "Policies", guid)})
+	}
+	// 1. GPO policy files. Record that the GPO folder exists even when it holds none of the
+	// wanted files, so the walker can tell "GPO sets nothing we parse" from "GPO folder missing".
+	policyFile = true
+	for _, d := range dirs {
+		if infos, err := fs.ReadDir(d.remote); err == nil && len(infos) > 0 {
+			_ = os.MkdirAll(d.local, 0o700)
 		}
 		for _, rel := range sysvolFiles {
-			save(path.Join(rBase, rel), filepath.Join(lBase, filepath.FromSlash(rel)))
-		}
-		for _, dir := range sysvolScriptDirs {
-			fetchScripts(fs, path.Join(rBase, dir), filepath.Join(lBase, filepath.FromSlash(dir)), 0, save)
+			save(path.Join(d.remote, rel), filepath.Join(d.local, filepath.FromSlash(rel)))
 		}
 	}
-	return files, nil
+	policyFile = false
+	// 2. GPO startup, shutdown, logon and logoff scripts.
+	for _, d := range dirs {
+		for _, dir := range sysvolScriptDirs {
+			fetchScripts(fs, path.Join(d.remote, dir), filepath.Join(d.local, filepath.FromSlash(dir)), 0, save)
+		}
+	}
+	// 3. NETLOGON: SYSVOL\<domain>\scripts holds the logon scripts users' scriptPath points at.
+	if _, err := fs.ReadDir(path.Join(base, "scripts")); err == nil {
+		_ = os.MkdirAll(filepath.Join(dest, "scripts"), 0o700)
+		fetchScriptsDepth(fs, path.Join(base, "scripts"), filepath.Join(dest, "scripts"), 0, netlogonMaxDepth, save)
+	}
+	return st, nil
 }
 
 func fetchScripts(fs remoteFS, rdir, ldir string, depth int, save func(remote, local string)) {
@@ -233,6 +304,14 @@ func fetchScriptsDepth(fs remoteFS, rdir, ldir string, depth, maxDepth int, save
 			save(path.Join(rdir, name), filepath.Join(ldir, name))
 		}
 	}
+}
+
+// sysvolUNCRoot is the UNC path of SYSVOL\<domain> on the domain's SYSVOL share.
+func sysvolUNCRoot(domain, domainDir string) string {
+	if domainDir == "" {
+		domainDir = domain
+	}
+	return `\\` + domain + `\SYSVOL\` + domainDir
 }
 
 // findDomainDir locates the <domain> folder under the SYSVOL share root.

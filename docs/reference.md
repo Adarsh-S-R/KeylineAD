@@ -15,7 +15,7 @@ Details behind the [README](../README.md): what is collected, how rules and path
 
 **Authentication:** password, `--nthash` (NTLM pass-the-hash), `--ccache` (Kerberos; needs the DC hostname in `-s`), or a client certificate with `--pfx` or `--cert`/`--key` (LDAPS only; the scan stops if the DC does not map the certificate to an account).
 
-**Transport:** LDAPS is tried first with certificate verification (`--tls-verify=true` by default). TLS verification failures always fail closed. Plaintext LDAP (`389`) fallback for password binds requires `--insecure-ldap`.
+**Transport:** LDAPS is tried first with certificate verification (`--tls-verify=true` by default). TLS verification failures always fail closed. Plaintext LDAP (`389`) fallback requires `--insecure-ldap` for every credential type (password, `--nthash`, `--ccache`); a certificate logon never falls back, and only an anonymous scan falls back on its own.
 
 | Source | Enabled by | Collects |
 | :--- | :--- | :--- |

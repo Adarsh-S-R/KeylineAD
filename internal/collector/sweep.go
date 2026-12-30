@@ -13,6 +13,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 	smb2 "github.com/cloudsoda/go-smb2"
 )
 
@@ -268,6 +269,18 @@ func resolveSweepHost(dnsName, shortName, fallbackServer, domain string) string 
 	return ""
 }
 
+// runSweepProbe runs one network probe and turns a panic (a reply the parser did not expect) into
+// "no result" for that probe, so one broken or hostile host cannot end the whole scan. The probe's
+// result field is simply left nil (unknown).
+func runSweepProbe(host, name string, f func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			term.Printf("[!] sweep: %s probe on %s failed: %v\n", name, host, r)
+		}
+	}()
+	f()
+}
+
 func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration, haveSMBCred bool) (hostAccessData, bool) {
 	var out hostAccessData
 	// These 8 probes are each a separate blocking dial with its own timeout and are otherwise
@@ -277,14 +290,17 @@ func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration, h
 	// several unresponsive hosts.
 	var wg sync.WaitGroup
 	wg.Add(8)
-	go func() { defer wg.Done(); out.smbSigningRequired = probeSMBSigning(host, ProbeConfig{Timeout: timeout}) }()
-	go func() { defer wg.Done(); out.vncOpen = probeVNCOpen(host, timeout) }()
-	go func() { defer wg.Done(); out.snmpPublicCommunity = probeSNMPPublicCommunity(host, timeout) }()
-	go func() { defer wg.Done(); out.ftpAnonymous = probeFTPAnonymous(host, timeout) }()
-	go func() { defer wg.Done(); out.telnetOpen = probeTelnetOpen(host, timeout) }()
-	go func() { defer wg.Done(); out.redisUnauth = probeRedisUnauth(host, timeout) }()
-	go func() { defer wg.Done(); out.mongoUnauth = probeMongoUnauth(host, timeout) }()
-	go func() { defer wg.Done(); out.sshBanner, out.sshOutdatedOrWeak = probeSSHBanner(host, timeout) }()
+	probe := func(name string, f func()) {
+		go func() { defer wg.Done(); runSweepProbe(host, name, f) }()
+	}
+	probe("smb signing", func() { out.smbSigningRequired = probeSMBSigning(host, ProbeConfig{Timeout: timeout}) })
+	probe("vnc", func() { out.vncOpen = probeVNCOpen(host, timeout) })
+	probe("snmp", func() { out.snmpPublicCommunity = probeSNMPPublicCommunity(host, timeout) })
+	probe("ftp", func() { out.ftpAnonymous = probeFTPAnonymous(host, timeout) })
+	probe("telnet", func() { out.telnetOpen = probeTelnetOpen(host, timeout) })
+	probe("redis", func() { out.redisUnauth = probeRedisUnauth(host, timeout) })
+	probe("mongodb", func() { out.mongoUnauth = probeMongoUnauth(host, timeout) })
+	probe("ssh", func() { out.sshBanner, out.sshOutdatedOrWeak = probeSSHBanner(host, timeout) })
 	wg.Wait()
 
 	otherSignalsReachable := out.smbSigningRequired != nil || out.vncOpen != nil ||

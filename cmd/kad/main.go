@@ -297,7 +297,7 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&cfg.RevealSecrets, "reveal-secrets", false, "Store the real plaintext AutoLogon password found by --sweep-hosts in the scan data/exports instead of a redacted placeholder (handle the resulting .db/.json/.html/.pdf as highly sensitive)")
 	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", true, "Verify the DC's TLS certificate on LDAPS (disable only against a lab DC with a self-signed/untrusted cert)")
 	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
-	cmd.Flags().BoolVar(&cfg.InsecureLDAP, "insecure-ldap", false, "Allow a password bind to fall back to plaintext LDAP:389 (and --profile full's signing probe to bind with a password over it) when LDAPS:636 is unreachable; without this, those paths fail instead of sending the password unencrypted")
+	cmd.Flags().BoolVar(&cfg.InsecureLDAP, "insecure-ldap", false, "Allow a password, --nthash or --ccache bind to fall back to plaintext LDAP:389 (and --profile full's signing probe to bind with a password over it) when LDAPS:636 is unreachable; without this the scan fails instead of sending the credential (or a relayable NTLM authentication) and the directory data unencrypted")
 	_ = cmd.MarkFlagRequired("domain")
 	return cmd
 }
@@ -439,6 +439,20 @@ func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, orig
 	default:
 		return output.WriteHTML(sr, data, g, outFile)
 	}
+}
+
+// sysvolCapNote says how many files the SYSVOL copy left out at its size limit ("" for none).
+func sysvolCapNote(sv *collector.SysvolCopy) string {
+	if sv == nil || sv.CapSkipped == 0 {
+		return ""
+	}
+	note := fmt.Sprintf("SYSVOL copy reached its 256 MB limit: %d file(s) were not fetched", sv.CapSkipped)
+	if sv.PolicyCapSkipped > 0 {
+		note += fmt.Sprintf(", %d of them GPO policy files, so GPO file settings and GPP passwords may be incomplete", sv.PolicyCapSkipped)
+	} else {
+		note += " (scripts only; every GPO policy file was read), so script password findings may be incomplete"
+	}
+	return note + "; mount SYSVOL and use --sysvol to read all of it."
 }
 
 const evtxFlagHelp = "Exported DC event logs (.evtx files or folders, searched recursively; repeatable) for the NTLMv1, LDAP binding and Kerberos RC4 rules; read locally"
@@ -920,7 +934,8 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 
 	gpos, gpoErr := c.CollectGPOs()
 	failed("GPOs", "Group Policy objects could not be read.", gpoErr)
-	sysvolRoot := ""
+	sysvolRoot, sysvolShown := "", ""
+	var svCopy *collector.SysvolCopy
 	if cfg != nil {
 		if cfg.SysvolPath != "" {
 			root, rootErr := collector.ResolveSysvolRoot(cfg.SysvolPath, di.FQDN)
@@ -932,21 +947,29 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 				host = cfg.Domain
 			}
 			term.Printf("[*] Fetching SYSVOL policy files over SMB from %s...\n", host)
-			root, sysACLs, sysACLsOK, cleanup, fetchErr := collector.FetchSYSVOLWithACLs(cfg, host, gpos)
+			sv, fetchErr := collector.FetchSYSVOLWithACLs(cfg, host, gpos)
 			failed("SYSVOL over SMB (use --sysvol with a mounted copy as a fallback)",
 				"SYSVOL could not be fetched over SMB; GPO file settings (GPP passwords, security templates, Registry.pol) were not read.", fetchErr)
 			if fetchErr == nil {
-				defer cleanup()
-				sysvolRoot = root
-				data.SysvolACLs, data.SysvolACLsCollected = sysACLs, sysACLsOK
-				if !sysACLsOK {
+				svCopy = sv
+				defer sv.Cleanup()
+				sysvolRoot, sysvolShown = sv.Root, sv.UNCRoot
+				data.SysvolACLs, data.SysvolACLsCollected = sv.ACLs, sv.ACLsOK
+				if !sv.ACLsOK {
 					cov.Notes = append(cov.Notes, "SYSVOL file permissions could not be read; SYSVOL permission rules were not evaluated.")
+				}
+				if note := sysvolCapNote(sv); note != "" {
+					term.Printf("[!] %s\n", note)
+					cov.Notes = append(cov.Notes, note)
 				}
 			}
 		}
 	}
 	if sysvolRoot != "" {
-		sv, svErr := collector.WalkSYSVOL(sysvolRoot, gpos)
+		sv, svErr := collector.WalkSYSVOLAs(sysvolRoot, sysvolShown, gpos)
+		// Everything needed is parsed now: drop the SMB copy (cpassword files, scripts) at once
+		// instead of at the end of the scan.
+		svCopy.Cleanup()
 		failed("SYSVOL", "SYSVOL policy files could not be read.", svErr)
 		if sv != nil {
 			gpos = collector.ApplyToGPOs(gpos, sv)
