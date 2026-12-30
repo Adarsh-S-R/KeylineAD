@@ -585,7 +585,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			Sessions:          sessions(dc.SID, dc.ActiveSessions),
 			LocalGroups:       localGroups,
 			UserRights:        userRights,
-			IsDC:              !dc.AzureADKerberos, // the Entra Kerberos server object is no host
+			IsDC:              !dc.IsEntraKerberos(), // the Entra Kerberos server object is no host
 			DomainSID:         dom.sid,
 			Properties: map[string]any{
 				"name":                    strings.ToUpper(dc.Hostname),

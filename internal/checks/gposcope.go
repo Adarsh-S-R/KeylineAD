@@ -7,6 +7,7 @@ import (
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/patchlevel"
 )
 
 // GPO scope helpers: see package gposcope.
@@ -136,6 +137,9 @@ func r2ScopeCheck(data *model.ScanData, good func([]model.GPO) bool) (affected [
 			continue
 		}
 		dcDN[strings.ToLower(dc.DN)] = true
+		if dc.IsEntraKerberos() {
+			continue // not a host: it applies no GPO
+		}
 		gpos, _ := scope.Effective(dc.DN, dc.SID, true)
 		checked++
 		if !good(gpos) {
@@ -148,6 +152,9 @@ func r2ScopeCheck(data *model.ScanData, good func([]model.GPO) bool) (affected [
 	for _, c := range data.Computers {
 		if !c.IsEnabled || c.DN == "" || dcDN[strings.ToLower(c.DN)] || c.PrimaryGroupID == 516 || c.PrimaryGroupID == 521 {
 			continue
+		}
+		if c.OperatingSystem != "" && !patchlevel.IsWindowsOS(c.OperatingSystem) || model.HybridAccountRole(c.Name) != "" {
+			continue // a Linux, macOS or appliance account, or one that is no host, applies no GPO
 		}
 		parent := r2ParentDN(c.DN)
 		t := byOU[parent]
@@ -184,7 +191,7 @@ func r2DCScopeCheck(data *model.ScanData, good func([]model.GPO) bool) (affected
 		return nil, false
 	}
 	for i, dc := range data.DCs {
-		if !good(perDC[i]) {
+		if !dc.IsEntraKerberos() && !good(perDC[i]) {
 			affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
 		}
 	}

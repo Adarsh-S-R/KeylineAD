@@ -1244,7 +1244,7 @@ func colAnyTemplateACL(ts []model.CertTemplate) bool {
 func colRealDCs(dcs []model.DomainController) int {
 	n := 0
 	for _, dc := range dcs {
-		if !dc.AzureADKerberos {
+		if !dc.IsEntraKerberos() {
 			n++
 		}
 	}

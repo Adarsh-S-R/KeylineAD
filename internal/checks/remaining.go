@@ -170,7 +170,7 @@ func checkNTLMv1OnDCs(data *model.ScanData) model.CheckResult {
 	var affected []model.AffectedObject
 	var unread, noDefault, other []string
 	for i, dc := range data.DCs {
-		if dc.AzureADKerberos {
+		if dc.IsEntraKerberos() {
 			continue
 		}
 		if dc.OperatingSystem != "" && !patchlevel.IsWindowsOS(dc.OperatingSystem) {
@@ -511,7 +511,7 @@ func registerRemainingChecks() {
 		var unread []string
 		found := false
 		for _, dc := range rodcs(data) {
-			if dc.AzureADKerberos {
+			if dc.IsEntraKerberos() {
 				continue // the Entra Kerberos object caches nothing
 			}
 			found = true
