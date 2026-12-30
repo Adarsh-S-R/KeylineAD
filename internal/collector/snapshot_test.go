@@ -143,3 +143,38 @@ func TestSnapshotFilters(t *testing.T) {
 		t.Errorf("missing base: %v", err)
 	}
 }
+
+// The site search says which domain controllers have a server object, and which of those have NTDS
+// Settings below it.
+func TestSnapshotServerObjectsAndNTDSSettings(t *testing.T) {
+	const cfg, site = "CN=Configuration,DC=corp,DC=local", "CN=HQ,CN=Sites,CN=Configuration,DC=corp,DC=local"
+	types := map[string]uint32{"distinguishedName": adexplorer.TypeDN, "objectClass": adexplorer.TypeObjectClass, "serverReference": adexplorer.TypeDN, "cn": adexplorer.TypeString}
+	entries := []adexplorer.WriteEntry{
+		{"distinguishedName": {"DC=corp,DC=local"}, "objectClass": {"top", "domain", "domainDNS"}},
+		{"distinguishedName": {cfg}, "objectClass": {"top", "configuration"}},
+		{"distinguishedName": {"CN=Sites," + cfg}, "objectClass": {"top", "sitesContainer"}},
+		{"distinguishedName": {site}, "objectClass": {"top", "site"}, "cn": {"HQ"}},
+		{"distinguishedName": {"CN=DC1,CN=Servers," + site}, "objectClass": {"top", "server"}, "serverReference": {"CN=DC1,OU=Domain Controllers,DC=corp,DC=local"}},
+		{"distinguishedName": {"CN=NTDS Settings,CN=DC1,CN=Servers," + site}, "objectClass": {"top", "applicationSettings", "nTDSDSA"}},
+		{"distinguishedName": {"CN=DC2,CN=Servers," + site}, "objectClass": {"top", "server"}, "serverReference": {"CN=DC2,OU=Domain Controllers,DC=corp,DC=local"}},
+	}
+	var buf bytes.Buffer
+	if err := adexplorer.Write(&buf, "dc1.corp.local", time.Now(), types, entries); err != nil {
+		t.Fatal(err)
+	}
+	s, err := adexplorer.Read(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewSnapshotClient(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites, err := c.CollectADSites()
+	if err != nil || len(sites) != 1 || len(sites[0].DCDNs) != 2 {
+		t.Fatalf("sites: %+v %v", sites, err)
+	}
+	if got := sites[0].NoNTDSSettings; len(got) != 1 || got[0] != "CN=DC2,OU=Domain Controllers,DC=corp,DC=local" {
+		t.Errorf("NoNTDSSettings: %q, want DC2", got)
+	}
+}

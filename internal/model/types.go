@@ -585,6 +585,9 @@ type ADSite struct {
 	Name  string
 	ACEs  []ACE
 	DCDNs []string // serverReference of each server object in the site (DC computer DNs)
+	// NoNTDSSettings are those of DCDNs whose server object has no NTDS Settings object below it. It
+	// stays empty when no NTDS Settings object was visible at all.
+	NoNTDSSettings []string `json:"noNTDSSettings,omitempty"`
 }
 
 type PasswordPolicy struct {

@@ -3050,5 +3050,21 @@
       "ANSSI AD security checklist: vuln1_dont_expire_priv",
       "Microsoft Learn: Password Policy"
     ]
+  },
+  {
+    "id": "kad-dir-042",
+    "name": "Domain Controller Accounts in an Inconsistent State",
+    "description": "Computer accounts that have the rights of a domain controller but not what belongs to one: no server object in any AD site, a server object without NTDS Settings, or account flags that no DC has (a writable DC that is disabled or not trusted for delegation, an RODC without its workstation flag, both kinds at once). It is either what is left of a DC that was not removed cleanly, or an ordinary account that was given the flags of a DC. An RODC account that was created in advance and the Entra Kerberos object are no findings.",
+    "hacker_insight": "An account flagged as a DC can replicate every password hash of the domain (DCSync), and nobody watches or patches a DC that does not exist. A leftover DC account still accepts the password from its old disk.",
+    "verification_cmd": "Get-ADComputer -LDAPFilter '(|(userAccountControl:1.2.840.113556.1.4.803:=8192)(userAccountControl:1.2.840.113556.1.4.803:=67108864))' -Properties userAccountControl,serverReferenceBL,whenCreated,PasswordLastSet | Select-Object Name,userAccountControl,serverReferenceBL,whenCreated,PasswordLastSet",
+    "remediation_summary": "First find out whether the machine is or ever was a DC. If it never was, treat the account as a possible intrusion: disable it, find out who set the flags, and assume that the domain's secrets were copied. If it was removed for good, finish the metadata cleanup and delete the account. If it is a running DC, repair its flags or its site objects.",
+    "remediation_cli": "Get-ADReplicationAttributeMetadata -Object '<listed DN>' -Server <dc> -Properties userAccountControl | Select-Object LastOriginatingChangeTime,LastOriginatingChangeDirectoryServerIdentity   # who and when, before you change anything. For a DC that is gone for good: Remove-ADComputer -Identity '<name>'",
+    "remediation_gui": "1. In Active Directory Sites and Services look for the DC under its site's Servers, with NTDS Settings below it. 2. If the DC no longer exists, delete its account from the Domain Controllers OU and confirm that it is permanently offline. 3. If the account never was a DC, disable it and start an investigation.",
+    "validation_cmd": "Rescan and confirm kad-dir-042 no longer lists the account",
+    "references": [
+      "ANSSI AD security checklist: vuln1_dc_inconsistent_uac",
+      "[MS-ADTS]: Domain Controller Object; Read-Only Domain Controller Object",
+      "MITRE ATT&CK T1207: Rogue Domain Controller"
+    ]
   }
 ]

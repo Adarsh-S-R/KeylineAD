@@ -20,7 +20,11 @@ func (c *Client) CollectADSites() ([]model.ADSite, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fgBuildSites(entries, servers), nil
+	sites := fgBuildSites(entries, servers)
+	if settings, err := c.search(sitesBase, "(|(objectClass=nTDSDSA)(objectClass=nTDSDSARO))", []string{"distinguishedName"}); err == nil {
+		markMissingNTDSSettings(sites, servers, settings)
+	}
+	return sites, nil
 }
 
 // fgSiteEntry is the part of an LDAP entry fgBuildSites needs (an interface so tests need no
@@ -57,6 +61,33 @@ func fgBuildSites[E fgSiteEntry](entries, servers []E) []model.ADSite {
 	}
 	sort.Slice(sites, func(i, j int) bool { return strings.ToLower(sites[i].DN) < strings.ToLower(sites[j].DN) })
 	return sites
+}
+
+// markMissingNTDSSettings records which DCs have a server object without NTDS Settings. Every
+// running DC has them, so when none is visible they were not readable and nothing is recorded.
+func markMissingNTDSSettings[E fgSiteEntry](sites []model.ADSite, servers, settings []E) {
+	if len(settings) == 0 {
+		return
+	}
+	has := map[string]bool{} // server DN
+	for _, s := range settings {
+		if parts := fgSplitDN(s.GetAttributeValue("distinguishedName")); len(parts) > 1 {
+			has[strings.ToLower(strings.Join(parts[1:], ","))] = true
+		}
+	}
+	complete := map[string]bool{} // DC DN; one of its server objects has them
+	for _, s := range servers {
+		if has[strings.ToLower(strings.Join(fgSplitDN(s.GetAttributeValue("distinguishedName")), ","))] {
+			complete[strings.ToLower(s.GetAttributeValue("serverReference"))] = true
+		}
+	}
+	for i := range sites {
+		for _, dn := range sites[i].DCDNs {
+			if !complete[strings.ToLower(dn)] {
+				sites[i].NoNTDSSettings = append(sites[i].NoNTDSSettings, dn)
+			}
+		}
+	}
 }
 
 // fgSiteOfServer returns the site DN of a server object DN

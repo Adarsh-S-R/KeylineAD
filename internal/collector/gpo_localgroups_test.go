@@ -149,3 +149,23 @@ func TestParseGPLinkKeepsPath(t *testing.T) {
 		t.Fatalf("paths: %+v", links)
 	}
 }
+
+func TestServerObjectsWithoutNTDSSettings(t *testing.T) {
+	site := "CN=HQ,CN=Sites,CN=Configuration,DC=corp,DC=local"
+	dc := func(n string) string { return "CN=" + n + ",OU=Domain Controllers,DC=corp,DC=local" }
+	entries := []fgFakeEntry{{"distinguishedName": site, "cn": "HQ"}}
+	servers := []fgFakeEntry{
+		{"distinguishedName": "CN=DC1,CN=Servers," + site, "serverReference": dc("DC1")},
+		{"distinguishedName": "CN=DC2,CN=Servers," + site, "serverReference": dc("DC2")},
+	}
+	sites := fgBuildSites(entries, servers)
+	markMissingNTDSSettings(sites, servers, []fgFakeEntry{{"distinguishedName": "CN=NTDS Settings,CN=dc1,CN=Servers," + site}})
+	if got := sites[0].NoNTDSSettings; len(got) != 1 || got[0] != dc("DC2") {
+		t.Errorf("NoNTDSSettings: %q, want DC2", got)
+	}
+	sites = fgBuildSites(entries, servers)
+	markMissingNTDSSettings(sites, servers, nil)
+	if got := sites[0].NoNTDSSettings; got != nil {
+		t.Errorf("none visible: %q, want nothing recorded", got)
+	}
+}
