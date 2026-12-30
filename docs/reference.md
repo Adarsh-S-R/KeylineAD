@@ -96,7 +96,7 @@ Rules have stable `kad-<area>-<nnn>` IDs, easy-win flags, and pentest and remedi
 
 - Missing data never counts as a pass: the rule reports `NotEvaluable` with the exact reason.
 - Scores round down to a whole number, stay below 100 while any rule fails, and show as N/A when no rule could be evaluated.
-- The score starts as the weighted share of evaluated rules that pass. It is then multiplied by `0.6` when an account, computer or group outside Tier 0 has a likely route to domain control (estimated at 50% or better, see [Path ranking](#path-ranking)), and by `0.4` when any ordinary user has one, or when it starts at an account open to AS-REP roasting. Reports and the web UI show both numbers and the reason. Scans saved by older versions keep the score they were saved with, so compare like with like.
+- The score starts as the weighted share of evaluated rules that pass. It is then multiplied by `0.6` when an account, computer or group outside Tier 0 has a likely route to domain control (estimated at 50% or better, see [Path ranking](#path-ranking)), and by `0.4` when any ordinary user has one, or when it starts at an account open to AS-REP roasting. Reports and the web UI show both numbers and the reason. Scans saved by older versions keep the score they were saved with. When you compare two scans, kad scores the older one again with the newer scan's rule weights and formula, and measures the change from that. The stored score is still shown. If kad cannot tell how the newer scan was scored, it compares the two stored scores and says so.
 
 ### How false positives are limited
 
@@ -113,7 +113,7 @@ Rules have stable `kad-<area>-<nnn>` IDs, easy-win flags, and pentest and remedi
 - **Choke points:** each candidate edge is removed and the graph solved again, measuring principals cut off, principals left with less likely routes, and the drop in exposure.
 - **Explorer:** full-screen canvas with `Tier-0 Flow`, `Organic` and `Radial` layouts, `isOwned` / `isTier0` tagging, entity drill-down, and Linux/Windows abuse commands per edge.
 
-The solver is a triage tool, not exhaustive path enumeration. Disabled accounts are never starts or hops. See [Path ranking](#path-ranking) for how likelihood works.
+The solver is a triage tool, not exhaustive path enumeration. A disabled account is never a start. It is a hop only when the edge into it lets the attacker enable the account again (`GenericAll`, `GenericWrite`, `Owns`, `WriteDacl` or `WriteOwner`). See [Path ranking](#path-ranking) for how likelihood works.
 
 ### Computed edges
 
@@ -125,9 +125,9 @@ The solver is a triage tool, not exhaustive path enumeration. Disabled accounts 
 | **PAM trust** | `HasShadowPrincipal` from shadow principal members to the group whose SID they receive |
 | **Coerce-and-relay** | `CoerceAndRelayNTLMToSMB`, `ToLDAP`, `ToLDAPS`, `ToADCS`, `ToADCSRPC` (BloodHound CE names) |
 | **Host access** | `AdminTo`, `CanRDP`, `CanPSRemote`, `ExecuteDCOM`, `HasSession`, `PasswordInFile` |
-| **Group Policy** | `WriteGPLink` on OUs, the domain root and AD sites |
+| **Group Policy** | `WriteGPLink` on OUs, the domain root and AD sites; `GPOAppliesTo` from a GPO to each enabled user or member computer that is protected from its OU's permissions (AdminSDHolder, or a protected DACL) but still gets the GPO |
 | **Replication** | `DCSync`, only for principals holding both `GetChanges` and `GetChangesAll`, including through groups. The single rights are drawn but never traversed |
-| **ADCS** | `GoldenCert` (CA host to its domain); `ESC9`, `ESC10` and `ESC16` (write over an account that can enroll, when DC registry values show a weak certificate mapping) |
+| **ADCS** | `GoldenCert` (CA host to its domain); `ESC4`, `ESC6` and `ESC7` (principal to the CA); `ESC9`, `ESC10` and `ESC16` (write over an account that can enroll, when DC registry values show a weak certificate mapping) |
 | **Trusts** | `SpoofSIDHistory` (no SID filtering; `CrossForestTrust` in older scans), `AbuseTGTDelegation` (inbound cross-forest or external trust with TGT delegation enabled) |
 | **Structure** | `Contains` from containers and the domain root, `HasSIDHistory`, `CoerceToTGT`, and Domain Users / Domain Computers -> Authenticated Users -> Everyone |
 
@@ -139,10 +139,10 @@ Tier-0 follows BloodHound CE's Tier Zero selectors and their expansion, not a st
 
 - members of Tier-0 groups
 - OU ancestors of Tier-0 objects, and container ancestors that inherit
-- GPOs linked to Tier-0 OUs and domain roots
+- GPOs linked to Tier-0 OUs and domain roots, and GPOs that apply to protected Tier-0 accounts (`GPOAppliesTo`)
 - enterprise CA hosts, RODCs, Cert Publishers and the other default selectors
 
-Certificate templates stay ordinary nodes, because kad models ADCS paths as `Enroll` -> template -> `ESCn` -> CA. Unconstrained-delegation hosts are tagged high value and get a `CoerceToTGT` edge to their domain. A merged multi-domain export keeps every domain, with its own names, Tier-0 groups, GPO links and trusts, and rules that judge a domain as a whole (krbtgt age, DCSync rights, number of DCs and similar) run once for each domain.
+Certificate templates stay ordinary nodes, because kad models `ESC1`, `ESC2` and `ESC3` as `Enroll` -> template -> `ESCn` -> CA. `ESC13` goes from the template to the linked group. `ESC4` goes straight from the principal that can change the template to the CA. `ESC8` and `ESC11` are relay attacks, so they show as `CoerceAndRelayNTLMToADCS` and `CoerceAndRelayNTLMToADCSRPC` edges to the computer that can be relayed. Unconstrained-delegation hosts are tagged high value and get a `CoerceToTGT` edge to their domain. A merged multi-domain export keeps every domain, with its own names, Tier-0 groups, GPO links and trusts, and rules that judge a domain as a whole (krbtgt age, DCSync rights, number of DCs and similar) run once for each domain.
 
 ## Path ranking
 
@@ -162,10 +162,12 @@ MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p L
 - **Supported:** `MATCH`, `shortestPath`, variable-length `[*1..N]`, `WHERE` with `AND`/`OR`/`NOT` and `=`, `<>`, `CONTAINS`, `STARTS WITH`, `=~`, `RETURN` including `count()`, and `LIMIT`. Unsupported syntax returns an error rather than being ignored.
 - **Presets:** 15 queries covering:
   - ACLs: `GenericAll`, `WriteDacl`, `WriteOwner`, `AddMember`, `AddSelf`, `WriteAltSecurityIdentities`
-  - ADCS: `ESC1`-`ESC4`, `ESC6`-`ESC11`, `ESC13`, `ESC16`, `GoldenCert`
+  - ADCS: `ESC1`-`ESC4`, `ESC6`, `ESC7`, `ESC9`, `ESC10`, `ESC13`, `ESC16`, `GoldenCert`, and the relay edges for `ESC8` and `ESC11` (`CoerceAndRelayNTLMToADCS`, `CoerceAndRelayNTLMToADCSRPC`)
   - Delegation: `AllowedToDelegate` (T2A4D distinction) and `AllowedToAct`
   - GPO links, Kerberoast/AS-REP, shadow credentials and `--sweep-hosts` sessions
 - **Depth:** `shortestPath` with an open bound (`[*1..]`) searches as deep as real paths go; an explicit bound allows up to 8 hops. The UI path finder has no depth limit for shortest paths. Listing all paths goes up to 8 hops and stops after 40 paths, 200k search steps or two seconds.
+- **Limits:** a query over relationships stops after 5 seconds or 5 million edges looked at. It then returns the rows found so far, with a note that they are only part of the result. A count is partial too in that case.
+- **Tier-0 searches:** a directed pattern with no relationship types that ends on `{isTier0:true}` or `{highvalue:true}` follows attack edges only, like the path count, so `GetChanges` alone or `CreateChild` is no route. It starts from enabled users, computers, groups and gMSAs. To start from something else, say so with a label, a property or `WHERE`, for example `(s:OU)` or `(s {name:"WebServer"})`. To see every edge, list the relationship types or write `WHERE t.isTier0 = true`.
 
 ## Reports and exports
 
@@ -181,7 +183,7 @@ MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p L
 
 ## Import limits
 
-Files are streamed, up to 1 GiB each (about 500,000 users), and a UTF-8 byte-order mark is accepted. A cut-off or corrupted file stops the import unless `--allow-partial` is given. A 100,000-user import peaks at about 1.8 GB of memory and takes about 34 MB on disk, because scan data and the graph are stored gzip-compressed (streamed into the compressor when built with Go 1.27 or later).
+`kad import` streams files, up to 1 GiB each (about 500,000 users), and accepts a UTF-8 byte-order mark. The web UI and the API take uploads up to 128 MB; import bigger files with `kad import`. A cut-off or corrupted file stops the import unless `--allow-partial` is given. A 100,000-user import peaks at about 1.8 GB of memory and takes about 34 MB on disk, because scan data and the graph are stored gzip-compressed (streamed into the compressor when built with Go 1.27 or later).
 
 > Databases written by v0.3.0 or later cannot be read by older versions. Older databases still open normally.
 
