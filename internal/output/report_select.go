@@ -3,8 +3,12 @@ package output
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"html/template"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"math"
 	"net/http"
 	"os"
@@ -43,6 +47,9 @@ func SetBranding(company, client, logoPath string) error {
 		if ct != "image/png" && ct != "image/jpeg" {
 			return fmt.Errorf("--logo: %s is not a PNG or JPEG image", logoPath)
 		}
+		if err := wholeImage(raw); err != nil {
+			return fmt.Errorf("--logo: %s cannot be shown: %w", logoPath, err)
+		}
 		var buf bytes.Buffer
 		buf.WriteString("data:" + ct + ";base64,")
 		buf.WriteString(base64.StdEncoding.EncodeToString(raw))
@@ -50,6 +57,28 @@ func SetBranding(company, client, logoPath string) error {
 	}
 	brand = b
 	return nil
+}
+
+// maxLogoPixels bounds the memory for reading a logo; a small file can hold a huge picture.
+const maxLogoPixels = 40_000_000
+
+// wholeImage reports why an image cannot be read to its end, such as a file that is cut off, which
+// a browser shows in part or not at all. A kind of PNG or JPEG that only this library cannot read
+// is fine.
+func wholeImage(raw []byte) error {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err == nil && int64(cfg.Width)*int64(cfg.Height) > maxLogoPixels {
+		return fmt.Errorf("%d x %d pixels is too large", cfg.Width, cfg.Height)
+	}
+	if err == nil {
+		_, _, err = image.Decode(bytes.NewReader(raw))
+	}
+	var p png.UnsupportedError
+	var j jpeg.UnsupportedError
+	if errors.As(err, &p) || errors.As(err, &j) {
+		return nil
+	}
+	return err
 }
 
 func roundPct(n, of int) int {
