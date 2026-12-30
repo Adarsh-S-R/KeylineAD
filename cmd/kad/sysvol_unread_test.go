@@ -9,17 +9,14 @@ import (
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/adexplorer"
+	"github.com/Adarsh-S-R/KeylineAD/internal/collector"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
-// A file in SYSVOL that cannot be read (here one over the size limit) was skipped without a word
-// and "passwords in Group Policy files" said Secure. The file is now named, and only the rules it
-// can change lose their answer: the GPO is linked nowhere.
-func TestUnreadSysvolFileLeavesPasswordRuleOpen(t *testing.T) {
-	t.Setenv("KEYLINEAD_AI_REPORT", "")
-	const guid = "{AAAAAAAA-2222-3333-4444-555555555555}"
+// smallSnapshot writes a snapshot of corp.local with one group and one GPO, and returns its path.
+func smallSnapshot(t *testing.T, dir, guid string) string {
+	t.Helper()
 	const base = "DC=corp,DC=local"
-	dir := t.TempDir()
 	snap := filepath.Join(dir, "corp.dat")
 	f, err := os.Create(snap)
 	if err != nil {
@@ -42,6 +39,17 @@ func TestUnreadSysvolFileLeavesPasswordRuleOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return snap
+}
+
+// A file in SYSVOL that cannot be read (here one over the size limit) was skipped without a word
+// and "passwords in Group Policy files" said Secure. The file is now named, and only the rules it
+// can change lose their answer: the GPO is linked nowhere.
+func TestUnreadSysvolFileLeavesPasswordRuleOpen(t *testing.T) {
+	t.Setenv("KEYLINEAD_AI_REPORT", "")
+	const guid = "{AAAAAAAA-2222-3333-4444-555555555555}"
+	dir := t.TempDir()
+	snap := smallSnapshot(t, dir, guid)
 	sysvol := filepath.Join(dir, "corp.local")
 	write := func(name string, size int64) {
 		p := filepath.Join(sysvol, "Policies", guid, filepath.FromSlash(name))
@@ -95,5 +103,43 @@ func TestUnreadSysvolFileLeavesPasswordRuleOpen(t *testing.T) {
 	}
 	if !strings.Contains(notes, `1 file(s) or folder(s) could not be read, first Policies\`+guid+`\Machine\Preferences\Groups\Groups.xml: larger than 8 MB`) {
 		t.Errorf("notes: %s", notes)
+	}
+}
+
+// A --ccache scan did not read SYSVOL and said nothing about it, so its report did not show why the
+// GPO rules have no answer. A --domain that is not the domain of the DC went unmentioned too.
+func TestScanSaysWhySysvolWasNotRead(t *testing.T) {
+	snap, err := adexplorer.ReadFile(smallSnapshot(t, t.TempDir(), "{AAAAAAAA-2222-3333-4444-555555555555}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  model.ScanConfig
+		want []string
+	}{
+		{"ticket", model.ScanConfig{Domain: "corp.local", CCachePath: "x"}, []string{"SYSVOL was not read (a --ccache logon"}},
+		{"certificate", model.ScanConfig{Domain: "corp.local", BoundAs: `CORP\a`}, []string{"SYSVOL was not read (a certificate logon"}},
+		{"anonymous", model.ScanConfig{Domain: "CORP.local."}, []string{"SYSVOL was not read (it needs a logon"}},
+		{"other domain", model.ScanConfig{Domain: "wrong.test", CCachePath: "x"}, []string{"serves corp.local, not wrong.test", "SYSVOL was not read"}},
+	} {
+		c, err := collector.NewSnapshotClient(snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tc.cfg.Profile = model.ProfileStandard
+		data, err := collect(c, &tc.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		notes := strings.Join(data.Coverage.Notes, "\n")
+		for _, w := range tc.want {
+			if !strings.Contains(notes, w) {
+				t.Errorf("%s: no note %q in\n%s", tc.name, w, notes)
+			}
+		}
+		if len(tc.want) == 1 && strings.Contains(notes, "serves") {
+			t.Errorf("%s: the domain is right, but\n%s", tc.name, notes)
+		}
 	}
 }

@@ -434,6 +434,23 @@ func saveScan(sr *model.ScanResult, g *graph.Graph, dbPath, source, origin strin
 	return st.SaveScan(sr, g, source, origin)
 }
 
+// sysvolSkipNote says why a scan with this configuration does not read SYSVOL over SMB, "" when it
+// does or was given a copy with --sysvol.
+func sysvolSkipNote(cfg *model.ScanConfig) string {
+	switch {
+	case cfg == nil || cfg.SysvolPath != "":
+	case cfg.Profile == model.ProfilePassive:
+		return "SYSVOL was not read (passive profile without --sysvol)."
+	case cfg.BoundAs != "":
+		return "SYSVOL was not read (a certificate logon covers LDAP only; use --sysvol)."
+	case cfg.CCachePath != "":
+		return "SYSVOL was not read (a --ccache logon covers LDAP only; mount SYSVOL with the ticket and use --sysvol), so GPO file settings and GPP passwords were not checked."
+	case cfg.Username == "":
+		return "SYSVOL was not read (it needs a logon, or a copy given with --sysvol), so GPO file settings and GPP passwords were not checked."
+	}
+	return ""
+}
+
 // sysvolCapNote says how many files the SYSVOL copy left out at its size limit ("" for none).
 func sysvolCapNote(sv *collector.SysvolCopy) string {
 	if sv == nil || sv.CapSkipped == 0 {
@@ -888,6 +905,14 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		return nil, fmt.Errorf("domain info: %w", err)
 	}
 	data.Domain = di
+	if given := cfg; given != nil {
+		cfg = collector.ScannedDomain(given, di.FQDN)
+		if !strings.EqualFold(cfg.Domain, strings.TrimSuffix(given.Domain, ".")) {
+			note := fmt.Sprintf("The domain controller serves %s, not %s as given with --domain; %s was scanned.", di.FQDN, given.Domain, di.FQDN)
+			term.Printf("[!] %s\n", note)
+			cov.Notes = append(cov.Notes, note)
+		}
+	}
 	if pp, lp, ppErr := c.CollectPasswordPolicy(); ppErr != nil {
 		failed("domain password policy", "The domain password and lockout policy could not be read.", ppErr)
 	} else {
@@ -977,7 +1002,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 			root, rootErr := collector.ResolveSysvolRoot(cfg.SysvolPath, di.FQDN)
 			failed("--sysvol", "The --sysvol path does not hold a SYSVOL Policies folder; GPO file settings were not read.", rootErr)
 			sysvolRoot = root
-		} else if cfg.Profile != model.ProfilePassive && cfg.CCachePath == "" && cfg.BoundAs == "" && cfg.Username != "" && len(gpos) > 0 {
+		} else if sysvolSkipNote(cfg) == "" && len(gpos) > 0 {
 			host := cfg.Server
 			if host == "" {
 				host = cfg.Domain
@@ -1037,10 +1062,11 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 				cov.Notes = append(cov.Notes, fmt.Sprintf("%d SYSVOL policy file(s) could not be parsed.", len(sv.Errors)))
 			}
 		}
-	} else if cfg != nil && cfg.Profile == model.ProfilePassive && cfg.SysvolPath == "" {
-		cov.Notes = append(cov.Notes, "SYSVOL was not read (passive profile without --sysvol).")
-	} else if cfg != nil && cfg.BoundAs != "" && cfg.SysvolPath == "" {
-		cov.Notes = append(cov.Notes, "SYSVOL was not read (a certificate logon covers LDAP only; use --sysvol).")
+	} else if note := sysvolSkipNote(cfg); note != "" {
+		if cfg.Profile != model.ProfilePassive {
+			term.Printf("[!] %s\n", note)
+		}
+		cov.Notes = append(cov.Notes, note)
 	}
 	data.GPOs = gpos
 

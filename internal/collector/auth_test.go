@@ -189,3 +189,24 @@ func TestClassifyLDAPSDialErrCertFailure(t *testing.T) {
 		t.Fatalf("a TLS/certificate verification error must NOT classify as errDial (no plaintext fallback), got: %v", got)
 	}
 }
+
+// What follows the logon belongs to the domain of the DC, not to a wrong --domain, but the account
+// and the host stay the ones that logged on.
+func TestScannedDomain(t *testing.T) {
+	for _, tc := range []struct{ domain, server, user, wantServer, wantUser string }{
+		{"corp.local", "", `bob`, "", `bob`},
+		{"corp.local.", "dc01", `bob`, "dc01", `CORP\bob`},
+		{"corp", "", `CORP\bob`, "corp", `CORP\bob`},
+		{"typo.local", "10.0.0.5", `CORP\bob`, "10.0.0.5", `CORP\bob`},
+		{"parent.local", "dc.corp.local", `bob`, "dc.corp.local", `PARENT\bob`},
+	} {
+		cfg := &model.ScanConfig{Domain: tc.domain, Server: tc.server, Username: tc.user, Password: "p"}
+		got := ScannedDomain(cfg, "corp.local")
+		if got.Domain != "corp.local" || got.Server != tc.wantServer || got.Username != tc.wantUser || got.Password != "p" {
+			t.Errorf("%+v: got domain %s, server %s, user %s", tc, got.Domain, got.Server, got.Username)
+		}
+		if cfg.Domain != tc.domain || cfg.Username != tc.user {
+			t.Errorf("%+v: the given configuration was changed", tc)
+		}
+	}
+}

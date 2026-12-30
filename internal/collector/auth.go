@@ -58,6 +58,25 @@ func hasPasswordCred(cfg *model.ScanConfig) bool {
 	return cfg.PasswordSet || cfg.Password != ""
 }
 
+// ScannedDomain returns cfg for the domain the DC serves (fqdn). A --domain that is short or wrong
+// can still log on, with DOMAIN\user, and everything after the logon, such as the SYSVOL folder,
+// belongs to the domain of the DC. The account and the host stay the ones that logged on. cfg itself
+// is returned when it already names the domain.
+func ScannedDomain(cfg *model.ScanConfig, fqdn string) *model.ScanConfig {
+	if fqdn == "" || strings.EqualFold(cfg.Domain, fqdn) {
+		return cfg
+	}
+	out := *cfg
+	if out.Server == "" {
+		out.Server = cfg.Domain
+	}
+	if out.Username != "" {
+		out.Username = netbiosDomain(cfg) + `\` + splitUser(cfg.Username)
+	}
+	out.Domain = fqdn
+	return &out
+}
+
 // ntlmBindUser preserves DOMAIN\user (or derives <NETBIOS>\user) so Type 3 NTLMv2 computes with DomainName.
 func ntlmBindUser(cfg *model.ScanConfig) string {
 	u := strings.TrimSpace(cfg.Username)
