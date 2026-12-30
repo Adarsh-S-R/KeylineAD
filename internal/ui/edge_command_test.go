@@ -101,3 +101,27 @@ if (!/no exploitation command required/.test(steps("MemberOf", "User", "bob@CORP
 process.exit(bad ? 1 : 0);
 `)
 }
+
+func TestStepsFitTheObject(t *testing.T) {
+	runEdgeJS(t, intelHelpers+`
+// The attribute lines follow the DN that grep finds.
+has(steps("WriteProperty", "User", "bob@CORP.LOCAL", "User", "alice@CORP.LOCAL").linuxSteps,
+  "bloodyAD -d corp.local -u 'bob' -p '<pass>' --host dc01.corp.local get writable --detail | grep -i -A 20 'alice'", "WriteProperty");
+// A dMSA that is already linked needs its ticket, not another dMSA.
+const linked = steps("BadSuccessor", "GMSA", "dmsa1$@CORP.LOCAL", "User", "Administrator@CORP.LOCAL");
+hasNot(linked.linuxSteps, /-action add/, "a linked dMSA");
+hasNot(linked.windowsSteps, /New-ADServiceAccount|Set-ADServiceAccount/, "a linked dMSA");
+has(linked.windowsSteps, "Rubeus.exe asktgs /targetuser:dmsa1$ /service:krbtgt/corp.local /dmsa /opsec /ptt /nowrap /ticket:<tgt_of_a_password_reader>", "a linked dMSA");
+for (const [k, n] of [["User", "bob"], ["GMSA", "svc$"]]) {
+  has(steps("BadSuccessor", k, n + "@CORP.LOCAL", "Domain", "CORP.LOCAL").windowsSteps, "New-ADServiceAccount -Name kad_dmsa -DNSHostName kad_dmsa.corp.local -CreateDelegatedServiceAccount -Path '<OU DN>'", k + " that can create a dMSA");
+}
+const grant = steps("SelfGrantDelegation", "Computer", "WS01.CORP.LOCAL", "Domain", "CORP.LOCAL");
+if (!/SeEnableDelegationPrivilege/.test(grant.linuxSteps) || !/SeEnableDelegationPrivilege/.test(grant.windowsSteps)) fail("SelfGrantDelegation does not name the privilege it needs");
+// Get-GPInheritance takes a domain or an OU, not a site.
+const site = { kind: "GPLink", srcName: "Baseline", srcKind: "GPO", domain: "corp.local", dcHost: "dc01.corp.local" };
+const tools = (o) => edgeChecks({ ...site, ...o }).map((c) => c.tool).join();
+if (tools({ tgtName: "Site HQ", tgtKind: "Container", tgtDN: "CN=HQ,CN=Sites,CN=Configuration,DC=corp,DC=local" }) !== "bloodyAD") fail("GPLink on a site offers a check that cannot work");
+if (tools({ tgtName: "Servers", tgtKind: "OU", tgtDN: "OU=Servers,DC=corp,DC=local" }) !== "bloodyAD,PowerShell") fail("GPLink on an OU lost a check");
+process.exit(bad ? 1 : 0);
+`)
+}

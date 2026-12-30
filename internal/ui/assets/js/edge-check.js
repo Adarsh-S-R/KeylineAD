@@ -1,5 +1,5 @@
 import { TOOL_OPTIONS } from "./tool-options.js";
-import { commandSafe } from "./edge-intel.js";
+import { commandSafe, objectType } from "./edge-intel.js";
 
 // Read-only checks that show whether an edge is really there, in the tool the reader has at hand.
 // They read the directory (or list a local group) and never change anything, so they are safe to
@@ -123,11 +123,13 @@ function checksFor({ kind, srcName, srcKind, tgtName, tgtKind, tgtDN = "", domai
     ];
   }
   if (kind === "GPLink") {
+    const attr = check("bloodyAD", "The value holds the ID of each linked GPO.", `${bloody} get object '${dnOf}' --attr gPLink`);
+    // Get-GPInheritance takes a domain or an OU, not a site.
+    if (objectType({ tgtKind, tgtName, rawDN: tgtDN }) === "Site") return [attr];
     return [
       check("PowerShell", "Lists the GPOs linked to it. Needs the GroupPolicy module.",
         `Get-GPInheritance -Target '${dnOf}' | Select-Object -ExpandProperty GpoLinks`),
-      check("bloodyAD", "The value holds the ID of each linked GPO.",
-        `${bloody} get object '${dnOf}' --attr gPLink`)
+      attr
     ];
   }
   if (LOCAL_GROUPS[kind] && tgtKind === "Computer") {
@@ -184,11 +186,13 @@ const SUBCOMMANDS = TOOL_OPTIONS.subcommands.commands;
 const WINDOWS = TOOL_OPTIONS.windows;
 const POWERSHELL = TOOL_OPTIONS.powershell.commands;
 
-// A ticket file, a proxy or the interpreter can stand in front of the tool itself.
+// A ticket file, a proxy or the interpreter can stand in front of the tool itself. What follows a
+// pipe is another program.
 const toolWords = (line) => {
   const w = words(line);
   while (w.length > 1 && /^([A-Z][A-Z0-9_]*=.*|proxychains4?|python3)$/.test(w[0])) w.shift();
-  return w;
+  const pipe = w.indexOf("|");
+  return pipe > 0 ? w.slice(0, pipe) : w;
 };
 
 // ownText drops what is not an option of the command itself: (...), @{...} and anything after a pipe.

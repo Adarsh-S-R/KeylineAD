@@ -81,6 +81,8 @@ for (const [cmd, status] of [
   ["bloodyAD -d a.b -u 'add' -p 'y' --host dc get trusts", "ok"],
   ["bloodyAD -d a.b -u 'x' -p 'y' --host dc get nothing 'z'", "bad"],
   ["bloodyAD -d a.b -u 'x' -p 'y' --host dc get object 'z' --nope", "bad"],
+  ["bloodyAD -d a.b -u 'x' -p 'y' --host dc get writable --detail | grep -i -A 20 'z'", "ok"],
+  ["bloodyAD -d a.b -u 'x' -p 'y' --host dc get writable --nope | grep 'z'", "bad"],
   ["nxc ldap dc -u 'x' -p 'y' -M daclread -o TARGET=z ACTION=read", "ok"],
   ["nxc ldap dc -u 'x' -p 'y' -M nothing", "bad"],
   ["nxc ldap dc -u 'x' -p 'y' --nope", "bad"],
