@@ -336,6 +336,9 @@ func registerAdditionalChecks() {
 		if data.BitLockerRecoveryACLs == nil {
 			return notEvaluable("BitLocker recovery (msFVE-RecoveryInformation) ACLs not collected")
 		}
+		if len(data.BitLockerRecoveryACLs) == 0 && !scannerIsAdmin(data) {
+			return notEvaluable("no BitLocker recovery object is visible to the scanning account; by default only administrators can see them (rescan with a Domain Admin account)")
+		}
 		priv := privilegedSIDs(data)
 		var affected []model.AffectedObject
 		for _, o := range data.BitLockerRecoveryACLs {

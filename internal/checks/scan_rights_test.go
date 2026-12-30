@@ -80,3 +80,16 @@ func TestNoPasswordSettingsObjectsNeedsAnAdminScan(t *testing.T) {
 		}
 	}
 }
+
+// BitLocker recovery objects are hidden from ordinary users too.
+func TestNoBitLockerRecoveryObjectsNeedsAnAdminScan(t *testing.T) {
+	d := func() *model.ScanData {
+		return &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: srDom}, BitLockerRecoveryACLs: []model.ObjectACL{}}
+	}
+	if r := runOneRule(scannedAs(d(), ""), "kad-cfg-034"); r.Outcome != model.OutcomeNotEvaluable {
+		t.Errorf("ordinary user: %s, want NotEvaluable", r.Outcome)
+	}
+	if r := runOneRule(scannedAs(d(), srDom+"-512"), "kad-cfg-034"); r.Outcome != model.OutcomeSecure {
+		t.Errorf("Domain Admin: %s %q, want Secure", r.Outcome, r.NotEvaluableReason)
+	}
+}
