@@ -28,8 +28,11 @@ func init() {
 			if o.ObjectType == "domain" && len(o.ACEs) > 0 {
 				evaluated = true
 				name := "domain root"
-				if data.Domain != nil && data.Domain.FQDN != "" {
-					name = "domain root " + data.Domain.FQDN
+				if dom := acl.DNDomain(o.ObjectDN); dom != "" {
+					if info := domainOfDN(data, o.ObjectDN); info != nil && strings.EqualFold(info.FQDN, dom) {
+						dom = info.FQDN
+					}
+					name += " " + dom
 				}
 				cs = append(cs, container{o.ObjectDN, name, "domain", o.ACEs})
 			}

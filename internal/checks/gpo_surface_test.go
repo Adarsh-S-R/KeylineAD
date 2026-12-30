@@ -193,3 +193,9 @@ func TestCfg013ReadsGPPLocalGroups(t *testing.T) {
 		t.Fatalf("narrow member only: %v", r.Outcome)
 	}
 }
+
+func TestDomainRootIsNamedByItsOwnDomain(t *testing.T) {
+	d := mergedForests()
+	d.ACLs = []model.ObjectACL{{ObjectDN: childDN, ObjectType: "domain", ACEs: []model.ACE{{PrincipalSID: childSID + "-1500", IsAllow: true, AccessMask: 0xF01FF}}}}
+	expectReason(t, "child root", "kad-cfg-063", d, model.OutcomeVulnerable, "domain root werk.ad.beispiel.example:")
+}
