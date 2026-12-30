@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -213,9 +214,18 @@ func gpoRegistry(data *model.ScanData) (collected bool) {
 	return false
 }
 
+// gpoRegDWORD reads a DWORD a GPO sets through Registry.pol. In data read back from JSON (kad
+// analyze) the number is a float64.
 func gpoRegDWORD(g model.GPO, key string) (uint32, bool) {
-	v, ok := g.RegistrySettings[key].(uint32)
-	return v, ok
+	switch v := g.RegistrySettings[key].(type) {
+	case uint32:
+		return v, true
+	case float64:
+		if v >= 0 && v <= math.MaxUint32 && v == math.Trunc(v) {
+			return uint32(v), true
+		}
+	}
+	return 0, false
 }
 
 func registerExtraChecks() {

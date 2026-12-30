@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 	"testing"
@@ -306,6 +307,35 @@ func TestFPCfg007WinningGPO(t *testing.T) {
 	d := mk(1, 2)
 	d.GPOs[0].SecurityOptions = nil
 	r1tExpect(t, "Registry.pol 0 wins", "kad-cfg-007", d, model.OutcomeVulnerable, 1)
+	d.GPLinkScopeCollected = false
+	r1tExpect(t, "Registry.pol 0, no link scope", "kad-cfg-007", d, model.OutcomeNotEvaluable, 0)
+	// The same data read back from JSON, where numbers are float64.
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back model.ScanData
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	r1tExpect(t, "from JSON, no link scope", "kad-cfg-007", &back, model.OutcomeNotEvaluable, 0)
+	back.GPLinkScopeCollected = true
+	r1tExpect(t, "from JSON, 0 wins", "kad-cfg-007", &back, model.OutcomeVulnerable, 1)
+
+	// The Entra Kerberos object in the Domain Controllers OU is no DC: it is neither listed nor
+	// kept from the Secure answer.
+	entra := model.DomainController{Hostname: "AzureADKerberos", AzureADKerberos: true, DN: "CN=AzureADKerberos,OU=Domain Controllers,DC=corp,DC=local"}
+	for _, order := range [][2]int{{1, 2}, {2, 1}} {
+		d = mk(order[0], order[1])
+		d.DCs = append(d.DCs, entra)
+		if order[0] == 1 {
+			r1tExpect(t, "off wins, hybrid domain", "kad-cfg-007", d, model.OutcomeVulnerable, 1)
+		} else {
+			r1tExpect(t, "on wins, hybrid domain", "kad-cfg-007", d, model.OutcomeSecure, 0)
+		}
+	}
+	d.DCs = d.DCs[1:]
+	r1tExpect(t, "only the Entra object", "kad-cfg-007", d, model.OutcomeNotEvaluable, 0)
 
 	// Link order unknown and the GPOs disagree: no verdict.
 	d = mk(1, 2)

@@ -138,8 +138,11 @@ func registerPolicyChecks() {
 		// turns signing off beats a lower one (often the Default Domain Controllers Policy) that
 		// turns it on.
 		if perDC, ok := dcEffectiveGPOs(data); ok {
-			all := len(data.DCs) > 0
+			all := len(model.RealDCs(data.DCs)) > 0
 			for i, dc := range data.DCs {
+				if dc.IsEntraKerberos() {
+					continue // not a host: it has no SMB server and applies no GPO
+				}
 				on, from, set := gposcope.Winning(perDC[i], smbSigningSetting)
 				if set && !on {
 					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DN: dc.DN,
@@ -510,7 +513,7 @@ func smbSigningSetting(g model.GPO) (on, set bool) {
 			return false, true
 		}
 	}
-	if v, ok := g.RegistrySettings[`system\currentcontrolset\services\lanmanserver\parameters\requiresecuritysignature`].(uint32); ok {
+	if v, ok := gpoRegDWORD(g, `system\currentcontrolset\services\lanmanserver\parameters\requiresecuritysignature`); ok {
 		return v != 0, true
 	}
 	if g.SMBSigningRequired {

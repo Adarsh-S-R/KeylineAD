@@ -157,6 +157,8 @@ func TestExchangeRestrictedGroupsWSUSAndLAPS(t *testing.T) {
 	// http:// server is exposed to user-proxy injection.
 	want(t, "wsus proxy default", proxy, ws("http://wsus", nil), model.OutcomeSecure)
 	want(t, "wsus proxy fallback on", proxy, ws("http://wsus", map[string]interface{}{"setproxybehaviorforupdatedetection": uint32(1)}), model.OutcomeVulnerable)
+	want(t, "wsus proxy fallback on, read from JSON", proxy, ws("http://wsus", map[string]interface{}{"setproxybehaviorforupdatedetection": float64(1)}), model.OutcomeVulnerable)
+	want(t, "wsus proxy value that is no DWORD", proxy, ws("http://wsus", map[string]interface{}{"setproxybehaviorforupdatedetection": 1.5}), model.OutcomeSecure)
 	want(t, "wsus proxy fallback on https", proxy, ws("https://wsus", map[string]interface{}{"setproxybehaviorforupdatedetection": uint32(1)}), model.OutcomeSecure)
 	want(t, "wsus proxy off", proxy, ws("https://wsus", map[string]interface{}{"setproxybehaviorforupdatedetection": uint32(0)}), model.OutcomeSecure)
 	want(t, "no wsus", http, &model.ScanData{GPOs: []model.GPO{{RegistrySettings: map[string]interface{}{}}}}, model.OutcomeNotEvaluable)
