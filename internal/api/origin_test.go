@@ -51,3 +51,22 @@ func TestOriginMatchesSchemeAndPort(t *testing.T) {
 		t.Errorf("Host proxy.corp.example refused: %d", rec.Code)
 	}
 }
+
+// localhost and loopback addresses on the allowed-hosts list are for the Host check only: a page
+// served by another program on this machine must still not be able to write to kad ui.
+func TestLoopbackEntriesAreNoOrigins(t *testing.T) {
+	h := b8Handler(t, "localhost", "http://localhost:3000", "https://127.0.0.1", "http://127.0.0.1:9000", "http://[::1]:9000", "kad.corp.example")
+	for _, origin := range []string{
+		"http://localhost", "https://localhost", "http://localhost:3000",
+		"https://127.0.0.1", "http://127.0.0.1:9000", "http://[::1]:9000",
+	} {
+		if originAllowed(t, h, origin) {
+			t.Errorf("Origin %q may write to kad ui on 127.0.0.1:8080", origin)
+		}
+	}
+	for _, origin := range []string{"http://127.0.0.1:8080", "https://kad.corp.example"} {
+		if !originAllowed(t, h, origin) {
+			t.Errorf("Origin %q refused", origin)
+		}
+	}
+}

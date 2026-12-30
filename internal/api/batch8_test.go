@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 )
@@ -142,6 +145,36 @@ func TestPushBloodHoundRefusesRedirect(t *testing.T) {
 	}
 	if msg, _ := out["error"].(string); !strings.Contains(msg, "redirect") || !strings.Contains(msg, other.URL) {
 		t.Fatalf("error should name the redirect target, got %q", msg)
+	}
+}
+
+// A redirect in the middle of the push (a proxy that starts to send one, or a login page) is
+// reported with its target too, and nothing goes there.
+func TestPushBloodHoundRefusesLaterRedirects(t *testing.T) {
+	ts := apServer(t)
+	if code, _ := apDo(t, http.MethodPost, ts.URL+"/api/v1/analyze", apScan); code != http.StatusCreated {
+		t.Fatalf("analyze: %d", code)
+	}
+	other, otherSeen := fakeBHCE(t, "")
+	for _, step := range []string{"/api/v2/file-upload/7", "/api/v2/file-upload/7/end"} {
+		bh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			switch {
+			case r.URL.Path == step:
+				http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+			case strings.HasSuffix(r.URL.Path, "/start"):
+				_, _ = io.WriteString(w, `{"data":{"id":7}}`)
+			}
+		}))
+		code, out := apDo(t, http.MethodPost, ts.URL+"/api/v1/scans/mine-1/push/bloodhound", `{"url":"`+bh.URL+`","bearerToken":"x"}`)
+		bh.Close()
+		msg, _ := out["error"].(string)
+		if code != http.StatusBadGateway || !strings.Contains(msg, "redirected to "+other.URL+step) {
+			t.Errorf("redirect at %s: %d %q, want an error that names the target", step, code, msg)
+		}
+	}
+	if got := otherSeen.list(); len(got) != 0 {
+		t.Fatalf("redirect target received %v", got)
 	}
 }
 
@@ -280,5 +313,34 @@ func TestDiffEndpointReportsRescoredBaseline(t *testing.T) {
 	// A scan next to itself is not rescored.
 	if _, out = apDo(t, http.MethodGet, ts.URL+"/api/v1/scans/V042/diff/V042", ""); out["scoreMethodChanged"] != false || out["scoreDelta"] != 0.0 {
 		t.Errorf("a scan next to itself: %v", out)
+	}
+}
+
+// A Cypher query stops when the browser goes away, instead of running on to its own limits.
+func TestCypherStopsWithTheRequest(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "cypher.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// 3000 users in one group: an undirected walk goes from each of them to all the others.
+	g := &graph.Graph{Nodes: []graph.Node{{ID: "G", Kind: "Group", Name: "HUB", Enabled: true}}}
+	for i := 0; i < 3000; i++ {
+		id := fmt.Sprintf("U%d", i)
+		g.Nodes = append(g.Nodes, graph.Node{ID: id, Kind: "User", Name: id, Enabled: true})
+		g.Edges = append(g.Edges, graph.Edge{ID: "e" + id, Source: id, Target: "G", Kind: "MemberOf"})
+	}
+	sr := &model.ScanResult{ScanID: "HUB", Domain: "corp.local", ScanData: &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local"}}}
+	if err := st.SaveScan(sr, g, "analyzed", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/v1/scans/HUB/cypher",
+		strings.NewReader(`{"query":"MATCH p=(s)-[r*1..8]-(t) WHERE r.kind = 'Nope' RETURN p"}`)).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	NewServer(st).Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "the request was cancelled") {
+		t.Fatalf("cancelled request: %d %.300s", rec.Code, rec.Body)
 	}
 }
