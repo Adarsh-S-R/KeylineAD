@@ -125,6 +125,7 @@ func ResolveScanPrincipals(data *model.ScanData) {
 	}
 	for i := range data.DCs {
 		resolveList(data.DCs[i].ACEs)
+		noteUnresolved(data.DCs[i].OwnerSID)
 	}
 	for i := range data.OUs {
 		resolveList(data.OUs[i].ACEs)

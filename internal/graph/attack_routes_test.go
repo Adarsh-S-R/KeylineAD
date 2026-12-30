@@ -69,6 +69,34 @@ func TestOUAndGPOOwnersFromLiveScan(t *testing.T) {
 	}
 }
 
+// A scan without --all-acls keeps a DC's owner on the DC only. The owner still gets its Owns edge,
+// a Tier-0 owner gets none, and --all-acls does not add a second one.
+func TestDCOwnerFromLiveScan(t *testing.T) {
+	const dn = "CN=DC01,OU=Domain Controllers,DC=corp,DC=local"
+	owns := func(allACLs bool, owner string) int {
+		d := b3Base()
+		d.DCs = []model.DomainController{{Hostname: "dc01.corp.local", SID: b3D + "-1000", DN: dn, OwnerSID: owner}}
+		if allACLs {
+			d.ACLs = append(d.ACLs, model.ObjectACL{ObjectDN: dn, ObjectType: "computer", OwnerSID: owner})
+		}
+		n := 0
+		for _, e := range Build(d).Edges {
+			if e.Kind == "Owns" && e.Target == b3D+"-1000" {
+				n++
+			}
+		}
+		return n
+	}
+	for _, all := range []bool{false, true} {
+		if n := owns(all, b3D+"-1101"); n != 1 {
+			t.Errorf("all-acls %v: helpdesk owns the DC, %d Owns edges, want 1", all, n)
+		}
+		if n := owns(all, b3D+"-512"); n != 0 {
+			t.Errorf("all-acls %v: Domain Admins own the DC, %d Owns edges, want 0", all, n)
+		}
+	}
+}
+
 // ESC4 belongs to whoever can rewrite the template. A user who can only enroll in an ESC13
 // template (whose linked group is not Tier-0) must not ride somebody else's ESC4 to the CA.
 func TestESC4OnlyFromTemplateWriters(t *testing.T) {

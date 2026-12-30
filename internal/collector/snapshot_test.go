@@ -78,6 +78,39 @@ func TestSnapshotClientCollectors(t *testing.T) {
 	}
 }
 
+// The owner of a DC's computer object is kept with its permissions, in a live scan and a snapshot.
+func TestDCObjectOwnerIsKept(t *testing.T) {
+	types := map[string]uint32{"distinguishedName": adexplorer.TypeDN, "objectClass": adexplorer.TypeObjectClass,
+		"objectCategory": adexplorer.TypeDN, "objectSid": adexplorer.TypeOctets, "nTSecurityDescriptor": adexplorer.TypeSD, "userAccountControl": adexplorer.TypeInteger}
+	const kcl = "5b47d60f-6090-40b2-9f37-2a4de88f3063"
+	entries := []adexplorer.WriteEntry{
+		{"distinguishedName": {"DC=corp,DC=local"}, "objectClass": {"top", "domain", "domainDNS"}, "objectSid": {string(fdTestSID(0)[:24])}},
+		{"distinguishedName": {"CN=Configuration,DC=corp,DC=local"}, "objectClass": {"top", "configuration"}},
+		{"distinguishedName": {"CN=DC01,OU=Domain Controllers,DC=corp,DC=local"}, "objectClass": {"top", "computer"},
+			"objectCategory": {"CN=Computer,CN=Schema,CN=Configuration,DC=corp,DC=local"}, "sAMAccountName": {"DC01$"}, "userAccountControl": {"532480"},
+			"objectSid": {string(fdTestSID(1000))}, "nTSecurityDescriptor": {string(fdTestSD(1105, fdTestObjectACE(0x20, kcl, 1106)))}},
+	}
+	var buf bytes.Buffer
+	if err := adexplorer.Write(&buf, "dc01.corp.local", time.Now(), types, entries); err != nil {
+		t.Fatal(err)
+	}
+	s, err := adexplorer.Read(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewSnapshotClient(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dcs, err := c.CollectDomainControllers()
+	if err != nil || len(dcs) != 1 {
+		t.Fatalf("dcs: %+v %v", dcs, err)
+	}
+	if dcs[0].OwnerSID != "S-1-5-21-1-2-3-1105" || len(dcs[0].ACEs) != 1 || dcs[0].ACEs[0].PrincipalSID != "S-1-5-21-1-2-3-1106" {
+		t.Fatalf("owner %q, ACEs %+v", dcs[0].OwnerSID, dcs[0].ACEs)
+	}
+}
+
 func TestSnapshotFilters(t *testing.T) {
 	c := snapTestClient(t)
 	search := func(base, filter string, scope int) int {

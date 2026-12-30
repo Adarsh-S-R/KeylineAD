@@ -825,7 +825,11 @@ func Build(data *model.ScanData) *Graph {
 		if id == "" {
 			id = "DC:" + strings.ToUpper(dc.Hostname)
 		}
-		emitACLAttackEdges(id, dc.Hostname, "computer", dc.ACEs, ownerByDN[strings.ToLower(dc.DN)])
+		owner := ownerByDN[strings.ToLower(dc.DN)]
+		if owner == "" {
+			owner = dc.OwnerSID // a scan without --all-acls has it only on the DC
+		}
+		emitACLAttackEdges(id, dc.Hostname, "computer", dc.ACEs, owner)
 	}
 
 	// Host-level access & active session edges (AdminTo, CanRDP, CanPSRemote, ExecuteDCOM, HasSession)

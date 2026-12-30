@@ -236,6 +236,8 @@ type DomainController struct {
 	// registry value moot on a fully patched DC, but it stays meaningful on anything older.
 	ZerologonEnforced *bool
 	ACEs              []ACE
+	// OwnerSID is the owner of the DC's computer object (empty when not collected).
+	OwnerSID string `json:"ownerSID,omitempty"`
 	// GuestReadableShares lists non-default SMB shares that a Guest/anonymous session could list and
 	// read without credentials. nil = not probed (needs --profile full); empty slice = probed, none found.
 	GuestReadableShares *[]string

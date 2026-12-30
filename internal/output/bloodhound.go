@@ -529,7 +529,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			AllowedToDelegate:  []bhTypedPrincipal{},
 			AllowedToAct:       nonNilSlice(actTargets),
 			DumpSMSAPassword:   nonNilSlice(smsaOn[strings.ToLower(dc.DN)]),
-			Aces:               objACEs(dc.DN, "computer", dc.ACEs, ""),
+			Aces:               objACEs(dc.DN, "computer", dc.ACEs, dc.OwnerSID),
 			Sessions:           sessions(dc.SID, dc.ActiveSessions),
 			LocalAdmins:        principals(dc.LocalAdmins),
 			RemoteDesktopUsers: principals(dc.CanRDP),

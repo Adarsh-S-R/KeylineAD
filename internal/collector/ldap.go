@@ -430,7 +430,7 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 			dc.AllowedToActPrincipals = parseAllowedPrincipalsSD(rbcdRaw)
 		}
 		if sdBytes := e.GetRawAttributeValue("nTSecurityDescriptor"); len(sdBytes) > 0 {
-			_, dc.ACEs = parseSDRaw(sdBytes)
+			dc.OwnerSID, dc.ACEs = parseSDRaw(sdBytes)
 		}
 		if ll := e.GetAttributeValue("lastLogonTimestamp"); ll != "" {
 			dc.LastLogon = fileTimeToTime(ll)

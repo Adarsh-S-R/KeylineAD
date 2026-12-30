@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -74,5 +75,24 @@ func TestBHRightNamesAddSelfScoping(t *testing.T) {
 	}
 	if got := bhRightNames(model.ACE{AccessMask: 0x20, ObjectType: "00FBF30C-91FE-11D1-AEBC-0000F80367C1"}); len(got) != 1 || got[0] != "WriteAltSecurityIdentities" {
 		t.Fatalf("expected WriteAltSecurityIdentities, got %v", got)
+	}
+}
+
+// The owner of a DC's computer object is exported when the scan holds it on the DC only, once.
+func TestBloodHoundExportsDCOwner(t *testing.T) {
+	const dn, owner = "CN=DC01,OU=Domain Controllers,DC=corp,DC=local", "S-1-5-21-1-2-3-1105"
+	d := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3"},
+		DCs: []model.DomainController{{Hostname: "dc01.corp.local", SID: "S-1-5-21-1-2-3-1000", DN: dn, OwnerSID: owner}}}
+	for _, allACLs := range []bool{false, true} {
+		if allACLs {
+			d.ACLs = []model.ObjectACL{{ObjectDN: dn, ObjectType: "computer", OwnerSID: owner}}
+		}
+		raw, err := json.Marshal(buildBloodHoundFiles(d)["computers.json"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(raw), `"RightName":"Owns"`); n != 1 || !strings.Contains(string(raw), owner) {
+			t.Errorf("all-acls %v: %d Owns entries, want 1: %s", allACLs, n, raw)
+		}
 	}
 }
