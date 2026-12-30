@@ -314,3 +314,24 @@ if (btn.disabled || btn.textContent !== "Run") fail("the button stays at " + btn
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// When the server cannot save an Owned or Tier-0 mark, the reader must hear about it.
+func TestFailedTagIsReported(t *testing.T) {
+	runEdgeJS(t, pageStub+`
+const { setupCanvasEvents } = await import("./graph.js");
+setupCanvasEvents();
+const node = { id: "n1", name: "BOB", kind: "User" };
+answers = { "/details": { node, metrics: {}, inbound: [], outbound: [] }, "/nodes?q=": { nodes: [node] } };
+for (const f of document.getElementById("bhNodeSearch").on.focus) await f();
+document.getElementById("bhSearchResults").kids[0].click();
+await new Promise((r) => setTimeout(r, 5));
+for (const label of ["Mark Owned", "Mark Tier-0"]) {
+  globalThis.fetch = async () => { throw new Error("connection refused"); };
+  byId.toast = new El();
+  document.getElementById("graphSelectionInfo").all().find((e) => e.tagName === "button" && e.textContent === label).click();
+  await new Promise((r) => setTimeout(r, 5));
+  if (!/connection refused/.test(byId.toast.textContent)) fail(label + " says nothing: " + JSON.stringify(byId.toast.textContent));
+}
+process.exit(bad ? 1 : 0);
+`)
+}

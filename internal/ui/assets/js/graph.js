@@ -2744,6 +2744,8 @@ async function toggleNodeTag(nodeId, body) {
       state.selectedNodeId = res.node.id;
       loadNodeDetails(res.node.id, res.node);
     }
+  } catch (err) {
+    showToast("Could not save the tag: " + err.message, true);
   } finally {
     setContainerLoader(wrap, false);
   }
