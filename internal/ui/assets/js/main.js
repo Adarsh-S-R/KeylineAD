@@ -255,7 +255,8 @@ function bindUI() {
 
   window.addEventListener("hashchange", () => {
     const h = window.location.hash.replace(/^#/, "");
-    if (TAB_TITLES[h]) activateTab(h, false);
+    // A click on a page sets the hash itself and has loaded the page already.
+    if (TAB_TITLES[h] && !qs(`tab-${h}`).classList.contains("active")) activateTab(h, false);
   });
 
   qs("scanSelect").addEventListener("change", (e) => loadScan(e.target.value));

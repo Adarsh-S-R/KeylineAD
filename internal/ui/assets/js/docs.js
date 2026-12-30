@@ -269,7 +269,7 @@ function openRuleInFindings(result) {
   qs("findCustom").checked = false;
   ["findOutcome", "findSeverity", "findCategory"].forEach((id) => syncSelectUI(id));
   document.querySelector('.nav-item[data-tab="findings"]').click();
-  Promise.resolve(hooks.loadFindings?.()).then(() => hooks.openInspector(result));
+  hooks.openInspector(result);
 }
 
 function bindDocsInteractions() {

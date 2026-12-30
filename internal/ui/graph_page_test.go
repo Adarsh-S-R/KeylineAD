@@ -23,6 +23,7 @@ class El {
   setAttribute(k, v) { this[k] = v; }
   removeAttribute() {}
   querySelector() { return null; }
+  closest() { return null; }
   querySelectorAll(sel) { return this.all().filter((e) => e.tagName === sel); }
   getBoundingClientRect() { return { width: 0, height: 0, left: 0, top: 0 }; }
   all() { return this.kids.flatMap((k) => (k.all ? [k, ...k.all()] : [])); }
@@ -332,6 +333,44 @@ for (const label of ["Mark Owned", "Mark Tier-0"]) {
   await new Promise((r) => setTimeout(r, 5));
   if (!/connection refused/.test(byId.toast.textContent)) fail(label + " says nothing: " + JSON.stringify(byId.toast.textContent));
 }
+process.exit(bad ? 1 : 0);
+`)
+}
+
+// One click on a page loads its data once, although the click also changes the address.
+func TestPageClickLoadsOnce(t *testing.T) {
+	runEdgeJS(t, pageStub+`
+const pages = ["overview", "findings", "graph", "inventory", "docs"];
+const nav = Object.fromEntries(pages.map((p) => { const b = new El("button"); b.dataset.tab = p; return [p, b]; }));
+document.querySelectorAll = (s) => s === ".nav-item[data-tab]" ? Object.values(nav) : s === ".panel" ? pages.map((p) => document.getElementById("tab-" + p)) : [];
+document.querySelector = (s) => nav[s.match(/data-tab="(\w+)"/)?.[1]] || document.getElementById(s);
+const heard = {};
+let hash = "";
+globalThis.window = {
+  addEventListener: (t, f) => (heard[t] ??= []).push(f),
+  location: { get hash() { return hash; }, set hash(h) { hash = h; setTimeout(() => (heard.hashchange || []).forEach((f) => f()), 1); } }
+};
+globalThis.localStorage = { getItem: () => null, setItem() {} };
+globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
+const asked = [];
+globalThis.fetch = async (path) => { asked.push(path); return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => ({}) }; };
+await import("./main.js");
+await heard.DOMContentLoaded[0]();
+state.activeScanId = "s1";
+const settle = () => new Promise((r) => setTimeout(r, 20));
+await settle();
+for (const [page, part] of [["findings", "/findings?"], ["graph", "/graph?"], ["inventory", "/inventory"]]) {
+  asked.length = 0;
+  nav[page].click();
+  await settle();
+  const n = asked.filter((p) => p.includes(part)).length;
+  if (n !== 1) fail("a click on " + page + " asks " + n + " times: " + asked.join(" "));
+}
+// the browser's Back button changes only the address
+asked.length = 0;
+window.location.hash = "#findings";
+await settle();
+if (asked.filter((p) => p.includes("/findings?")).length !== 1) fail("going back does not load the page: " + asked);
 process.exit(bad ? 1 : 0);
 `)
 }
