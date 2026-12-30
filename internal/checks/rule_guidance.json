@@ -1403,15 +1403,17 @@
   {
     "id": "kad-cfg-029",
     "name": "LM Hash Storage or LM Authentication Enabled",
-    "description": "Domain controllers that keep LM hashes (NoLmHash=0) or accept LM/NTLMv1 authentication (LmCompatibilityLevel 0-2) expose credentials to cheap offline cracking and downgrade attacks. kad reads the DC registry when probed; otherwise it judges the NoLmHash and LmCompatibilityLevel values that win among the GPOs applying to each DC.",
-    "hacker_insight": "Attackers exploit hash collisions to replace legitimate files or data with malicious versions that produce the same hash.",
+    "description": "Domain controllers that keep LM hashes (NoLMHash=0) or use LM and NTLMv1 authentication (LmCompatibilityLevel 0-2) expose credentials to cheap offline cracking and downgrade attacks. Each DC is judged by the value in its registry when kad could read it, else by the GPO that wins on it. The Windows defaults are safe, but a DC of which neither is known is NotEvaluable, and so is a DC that is not Windows.",
+    "hacker_insight": "An LM hash is computed from the password in upper case, cut into two halves of seven characters that are cracked apart, so any password it exists for falls in minutes on one GPU. LM and NTLMv1 responses captured from the network are weak in the same way.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' | Select-Object NoLMHash,LmCompatibilityLevel",
     "remediation_summary": "Set NoLMHash to 1 and LmCompatibilityLevel to 5 on every DC through the DC policy. Accounts that still have an LM hash lose it at their next password change.",
     "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name NoLMHash -Value 1 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name LmCompatibilityLevel -Value 5 -Type DWord",
     "remediation_gui": "1. Open GPMC and edit the policy linked to the Domain Controllers OU. 2. Go to Security Settings > Local Policies > Security Options. 3. Enable 'Network security: Do not store LAN Manager hash value on next password change'. 4. Set 'Network security: LAN Manager authentication level' to 'Send NTLMv2 response only. Refuse LM & NTLM'.",
     "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' | Select-Object NoLMHash,LmCompatibilityLevel",
     "references": [
-      "NIST: Hash Function Security"
+      "Microsoft: Network security: Do not store LAN Manager hash value on next password change",
+      "CIS Microsoft Windows Server Benchmark: 2.3.11.5 and 2.3.11.7",
+      "ASD: Detecting and mitigating Active Directory compromises (DCSync)"
     ]
   },
   {

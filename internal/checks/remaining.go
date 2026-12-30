@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -132,11 +131,7 @@ func r2AuditLevel(gpos []model.GPO, legacy, advanced string) int {
 // Samba follows its own "ntlm auth" option, not this value.
 func checkNTLMv1OnDCs(data *model.ScanData) model.CheckResult {
 	level := func(gpos []model.GPO) (int, string, bool) {
-		v, g, set := gposcope.Winning(gpos, func(g model.GPO) (int, bool) {
-			s, ok := r2SecOpt(`MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`)(g)
-			n, err := strconv.Atoi(s)
-			return n, ok && err == nil
-		})
+		v, g, set := gposcope.Winning(gpos, policyNumber(lsaKey+"LmCompatibilityLevel"))
 		if !set {
 			return 0, "", false
 		}
