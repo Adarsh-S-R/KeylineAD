@@ -397,7 +397,7 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 			"operatingSystemVersion", "userAccountControl", "lastLogonTimestamp", "pwdLastSet",
 			"whenCreated", "msDS-isRODC", "servicePrincipalName", "sAMAccountName", "cn",
 			"msDS-SupportedEncryptionTypes", "nTSecurityDescriptor", "managedBy",
-			"msDS-RevealOnDemandGroup", "msDS-NeverRevealGroup", "msDS-RevealedList",
+			"msDS-RevealOnDemandGroup", "msDS-NeverRevealGroup", "msDS-RevealedList", "primaryGroupID",
 			"msDS-AllowedToActOnBehalfOfOtherIdentity",
 		},
 	)
@@ -418,6 +418,7 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 			NeverReveal:     e.GetAttributeValues("msDS-NeverRevealGroup"),
 			RevealedList:    revealedDNs(e.GetAttributeValues("msDS-RevealedList")),
 			UAC:             uac,
+			PrimaryGroupID:  attrInt(e, "primaryGroupID"),
 			OSBuild:         colOSBuild(e.GetAttributeValue("operatingSystemVersion")),
 		}
 		if dc.OperatingSystem != "" && !patchlevel.IsWindowsOS(dc.OperatingSystem) {

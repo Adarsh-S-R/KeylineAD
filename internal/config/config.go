@@ -106,6 +106,7 @@ var CheckCatalog = []CheckMeta{
 	{"kad-dir-037", "Deleted Objects Container Readable by Non-Tier-0 Principals", "Domain and Forest", model.SeverityLow, 1, 1, true},
 	{"kad-dir-039", "GPO and SYSVOL Folder Mismatch (Orphaned GPO Containers or Policy Folders)", "Domain and Forest", model.SeverityLow, 1, 1, true},
 	{"kad-dir-040", "No Recent Active Directory Backup (dSASignature Older Than 7 Days or Never Set)", "Domain and Forest", model.SeverityHigh, 6, 3, false},
+	{"kad-dir-041", "Accounts with a Changed Primary Group (Hidden Group Membership)", "Domain and Forest", model.SeverityModerate, 3, 2, true},
 	{"kad-adcs-esc1", "AD CS ESC1: Enrollee-Supplied Subject in Certificate Template", "Certificate Services", model.SeverityCritical, 12, 2, false},
 	{"kad-adcs-esc2", "AD CS ESC2: Any Purpose Certificate Template", "Certificate Services", model.SeverityCritical, 12, 2, false},
 	{"kad-adcs-esc3", "AD CS ESC3: Enrollment Agent Template Abuse", "Certificate Services", model.SeverityCritical, 12, 2, false},

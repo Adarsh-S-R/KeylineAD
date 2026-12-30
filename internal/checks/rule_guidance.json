@@ -2958,5 +2958,21 @@
       "MITRE ATT&CK T1552.001: Credentials In Files",
       "MITRE ATT&CK T1135: Network Share Discovery"
     ]
+  },
+  {
+    "id": "kad-dir-041",
+    "name": "Accounts with a Changed Primary Group (Hidden Group Membership)",
+    "description": "Users, computers and domain controllers whose primary group (primaryGroupID) is not the one Windows gives their type: Domain Users or Domain Guests for users, Domain Computers for computers and managed service accounts, Domain Controllers for DCs, Read-only Domain Controllers for RODCs. The account is a full member of its primary group, but neither the group's member list nor the account's memberOf shows it. Each line names the group the account gains; Tier-0 groups come first. Groups are recognized by RID, whatever their name or language.",
+    "hacker_insight": "Setting the primary group to Domain Admins or Domain Controllers keeps an attacker's account in the group while tools that read the member attribute show nothing. A computer with primary group Domain Controllers can replicate every password (DCSync).",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(&(primaryGroupID=*)(!(primaryGroupID=513))(!(primaryGroupID=514))(!(primaryGroupID=515))(!(primaryGroupID=516))(!(primaryGroupID=521)))' -Properties primaryGroupID,objectSid   # RIDs 512, 518 and 519 are Domain, Schema and Enterprise Admins; also check users with 515 or 516 and computers with 513 or 516",
+    "remediation_summary": "For each account find out who changed the primary group and why. If the account should be in the group, add it as an ordinary member so that it shows; then set the primary group back to the default and remove the memberships it does not need.",
+    "remediation_cli": "$u = Get-ADUser <account> -Properties primaryGroupID; Add-ADGroupMember -Identity 'Domain Users' -Members $u; Set-ADUser $u -Replace @{primaryGroupID=513}   # 515 for a computer (Set-ADComputer, group Domain Computers), 516 for a DC, 521 for an RODC. The old primary group then becomes an ordinary membership: remove it with Remove-ADGroupMember if it is not needed",
+    "remediation_gui": "1. In Active Directory Users and Computers open the account's 'Member Of' tab. 2. Select Domain Users (Domain Computers for a computer) and click 'Set Primary Group'. 3. Remove the former primary group from the list if the account does not need it.",
+    "validation_cmd": "Rescan and confirm kad-dir-041 no longer lists the account",
+    "references": [
+      "Microsoft Defender for Identity: Accounts with non-default Primary Group ID",
+      "ANSSI AD security checklist: vuln1_primary_group_id_1000, vuln3_primary_group_id_nochange",
+      "MITRE ATT&CK T1098: Account Manipulation"
+    ]
   }
 ]

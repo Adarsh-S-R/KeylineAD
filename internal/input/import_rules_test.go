@@ -258,7 +258,7 @@ func TestImportUACCoverageCountsDomainAccountsOnly(t *testing.T) {
 func TestImportKeepsDCAccountAttributes(t *testing.T) {
 	set, logon := time.Now().UTC().AddDate(0, 0, -60).Truncate(time.Second), time.Now().UTC().AddDate(0, 0, -1).Truncate(time.Second)
 	orig := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3"},
-		DCs: []model.DomainController{{Hostname: "dc01.corp.local", DN: "CN=DC01,OU=Domain Controllers,DC=corp,DC=local", SID: "S-1-5-21-1-2-3-1000", PasswordLastSet: &set, LastLogon: &logon}}}
+		DCs: []model.DomainController{{Hostname: "dc01.corp.local", DN: "CN=DC01,OU=Domain Controllers,DC=corp,DC=local", SID: "S-1-5-21-1-2-3-1000", PasswordLastSet: &set, LastLogon: &logon, PrimaryGroupID: 515}}}
 	var buf bytes.Buffer
 	if err := output.WriteBloodHoundZipToWriter(orig, &buf); err != nil {
 		t.Fatal(err)
@@ -267,7 +267,7 @@ func TestImportKeepsDCAccountAttributes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(data.DCs) != 1 || data.DCs[0].PasswordLastSet == nil || !data.DCs[0].PasswordLastSet.Equal(set) || data.DCs[0].LastLogon == nil {
+	if len(data.DCs) != 1 || data.DCs[0].PasswordLastSet == nil || !data.DCs[0].PasswordLastSet.Equal(set) || data.DCs[0].LastLogon == nil || data.DCs[0].PrimaryGroupID != 515 {
 		t.Fatalf("DCs: %+v", data.DCs)
 	}
 	if r := ruleOutcome(t, data, "kad-dir-012"); r.Outcome != model.OutcomeVulnerable {
