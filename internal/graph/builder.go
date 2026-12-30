@@ -717,13 +717,25 @@ func Build(data *model.ScanData) *Graph {
 		}
 		return sid == "" || dcSIDs[sid] || isPriv(sid)
 	}
+	// skipOn is skipPrincipal for a right on the object with the given DN: the admins of another
+	// forest are Tier-0 there, not here.
+	skipOn := func(sid, dn string) bool {
+		return skipPrincipal(sid) && !md.foreignTo(sid, dn)
+	}
+	nodeDN := func(id string) string {
+		if n := nodeMap[id]; n != nil {
+			return n.DN
+		}
+		return ""
+	}
 
 	// Helper to emit ACL attack edges from parsed ACEs, plus the owner's edge
 	// when ownerSID is known.
 	emitACLAttackEdges := func(targetID, targetName, targetKind string, aces []model.ACE, ownerSID string) {
 		objKind := ownerKind(targetID, targetKind)
+		targetDN := nodeDN(targetID)
 		for _, ace := range expandPropertySets(aces) {
-			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) {
+			if !ace.IsAllow || skipOn(ace.PrincipalSID, targetDN) {
 				continue
 			}
 			// CA host computer account owns/manages its CA service by default.
@@ -757,10 +769,10 @@ func Build(data *model.ScanData) *Graph {
 			}
 			addEdge(srcID, targetID, kind, true, ace.IsInherited, proof, "", rem)
 		}
-		if ownerSID == "" || skipPrincipal(ownerSID) {
+		if ownerSID == "" || skipOn(ownerSID, targetDN) {
 			return
 		}
-		if n := nodeMap[ownerSID]; n != nil && n.IsTier0 {
+		if n := nodeMap[ownerSID]; n != nil && n.IsTier0 && !md.foreignTo(ownerSID, targetDN) {
 			return
 		}
 		access := acl.EffectiveOwnerAccess(objKind, aces, blockOwnerImplicit, false)
@@ -857,7 +869,7 @@ func Build(data *model.ScanData) *Graph {
 	emitHostAccess := func(hostID, hostName string, admins, rdp, psr, dcom, sessions []string) {
 		addHostPriv := func(sids []string, kind, proof string, poc shellCmd, rem string) {
 			for _, sid := range sids {
-				if sid == "" || sid == hostID || isPriv(sid) {
+				if sid == "" || sid == hostID || isPriv(sid) && !md.foreignTo(sid, nodeDN(hostID)) {
 					continue
 				}
 				srcID := ensurePrincipalNode(sid, "", "")
@@ -898,14 +910,14 @@ func Build(data *model.ScanData) *Graph {
 		}
 		// On a DC the Remote Desktop Users group is not enough: the logon right is needed too.
 		// Use both when the policies were read, instead of the group a host sweep lists.
-		if grants, known := dcLogon.RemoteDesktop(i, func(s string) bool { return !isPriv(s) }); known {
+		if grants, known := dcLogon.RemoteDesktop(i, func(s string) bool { return !isPriv(s) || md.foreignTo(s, dc.DN) }); known {
 			dc.CanRDP = nil
 			for _, g := range grants {
 				dc.CanRDP = append(dc.CanRDP, g.SID)
 			}
 		}
 		for _, sid := range dc.CanRDP {
-			if sid == "" || sid == id || isPriv(sid) {
+			if sid == "" || sid == id || isPriv(sid) && !md.foreignTo(sid, dc.DN) {
 				continue
 			}
 			addEdge(ensurePrincipalNode(sid, "", ""), id, "CanRDP", false, false,
@@ -950,7 +962,7 @@ func Build(data *model.ScanData) *Graph {
 	// GPO-derived edges: WriteGPLink (OUs, domain root, sites), site GPLink edges, and local
 	// group edges from Restricted Groups / GPP (see gpo_edges.go).
 	fgc := &fgCtx{data: data, g: g, nodeMap: nodeMap, domainSID: domainSID, domainFQDN: domainFQDN,
-		addNode: addNode, addEdge: addEdge, ensure: ensurePrincipalNode, skip: skipPrincipal}
+		addNode: addNode, addEdge: addEdge, ensure: ensurePrincipalNode, skip: skipOn}
 	if data.Domain != nil {
 		fgc.domID = domainSID
 		if fgc.domID == "" {
@@ -972,7 +984,7 @@ func Build(data *model.ScanData) *Graph {
 		var descendants []*Node
 		descLoaded := false
 		for _, ace := range expandPropertySets(aces) {
-			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) {
+			if !ace.IsAllow || skipOn(ace.PrincipalSID, boxDN) {
 				continue
 			}
 			srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
@@ -1077,7 +1089,8 @@ func Build(data *model.ScanData) *Graph {
 		grants := map[string]*blGrant{}
 		var order []string
 		for _, ace := range bl.ACEs {
-			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPriv(ace.PrincipalSID) {
+			if !ace.IsAllow || ace.PrincipalSID == "" ||
+				(dcSIDs[ace.PrincipalSID] || isPriv(ace.PrincipalSID)) && !md.foreignTo(ace.PrincipalSID, bl.ObjectDN) {
 				continue
 			}
 			m := ace.AccessMask
@@ -1224,7 +1237,7 @@ func Build(data *model.ScanData) *Graph {
 		aces := map[string]model.ACE{}
 		for _, ace := range tmpl.ACEs {
 			sid := ace.PrincipalSID
-			if !adcs.EnrollRight(ace) || sid == "" || dcSIDs[sid] || isPriv(sid) || adcs.ReadOnlyDCGroup(sid) {
+			if !adcs.EnrollRight(ace) || sid == "" || (dcSIDs[sid] || isPriv(sid)) && !md.foreignTo(sid, tmpl.DN) || adcs.ReadOnlyDCGroup(sid) {
 				continue
 			}
 			switch sid {
@@ -1240,7 +1253,8 @@ func Build(data *model.ScanData) *Graph {
 	templateControllers := func(tmpl model.CertTemplate) map[string]string {
 		out := map[string]string{}
 		for _, ace := range tmpl.ACEs {
-			if !ace.IsAllow || ace.PrincipalSID == "" || dcSIDs[ace.PrincipalSID] || isPriv(ace.PrincipalSID) {
+			if !ace.IsAllow || ace.PrincipalSID == "" ||
+				(dcSIDs[ace.PrincipalSID] || isPriv(ace.PrincipalSID)) && !md.foreignTo(ace.PrincipalSID, tmpl.DN) {
 				continue
 			}
 			kind, _ := classifyACE("template", tmpl.Name, ace)
@@ -1249,7 +1263,7 @@ func Build(data *model.ScanData) *Graph {
 				out[ace.PrincipalSID] = ace.PrincipalName
 			}
 		}
-		if tmpl.OwnerSID != "" && !skipPrincipal(tmpl.OwnerSID) {
+		if tmpl.OwnerSID != "" && !skipOn(tmpl.OwnerSID, tmpl.DN) {
 			out[tmpl.OwnerSID] = ""
 		}
 		return out
@@ -1318,7 +1332,7 @@ func Build(data *model.ScanData) *Graph {
 			}
 		}
 		for _, ace := range ca.CASecurityACEs {
-			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) || ace.PrincipalType == "Computer" {
+			if !ace.IsAllow || skipOn(ace.PrincipalSID, ca.DN) || ace.PrincipalType == "Computer" {
 				continue
 			}
 			// A computer's own local Administrators group (<host SID>-544) runs the CA it
