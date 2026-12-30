@@ -46,7 +46,8 @@ func Load(paths []string) (*model.EventTelemetry, error) {
 	a := NewAggregator()
 	var skipped []string
 	for _, f := range files {
-		if _, err := evtx.ReadFile(f, a.Add); err != nil {
+		n, err := evtx.ReadFile(f, a.Add)
+		if err != nil {
 			// The list goes into the report's coverage notes: name the file, not the
 			// analyst's folders (the error text may hold the full path too).
 			name := filepath.Base(f)
@@ -54,6 +55,7 @@ func Load(paths []string) (*model.EventTelemetry, error) {
 			continue
 		}
 		a.t.Files++
+		a.t.SkippedRecords += n
 	}
 	if a.t.Files == 0 {
 		return nil, fmt.Errorf("no readable .evtx file: %s", joinSkipped(skipped))
@@ -180,7 +182,7 @@ func channelName(ev evtx.Event) string {
 func (a *Aggregator) Add(ev evtx.Event) {
 	t := a.t
 	t.Events++
-	t.Channels[channelName(ev)]++
+	t.Channels[clip(channelName(ev))]++
 	if !ev.Time.IsZero() {
 		tm := ev.Time
 		if t.From == nil || tm.Before(*t.From) {
@@ -229,7 +231,19 @@ func (a *Aggregator) Add(ev evtx.Event) {
 	}
 }
 
+// maxName bounds the names a group keeps. AD names and SPNs are shorter; a crafted record can hold
+// a megabyte.
+const maxName = 1024
+
+func clip(s string) string {
+	if len(s) > maxName {
+		return strings.ToValidUTF8(s[:maxName], "")
+	}
+	return s
+}
+
 func (a *Aggregator) group(list string, ev evtx.Event, user, source, detail string) {
+	user, source, detail = clip(user), clip(source), clip(detail)
 	key := fmt.Sprintf("%s|%d|%s|%s|%s", list, ev.EventID, strings.ToLower(user), strings.ToLower(source), detail)
 	g, ok := a.groups[key]
 	if !ok {
@@ -237,7 +251,7 @@ func (a *Aggregator) group(list string, ev evtx.Event, user, source, detail stri
 			a.dropped[list]++
 			return
 		}
-		g = &model.AuthUse{EventID: ev.EventID, User: user, Source: source, Detail: detail, Computer: ev.Computer}
+		g = &model.AuthUse{EventID: ev.EventID, User: user, Source: source, Detail: detail, Computer: clip(ev.Computer)}
 		a.groups[key] = g
 		a.perList[list]++
 	}

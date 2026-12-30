@@ -485,6 +485,13 @@ func attachEvtx(data *model.ScanData, paths []string) error {
 	}
 	data.Events = t
 	term.Printf("[+] Read %d event(s) from %d log file(s)\n", t.Events, t.Files)
+	if t.SkippedRecords > 0 {
+		term.Printf("[!] --evtx: %d event record(s) could not be decoded and were skipped\n", t.SkippedRecords)
+		if data.Coverage != nil {
+			data.Coverage.Notes = append(data.Coverage.Notes, fmt.Sprintf(
+				"Event logs: %d event record(s) could not be decoded and were skipped; what they say is not in the event log rules.", t.SkippedRecords))
+		}
+	}
 	if len(t.SkippedFiles) > 0 {
 		for _, f := range t.SkippedFiles {
 			term.Printf("[!] --evtx: skipped %s\n", f)

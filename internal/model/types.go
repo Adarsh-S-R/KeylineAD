@@ -948,6 +948,8 @@ type EventTelemetry struct {
 	// SkippedFiles names the .evtx files that could not be read ("file name: reason"); the events
 	// of the other files are still used.
 	SkippedFiles []string `json:"skippedFiles,omitempty"`
+	// SkippedRecords counts the event records of the files read that could not be decoded.
+	SkippedRecords int `json:"skippedRecords,omitempty"`
 	// Truncated names the lists that hold only part of what the logs had, by JSON list name
 	// (legacyAuth, ntlmAudit, insecureLdapBinds, kerberosRc4), with the number of events not
 	// listed. A rule must never read a truncated list as clean.
