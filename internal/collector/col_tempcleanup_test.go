@@ -38,6 +38,10 @@ func TestTempDirRemovedOnInterrupt(t *testing.T) {
 	exited := make(chan struct{})
 	old := tempExit
 	tempExit = func(c int) {
+		if tempDirs.TryLock() {
+			tempDirs.Unlock()
+			t.Error("the lock is free before the process has exited, so a fetch could write again")
+		}
 		mu.Lock()
 		code = c
 		mu.Unlock()
@@ -182,5 +186,32 @@ func TestHangupStaysIgnoredUnderNohup(t *testing.T) {
 	defer trackTempDir(t.TempDir())()
 	if !signal.Ignored(syscall.SIGHUP) {
 		t.Fatal("SIGHUP is caught although it was ignored before the scan")
+	}
+}
+
+// Nothing may be written below a tracked folder while the signal handler holds the lock.
+func TestTempWritesWaitForTheCleanupLock(t *testing.T) {
+	dir := t.TempDir()
+	writes := map[string]func(string) error{
+		"file":   func(p string) error { return writeTempFile(filepath.Join(p, "Groups.xml"), []byte("x")) },
+		"folder": mkTempDir,
+	}
+	for name, write := range writes {
+		p := filepath.Join(dir, name)
+		done := make(chan error, 1)
+		tempDirs.Lock()
+		go func() { done <- write(p) }()
+		time.Sleep(30 * time.Millisecond)
+		_, err := os.Stat(p)
+		tempDirs.Unlock()
+		if !os.IsNotExist(err) {
+			t.Errorf("%s written while the lock was held", name)
+		}
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s not written: %v", name, err)
+		}
 	}
 }

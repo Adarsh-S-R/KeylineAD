@@ -115,3 +115,40 @@ func TestLDAPSigningFromRegistry(t *testing.T) {
 }
 
 func lsb(b bool) *bool { return &b }
+
+// regDwordStub answers every value with one result.
+type regDwordStub struct {
+	fpRegReader
+	val, rc uint32
+	err     error
+}
+
+func (r regDwordStub) queryDword([20]byte, string) (uint32, uint32, error) {
+	return r.val, r.rc, r.err
+}
+
+// The bind probe shows what the DC does, so the registry value never replaces its answer, and a
+// registry value that could not be read is no answer.
+func TestLDAPSigningRegistryFillsInForTheProbe(t *testing.T) {
+	const accessDenied = 5
+	for _, c := range []struct {
+		name  string
+		probe *bool
+		reg   regDwordStub
+		want  *bool
+	}{
+		{"probe says enforced, registry says negotiate", lsb(true), regDwordStub{val: 1}, lsb(true)},
+		{"probe says not enforced, registry says require", lsb(false), regDwordStub{val: 2}, lsb(false)},
+		{"no probe, registry says negotiate", nil, regDwordStub{val: 1}, lsb(false)},
+		{"no probe, registry says require", nil, regDwordStub{val: 2}, lsb(true)},
+		{"no probe, value absent", nil, regDwordStub{rc: errFileFound}, lsb(false)},
+		{"no probe, access denied", nil, regDwordStub{rc: accessDenied}, nil},
+		{"no probe, connection lost", nil, regDwordStub{err: net.ErrClosed}, nil},
+	} {
+		dc := model.DomainController{OSBuild: "17763.7434", LDAPSigningEnforced: c.probe}
+		readLDAPSigning(c.reg, [20]byte{}, &dc)
+		if fmtBoolPtr(dc.LDAPSigningEnforced) != fmtBoolPtr(c.want) {
+			t.Errorf("%s: got %s, want %s", c.name, fmtBoolPtr(dc.LDAPSigningEnforced), fmtBoolPtr(c.want))
+		}
+	}
+}

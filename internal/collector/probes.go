@@ -317,6 +317,18 @@ func readCertMapping(cli fpRegReader, hklm [20]byte, dc *model.DomainController)
 	dc.CertMappingRead = kdc && schannel
 }
 
+// readLDAPSigning reads LDAPServerIntegrity from the NTDS parameters key when the bind probe gave
+// no answer; the probe shows what the DC does, so its answer stays. A value that could not be read
+// leaves the setting unknown.
+func readLDAPSigning(cli fpRegReader, ntdsKey [20]byte, dc *model.DomainController) {
+	if dc.LDAPSigningEnforced != nil {
+		return
+	}
+	if v, collected := fpQueryOptDword(cli, ntdsKey, "LDAPServerIntegrity"); collected {
+		dc.LDAPSigningEnforced = colLDAPSigningFromRegistry(v, dc.OSBuild)
+	}
+}
+
 func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 	cli, err := openWinRegPipe(share)
 	if err != nil {
@@ -363,12 +375,7 @@ func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 				dc.SDPropInterval = &v
 			}
 		}
-		if dc.LDAPSigningEnforced == nil {
-			v, collected := fpQueryOptDword(cli, ntdsKey, "LDAPServerIntegrity")
-			if collected {
-				dc.LDAPSigningEnforced = colLDAPSigningFromRegistry(v, dc.OSBuild)
-			}
-		}
+		readLDAPSigning(cli, ntdsKey, dc)
 		cli.closeKey(ntdsKey)
 	}
 

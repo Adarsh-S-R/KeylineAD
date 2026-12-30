@@ -20,8 +20,10 @@ func smbNTLMChallenge() []byte {
 // fakeSMBLogon is a minimal SMB 2.0.2 server for the no-credentials probe: it answers NEGOTIATE,
 // sends an NTLM challenge to the first SESSION_SETUP and refuses the second with status. With
 // refuseFirst it refuses the first SESSION_SETUP at once; with dropAfterNegotiate it closes the
-// connection instead of answering the logon (no answer either way).
+// connection instead of answering the logon (no answer either way). thenStatus, when set, is the
+// answer on every connection after the first (the probe opens one per account it tries).
 type fakeSMBLogon struct {
+	thenStatus         uint32
 	status             uint32
 	refuseFirst        bool
 	dropAfterNegotiate bool
@@ -41,6 +43,9 @@ func (f fakeSMBLogon) start(t *testing.T) string {
 				return
 			}
 			go f.serve(c)
+			if f.thenStatus != 0 {
+				f.status = f.thenStatus
+			}
 		}
 	}()
 	return ln.Addr().String()
@@ -136,6 +141,9 @@ func TestGuestSharesUnreachableIsNotRead(t *testing.T) {
 		"closed port":           closed,
 		"connection dropped":    fakeSMBLogon{dropAfterNegotiate: true}.start(t),
 		"other session failure": fakeSMBLogon{status: 0xC00000BB}.start(t), // STATUS_NOT_SUPPORTED
+		// The null session is refused, Guest gets no clear answer, and the other way round.
+		"only the null session refused": fakeSMBLogon{status: 0xC000006D, thenStatus: 0xC00000BB}.start(t),
+		"only Guest refused":            fakeSMBLogon{status: 0xC00000BB, thenStatus: 0xC000006D}.start(t),
 	}
 	for name, addr := range cases {
 		ctx, cancel := context.WithTimeout(context.Background(), pcfg.Timeout)

@@ -1,6 +1,8 @@
 package collector
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -55,5 +57,97 @@ func TestSysvolFindingsUseSYSVOLPaths(t *testing.T) {
 	res2, err := WalkSYSVOL(dest, gpos)
 	if err != nil || len(res2.Cpasswords) != 1 || !strings.HasPrefix(res2.Cpasswords[0].File, dest) {
 		t.Fatalf("plain walk: %+v %v", res2.Cpasswords, err)
+	}
+}
+
+// The texts of files that could not be parsed name the file on SYSVOL too, not the temp copy.
+func TestSysvolErrorsUseSYSVOLPaths(t *testing.T) {
+	g := "{11111111-2222-3333-4444-555555555555}"
+	b := "corp.local/Policies/" + g + "/Machine/"
+	fs := fakeFS{files: map[string]string{
+		b + "Registry.pol":                  "not a policy file",
+		b + "Preferences/Groups/Groups.xml": "<Groups><Group",
+	}}
+	dest := t.TempDir()
+	gpos := []model.GPO{{GUID: g}}
+	if _, err := fetchSYSVOLStats(fs, "corp.local", gpos, dest, maxSysvolTotal); err != nil {
+		t.Fatal(err)
+	}
+	unc := sysvolUNCRoot("corp.local", "")
+	res, err := WalkSYSVOLAs(dest, unc, gpos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Errors) != 2 {
+		t.Fatalf("errors %q, want one for each file", res.Errors)
+	}
+	for _, e := range append(res.Errors, res.GPOSettings[g].RegistryPolErr) {
+		if strings.Contains(e, dest) || !strings.HasPrefix(e, unc) {
+			t.Errorf("error names the local copy: %q", e)
+		}
+	}
+}
+
+// hostileFS is a server that has every file it is asked for and lists the given names in every
+// folder below the domain folder.
+type hostileFS struct{ names []string }
+
+func (hostileFS) ReadFile(string) ([]byte, error) { return []byte("x"), nil }
+func (hostileFS) Stat(n string) (os.FileInfo, error) {
+	return fakeInfo{name: n, size: 1}, nil
+}
+func (h hostileFS) ReadDir(d string) ([]os.FileInfo, error) {
+	if d == "." {
+		return []os.FileInfo{fakeInfo{name: "corp.local", dir: true}}, nil
+	}
+	var out []os.FileInfo
+	for _, n := range h.names {
+		out = append(out, fakeInfo{name: n, dir: !strings.HasSuffix(n, ".bat")})
+	}
+	return out, nil
+}
+
+// GPO GUIDs come from the directory and file names from the file server. Neither may choose where
+// the copy is written.
+func TestSysvolFetchWritesOnlyBelowItsFolder(t *testing.T) {
+	good := "{11111111-2222-3333-4444-555555555555}"
+	top := t.TempDir()
+	dest := filepath.Join(top, "a", "b", "c", "copy")
+	gpos := []model.GPO{{GUID: good}}
+	for _, g := range []string{"", "..", "../..", "x/../../../../out", `x\..\..\out`, "11111111-2222-3333-4444-555555555555/../../../out", "11111111-2222-3333-4444-55555555555"} {
+		gpos = append(gpos, model.GPO{GUID: g})
+	}
+	fs := hostileFS{names: []string{"ok.bat", "", "..", "../up", "../../../../../out/x.bat", `..\..\y.bat`, "sub/z.bat", "/abs.bat"}}
+	st, err := fetchSYSVOLStats(fs, "corp.local", gpos, dest, maxSysvolTotal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{
+		filepath.Join("Policies", good, "Machine", "Scripts", "ok.bat"): true,
+		filepath.Join("Policies", good, "User", "Scripts", "ok.bat"):    true,
+		filepath.Join("scripts", "ok.bat"):                              true,
+	}
+	for _, f := range sysvolFiles {
+		want[filepath.Join("Policies", good, filepath.FromSlash(f))] = true
+	}
+	files := 0
+	_ = filepath.WalkDir(top, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.IsDir() {
+			return nil
+		}
+		files++
+		if rel, err := filepath.Rel(dest, p); err != nil || !want[rel] {
+			t.Errorf("unexpected file %s", p)
+		}
+		return nil
+	})
+	if files != len(want) || st.Files != files {
+		t.Errorf("%d files on disk, %d counted, want %d", files, st.Files, len(want))
+	}
+	if dirs, err := os.ReadDir(filepath.Join(dest, "Policies")); err != nil || len(dirs) != 1 {
+		t.Errorf("GPO folders %v, %v, want only %s", dirs, err, good)
 	}
 }
