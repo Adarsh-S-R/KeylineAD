@@ -235,3 +235,82 @@ if (!clear.test(shown())) fail("a clean scan's Tier-0 view: " + shown());
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// gates makes every request wait until the test lets it go, so answers can arrive in any order.
+const gates = `
+const waiting = [];
+globalThis.fetch = (path, opts = {}) => new Promise((done) => waiting.push({ path, body: opts.body || "", answer: (body) => done({ ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => body }) }));
+const settle = () => new Promise((r) => setTimeout(r, 5));
+const answer = async (part, body) => {
+  const i = waiting.findIndex((w) => (w.path + w.body).includes(part));
+  if (i < 0) { fail("no request waits for " + part + ": " + waiting.map((w) => w.path)); return; }
+  waiting.splice(i, 1)[0].answer(body);
+  await settle();
+};
+`
+
+// A slow answer to an earlier question must not replace what the reader asked for since.
+func TestLateAnswersDoNotReplaceNewerOnes(t *testing.T) {
+	runEdgeJS(t, pageStub+gates+`
+const graph = await import("./graph.js");
+const { loadFindings } = await import("./findings.js");
+const { withBusy } = await import("./state.js");
+const only = (id) => ({ nodes: [{ id, name: id, kind: "User" }], edges: [], paths: [], stats: {} });
+const shown = () => (state.graphView?.nodes || []).map((n) => n.id).join();
+
+// graph view buttons
+state.graphMode = "all"; graph.loadGraph();
+state.graphMode = "adcs"; graph.loadGraph();
+await answer("mode=adcs", only("adcs"));
+while (waiting.some((w) => /nodes\?/.test(w.path))) await answer("/nodes?", {});
+await answer("mode=all", only("all"));
+if (shown() !== "adcs") fail("ADCS is selected, but the canvas shows " + shown());
+
+// a query after a view, and a view after a query
+graph.loadGraph(); graph.runCypher("MATCH (n) RETURN n");
+await answer("/cypher", { rows: [], columns: [], view: only("query") });
+while (waiting.some((w) => /nodes\?/.test(w.path))) await answer("/nodes?", {});
+await answer("mode=adcs", only("adcs"));
+if (shown() !== "query") fail("the query came last, but the canvas shows " + shown());
+
+// an answer for a scan that is no longer selected
+graph.runCypher("MATCH (n) RETURN n"); state.activeScanId = "s2";
+await answer("/cypher", { rows: [], columns: [], view: only("old scan") });
+if (shown() === "old scan") fail("the canvas shows an answer for another scan");
+state.activeScanId = "s1";
+
+// node details, through the search box
+graph.setupCanvasEvents();
+const box = document.getElementById("graphSelectionInfo");
+const pick = async (name) => {
+  for (const f of document.getElementById("bhNodeSearch").on.focus) f();
+  await answer("/nodes?q=", { nodes: [{ id: name, name, kind: "User" }] });
+  document.getElementById("bhSearchResults").kids[0].click();
+};
+const details = (name) => ({ node: { id: name, name, kind: "User" }, metrics: {}, inbound: [], outbound: [] });
+await pick("first"); await pick("second");
+await answer("/nodes/second/details", details("second"));
+await answer("/nodes/first/details", details("first"));
+if (!box.textContent.includes("second")) fail("second is selected, but the panel shows " + box.textContent.slice(0, 60));
+
+// findings search
+const row = (Name) => ({ findings: [{ TestID: Name, Name, Severity: "high", Outcome: "Vulnerable" }] });
+document.querySelector = (s) => document.getElementById(s);
+const find = document.getElementById("findSearch");
+find.value = "ker"; loadFindings();
+find.value = "zzzz"; loadFindings();
+await answer("q=zzzz", { findings: [] });
+await answer("q=ker", row("Kerberoast"));
+if (state.findings.length) fail("the box says zzzz, but the table shows " + state.findings.map((f) => f.Name));
+
+// two runs that overlap on one button
+const btn = new El("button"); btn.own = "Run"; btn.disabled = false; let end1, end2;
+withBusy(btn, "Running...", () => new Promise((r) => (end1 = r)));
+withBusy(btn, "Running...", () => new Promise((r) => (end2 = r)));
+end1(); await settle();
+if (!btn.disabled) fail("the button is free while the second run goes on");
+end2(); await settle();
+if (btn.disabled || btn.textContent !== "Run") fail("the button stays at " + btn.textContent + ", disabled " + btn.disabled);
+process.exit(bad ? 1 : 0);
+`)
+}

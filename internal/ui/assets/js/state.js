@@ -277,12 +277,16 @@ export function setContainerLoader(host, active, title = "Loading...", subtitle 
   overlay.appendChild(buildBrandLoader(title, subtitle));
 }
 
+const busyButtons = new Map();
+
 export async function withBusy(btn, busyLabel, fn) {
   if (!btn) return fn();
   // Swap only the label: a button that holds an icon keeps it.
   const label = btn.querySelector("svg") ? btn.querySelector("span") || btn : btn;
-  const prevText = label.textContent;
-  const prevDisabled = btn.disabled;
+  // Work started another way (Enter, a saved query) can overlap: the last to end restores the button.
+  const before = busyButtons.get(btn) || { runs: 0, text: label.textContent, disabled: btn.disabled };
+  before.runs++;
+  busyButtons.set(btn, before);
   btn.disabled = true;
   btn.classList.add("is-busy");
   btn.setAttribute("aria-busy", "true");
@@ -290,9 +294,12 @@ export async function withBusy(btn, busyLabel, fn) {
   try {
     return await fn();
   } finally {
-    btn.classList.remove("is-busy");
-    btn.removeAttribute("aria-busy");
-    label.textContent = prevText;
-    btn.disabled = prevDisabled;
+    if (--before.runs === 0) {
+      busyButtons.delete(btn);
+      btn.classList.remove("is-busy");
+      btn.removeAttribute("aria-busy");
+      label.textContent = before.text;
+      btn.disabled = before.disabled;
+    }
   }
 }

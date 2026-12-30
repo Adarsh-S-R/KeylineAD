@@ -19,6 +19,19 @@ let contextTargetNode = null;
 // so a keyboard-only user can tell which node is "current" without a mouse. Drawn as its own ring.
 let kbFocusNodeId = null;
 let lastA11yText = "";
+// Answers can arrive in any order. viewTurn counts the requests for the canvas (views, queries, path
+// searches) and panelTurn what the details panel was last told to show: an older answer is dropped.
+let viewTurn = 0;
+let panelTurn = 0;
+
+// newView starts a request for the canvas. It returns functions that tell whether another one was
+// started since (its loading notice stays) and whether the answer still fits what is on screen.
+function newView() {
+  const turn = ++viewTurn;
+  const scanId = state.activeScanId;
+  const last = () => turn === viewTurn;
+  return { last, wanted: () => last() && state.activeScanId === scanId };
+}
 
 function cancelCameraMotions() {
   if (camAnimFrame) {
@@ -182,9 +195,11 @@ async function loadDCs() {
 }
 
 export async function loadGraphSummary() {
-  if (!state.activeScanId) return;
+  const scanId = state.activeScanId;
+  if (!scanId) return;
   try {
-    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes?limit=40`);
+    const res = await api(`/api/v1/scans/${encodeURIComponent(scanId)}/nodes?limit=40`);
+    if (state.activeScanId !== scanId) return;
     state.graphSummary = res;
     populateNodeDatalist(res.nodes || []);
     if (!state.selectedNodeId) renderExploreSummary();
@@ -192,6 +207,7 @@ export async function loadGraphSummary() {
 }
 
 export async function loadGraph() {
+  const req = newView();
   if (!state.activeScanId) {
     state.graphLayout = [];
     state.graphEdges = [];
@@ -200,7 +216,6 @@ export async function loadGraph() {
     return;
   }
   const wrap = qs("graphCanvasWrap");
-  const scanAtStart = state.activeScanId;
   graphLoadError = null;
   setContainerLoader(wrap, true, "Mapping attack graph...", GRAPH_MODE_LABELS[state.graphMode] || state.graphMode);
   try {
@@ -212,11 +227,11 @@ export async function loadGraph() {
       loadGraphSummary(),
       loadDCs()
     ]);
-    if (state.activeScanId !== scanAtStart) return; // a newer scan was selected meanwhile
+    if (!req.wanted()) return; // another scan, view or query was picked meanwhile
     if (view.error) showToast(view.error, true);
     applyGraphView(view);
   } catch (err) {
-    if (state.activeScanId !== scanAtStart) return;
+    if (!req.wanted()) return;
     graphLoadError = err?.message || String(err);
     state.graphView = null;
     state.graphLayout = [];
@@ -224,7 +239,7 @@ export async function loadGraph() {
     renderPathList([]);
     drawGraph();
   } finally {
-    setContainerLoader(wrap, false);
+    if (req.last()) setContainerLoader(wrap, false);
   }
 }
 
@@ -245,6 +260,7 @@ const pathToTier0 = (n) => `MATCH p = shortestPath((s {id:${JSON.stringify(n.id)
 
 export async function runCypher(query) {
   if (!state.activeScanId || !query || !query.trim()) return;
+  const req = newView();
   const wrap = qs("graphCanvasWrap");
   setContainerLoader(wrap, true, "Running Cypher query...", "Traversing AD graph");
   await withBusy(qs("runCypherBtn"), "Running...", async () => {
@@ -254,6 +270,7 @@ export async function runCypher(query) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query })
       });
+      if (!req.wanted()) return;
       const rows = res.rows || [];
       const nodes = res.view?.nodes || [];
       applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `Cypher ${res.elapsedMs}ms, ${rows.length} rows`);
@@ -265,36 +282,44 @@ export async function runCypher(query) {
         showToast("Cypher query matched 0 rows");
       }
     } catch (err) {
-      showToast("Cypher error: " + err.message, true);
+      if (req.wanted()) showToast("Cypher error: " + err.message, true);
     } finally {
-      setContainerLoader(wrap, false);
+      if (req.last()) setContainerLoader(wrap, false);
     }
   });
 }
 
+// runPathfind returns true when its answer is the view now shown.
 export async function runPathfind(mode) {
-  if (!state.activeScanId) return;
+  if (!state.activeScanId) return false;
   const from = qs("pfFrom").value.trim();
   const to = qs("pfTo").value.trim();
-  if (!from || !to) return showToast("Enter both Start and Target nodes", true);
+  if (!from || !to) {
+    showToast("Enter both Start and Target nodes", true);
+    return false;
+  }
+  const req = newView();
   const wrap = qs("graphCanvasWrap");
   const btn = qs(mode === "all" ? "pfAllBtn" : "pfShortestBtn");
   setContainerLoader(wrap, true, "Finding attack paths...", `${from} → ${to}`);
-  await withBusy(btn, "Searching...", async () => {
+  return withBusy(btn, "Searching...", async () => {
     try {
       // Shortest paths have no depth limit; enumerating every path stays bounded at 6 hops.
       const ends = { from: nodeQuery(qs("pfFrom")), to: nodeQuery(qs("pfTo")), mode };
       const params = new URLSearchParams(mode === "all" ? { ...ends, depth: "6" } : ends);
       const view = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/pathfind?${params}`);
+      if (!req.wanted()) return false;
       if (view.error) showToast(view.error, true);
       const n = (view.paths || []).length;
       applyGraphView(view, view.truncated ? "path search stopped at its limit" : "pathfinder");
       if (n > 0) switchGraphSideTab("paths");
       else if (!view.error) showToast(mode === "all" ? `No path from ${from} to ${to} within 6 hops` : `No path from ${from} to ${to}`);
+      return true;
     } catch (err) {
-      showToast("Pathfinder error: " + err.message, true);
+      if (req.wanted()) showToast("Pathfinder error: " + err.message, true);
+      return false;
     } finally {
-      setContainerLoader(wrap, false);
+      if (req.last()) setContainerLoader(wrap, false);
     }
   });
 }
@@ -596,7 +621,7 @@ async function showAlternative(p, alt, item) {
   }
   setNodeField(qs("pfFrom"), p.startName, p.startId);
   setNodeField(qs("pfTo"), alt.endName, alt.endId);
-  await runPathfind("all");
+  if (!await runPathfind("all")) return;
   const want = (alt.edgeIds || []).join("|");
   const match = (state.graphView?.paths || []).find((x) => (x.edgeIds || []).join("|") === want);
   if (match) {
@@ -697,13 +722,16 @@ function routeFinder(total) {
   wrap.appendChild(csv);
   const results = el("div", "route-finder-results");
   wrap.appendChild(results);
+  let turn = 0;
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    const mine = ++turn;
     const q = input.value.trim();
     results.innerHTML = "";
     if (!q) return;
     try {
       const out = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/paths?${new URLSearchParams({ q, limit: "25" })}`);
+      if (mine !== turn) return;
       if (!out.paths || out.paths.length === 0) {
         results.appendChild(el("div", "meta-sub", `No principal matching "${q}" has a Tier-0 path`));
         return;
@@ -735,9 +763,9 @@ async function openRoute(p, item) {
   setNodeField(qs("pfTo"), p.endName, p.endId);
   const want = (p.edgeIds || []).join("|");
   const exact = () => (state.graphView?.paths || []).find((x) => (x.edgeIds || []).join("|") === want);
-  await runPathfind("shortest");
+  if (!await runPathfind("shortest")) return;
   // The listed route is the most likely one, which can be longer than the shortest.
-  if (!exact() && p.length <= 6) await runPathfind("all");
+  if (!exact() && p.length <= 6 && !await runPathfind("all")) return;
   const match = exact() || state.graphView?.paths?.[0];
   if (match) {
     const btn = document.querySelector(`.path-item[data-path-id="${CSS.escape(match.id)}"]`);
@@ -746,6 +774,7 @@ async function openRoute(p, item) {
 }
 
 function renderPathDetails(p) {
+  panelTurn++;
   switchGraphSideTab("explore");
   const box = qs("graphSelectionInfo");
   box.innerHTML = "";
@@ -2268,6 +2297,7 @@ function relRow(text, edge, onOpen) {
 export function renderExploreSummary() {
   const box = qs("graphSelectionInfo");
   if (!box) return;
+  panelTurn++;
   box.innerHTML = "";
   const gs = state.graphSummary?.stats || state.graphView?.stats || {};
   const kinds = state.graphSummary?.kindCounts || {};
@@ -2336,6 +2366,9 @@ export function renderExploreSummary() {
 }
 
 async function loadNodeDetails(nodeId, fallbackNode) {
+  const turn = ++panelTurn;
+  const scanId = state.activeScanId;
+  const wanted = () => turn === panelTurn && state.activeScanId === scanId;
   if (qs("tab-graph")?.classList.contains("drawer-collapsed")) {
     setGraphDrawerCollapsed(false);
   }
@@ -2343,15 +2376,16 @@ async function loadNodeDetails(nodeId, fallbackNode) {
   if (!state.activeScanId) return;
   try {
     const details = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes/${encodeURIComponent(nodeId)}/details`);
-    renderNodeDetails(details);
+    if (wanted()) renderNodeDetails(details);
   } catch (_) {
-    if (fallbackNode) {
+    if (fallbackNode && wanted()) {
       renderNodeDetails({ node: fallbackNode, metrics: {}, inbound: [], outbound: [], pathsToTier0: [] });
     }
   }
 }
 
 function renderNodeDetails(details) {
+  panelTurn++;
   const n = details.node;
   const m = details.metrics || {};
   const box = qs("graphSelectionInfo");
@@ -2527,6 +2561,7 @@ function dcOf(domain) {
 }
 
 function showEdgeAbuseDrawer(edge, returnNodeDetails = null, rel = null) {
+  panelTurn++;
   if (qs("tab-graph")?.classList.contains("drawer-collapsed")) {
     setGraphDrawerCollapsed(false);
   }
