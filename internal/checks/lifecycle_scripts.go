@@ -89,6 +89,9 @@ func lcCheckLogonScriptCredentials(data *model.ScanData) model.CheckResult {
 	if fromBloodHound(data) {
 		return notEvaluable("logon script contents are not in BloodHound data")
 	}
+	if !data.NetlogonScanned && data.NetlogonScripts > 0 && len(data.LogonScriptCredentials) == 0 {
+		return notEvaluable("only part of NETLOGON (SYSVOL\\<domain>\\scripts) was read before the SYSVOL copy reached its size limit; mount SYSVOL and use --sysvol to read all of it")
+	}
 	if !data.NetlogonScanned && len(data.LogonScriptCredentials) == 0 {
 		return notEvaluable("NETLOGON (SYSVOL\\<domain>\\scripts) was not read; run with SYSVOL access over SMB or pass a copy with --sysvol")
 	}

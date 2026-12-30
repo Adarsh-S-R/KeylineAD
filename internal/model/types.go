@@ -831,8 +831,8 @@ type ScanData struct {
 	SysvolOrphanFolders []string `json:"sysvolOrphanFolders,omitempty"`
 	SysvolListed        bool     `json:"sysvolListed,omitempty"`
 	// NetlogonScanned is true when SYSVOL's scripts folder (the NETLOGON share) was listed and
-	// its logon scripts read; NetlogonScripts counts the script files read.
-	// LogonScriptCredentials are the lines in those scripts that hold a literal credential.
+	// its logon scripts read, none left out at the size limit; NetlogonScripts counts the script
+	// files read. LogonScriptCredentials are the lines in those scripts that hold a literal credential.
 	NetlogonScanned        bool                    `json:"netlogonScanned,omitempty"`
 	NetlogonScripts        int                     `json:"netlogonScripts,omitempty"`
 	LogonScriptCredentials []LogonScriptCredential `json:"logonScriptCredentials,omitempty"`
@@ -1043,6 +1043,11 @@ type Coverage struct {
 	CAProbes        bool   `json:"caProbes,omitempty"`
 	HostSweep       bool   `json:"hostSweep,omitempty"` // --sweep-hosts ran
 	TemplateACLs    bool   `json:"templateAcls,omitempty"`
+	// SysvolPolicyCut and SysvolScriptCut are true when the SYSVOL copy reached its size limit and
+	// left out GPO policy files or GPO scripts. A rule that finds nothing in the files that were
+	// read is then not Secure.
+	SysvolPolicyCut bool `json:"sysvolPolicyCut,omitempty"`
+	SysvolScriptCut bool `json:"sysvolScriptCut,omitempty"`
 	// DNSZones is true when the AD-integrated DNS zone searches succeeded (zones may be empty).
 	DNSZones bool `json:"dnsZones,omitempty"`
 	// GroupMembers is false when some large group's member list could not be fully read.

@@ -475,6 +475,16 @@ func sysvolCapNote(sv *collector.SysvolCopy) string {
 	return note + "; mount SYSVOL and use --sysvol to read all of it."
 }
 
+// markSysvolCut records which kinds of files the SYSVOL copy left out at its size limit, so the
+// rules that read them do not take what was read for all there is.
+func markSysvolCut(data *model.ScanData, cov *model.Coverage, sv *collector.SysvolCopy) {
+	cov.SysvolPolicyCut = sv.PolicyCapSkipped > 0
+	cov.SysvolScriptCut = sv.ScriptCapSkipped > 0
+	if sv.NetlogonCapSkipped > 0 {
+		data.NetlogonScanned = false
+	}
+}
+
 const evtxFlagHelp = "Exported DC event logs (.evtx files or folders, searched recursively; repeatable) for the NTLMv1, LDAP binding and Kerberos RC4 rules; read locally"
 
 // attachEvtx reads event logs into data.Events (no-op without paths).
@@ -1015,6 +1025,9 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 			gpos = collector.ApplyToGPOs(gpos, sv)
 			data.SysvolOrphanFolders, data.SysvolListed = sv.OrphanFolders, sv.Listed
 			data.NetlogonScanned, data.NetlogonScripts = sv.NetlogonListed, sv.NetlogonScripts
+			if svCopy != nil {
+				markSysvolCut(data, cov, svCopy)
+			}
 			for _, f := range sv.NetlogonCredentials {
 				data.LogonScriptCredentials = append(data.LogonScriptCredentials,
 					model.LogonScriptCredential{File: f.File, LineNum: f.LineNum, Reason: f.Reason, Line: f.Line})

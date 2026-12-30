@@ -32,7 +32,7 @@ func TestSysvolFetchReadsGPOFilesBeforeScriptsAndCountsCapSkips(t *testing.T) {
 	if st.CapSkipped == 0 {
 		t.Fatalf("total cap reached but no skipped files counted: %+v", st)
 	}
-	if st.PolicyCapSkipped != 0 {
+	if st.PolicyCapSkipped != 0 || st.ScriptCapSkipped != 0 || st.NetlogonCapSkipped != st.CapSkipped {
 		t.Fatalf("GPO policy files were cut by the cap: %+v", st)
 	}
 	res, err := WalkSYSVOL(dest, gpos)
@@ -60,5 +60,22 @@ func TestSysvolFetchCountsPolicyFilesCutByCap(t *testing.T) {
 	}
 	if st.Files != 1 || st.CapSkipped != 1 || st.PolicyCapSkipped != 1 {
 		t.Fatalf("stats %+v, want 1 fetched and 1 policy file skipped", st)
+	}
+}
+
+// The three kinds of file are counted apart: different rules rest on each.
+func TestSysvolFetchCountsGPOScriptsCutByCap(t *testing.T) {
+	g := "{11111111-2222-3333-4444-555555555555}"
+	files := map[string]string{
+		"corp.local/Policies/" + g + "/Machine/Registry.pol":            strings.Repeat("r", 600),
+		"corp.local/Policies/" + g + "/Machine/Scripts/Startup/big.ps1": strings.Repeat("s", 600),
+		"corp.local/scripts/map.bat":                                    strings.Repeat("n", 300),
+	}
+	st, err := fetchSYSVOLStats(fakeFS{files: files}, "corp.local", []model.GPO{{GUID: g}}, t.TempDir(), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Files != 2 || st.CapSkipped != 1 || st.ScriptCapSkipped != 1 || st.PolicyCapSkipped != 0 || st.NetlogonCapSkipped != 0 {
+		t.Fatalf("stats %+v, want the GPO script skipped and the rest fetched", st)
 	}
 }

@@ -61,10 +61,13 @@ type SysvolCopy struct {
 	ACLs    []model.SysvolACL
 	ACLsOK  bool // false when no SYSVOL permission could be read
 	// CapSkipped counts files that were not fetched because the copy reached its total size
-	// limit; PolicyCapSkipped is how many of them were GPO policy files (not scripts).
-	CapSkipped       int
-	PolicyCapSkipped int
-	cleanup          func()
+	// limit: GPO policy files (PolicyCapSkipped), GPO scripts (ScriptCapSkipped) and NETLOGON
+	// scripts (NetlogonCapSkipped).
+	CapSkipped         int
+	PolicyCapSkipped   int
+	ScriptCapSkipped   int
+	NetlogonCapSkipped int
+	cleanup            func()
 }
 
 // newSysvolCopy wraps a fresh temp folder. Until Cleanup runs, an interrupt (Ctrl-C), SIGTERM or
@@ -158,6 +161,7 @@ func fetchSYSVOLSession(cfg *model.ScanConfig, host string, gpos []model.GPO) (*
 		return nil, errors.New("SYSVOL reachable but no policy files could be read")
 	}
 	cp.CapSkipped, cp.PolicyCapSkipped = st.CapSkipped, st.PolicyCapSkipped
+	cp.ScriptCapSkipped, cp.NetlogonCapSkipped = st.ScriptCapSkipped, st.NetlogonCapSkipped
 	cp.UNCRoot = sysvolUNCRoot(cfg.Domain, st.DomainDir)
 	return cp, nil
 }
@@ -182,10 +186,12 @@ func unhex(c byte) byte {
 
 // sysvolFetchStats counts what fetchSYSVOLStats wrote and what the total size limit cut.
 type sysvolFetchStats struct {
-	DomainDir        string // the <domain> folder's name on the share
-	Files            int
-	CapSkipped       int
-	PolicyCapSkipped int
+	DomainDir          string // the <domain> folder's name on the share
+	Files              int
+	CapSkipped         int // all of the three below
+	PolicyCapSkipped   int
+	ScriptCapSkipped   int
+	NetlogonCapSkipped int
 }
 
 // fetchSYSVOLFrom copies the wanted files for every GPO and returns how many files were written.
@@ -206,7 +212,7 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 	}
 	st.DomainDir = base
 	total := 0
-	policyFile := false
+	stageSkipped := &st.PolicyCapSkipped
 	save := func(remote, local string) {
 		fi, err := fs.Stat(remote)
 		if err != nil || fi.IsDir() || fi.Size() > maxSysvolFile {
@@ -214,9 +220,7 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 		}
 		if total >= totalCap || total+int(fi.Size()) > totalCap {
 			st.CapSkipped++
-			if policyFile {
-				st.PolicyCapSkipped++
-			}
+			*stageSkipped++
 			return
 		}
 		data, err := fs.ReadFile(remote)
@@ -252,7 +256,6 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 	}
 	// 1. GPO policy files. Record that the GPO folder exists even when it holds none of the
 	// wanted files, so the walker can tell "GPO sets nothing we parse" from "GPO folder missing".
-	policyFile = true
 	for _, d := range dirs {
 		if infos, err := fs.ReadDir(d.remote); err == nil && len(infos) > 0 {
 			_ = mkTempDir(d.local)
@@ -261,14 +264,15 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 			save(path.Join(d.remote, rel), filepath.Join(d.local, filepath.FromSlash(rel)))
 		}
 	}
-	policyFile = false
 	// 2. GPO startup, shutdown, logon and logoff scripts.
+	stageSkipped = &st.ScriptCapSkipped
 	for _, d := range dirs {
 		for _, dir := range sysvolScriptDirs {
 			fetchScripts(fs, path.Join(d.remote, dir), filepath.Join(d.local, filepath.FromSlash(dir)), 0, save)
 		}
 	}
 	// 3. NETLOGON: SYSVOL\<domain>\scripts holds the logon scripts users' scriptPath points at.
+	stageSkipped = &st.NetlogonCapSkipped
 	if _, err := fs.ReadDir(path.Join(base, "scripts")); err == nil {
 		_ = mkTempDir(filepath.Join(dest, "scripts"))
 		fetchScriptsDepth(fs, path.Join(base, "scripts"), filepath.Join(dest, "scripts"), 0, netlogonMaxDepth, save)

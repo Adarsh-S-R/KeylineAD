@@ -34,6 +34,7 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 	beginRunCache()
 	defer endRunCache()
 	var results []model.CheckResult
+	var noGPOFiles *model.ScanData
 	for _, meta := range config.AllChecks() {
 		fn, ok := Registry[meta.TestID]
 		if !ok {
@@ -60,6 +61,14 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 			result = model.CheckResult{Outcome: model.OutcomeNotEvaluable, NotEvaluableReason: "no scan data collected (domain info missing)"}
 		} else {
 			result = evaluate(meta.TestID, fn, data)
+			if result.Outcome == model.OutcomeSecure && covKnown(data) && data.Coverage.SysvolPolicyCut {
+				if noGPOFiles == nil {
+					noGPOFiles = withoutGPOFiles(data)
+				}
+				if evaluate(meta.TestID, fn, noGPOFiles).Outcome != model.OutcomeSecure {
+					result = notEvaluable(sysvolCutReason)
+				}
+			}
 		}
 		// Fill metadata from catalog
 		result.TestID = meta.TestID
