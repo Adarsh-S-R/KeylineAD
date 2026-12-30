@@ -92,6 +92,32 @@ for (const [cmd, status] of [
   ["targetedKerberoast.py -d a.b -u 'x' -p 'y' --nope 'z'", "bad"],
   ["pygpoabuse.py 'a.b/x:y' -gpo-id '31B2F340-016D-11D2-945F-00C04FB984F9'", "ok"],
   ["pygpoabuse.py 'a.b/x:y' -gpo-id 'Default Domain Policy'", "bad"],
+  ["pywhisker.py -d a.b -u 'x' -p 'y' --target 'z' --action add --filename f", "ok"],
+  ["pywhisker.py -d a.b -u 'x' -p 'y' --target 'z' --nope", "bad"],
+  ["gMSADumper.py -u 'x' -p 'y' -d a.b -l dc", "ok"],
+  ["gMSADumper.py -u 'x' -p 'y' --nope", "bad"],
+  ["KRB5CCNAME='t.ccache' getnthash.py -key <key> 'a.b/z'", "ok"],
+  ["KRB5CCNAME='t.ccache' getnthash.py --nope 'a.b/z'", "bad"],
+  ["KRB5CCNAME='t.ccache' impacket-secretsdump -k -no-pass dc", "ok"],
+  ["dnstool.py -u 'a.b\\\\x' -p 'y' -r 'r' -a add -d 10.0.0.1 dc", "ok"],
+  ["python3 gpb.py gpo inject -d a.b -u 'x' -p 'y' -m t.ini -n 'z'", "ok"],
+  ["python3 gpb.py gpo inject -d a.b --nope", "bad"],
+  ["python3 gpb.py gpo nothing -d a.b", "bad"],
+  ["net rpc group addmem 'g' 'x' -U 'a.b/x%y' -S dc", "ok"],
+  ["net rpc group nothing 'g'", "bad"],
+  ["coercer coerce -t a -l b -u 'x' -p 'y'", "ok"],
+  ["coercer coerce -t a --nope", "bad"],
+  ["Certify.exe request --ca 'h\\\\c' --template 'z' --upn administrator", "ok"],
+  ["Certify.exe request /ca:h /template:z", "bad"],
+  ["Certify.exe nothing --ca h", "bad"],
+  ["Whisker.exe add /target:z /domain:a.b", "ok"],
+  ["Whisker.exe add /nope:z", "bad"],
+  ["Rubeus.exe s4u /user:z$ /rc4:h /impersonateuser:a /msdsspn:cifs/h /ptt", "ok"],
+  ["Rubeus.exe s4u '/user:z z$' '/nope:h'", "bad"],
+  ["GMSAPasswordReader.exe --accountname 'z'", "ok"],
+  ["SharpGPOAbuse.exe --AddComputerTask --TaskName T --Author A --Command cmd.exe --Arguments \"/c whoami /all\" --GPOName \"z\"", "ok"],
+  ["Set-DomainUserPassword -Identity 'z' -AccountPassword (ConvertTo-SecureString 'p' -AsPlainText -Force)", "ok"],
+  ["Set-DomainUserPassword -Identity 'z' -NewPassword 'p'", "bad"],
   ["sometool --flag", "unknown"]
 ]) want(checkCommand(cmd).status, status, cmd);
 want(splitSteps("# Step 1: First thing\na 1\n# Option B: Second\nb 1\nb 2\n\n# only a note").steps,
@@ -101,6 +127,7 @@ want(usableLines("nxc ldap dc --nope\nnxc ldap dc --users"), { cmd: "nxc ldap dc
 want(isProse("Modify the template with AD PowerShell."), true, "a sentence");
 want(isProse("Get-ADUser -Filter *"), false, "a cmdlet");
 want(placeholders("x '<user>' '<password>' '<user>'"), ["user", "password"], "placeholders");
+want(placeholders("-v 'X509:<SHA1-PUKEY><thumbprint>'"), ["thumbprint"], "a mapping tag is not a placeholder");
 want(fillPlaceholders("-u '<user>'", { user: "a'; id" }), "-u 'a__ id'", "typed value stays inside its quotes");
 want(fillPlaceholders("-u '<user>'", { user: " " }), "-u '<user>'", "empty value");
 process.exit(bad ? 1 : 0);
@@ -125,6 +152,10 @@ for (const kind of Object.keys(EDGE_INTEL)) {
         if (/--target-user|\simpacket-krbrelayx\b|-gpo-id\s+'TGT'/.test(s.cmd)) {
           fail(kind + " (" + srcKind + "->" + tgtKind + ") invalid syntax: " + s.cmd);
         }
+      }
+      for (const s of splitSteps(r.windowsSteps).steps) {
+        const res = checkStep(s.cmd);
+        if (res.status === "bad") fail(kind + " (" + srcKind + "->" + tgtKind + ") Windows: " + JSON.stringify(res) + " in " + s.cmd);
       }
     }
   }

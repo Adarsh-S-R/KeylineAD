@@ -180,6 +180,26 @@ export function isProse(line) {
 
 const words = (line) => (line.match(/(?:'[^']*'|"[^"]*"|[^\s'"])+/g) || []);
 const IMPACKET = TOOL_OPTIONS.impacket.commands;
+const SUBCOMMANDS = TOOL_OPTIONS.subcommands.commands;
+const WINDOWS = TOOL_OPTIONS.windows;
+const POWERSHELL = TOOL_OPTIONS.powershell.commands;
+
+// A ticket file, a proxy or the interpreter can stand in front of the tool itself.
+const toolWords = (line) => {
+  const w = words(line);
+  while (w.length > 1 && /^([A-Z][A-Z0-9_]*=.*|proxychains4?|python3)$/.test(w[0])) w.shift();
+  return w;
+};
+
+// ownText drops what is not an option of the command itself: (...), @{...} and anything after a pipe.
+const ownText = (line) => {
+  let out = line.replace(/'[^']*'|"[^"]*"/g, "''");
+  for (let prev = ""; prev !== out;) {
+    prev = out;
+    out = out.replace(/\$?\([^()]*\)|@\{[^{}]*\}/g, "''");
+  }
+  return out.split("|")[0];
+};
 
 // checkCommand compares one line with the tools' own option lists. It returns { status, tool, why }:
 // "ok" (every subcommand, module and option exists), "bad" (one does not) or "unknown" (a tool
@@ -193,7 +213,7 @@ export function checkCommand(line) {
 }
 
 function checkOptions(line) {
-  const w = words(line);
+  const w = toolWords(line);
   const first = w[0] || "";
   const res = (status, tool, why = "") => ({ status, tool, why });
   const isOpt = (t) => /^-{1,2}[A-Za-z]/.test(t);
@@ -226,6 +246,13 @@ function checkOptions(line) {
     const m = missing([...t.options, ...t.commands[w[1]]]);
     return m ? res("bad", label, `Certipy ${w[1]} has no option ${m}`) : res("ok", label);
   }
+  const sub = SUBCOMMANDS[first];
+  if (sub) {
+    const verb = Object.keys(sub).find((v) => `${w.slice(1).join(" ")} `.startsWith(`${v} `));
+    if (!verb) return res("bad", first, `${first} has no "${w.slice(1, 3).join(" ")}"`);
+    const m = missing(sub[verb]);
+    return m ? res("bad", first, `${first} ${verb} has no option ${m}`) : res("ok", first);
+  }
   const script = first.endsWith(".py") && TOOL_OPTIONS.scripts.commands[first.slice(0, -3)];
   if (script) {
     const m = missing(script);
@@ -243,6 +270,31 @@ function checkOptions(line) {
     if (m) return res("bad", label, `${name}.py has no option ${m}`);
     return res("ok", label);
   }
+  return checkWindows(line, w, first, res);
+}
+
+// checkWindows does the same for Windows programs and PowerView or Powermad functions, whose option
+// names ignore case.
+function checkWindows(line, w, first, res) {
+  const find = (list, name) => Object.keys(list).find((k) => k.toLowerCase() === name.toLowerCase());
+  const has = (list, name) => list.some((o) => o.toLowerCase() === name.toLowerCase());
+  const exe = /\.exe$/i.test(first) && find(WINDOWS.commands, first.slice(0, -4));
+  if (exe) {
+    const verbs = WINDOWS.commands[exe];
+    const label = [exe, WINDOWS.versions[exe]].filter(Boolean).join(" ");
+    const verb = "" in verbs ? "" : find(verbs, w[1] || "");
+    if (verb === undefined) return res("bad", label, `${exe} has no "${w[1] || ""}"`);
+    // Only a tool that takes /name:value has such words inside quotes; elsewhere a quoted word is a value.
+    const slash = verbs[verb][0].startsWith("/");
+    const m = w.slice(verb ? 2 : 1).map((t) => (slash ? t.replace(/^['"]/, "") : t)).filter((t) => /^(--|\/)[A-Za-z]/.test(t))
+      .map((t) => t.split(/[:=\s]/)[0]).find((t) => !has(verbs[verb], t));
+    return m ? res("bad", label, `${[exe, verb].filter(Boolean).join(" ")} has no option ${m}`) : res("ok", label);
+  }
+  const fn = find(POWERSHELL, first);
+  if (fn) {
+    const m = words(ownText(line)).slice(1).filter((t) => /^-[A-Za-z]/.test(t)).find((t) => !has(POWERSHELL[fn], t));
+    return m ? res("bad", fn, `${fn} has no parameter ${m}`) : res("ok", fn);
+  }
   return res("unknown", first);
 }
 
@@ -259,9 +311,13 @@ export function checkStep(cmd) {
   return ["bad", "ip", "unknown"].map((s) => all.find((r) => r.status === s)).find(Boolean) || all[0];
 }
 
-// placeholders lists what the reader still has to put in: every <...> left in the command.
+// Every <...> in a command is something the reader has to put in, except the tag that is part of a
+// certificate mapping (X509:<SHA1-PUKEY>...).
+export const PLACEHOLDER = "<(?!SHA1-PUKEY>)[A-Za-z][^<>\\n]*>";
+
+// placeholders lists what the reader still has to put in.
 export function placeholders(cmd) {
-  return [...new Set((cmd.match(/<[A-Za-z][^<>\n]*>/g) || []).map((p) => p.slice(1, -1)))];
+  return [...new Set((cmd.match(new RegExp(PLACEHOLDER, "g")) || []).map((p) => p.slice(1, -1)))];
 }
 
 // fillPlaceholders puts values the reader typed into a command. Values land inside single quotes,
