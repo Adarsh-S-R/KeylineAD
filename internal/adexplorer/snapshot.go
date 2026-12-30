@@ -52,10 +52,19 @@ const (
 	unknownSizeLimit = 4 << 30
 	// preallocObjects caps the entry slice allocated from the header's object count.
 	preallocObjects = 1 << 16
+	// Every value also counts once against a value limit, whatever its length: many attribute
+	// offsets pointed at one long list of empty values decode to nothing, so the byte limit
+	// never stops them, and a 4 MB file kept the read busy for minutes per object. A real
+	// snapshot spends at least 4 bytes of file per value; the limit is one value per byte of
+	// file, at least minValues, or unknownSizeValues when the size is not known.
+	unknownSizeValues = 1 << 32
 )
 
 // minDecodedBytes is the decode limit for small files (a variable so tests can lower it).
 var minDecodedBytes int64 = 256 << 20
+
+// minValues is the value limit for small files.
+var minValues int64 = 1 << 20
 
 var errTooLarge = errors.New("attribute values decode to far more than the file holds; the snapshot is damaged")
 
@@ -93,6 +102,8 @@ type Snapshot struct {
 	Skipped int
 
 	decoded, decodeLimit int64 // value bytes decoded so far, and the most allowed
+	values, valueLimit   int64 // values read so far, and the most allowed
+	size                 int64 // file size, -1 when not known
 	err                  error // set when a limit is passed; ends the read
 }
 
@@ -157,6 +168,11 @@ func Read(r io.ReaderAt) (*Snapshot, error) {
 	// Objects. The count comes from the header, so it only sizes the first allocation up to a
 	// point; a damaged count ends at the first object that cannot be read.
 	s.decodeLimit = decodeLimit(r)
+	s.size = readerSize(r)
+	s.valueLimit = unknownSizeValues
+	if s.size >= 0 {
+		s.valueLimit = max(s.size, minValues)
+	}
 	off := int64(headerSize)
 	s.Entries = make([]Entry, 0, min(s.Header.NumObjects, preallocObjects))
 	for i := uint32(0); i < s.Header.NumObjects; i++ {
@@ -225,6 +241,15 @@ func (s *Snapshot) readValues(r io.ReaderAt, abs int64, p Property) ([][]byte, b
 	vr := &reader{r: r, off: abs}
 	n := vr.u32()
 	if vr.err != nil || n > maxValues {
+		return nil, false
+	}
+	// Every value takes at least 4 bytes after the count; a count the file cannot hold is
+	// skipped like any value that cannot be read, before it is counted.
+	if s.size >= 0 && abs+4+4*int64(n) > s.size {
+		return nil, false
+	}
+	if s.values += int64(n); s.values > s.valueLimit {
+		s.err = firstErr(s.err, errTooLarge)
 		return nil, false
 	}
 	var out [][]byte
@@ -325,19 +350,24 @@ func (s *Snapshot) spend(n int) bool {
 
 // decodeLimit is the most value bytes a snapshot read from r may decode to.
 func decodeLimit(r io.ReaderAt) int64 {
-	var size int64 = -1
-	switch f := r.(type) {
-	case interface{ Size() int64 }:
-		size = f.Size()
-	case interface{ Stat() (os.FileInfo, error) }:
-		if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
-			size = fi.Size()
-		}
-	}
+	size := readerSize(r)
 	if size < 0 {
 		return unknownSizeLimit
 	}
 	return max(4*size, minDecodedBytes)
+}
+
+// readerSize is the size of r when it can tell, else -1.
+func readerSize(r io.ReaderAt) int64 {
+	switch f := r.(type) {
+	case interface{ Size() int64 }:
+		return f.Size()
+	case interface{ Stat() (os.FileInfo, error) }:
+		if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
+			return fi.Size()
+		}
+	}
+	return -1
 }
 
 // ---- helpers ----------------------------------------------------------------------------------

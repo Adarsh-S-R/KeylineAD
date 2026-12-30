@@ -196,7 +196,7 @@ func scrCommentSecret(body string) string {
 	for _, t := range toks {
 		v := strings.Trim(t, credTrim)
 		if looksLikeSecret(v) {
-			if _, val, ok := splitKeyValue(strings.ToLower(v), v); ok && val != "" {
+			if _, val, ok := splitKeyValue(v); ok && val != "" {
 				return val
 			}
 			return v

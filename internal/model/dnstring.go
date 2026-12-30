@@ -19,7 +19,9 @@ func DNFromDNString(v string) string {
 		return v
 	}
 	n, err := strconv.Atoi(rest[:i])
-	if err != nil || n < 0 || i+1+n >= len(rest) || rest[i+1+n] != ':' {
+	// n > len(rest)-i-2 rather than i+1+n >= len(rest): a count near the largest int would
+	// wrap the sum negative and index before the start of the string.
+	if err != nil || n < 0 || n > len(rest)-i-2 || rest[i+1+n] != ':' {
 		return v
 	}
 	return rest[i+2+n:]

@@ -148,10 +148,16 @@ func wqlTokens(s string) ([]wqlTok, bool) {
 }
 
 type wqlParser struct {
-	toks []wqlTok
-	pos  int
-	pt   int
+	toks  []wqlTok
+	pos   int
+	pt    int
+	depth int // NOT and parenthesis nesting
 }
+
+// wqlMaxDepth caps NOT and parenthesis nesting. The parser recurses once per level, and a query
+// of a few million "(" ran the goroutine out of stack, which ends the process. Real WMI filters
+// nest a few levels; a deeper one is left unknown.
+const wqlMaxDepth = 100
 
 func (p *wqlParser) peekWord(w string) bool {
 	return p.pos < len(p.toks) && p.toks[p.pos].kind == wqlTokWord && strings.EqualFold(p.toks[p.pos].text, w)
@@ -207,6 +213,11 @@ func (p *wqlParser) and() (wqlValue, bool) {
 
 // not := NOT not | "(" or ")" | comparison
 func (p *wqlParser) not() (wqlValue, bool) {
+	if p.depth >= wqlMaxDepth {
+		return 0, false
+	}
+	p.depth++
+	defer func() { p.depth-- }()
 	if p.peekWord("not") {
 		p.pos++
 		v, ok := p.not()

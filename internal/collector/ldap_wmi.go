@@ -82,7 +82,7 @@ func ParseWMIParm2(v string) (namespaces, queries []string) {
 		return tok, true
 	}
 	readN := func(n int) (string, bool) {
-		if n < 0 || pos+n > len(v) {
+		if n < 0 || n > len(v)-pos { // not pos+n, which a huge length wraps negative
 			return "", false
 		}
 		s := v[pos : pos+n]
