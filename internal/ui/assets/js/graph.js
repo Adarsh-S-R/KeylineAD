@@ -2113,7 +2113,6 @@ export function setupCanvasEvents() {
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     const editing = tag === "input" || tag === "textarea" || tag === "select";
     if (ev.key === "Escape") {
-      if (!qs("bhSearchResults")?.classList.contains("hidden")) return; // the search list closes first
       const ctxMenu = qs("graphContextMenu");
       if (ctxMenu && !ctxMenu.classList.contains("hidden")) {
         hideContextMenu();
@@ -2175,6 +2174,12 @@ export function setupCanvasEvents() {
       drop.classList.toggle("hidden", !open);
       searchInput.setAttribute("aria-expanded", String(open));
     };
+    // A search still waiting or under way must not open the list again.
+    const closeList = () => {
+      clearTimeout(searchTimer);
+      searchSeq++;
+      setOpen(false);
+    };
     const runSearch = async () => {
       if (!state.activeScanId) return;
       const q = searchInput.value.trim();
@@ -2183,12 +2188,13 @@ export function setupCanvasEvents() {
       try {
         res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes?q=${encodeURIComponent(q)}&limit=15`);
       } catch (err) {
+        if (seq !== searchSeq) return;
         drop.innerHTML = "";
         drop.appendChild(el("div", "choke-sub", "Search failed: " + err.message));
         setOpen(true);
         return;
       }
-      if (seq !== searchSeq) return; // a newer keystroke's results will replace these
+      if (seq !== searchSeq) return; // a newer keystroke's results will replace these, or the list was closed
       const items = res.nodes || [];
       drop.innerHTML = "";
       if (items.length === 0) {
@@ -2207,7 +2213,7 @@ export function setupCanvasEvents() {
           if (n.isOwned) meta.appendChild(el("span", "tag sev-high", "Owned"));
           btn.appendChild(meta);
           btn.addEventListener("click", () => {
-            setOpen(false);
+            closeList();
             searchInput.value = n.name;
             state.selectedNodeId = n.id;
             setNodeField(qs("graphFocusInput"), n.name, n.id);
@@ -2225,7 +2231,18 @@ export function setupCanvasEvents() {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(runSearch, 140);
     });
-    searchInput.addEventListener("focus", runSearch);
+    let returning = false; // Escape hands the focus back to the box, which is no reason to search
+    searchInput.addEventListener("focus", () => (returning ? null : runSearch()));
+    // Escape closes the list first; full screen and the text in the box wait for the next one.
+    const escapeList = (ev) => {
+      if (drop.classList.contains("hidden")) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeList();
+      returning = true;
+      searchInput.focus();
+      returning = false;
+    };
     // Arrow keys move through the results, Enter opens one, Escape closes the list.
     const moveFocus = (dir) => {
       const opts = Array.from(drop.querySelectorAll(".bh-search-item"));
@@ -2246,7 +2263,7 @@ export function setupCanvasEvents() {
           first.click();
         }
       } else if (ev.key === "Escape") {
-        setOpen(false);
+        escapeList(ev);
       }
     });
     drop.addEventListener("keydown", (ev) => {
@@ -2257,13 +2274,11 @@ export function setupCanvasEvents() {
         ev.preventDefault();
         moveFocus(-1);
       } else if (ev.key === "Escape") {
-        ev.preventDefault();
-        setOpen(false);
-        searchInput.focus();
+        escapeList(ev);
       }
     });
     document.addEventListener("click", (ev) => {
-      if (!ev.target.closest(".bh-search-wrap")) setOpen(false);
+      if (!ev.target.closest(".bh-search-wrap")) closeList();
       if (!ev.target.closest(".graph-canvas-wrap")) hideContextMenu();
     });
   }

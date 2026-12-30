@@ -404,3 +404,35 @@ for (const id of dialogs) {
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// Escape closes the search results for good: not until the next search, and nothing else with it.
+func TestEscapeKeepsTheSearchListClosed(t *testing.T) {
+	runEdgeJS(t, pageStub+gates+`
+const { setupCanvasEvents } = await import("./graph.js");
+setupCanvasEvents();
+const box = document.getElementById("bhNodeSearch"), results = document.getElementById("bhSearchResults");
+box.focus = () => (box.on.focus || []).forEach((f) => f());
+results.classList.add("hidden");
+const open = () => !results.classList.contains("hidden");
+const nodes = { nodes: [{ id: "n1", name: "BOB", kind: "User" }] };
+const escape = (from) => { let passed = true; from.on.keydown.forEach((f) => f({ key: "Escape", preventDefault() {}, stopPropagation() { passed = false; } })); return passed; };
+for (const [name, from] of [["a result", results], ["the box", box]]) {
+  box.focus();
+  await answer("/nodes?q=", nodes);
+  if (!open()) fail("the list does not open");
+  if (escape(from)) fail("Escape on " + name + " also reaches the page");
+  await settle();
+  while (waiting.length) await answer("/nodes?q=", nodes);
+  if (open()) fail("the list is open again after Escape on " + name);
+}
+// a search that was on its way when Escape came
+box.focus();
+await answer("/nodes?q=", nodes);
+box.focus();
+escape(box);
+await answer("/nodes?q=", nodes);
+if (open()) fail("a late answer opens the list again");
+if (!escape(box)) fail("Escape with the list closed does not reach the page");
+process.exit(bad ? 1 : 0);
+`)
+}
