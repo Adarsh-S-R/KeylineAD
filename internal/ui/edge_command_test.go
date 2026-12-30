@@ -34,3 +34,19 @@ for (const c of cases) {
 process.exit(bad ? 1 : 0);
 `)
 }
+
+// A coerced computer's ticket is encrypted with its AES key, which krbrelayx only has when it is given.
+func TestRelayListenersGetWhatTheyNeed(t *testing.T) {
+	runEdgeJS(t, intelHelpers+`
+has(steps("CoerceToTGT", "Computer", "WEB01.CORP.LOCAL", "Domain", "CORP.LOCAL").linuxSteps, "krbrelayx.py -aesKey <aes256_key>", "a computer source");
+has(steps("CoerceToTGT", "User", "svc@CORP.LOCAL", "Domain", "CORP.LOCAL").linuxSteps, "krbrelayx.py -hashes 'aad3b435b51404eeaad3b435b51404ee:<nt_hash>'", "a user source");
+has(steps("UnconstrainedDelegation", "User", "bob@CORP.LOCAL", "Computer", "WEB01.CORP.LOCAL").linuxSteps, "krbrelayx.py -aesKey <aes256_key>", "UnconstrainedDelegation");
+for (const kind of Object.keys(EDGE_INTEL)) {
+  const r = steps(kind, "User", "bob@CORP.LOCAL", "EnterpriseCA", "corp-CA");
+  for (const l of lines(r.linuxSteps)) if (/^impacket-ntlmrelayx/.test(l) && !/ -smb2support( |$)/.test(l)) fail(kind + ": the relay listener has no SMB2: " + l);
+}
+const web = steps("CoerceAndRelayNTLMToLDAP", "Group", "Authenticated Users", "Computer", "WS01.CORP.LOCAL").windowsSteps;
+if (!web.includes("sc.exe \\\\<host> query webclient")) fail("sc.exe needs a server name with two backslashes: " + web);
+process.exit(bad ? 1 : 0);
+`)
+}
