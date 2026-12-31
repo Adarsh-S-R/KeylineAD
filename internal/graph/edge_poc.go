@@ -205,7 +205,18 @@ func edgePoC(kind string, src, tgt *Node) shellCmd {
 
 // gpoPoC pushes a harmless task through a GPO that user may edit.
 func gpoPoC(domain, user any, gpo *Node) shellCmd {
-	return cmdf("pygpoabuse.py '%s/%s:<pass>' -gpo-id '%s' -command '"+gpoTask+"'", domain, user, strings.TrimPrefix(gpo.ID, "GPO:"))
+	return cmdf("pygpoabuse.py '%s/%s:<pass>' -gpo-id '%s' -command '"+gpoTask+"'", domain, user, gpoPolicyGUID(gpo))
+}
+
+// gpoPolicyGUID is the name of the GPO's folder under Policies, from its DN. The node ID is not it
+// on BloodHound imports, which key GPOs by objectGUID; the DN they invent when none was imported
+// has no DC= part and names nothing.
+func gpoPolicyGUID(gpo *Node) shellCmd {
+	cn, rest, _ := strings.Cut(gpo.DN, ",")
+	if strings.HasPrefix(strings.ToUpper(cn), "CN={") && strings.HasSuffix(cn, "}") && strings.Contains(strings.ToUpper(rest), "DC=") {
+		return shellCmd(strings.ToUpper(cn[4 : len(cn)-1]))
+	}
+	return "<gpo_guid>"
 }
 
 func linkGPOPoC(me signIn, tgt *Node) shellCmd {

@@ -168,7 +168,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox
 | :--- | :--- |
 | **Collection** | LDAP, SYSVOL and ADCS on every standard scan. `--profile full` adds DC and CA probes, `--all-acls` every object's permissions, `--sweep-hosts` sessions and local groups, `--search-shares` passwords in files on network shares |
 | **Offline input** | SharpHound / BloodHound CE, AD Explorer snapshots and DC event logs (`--evtx`) |
-| **Posture rules** | 210-rule catalog (205 implemented), scored 0-100. Missing data is reported as `NotEvaluable`, never as a pass |
+| **Posture rules** | 221-rule catalog (216 implemented), scored 0-100. Missing data is reported as `NotEvaluable`, never as a pass |
 | **Rule coverage** | Kerberos, ADCS (`ESC1`-`ESC11`, `ESC13`-`ESC17`), delegation, dMSA, GPO and SYSVOL, NTLM relay, missing patches, hybrid identity, SCCM |
 | **Attack graph** | Tier-0 paths with no hop limit, ranked by likelihood, plus choke points and Linux/Windows abuse commands per edge |
 | **Cypher** | Built-in query engine with 15 presets, no Neo4j |
