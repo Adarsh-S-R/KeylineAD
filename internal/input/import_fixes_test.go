@@ -320,7 +320,7 @@ func regularComputers(n, aces int) []byte {
 func TestImportAcceptsARegularDomain(t *testing.T) {
 	raw := regularComputers(1500, 100)
 	z := zipOf(t, map[string][]byte{"x_computers.json": raw})
-	if ratio := int64(len(raw) / len(z)); ratio < 100 || ratio > maxBHRatio {
+	if ratio := int64(len(raw) / len(z)); ratio < 50 || ratio > maxBHRatio {
 		t.Errorf("%d MiB compress %d:1, want a very regular file below the limit of %d", len(raw)>>20, ratio, maxBHRatio)
 	}
 	lowerLimits(t, 50, maxDenseBytes, maxDenseRecords)

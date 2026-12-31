@@ -373,23 +373,35 @@ func ImportBloodHoundZipWith(r io.ReaderAt, size int64, opt ImportOptions) (*mod
 
 	acc := newBHAccumulator(opt)
 	maxRatio := bhLimit("KEYLINEAD_IMPORT_MAX_RATIO", maxBHRatio)
-	var totalBytes int64
+	isData := func(f *zip.File) bool {
+		return !f.FileInfo().IsDir() && strings.HasSuffix(strings.ToLower(f.Name), ".json") && !macOSResourceFork(f.Name)
+	}
+	dense := func(f *zip.File) bool {
+		return maxRatio > 0 && f.UncompressedSize64/uint64(maxRatio) > f.CompressedSize64
+	}
+	// The dense files are added up from the headers before any of them is decoded, so that a bomb
+	// split into many files gets no further than one large one.
 	var denseBytes uint64
+	for _, f := range zr.File {
+		if !isData(f) || !dense(f) {
+			continue
+		}
+		if denseBytes += f.UncompressedSize64; denseBytes > uint64(maxDenseBytes) || denseBytes < f.UncompressedSize64 {
+			return nil, fmt.Errorf("%s inflates %d:1 (%d MiB from %d KiB); %s",
+				f.Name, f.UncompressedSize64/max(f.CompressedSize64, 1), f.UncompressedSize64>>20, f.CompressedSize64>>10, denseHint)
+		}
+	}
+	var totalBytes int64
 	entryCount := 0
 	for _, f := range zr.File {
-		if f.FileInfo().IsDir() || !strings.HasSuffix(strings.ToLower(f.Name), ".json") || macOSResourceFork(f.Name) {
+		if !isData(f) {
 			continue
 		}
 		entryCount++
 		if entryCount > maxBHEntries {
 			return nil, fmt.Errorf("archive has more than %d JSON entries, refusing to import (possible resource-exhaustion attempt)", maxBHEntries)
 		}
-		if maxRatio > 0 && f.UncompressedSize64/uint64(maxRatio) > f.CompressedSize64 {
-			// Added up over the files, so that a bomb split into many gets no further.
-			if denseBytes += f.UncompressedSize64; denseBytes > uint64(maxDenseBytes) || denseBytes < f.UncompressedSize64 {
-				return nil, fmt.Errorf("%s inflates %d:1 (%d MiB from %d KiB); %s",
-					f.Name, f.UncompressedSize64/max(f.CompressedSize64, 1), f.UncompressedSize64>>20, f.CompressedSize64>>10, denseHint)
-			}
+		if dense(f) {
 			if b := acc.budget; b.max == 0 || b.max > maxDenseRecords {
 				b.max, b.dense = maxDenseRecords, true
 			}

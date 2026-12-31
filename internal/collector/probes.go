@@ -23,6 +23,24 @@ import (
 // ProbeConfig holds settings for network probes.
 type ProbeConfig struct {
 	Timeout time.Duration
+	// logonRefused is set once a DC has refused the scan's name or password on a probe bind.
+	// Every further bind would be another failed logon, so none is sent. Nil: not shared.
+	logonRefused *bool
+}
+
+func (p ProbeConfig) skipBind() bool { return p.logonRefused != nil && *p.logonRefused }
+
+// noteRefusedLogon reports whether err counted against the account as a bad name or password, and
+// remembers it. 80090302 (NTLM not supported) and 80090346 (channel binding) are not that.
+func (p ProbeConfig) noteRefusedLogon(err error) bool {
+	if !ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) ||
+		contains(err.Error(), "80090302") || contains(err.Error(), "80090346") {
+		return false
+	}
+	if p.logonRefused != nil {
+		*p.logonRefused = true
+	}
+	return true
 }
 
 func defaultProbeConfig() ProbeConfig {
@@ -40,6 +58,7 @@ func (c *Client) RunProbes(dcs []model.DomainController, cfg model.ScanConfig) [
 // otherwise its probe fields stay nil (not probed) rather than carrying another DC's results.
 func (c *Client) RunDCProbes(dcs []model.DomainController, cfg model.ScanConfig) ([]model.DomainController, int) {
 	pcfg := defaultProbeConfig()
+	pcfg.logonRefused = new(bool)
 	probed := 0
 	for i := range dcs {
 		if dcs[i].AzureADKerberos {
@@ -1003,7 +1022,7 @@ func probeLDAPSigningAddr(addr string, cfg model.ScanConfig, pcfg ProbeConfig) *
 		return nil
 	}
 	// An anonymous bind succeeds whether or not signing is required, so it proves nothing.
-	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") {
+	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") || pcfg.skipBind() {
 		return nil
 	}
 	verdict := func(err error) *bool {
@@ -1041,7 +1060,7 @@ func probeLDAPSigningAddr(addr string, cfg model.ScanConfig, pcfg ProbeConfig) *
 		err = conn.NTLMBind(netbiosDomain(&cfg), ntlmBindUser(&cfg), cfg.Password)
 	}
 	conn.Close()
-	if r := verdict(err); r != nil || cfg.NTHash != "" {
+	if r := verdict(err); r != nil || pcfg.noteRefusedLogon(err) || cfg.NTHash != "" {
 		return r
 	}
 
@@ -1052,7 +1071,10 @@ func probeLDAPSigningAddr(addr string, cfg model.ScanConfig, pcfg ProbeConfig) *
 		return nil
 	}
 	defer conn.Close()
-	return verdict(conn.Bind(simpleBindUser(&cfg), cfg.Password))
+	name, _ := bindNames(&cfg, "") // the name the main logon tries first
+	err = conn.Bind(name, cfg.Password)
+	pcfg.noteRefusedLogon(err)
+	return verdict(err)
 }
 
 // colLDAPSigningFromRegistry reads the DC's LDAPServerIntegrity (NTDS\Parameters; nil when
@@ -1085,7 +1107,7 @@ func isLDAPSigningError(err error) bool {
 // probeLDAPSChannelBinding probes LDAPS channel binding requirement.
 // Connects with TLS and tries NTLM bind (without channel binding token); 80090346 indicates CBT is enforced.
 func probeLDAPSChannelBinding(host string, cfg model.ScanConfig, pcfg ProbeConfig) *bool {
-	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") {
+	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") || pcfg.skipBind() {
 		return nil
 	}
 	tlsCfg := &tls.Config{
@@ -1120,6 +1142,7 @@ func probeLDAPSChannelBinding(host string, cfg model.ScanConfig, pcfg ProbeConfi
 		enforced := true
 		return &enforced
 	}
+	pcfg.noteRefusedLogon(err)
 	return nil
 }
 

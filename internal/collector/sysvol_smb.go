@@ -278,7 +278,10 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 			return
 		}
 		if err := writeTempFile(local, data); err != nil {
-			unread(remote, err)
+			// A failure here (name too long, full disk) says nothing about the connection, and a
+			// local errno would pass for a network error in sysvolConnLost.
+			st.Gaps.miss(kind, guid)
+			st.Gaps.unread(strings.TrimPrefix(remote, base+"/"), err)
 			return
 		}
 		total += len(data)
