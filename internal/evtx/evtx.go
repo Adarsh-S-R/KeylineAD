@@ -33,6 +33,12 @@ const (
 	// reads a few hundred tokens.
 	maxRecordTokens = 1 << 16
 	maxChunkTokens  = 1 << 21
+
+	// maxRecordText caps the text (names and values, in bytes) put together for one record. A
+	// template can use one long value or name thousands of times, so a file of a few KB could
+	// otherwise take gigabytes of memory. The values of a real record fit in one 64 KB chunk, so
+	// their text is far below this.
+	maxRecordText = 1 << 20
 )
 
 // Event is one decoded event record.
@@ -110,13 +116,14 @@ func (c *chunk) records(fn func(Event)) (skipped int) {
 		}
 		work := min(maxRecordTokens, chunkWork)
 		budget := work
+		text := maxRecordText
 		func() {
 			defer func() {
 				if recover() != nil {
 					skipped++
 				}
 			}()
-			p := &parser{c: c, pos: off + 24, end: off + size - 4, work: &work}
+			p := &parser{c: c, pos: off + 24, end: off + size - 4, work: &work, text: &text}
 			root := p.fragment(nil, 0)
 			if root != nil {
 				ev.fill(root)
@@ -156,6 +163,7 @@ type parser struct {
 	pos, end int
 	subs     []subst
 	work     *int // tokens this record may still read, shared with nested parsers
+	text     *int // bytes of text this record may still hold, shared the same way
 }
 
 var errBad = errors.New("malformed BinXML")
@@ -166,6 +174,14 @@ func (p *parser) step() {
 		panic(errBad)
 	}
 	*p.work--
+}
+
+// spend counts text against the record's budget and returns it.
+func (p *parser) spend(s string) string {
+	if *p.text -= len(s); *p.text < 0 {
+		panic(errBad)
+	}
+	return s
 }
 
 func (p *parser) need(n int) {
@@ -195,7 +211,7 @@ func (p *parser) name() string {
 	if off == p.pos {
 		p.pos += size
 	}
-	return s
+	return p.spend(s)
 }
 
 func (c *chunk) nameAt(off int) (string, int) {
@@ -252,7 +268,7 @@ func (p *parser) fragment(parent *node, depth int) *node {
 			n := int(p.u16())
 			p.need(2 * n)
 			if parent != nil {
-				parent.text.WriteString(utf16LE(p.c.b[p.pos : p.pos+2*n]))
+				parent.text.WriteString(p.spend(utf16LE(p.c.b[p.pos : p.pos+2*n])))
 			}
 			p.pos += 2 * n
 		case 0x08: // char ref
@@ -344,7 +360,7 @@ func (p *parser) value(parent *node) {
 	n := int(p.u16())
 	p.need(2 * n)
 	if parent != nil {
-		parent.text.WriteString(utf16LE(p.c.b[p.pos : p.pos+2*n]))
+		parent.text.WriteString(p.spend(utf16LE(p.c.b[p.pos : p.pos+2*n])))
 	}
 	p.pos += 2 * n
 }
@@ -360,14 +376,14 @@ func (p *parser) substitution(parent *node, optional bool, depth int) {
 		if len(s.raw) == 0 {
 			return
 		}
-		sub := &parser{c: p.c, pos: s.start, end: s.start + len(s.raw), work: p.work}
+		sub := &parser{c: p.c, pos: s.start, end: s.start + len(s.raw), work: p.work, text: p.text}
 		if el := sub.fragment(nil, depth+1); el != nil && parent != nil {
 			parent.children = append(parent.children, el)
 		}
 		return
 	}
 	if parent != nil {
-		parent.text.WriteString(renderValue(s.typ, s.raw))
+		parent.text.WriteString(p.spend(renderValue(s.typ, s.raw)))
 	}
 }
 
@@ -411,7 +427,7 @@ func (p *parser) templateInstance(depth int) *node {
 		subs[i] = subst{typ: d.typ, start: p.pos, raw: p.c.b[p.pos : p.pos+d.size]}
 		p.pos += d.size
 	}
-	tp := &parser{c: p.c, pos: t.start, end: t.end, subs: subs, work: p.work}
+	tp := &parser{c: p.c, pos: t.start, end: t.end, subs: subs, work: p.work, text: p.text}
 	return tp.fragment(nil, depth+1)
 }
 

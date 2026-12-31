@@ -284,6 +284,9 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 		total += len(data)
 		st.Files++
 	}
+	beyond := func(remote string, levels int) {
+		st.Gaps.beyond(kind, strings.TrimPrefix(remote, base+"/"), folderLimit(levels))
+	}
 	// Mirror the names of {GUID} folders that belong to no GPO in AD (no files), so the walker
 	// can report them as orphaned. One that the account may not open is not: it is more likely
 	// the folder of a GPO that AD hides from the account too.
@@ -342,30 +345,38 @@ func fetchSYSVOLStats(fs remoteFS, domain string, gpos []model.GPO, dest string,
 	kind, stageSkipped = sysvolScript, &st.ScriptCapSkipped
 	for _, d := range open {
 		for _, dir := range sysvolScriptDirs {
-			fetchScripts(list, path.Join(d.remote, dir), filepath.Join(d.local, filepath.FromSlash(dir)), 0, 3, save)
+			fetchScripts(list, path.Join(d.remote, dir), filepath.Join(d.local, filepath.FromSlash(dir)), 0, 3, save, beyond)
 		}
 	}
 	// 3. NETLOGON: SYSVOL\<domain>\scripts holds the logon scripts users' scriptPath points at.
 	kind, stageSkipped = sysvolNetlogon, &st.NetlogonCapSkipped
 	if _, ok, _ := list(path.Join(base, "scripts")); ok {
 		_ = mkTempDir(filepath.Join(dest, "scripts"))
-		fetchScripts(list, path.Join(base, "scripts"), filepath.Join(dest, "scripts"), 0, netlogonMaxDepth, save)
+		fetchScripts(list, path.Join(base, "scripts"), filepath.Join(dest, "scripts"), 0, netlogonMaxDepth, save, beyond)
 	}
 	return st, nil
 }
 
-func fetchScripts(list func(string) ([]os.FileInfo, bool, error), rdir, ldir string, depth, maxDepth int, save func(remote, local string)) {
+// fetchScripts copies the scripts in rdir and up to maxDepth folder levels below it. It calls beyond
+// for a folder further down that holds more.
+func fetchScripts(list func(string) ([]os.FileInfo, bool, error), rdir, ldir string, depth, maxDepth int, save func(remote, local string), beyond func(remote string, levels int)) {
+	infos, _, _ := list(rdir)
 	if depth > maxDepth {
+		for _, fi := range infos {
+			if fi.IsDir() && fi.Name() != "." && fi.Name() != ".." || !fi.IsDir() && isScriptFile(fi.Name()) {
+				beyond(rdir, maxDepth)
+				break
+			}
+		}
 		return
 	}
-	infos, _, _ := list(rdir)
 	for _, fi := range infos {
 		name := fi.Name()
 		if name == "" || name != path.Base(name) || strings.ContainsAny(name, `\/`) || name == ".." {
 			continue
 		}
 		if fi.IsDir() {
-			fetchScripts(list, path.Join(rdir, name), filepath.Join(ldir, name), depth+1, maxDepth, save)
+			fetchScripts(list, path.Join(rdir, name), filepath.Join(ldir, name), depth+1, maxDepth, save, beyond)
 			continue
 		}
 		if isScriptFile(name) {

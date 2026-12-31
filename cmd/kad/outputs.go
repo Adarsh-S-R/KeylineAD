@@ -87,6 +87,9 @@ func checkOutputs(cmd *cobra.Command, args []string) error {
 		if out.path == "" {
 			continue
 		}
+		if out.path == "-" {
+			return fmt.Errorf("%s: this command cannot write to the standard output; give a file name", out.what)
+		}
 		for _, u := range used {
 			if u.path != "" && u != outs[i] && sameFile(out.path, u.path) {
 				return fmt.Errorf("%s: %s is already used as %s by this command; choose another file", out.what, out.path, u.what)
@@ -154,6 +157,9 @@ func checkDestinations(cmd *cobra.Command, args []string) error {
 		check := store.CheckWritable
 		if _, err := os.Stat(db); errors.Is(err, os.ErrNotExist) && !strings.ContainsAny(db, "?") {
 			check = output.CheckWritable // leaves no empty database behind if the command then fails
+		}
+		if strings.Contains(db, ":memory:") {
+			return fmt.Errorf(`--db %s: a database in memory is gone when the command ends; use --db "" to store nothing`, db)
 		}
 		if strings.HasPrefix(db, ":") || strings.HasPrefix(db, "file:") {
 			check = func(string) error { return nil } // SQLite's own names, not a plain path

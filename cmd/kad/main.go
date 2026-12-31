@@ -5,6 +5,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -129,6 +130,12 @@ func rootCmd() *cobra.Command {
 	root.AddCommand(scansCmd())
 	root.AddCommand(reportCmd())
 	root.AddCommand(kerberoastCmd())
+	// cobra adds this command itself, and shows its help for a mistyped shell name as if nothing
+	// was wrong.
+	root.InitDefaultCompletionCmd()
+	if c, _, err := root.Find([]string{"completion"}); err == nil {
+		c.RunE = func(cmd *cobra.Command, args []string) error { return cmd.Help() }
+	}
 	return root
 }
 
@@ -174,6 +181,7 @@ func scanCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "scan",
 		Short: "Run an AD security scan",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
 			cfg.PasswordSet = cmd.Flags().Changed("password")
@@ -407,6 +415,10 @@ func saveAndExport(sr *model.ScanResult, g *graph.Graph, dbPath, source, origin,
 			defer printNext(dbPath)
 		}
 	}
+	if saveErr != nil && outFile == "" && origin == "cli" {
+		// A live scan without an export: nothing else holds what it collected.
+		outFile, format = rescueFile(sr.ScanID), "json"
+	}
 	var exportErr error
 	switch f := strings.ToLower(format); {
 	case outFile == "":
@@ -425,6 +437,16 @@ func saveAndExport(sr *model.ScanResult, g *graph.Graph, dbPath, source, origin,
 	return exportErr
 }
 
+// rescueFile is where a scan that could not be saved goes: the current folder, or the folder for
+// temporary files when that takes no file either. kad analyze reads it.
+func rescueFile(scanID string) string {
+	name := scanID + ".json"
+	if output.CheckWritable(name) != nil {
+		return filepath.Join(os.TempDir(), name)
+	}
+	return name
+}
+
 func saveScan(sr *model.ScanResult, g *graph.Graph, dbPath, source, origin string) error {
 	st, err := store.Open(dbPath)
 	if err != nil {
@@ -432,6 +454,23 @@ func saveScan(sr *model.ScanResult, g *graph.Graph, dbPath, source, origin strin
 	}
 	defer st.Close()
 	return st.SaveScan(sr, g, source, origin)
+}
+
+// sysvolSkipNote says why a scan with this configuration does not read SYSVOL over SMB, "" when it
+// does or was given a copy with --sysvol.
+func sysvolSkipNote(cfg *model.ScanConfig) string {
+	switch {
+	case cfg == nil || cfg.SysvolPath != "":
+	case cfg.Profile == model.ProfilePassive:
+		return "SYSVOL was not read (passive profile without --sysvol)."
+	case cfg.BoundAs != "":
+		return "SYSVOL was not read (a certificate logon covers LDAP only; use --sysvol)."
+	case cfg.CCachePath != "":
+		return "SYSVOL was not read (a --ccache logon covers LDAP only; mount SYSVOL with the ticket and use --sysvol), so GPO file settings and GPP passwords were not checked."
+	case cfg.Username == "":
+		return "SYSVOL was not read (it needs a logon, or a copy given with --sysvol), so GPO file settings and GPP passwords were not checked."
+	}
+	return ""
 }
 
 // sysvolCapNote says how many files the SYSVOL copy left out at its size limit ("" for none).
@@ -460,6 +499,14 @@ func sysvolUnreadNote(g *collector.SysvolGaps) string {
 	return fmt.Sprintf("SYSVOL: %d file(s) or folder(s) could not be read, first %s. Rules that depend on them and found nothing in the rest were not evaluated.", g.Unread, g.First)
 }
 
+// sysvolLimitNote says which scripts were left out because of a limit on their number ("" for none).
+func sysvolLimitNote(g *collector.SysvolGaps) string {
+	if g.Beyond == "" {
+		return ""
+	}
+	return fmt.Sprintf("SYSVOL: not every script was read, first left out %s. Script password rules that found nothing in the rest were not evaluated.", g.Beyond)
+}
+
 // markSysvolCut records which kinds of files are missing from the read of SYSVOL, so the rules
 // that need them do not take what was read for all there is.
 func markSysvolCut(data *model.ScanData, cov *model.Coverage, g *collector.SysvolGaps) {
@@ -485,9 +532,16 @@ func attachEvtx(data *model.ScanData, paths []string) error {
 	}
 	data.Events = t
 	term.Printf("[+] Read %d event(s) from %d log file(s)\n", t.Events, t.Files)
+	if t.SkippedRecords > 0 {
+		term.Printf("[!] --evtx: %d event record(s) could not be decoded and were skipped\n", t.SkippedRecords)
+		if data.Coverage != nil {
+			data.Coverage.Notes = append(data.Coverage.Notes, fmt.Sprintf(
+				"Event logs: %d event record(s) could not be decoded and were skipped; what they say is not in the event log rules.", t.SkippedRecords))
+		}
+	}
 	if len(t.SkippedFiles) > 0 {
 		for _, f := range t.SkippedFiles {
-			term.Printf("[!] --evtx: skipped %s\n", f)
+			term.Printf("[!] --evtx: skipped %s\n", listCell(f))
 		}
 		if data.Coverage != nil {
 			data.Coverage.Notes = append(data.Coverage.Notes, fmt.Sprintf(
@@ -522,7 +576,7 @@ func snapshotCmd() *cobra.Command {
 				return err
 			}
 			term.Printf("[*] Snapshot of %s taken %s: %d objects, %d attribute definitions\n",
-				snap.Header.Server, snap.Header.Taken.Format(time.RFC3339), len(snap.Entries), len(snap.Properties))
+				listCell(snap.Header.Server), snap.Header.Taken.Format(time.RFC3339), len(snap.Entries), len(snap.Properties))
 			c, err := collector.NewSnapshotClient(snap)
 			if err != nil {
 				return err
@@ -603,7 +657,7 @@ func importCmd() *cobra.Command {
 			}
 			if data.Coverage != nil {
 				for _, w := range data.Coverage.ImportWarnings {
-					term.Println("[!] " + w)
+					term.Println("[!] " + listCell(w)) // names from the file
 				}
 			}
 
@@ -665,6 +719,7 @@ func uiCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ui",
 		Short: "Start local KeylineAD Web UI & Analysis REST API",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
 			if !isLoopbackListenAddr(listen) && os.Getenv("KEYLINEAD_ALLOW_REMOTE") != "1" {
@@ -708,15 +763,22 @@ func scansCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "scans",
 		Short: "Manage, diff, and export stored SQLite scans",
+		Args:  cobra.NoArgs, // a mistyped subcommand
+		RunE:  func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
 	cmd.PersistentFlags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path")
 
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List stored scans",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
-			st, err := store.Open(dbPath)
+			st, err := openStored(dbPath)
+			if errors.Is(err, os.ErrNotExist) {
+				fmt.Printf("No scans stored: %s does not exist.\n", listCell(absPath(dbPath)))
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -749,7 +811,7 @@ func scansCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
-			st, err := store.Open(dbPath)
+			st, err := openStored(dbPath)
 			if err != nil {
 				return err
 			}
@@ -774,7 +836,7 @@ func scansCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
-			st, err := store.Open(dbPath)
+			st, err := openStored(dbPath)
 			if err != nil {
 				return err
 			}
@@ -805,7 +867,7 @@ func scansCmd() *cobra.Command {
 			if err := checkFormat(expFmt, reportFormats...); err != nil {
 				return err
 			}
-			st, err := store.Open(dbPath)
+			st, err := openStored(dbPath)
 			if err != nil {
 				return err
 			}
@@ -832,6 +894,31 @@ func scansCmd() *cobra.Command {
 
 	cmd.AddCommand(listCmd, diffCmd, simCmd, exportCmd)
 	return cmd
+}
+
+// openStored opens the database a command reads scans from. store.Open would make a missing one,
+// and leave an empty file behind for a mistyped path.
+func openStored(dbPath string) (*store.Store, error) {
+	if !strings.HasPrefix(dbPath, "file:") {
+		if _, err := os.Stat(cmp.Or(dbPath, "keylinead.db")); err != nil {
+			return nil, fmt.Errorf("%w (set --db or KAD_DB to the database that holds the scans)", err)
+		}
+	}
+	return store.Open(dbPath)
+}
+
+// noArgs refuses arguments a command would ignore. A switch with a space before its value, such as
+// --tls-verify false, leaves the value as an argument and stays on.
+func noArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	cmd.SilenceUsage = true
+	hint := ""
+	if a := strings.ToLower(args[0]); a == "true" || a == "false" {
+		hint = fmt.Sprintf("; write a switch as --name=%s", a)
+	}
+	return fmt.Errorf("%s takes no argument, but was given %q%s", cmd.CommandPath(), args[0], hint)
 }
 
 // listCell is term.Clean for one cell of a one-line-per-item list: line breaks and tabs become
@@ -881,6 +968,14 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		return nil, fmt.Errorf("domain info: %w", err)
 	}
 	data.Domain = di
+	if given := cfg; given != nil {
+		cfg = collector.ScannedDomain(given, di.FQDN)
+		if !strings.EqualFold(cfg.Domain, strings.TrimSuffix(given.Domain, ".")) {
+			note := fmt.Sprintf("The domain controller serves %s, not %s as given with --domain; %s was scanned.", di.FQDN, given.Domain, di.FQDN)
+			term.Printf("[!] %s\n", note)
+			cov.Notes = append(cov.Notes, note)
+		}
+	}
 	if pp, lp, ppErr := c.CollectPasswordPolicy(); ppErr != nil {
 		failed("domain password policy", "The domain password and lockout policy could not be read.", ppErr)
 	} else {
@@ -970,7 +1065,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 			root, rootErr := collector.ResolveSysvolRoot(cfg.SysvolPath, di.FQDN)
 			failed("--sysvol", "The --sysvol path does not hold a SYSVOL Policies folder; GPO file settings were not read.", rootErr)
 			sysvolRoot = root
-		} else if cfg.Profile != model.ProfilePassive && cfg.CCachePath == "" && cfg.BoundAs == "" && cfg.Username != "" && len(gpos) > 0 {
+		} else if sysvolSkipNote(cfg) == "" && len(gpos) > 0 {
 			host := cfg.Server
 			if host == "" {
 				host = cfg.Domain
@@ -1005,9 +1100,11 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 			if svCopy != nil {
 				sv.Gaps.Add(svCopy.Gaps)
 			}
-			if note := sysvolUnreadNote(&sv.Gaps); note != "" {
-				term.Printf("[!] %s\n", note)
-				cov.Notes = append(cov.Notes, note)
+			for _, note := range []string{sysvolUnreadNote(&sv.Gaps), sysvolLimitNote(&sv.Gaps)} {
+				if note != "" {
+					term.Printf("[!] %s\n", listCell(note))
+					cov.Notes = append(cov.Notes, note)
+				}
 			}
 			gpos = collector.ApplyToGPOs(gpos, sv)
 			data.SysvolOrphanFolders, data.SysvolListed = sv.OrphanFolders, sv.Listed
@@ -1024,16 +1121,17 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 				cov.Notes = append(cov.Notes, fmt.Sprintf("%d GPO folder(s) were missing from SYSVOL.", missing))
 			}
 			for _, e := range sv.Errors {
-				logWarn("SYSVOL file", errors.New(e))
+				logWarn("SYSVOL file", errors.New(listCell(e)))
 			}
 			if len(sv.Errors) > 0 {
 				cov.Notes = append(cov.Notes, fmt.Sprintf("%d SYSVOL policy file(s) could not be parsed.", len(sv.Errors)))
 			}
 		}
-	} else if cfg != nil && cfg.Profile == model.ProfilePassive && cfg.SysvolPath == "" {
-		cov.Notes = append(cov.Notes, "SYSVOL was not read (passive profile without --sysvol).")
-	} else if cfg != nil && cfg.BoundAs != "" && cfg.SysvolPath == "" {
-		cov.Notes = append(cov.Notes, "SYSVOL was not read (a certificate logon covers LDAP only; use --sysvol).")
+	} else if note := sysvolSkipNote(cfg); note != "" {
+		if cfg.Profile != model.ProfilePassive {
+			term.Printf("[!] %s\n", note)
+		}
+		cov.Notes = append(cov.Notes, note)
 	}
 	data.GPOs = gpos
 
@@ -1090,6 +1188,15 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	failed("dSHeuristics", "The forest dSHeuristics setting could not be read.", dshErr)
 	data.DSHeuristics = dsh
 	data.DSHeuristicsCollected = dshErr == nil
+
+	if gpoErr == nil {
+		cov.HiddenGPOs, cov.UncheckedGPOs = c.CheckLinkedGPOs(data)
+		if len(cov.HiddenGPOs) > 0 {
+			note := fmt.Sprintf("%d linked GPO(s) exist but may not be read by the scan account, so their settings are not known: %s.", len(cov.HiddenGPOs), strings.Join(cov.HiddenGPOs, ", "))
+			term.Printf("[!] %s\n", note)
+			cov.Notes = append(cov.Notes, note)
+		}
+	}
 
 	dispSpecs, dsErr := c.CollectDisplaySpecifiers()
 	failed("display specifiers", "Display specifiers could not be read.", dsErr)

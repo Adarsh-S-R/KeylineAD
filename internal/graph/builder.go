@@ -118,8 +118,9 @@ func build(data *model.ScanData) *Graph {
 			return ""
 		}
 		if _, ok := nodeMap[sid]; !ok {
+			dom, plain := cutBuiltinDomain(sid)
 			if name == "" {
-				name = acl.WellKnownSIDName(sid)
+				name = acl.WellKnownSIDName(plain)
 			}
 			if kind == "" || kind == "Unknown" {
 				kind = "Group"
@@ -128,12 +129,26 @@ func build(data *model.ScanData) *Graph {
 				ID:      sid,
 				Kind:    kind,
 				Name:    name,
-				Domain:  objDomain("", sid),
+				Domain:  objDomain(dom, sid),
 				IsTier0: isPriv(sid),
 				Enabled: true,
 			})
 		}
 		return sid
+	}
+	// acePrincipal is the node of the principal of an ACE on the object targetID: a BUILTIN group
+	// there is the one of the object's own domain.
+	acePrincipal := func(targetID string, ace model.ACE) string {
+		sid := ace.PrincipalSID
+		if n := nodeMap[targetID]; n != nil && len(md.domains) > 1 && strings.HasPrefix(sid, "S-1-5-32-") {
+			// By the DN first: an OU's node carries the first domain, whichever it is in.
+			dom := strings.ToUpper(fqdnFromDN(n.DN))
+			if _, collected := md.byFQDN[dom]; !collected {
+				dom = n.Domain
+			}
+			sid = md.builtinOf(sid, dom)
+		}
+		return ensurePrincipalNode(sid, ace.PrincipalName, ace.PrincipalType)
 	}
 
 	// Domain Root Node
@@ -197,7 +212,11 @@ func build(data *model.ScanData) *Graph {
 		if dc.Hostname != "" {
 			hostToID[strings.ToLower(dc.Hostname)] = id
 			short := strings.Split(strings.ToLower(dc.Hostname), ".")[0]
-			hostToID[short] = id
+			dom := objDomain(dc.Domain, dc.SID)
+			if _, taken := hostToID[short]; !taken || dom == domainFQDN {
+				hostToID[short] = id
+			}
+			hostToID[short+"."+strings.ToLower(dom)] = id
 		}
 	}
 
@@ -558,7 +577,7 @@ func build(data *model.ScanData) *Graph {
 	}
 
 	// Delegation edges (Constrained + RBCD)
-	resolveSPNTarget := func(spn string) string {
+	resolveSPNTarget := func(spn, src string) string {
 		// BloodHound-style data may carry the target computer's SID instead of an SPN.
 		if strings.HasPrefix(strings.ToUpper(spn), "S-1-") {
 			if nodeMap[spn] == nil {
@@ -573,10 +592,16 @@ func build(data *model.ScanData) *Graph {
 			return ""
 		}
 		host := strings.ToLower(strings.Split(parts[1], ":")[0])
-		if id, ok := hostToID[host]; ok {
+		if id, ok := hostToID[host]; ok && strings.Contains(host, ".") {
 			return id
 		}
 		short := strings.Split(host, ".")[0]
+		// Several domains can have a host of that name: the one in the account's own domain is meant.
+		if n := nodeMap[src]; n != nil {
+			if id, ok := hostToID[short+"."+strings.ToLower(n.Domain)]; ok {
+				return id
+			}
+		}
 		return hostToID[short]
 	}
 
@@ -587,7 +612,7 @@ func build(data *model.ScanData) *Graph {
 			t2a4d = "Protocol Transition T2A4D"
 		}
 		for _, spn := range a.AllowedToDelegateTo {
-			if tgt := resolveSPNTarget(spn); tgt != "" {
+			if tgt := resolveSPNTarget(spn, src); tgt != "" {
 				addEdge(src, tgt, "AllowedToDelegate", false, false,
 					fmt.Sprintf("msDS-AllowedToDelegateTo=%s [%s]", spn, t2a4d),
 					delegatePoC(spn, nodeMap[src]),
@@ -612,7 +637,7 @@ func build(data *model.ScanData) *Graph {
 			t2a4d = "Protocol Transition T2A4D"
 		}
 		for _, spn := range c.AllowedToDelegateTo {
-			if tgt := resolveSPNTarget(spn); tgt != "" {
+			if tgt := resolveSPNTarget(spn, src); tgt != "" {
 				addEdge(src, tgt, "AllowedToDelegate", false, false,
 					fmt.Sprintf("msDS-AllowedToDelegateTo=%s [%s]", spn, t2a4d),
 					delegatePoC(spn, nodeMap[src]),
@@ -739,7 +764,7 @@ func build(data *model.ScanData) *Graph {
 			if targetKind == "ca" && ace.PrincipalType == "Computer" {
 				continue
 			}
-			srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
+			srcID := acePrincipal(targetID, ace)
 			kind, rem := classifyACE(targetKind, targetName, ace)
 			if kind == "" {
 				continue
@@ -959,7 +984,7 @@ func build(data *model.ScanData) *Graph {
 	// GPO-derived edges: WriteGPLink (OUs, domain root, sites), site GPLink edges, and local
 	// group edges from Restricted Groups / GPP (see gpo_edges.go).
 	fgc := &fgCtx{data: data, g: g, nodeMap: nodeMap, domainSID: domainSID, domainFQDN: domainFQDN,
-		addNode: addNode, addEdge: addEdge, ensure: ensurePrincipalNode, skip: skipPrincipal}
+		addNode: addNode, addEdge: addEdge, ensure: ensurePrincipalNode, acePrincipal: acePrincipal, skip: skipPrincipal}
 	if data.Domain != nil {
 		fgc.domID = domainSID
 		if fgc.domID == "" {
@@ -984,7 +1009,7 @@ func build(data *model.ScanData) *Graph {
 			if !ace.IsAllow || skipPrincipal(ace.PrincipalSID) {
 				continue
 			}
-			srcID := ensurePrincipalNode(ace.PrincipalSID, ace.PrincipalName, ace.PrincipalType)
+			srcID := acePrincipal(boxID, ace)
 			scope := strings.TrimSpace(ace.InheritedObjectType)
 			// An inherit-only ACE on the domain root grants nothing on the domain object itself, so it
 			// becomes control of the top-level objects instead (OUs carry it further down through

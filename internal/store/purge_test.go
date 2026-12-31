@@ -112,6 +112,64 @@ func TestFirstDeleteCleansOlderResidue(t *testing.T) {
 	}
 }
 
+// A version without secure_delete can be used on a database that is already clean. What it deletes
+// stays in the file, and the next delete made now has to clean that as well.
+func TestDeleteCleansWhatAnOlderVersionDeletedLater(t *testing.T) {
+	dir := t.TempDir()
+	open := func() *Store {
+		st, err := Open(filepath.Join(dir, "k.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	st := open()
+	for _, sr := range []*model.ScanResult{purgeScan("big", "BIGMARKER", 200000), purgeScan("old", "OLDMARKER", 0), purgeScan("S2", "S2MARKER", 0), purgeScan("S3", "S3MARKER", 20000)} {
+		if err := st.SaveScan(sr, &graph.Graph{}, "standard", "t"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = st.Close()
+	st = open()
+	for _, q := range []string{`PRAGMA secure_delete = 0`, `DELETE FROM scans WHERE scan_id = 'old'`} {
+		if _, err := st.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = st.Close()
+	if len(fileHas(t, dir, "OLDMARKER")) == 0 {
+		t.Skip("this SQLite build left nothing behind; nothing to test")
+	}
+	st = open()
+	noted := func() (n int) {
+		if err := st.db.QueryRow(`SELECT COUNT(1) FROM scans_deleted`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := noted(); n != 1 {
+		t.Fatalf("%d deletes noted, want 1", n)
+	}
+	if err := st.DeleteScan("S2"); err != nil {
+		t.Fatal(err)
+	}
+	if n := noted(); n != 0 {
+		t.Errorf("%d deletes noted after the cleaning", n)
+	}
+	// Its own deletes need no rebuild.
+	if err := st.DeleteScan("S3"); err != nil {
+		t.Fatal(err)
+	}
+	var free int
+	if err := st.db.QueryRow(`PRAGMA freelist_count`).Scan(&free); err != nil || free == 0 {
+		t.Errorf("the file was rebuilt for a small delete of this version (%d free pages, %v)", free, err)
+	}
+	_ = st.Close()
+	if in := fileHas(t, dir, "OLDMARKER"); len(in) > 0 {
+		t.Errorf("scan deleted by an older version still readable in %v", in)
+	}
+}
+
 // The file is rebuilt when a delete leaves at least half of it free, and not for less: a small
 // scan removed from a big database would cost a copy of the whole file.
 func TestDeleteRebuildsTheFileOnlyWhenHalfIsFree(t *testing.T) {

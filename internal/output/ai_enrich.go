@@ -88,7 +88,7 @@ func buildEnrichmentCacheKey(v *reportViewData) string {
 
 // applyOptionalAIEnrichment calls Gemini Flash-Lite strictly for a domain executive summary
 // and any custom/uncatalogued findings. Any missing key, rate limit (429), timeout,
-// or network error silently falls back to static embedded content without failing export.
+// or network error falls back to static embedded content, with a message, without failing export.
 func applyOptionalAIEnrichment(v *reportViewData) string {
 	if v == nil || v.SR == nil {
 		return ""
@@ -98,6 +98,7 @@ func applyOptionalAIEnrichment(v *reportViewData) string {
 	}
 	apiKey := resolveGeminiAPIKey()
 	if apiKey == "" {
+		aiLeftOut("GEMINI_API_KEY is not set, in the environment or in a .env file in this folder")
 		return ""
 	}
 	aiNotified.Do(func() {
@@ -190,11 +191,13 @@ func applyOptionalAIEnrichment(v *reportViewData) string {
 	client := &http.Client{Timeout: aiRequestTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
+		aiLeftOut("Google's Gemini API could not be reached")
 		return ""
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		// Rate limit (429), unauthorized (401/403), unavailable (503), etc. -> silent static fallback.
+		// Rate limit (429), unauthorized (401/403), unavailable (503), etc.
+		aiLeftOut(fmt.Sprintf("Google's Gemini API answered with status %d", resp.StatusCode))
 		return ""
 	}
 
@@ -208,14 +211,17 @@ func applyOptionalAIEnrichment(v *reportViewData) string {
 		} `json:"candidates"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
+		aiLeftOut("Google's Gemini API gave an answer without one")
 		return ""
 	}
 	if len(apiResp.Candidates) == 0 || len(apiResp.Candidates[0].Content.Parts) == 0 {
+		aiLeftOut("Google's Gemini API gave an answer without one")
 		return ""
 	}
 
 	var enr aiReportEnrichment
 	if err := json.Unmarshal([]byte(apiResp.Candidates[0].Content.Parts[0].Text), &enr); err != nil {
+		aiLeftOut("Google's Gemini API gave an answer without one")
 		return ""
 	}
 	enr.ExecutiveBrief = strings.TrimSpace(enr.ExecutiveBrief)
@@ -223,6 +229,9 @@ func applyOptionalAIEnrichment(v *reportViewData) string {
 	mergeCustomAdvice(v, enr.CustomFindings)
 	return enr.ExecutiveBrief
 }
+
+// aiLeftOut says why the brief that was asked for is not in the report.
+func aiLeftOut(why string) { term.Println("[!] AI brief left out of the report: " + why) }
 
 func mergeCustomAdvice(v *reportViewData, list []aiCustomAdvice) {
 	if len(list) == 0 {

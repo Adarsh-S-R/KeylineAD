@@ -55,7 +55,9 @@ type fgCtx struct {
 	addNode    func(Node)
 	addEdge    func(src, tgt, kind string, isACL, inherited bool, proof string, poc shellCmd, rem string)
 	ensure     func(sid, name, kind string) string
-	skip       func(sid string) bool
+	// acePrincipal is ensure for the principal of an ACE on the object targetID.
+	acePrincipal func(targetID string, ace model.ACE) string
+	skip         func(sid string) bool
 }
 
 // fgPrincipalIndex returns a resolver of "DOMAIN\name", "name@domain" or a bare sAMAccountName to a
@@ -349,7 +351,7 @@ func fgEmitWriteGPLinkEdges(c *fgCtx, gpoByGUID map[string]string) {
 				continue
 			}
 			seen[a.PrincipalSID] = true
-			src := c.ensure(a.PrincipalSID, a.PrincipalName, a.PrincipalType)
+			src := c.acePrincipal(targetID, a)
 			c.addEdge(src, targetID, "WriteGPLink", true, a.IsInherited,
 				aceLabel(a.Rights, a.ObjectType, fmt.Sprintf("%s %s lets it change gPLink", where, targetName)),
 				"",

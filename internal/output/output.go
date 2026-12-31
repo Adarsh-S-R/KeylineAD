@@ -2,6 +2,7 @@ package output
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 
@@ -53,7 +54,10 @@ func ReRenderHTML(jsonPath, htmlPath string) error {
 	}
 	var sr model.ScanResult
 	if err := json.Unmarshal(b, &sr); err != nil {
-		return err
+		return fmt.Errorf("%s is not a saved kad scan: %w", jsonPath, err)
+	}
+	if len(sr.Checks) == 0 {
+		return fmt.Errorf("%s is not a saved kad scan: it holds no checks. kad report reads what -f json wrote; use kad analyze for raw ScanData and kad import for BloodHound data", jsonPath)
 	}
 	return WriteHTML(&sr, sr.ScanData, nil, htmlPath)
 }

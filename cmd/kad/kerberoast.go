@@ -1,14 +1,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/kerberoast"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/Adarsh-S-R/KeylineAD/internal/output"
-	"github.com/Adarsh-S-R/KeylineAD/internal/store"
 	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 	"github.com/spf13/cobra"
 )
@@ -33,8 +34,12 @@ func kerberoastCmd() *cobra.Command {
 			"Give --spn directly, or --db/--scan-id to pull every SPN kad's own kad-auth-004\n" +
 			"(Kerberoastable Accounts) finding already flagged in a stored scan. AES tickets given by\n" +
 			"--spn also need --account, the account that owns the SPN: its name salts the AES key.",
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
+			if strings.TrimSpace(cfg.Domain) == "" {
+				return errors.New("--domain needs the DNS name of the domain, such as corp.local")
+			}
 			var targets []kerberoast.Target
 			for _, spn := range spns {
 				targets = append(targets, kerberoast.Target{SPN: spn, Account: account})
@@ -49,29 +54,43 @@ func kerberoastCmd() *cobra.Command {
 			if len(targets) == 0 {
 				return fmt.Errorf("no SPNs given: pass --spn or --db/--scan-id")
 			}
-			term.Printf("[*] Requesting %d service ticket(s) from %s as %s...\n", len(targets), cfg.Domain, cfg.Username)
+			as := cfg.Username
+			if as == "" {
+				as = "the user of the ticket"
+			}
+			if outFile != "" && outFile != "-" {
+				if err := output.CheckWritable(outFile); err != nil {
+					return fmt.Errorf("-o: %w", err)
+				}
+			}
+			term.Printf("[*] Requesting %d service ticket(s) from %s as %s...\n", len(targets), cfg.Domain, as)
 			hashes, fails := kerberoast.Roast(cfg, targets)
 			for _, f := range fails {
+				if f.SPN == "" { // the logon failed, not one ticket
+					term.Printf("[-] %v\n", f.Err)
+					continue
+				}
 				term.Printf("[-] %s: %v\n", f.SPN, f.Err)
 			}
 			if len(hashes) == 0 {
 				return fmt.Errorf("no hashes extracted (%d failure(s))", len(fails))
 			}
-			var out *os.File
-			if outFile == "" || outFile == "-" {
-				out = os.Stdout
-			} else {
-				f, err := output.CreatePrivate(outFile)
-				if err != nil {
-					return fmt.Errorf("create %s: %w", outFile, err)
+			print := func(w io.Writer) error {
+				for _, h := range hashes {
+					if _, err := fmt.Fprintln(w, h.Hashcat); err != nil {
+						return err
+					}
 				}
-				defer f.Close()
-				out = f
+				return nil
 			}
-			for _, h := range hashes {
-				if _, err := fmt.Fprintln(out, h.Hashcat); err != nil {
-					return fmt.Errorf("write %s: %w", outFile, err)
-				}
+			var err error
+			if outFile == "" || outFile == "-" {
+				err = print(os.Stdout)
+			} else {
+				err = output.WriteFile(outFile, print)
+			}
+			if err != nil {
+				return fmt.Errorf("write the hashes: %w", err)
 			}
 			term.Printf("[+] Extracted %d hash(es), %d failure(s)\n", len(hashes), len(fails))
 			return nil
@@ -94,19 +113,14 @@ func kerberoastCmd() *cobra.Command {
 // targetsFromScan pulls the affected accounts' SPNs and names straight from the stored kad-auth-004
 // (Kerberoastable Accounts) finding, so a user doesn't have to re-type what kad already found.
 func targetsFromScan(dbPath, scanID string) ([]kerberoast.Target, error) {
-	// store.Open creates a missing file, which would leave an empty database behind and hide
-	// the real problem behind "no rows in result set".
-	if _, err := os.Stat(dbPath); err != nil {
-		return nil, fmt.Errorf("open sqlite %s: %w (set --db or KAD_DB to the database that holds scan %s)", dbPath, err, scanID)
-	}
-	st, err := store.Open(dbPath)
+	st, err := openStored(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)
 	}
 	defer st.Close()
 	sr, _, _, err := st.GetScan(scanID)
 	if err != nil {
-		return nil, fmt.Errorf("load scan %s: %w", scanID, err)
+		return nil, err
 	}
 	if sr.ScanData == nil {
 		return nil, fmt.Errorf("scan %s has no stored scan data", scanID)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -241,6 +242,14 @@ func TestKerberoastUsesKadDB(t *testing.T) {
 	t.Chdir(filepath.Join("..", ".."))
 }
 
+// Tickets are asked for only when the hashes can be written: a wrong -o showed after the requests.
+func TestKerberoastChecksItsOutputFirst(t *testing.T) {
+	err := b8Run(t, "kerberoast", "-d", "corp.local", "-s", "127.0.0.1:1", "-u", "u", "-p", "p", "--spn", "http/web", "-o", filepath.Join(t.TempDir(), "missing", "h.txt"))
+	if err == nil || !strings.HasPrefix(err.Error(), "-o: ") {
+		t.Errorf("error: %v, want the -o error before any request", err)
+	}
+}
+
 // -u without a credential used to become an anonymous scan. It is refused before connecting; an
 // empty password that was asked for is not.
 func TestScanRefusesUserWithoutCredential(t *testing.T) {
@@ -302,5 +311,53 @@ func TestAnalyzeWithoutUsersOrComputersHasNoGrade(t *testing.T) {
 	}
 	if text := summaryText(&sr, &graph.Graph{}); strings.Contains(text, "Grade") || !strings.Contains(text, "too little was read") {
 		t.Errorf("summary: %q", text)
+	}
+}
+
+// A mistyped subcommand printed the help and ended with success, and arguments a command does not
+// take were ignored: "--tls-verify false" left the check on without a word.
+func TestIgnoredArgumentsAreErrors(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		want string
+	}{
+		{"scans lst", `unknown command "lst"`},
+		{"completion tcsh", `unknown command "tcsh"`},
+		{"scan -d corp.local -s dc01.invalid --tls-verify false", "write a switch as --name=false"},
+		{"ui extra --listen 127.0.0.1:99999", `takes no argument, but was given "extra"`},
+		{"scans list extra", `takes no argument, but was given "extra"`},
+		{"kerberoast -d corp.local http/web", `takes no argument, but was given "http/web"`},
+	} {
+		if err := b8Run(t, strings.Fields(tc.args)...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("kad %s: %v, want %q", tc.args, err, tc.want)
+		}
+	}
+	for _, args := range [][]string{{"scans"}, {"completion"}, {"completion", "bash"}} {
+		if out, err := captureStdout(t, func() error { return b8Run(t, args...) }); err != nil || out == "" {
+			t.Errorf("kad %v: %v, %d bytes", args, err, len(out))
+		}
+	}
+}
+
+// Commands that read stored scans made an empty database for a mistyped path, and an unknown scan
+// ID gave "sql: no rows in result set".
+func TestStoredScanCommandsExplainWhatIsMissing(t *testing.T) {
+	dir := t.TempDir()
+	db, _ := analyzed(t, dir)
+	missing := filepath.Join(dir, "typo.db")
+	for _, args := range [][]string{{"scans", "diff", "KL-1", "KL-2"}, {"scans", "simulate", "KL-1"}, {"scans", "export", "KL-1", "-o", filepath.Join(dir, "x.zip")}} {
+		if err := b8Run(t, append(args, "--db", missing)...); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "KAD_DB") {
+			t.Errorf("%v on a missing database: %v", args, err)
+		}
+		if err := b8Run(t, append(args, "--db", db)...); !errors.Is(err, store.ErrScanNotFound) || !strings.Contains(err.Error(), "KL-1") || strings.Contains(err.Error(), "sql:") {
+			t.Errorf("%v with an unknown ID: %v", args, err)
+		}
+	}
+	out, err := captureStdout(t, func() error { return b8Run(t, "scans", "list", "--db", missing) })
+	if err != nil || !strings.Contains(out, "does not exist") {
+		t.Errorf("list on a missing database: %q %v", out, err)
+	}
+	if _, err := os.Stat(missing); err == nil {
+		t.Error("an empty database was made for a mistyped path")
 	}
 }

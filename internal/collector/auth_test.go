@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/krb/krbtest"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -39,7 +40,15 @@ func TestNormalizeNTHash(t *testing.T) {
 func TestValidateAuth(t *testing.T) {
 	dir := t.TempDir()
 	cc := filepath.Join(dir, "krb5cc")
-	if err := os.WriteFile(cc, []byte("x"), 0o600); err != nil {
+	ticket, err := krbtest.CCache("u", "CORP.LOCAL", krbtest.Ticket{Service: []string{"krbtgt", "CORP.LOCAL"}, End: time.Now().Add(time.Hour)})
+	if err == nil {
+		err = os.WriteFile(cc, ticket, 0o600)
+	}
+	empty := filepath.Join(dir, "empty")
+	if err == nil {
+		err = os.WriteFile(empty, nil, 0o600)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	nt := "31d6cfe0d16ae931b73c59d7e0c089c0"
@@ -61,6 +70,7 @@ func TestValidateAuth(t *testing.T) {
 		{"both", model.ScanConfig{Domain: "corp.local", Username: "u", Password: "p", NTHash: nt}, false},
 		{"ccache ok", model.ScanConfig{Domain: "corp.local", Server: "dc01.corp.local", CCachePath: cc}, true},
 		{"ccache ip", model.ScanConfig{Domain: "corp.local", Server: "10.0.0.5", CCachePath: cc}, false},
+		{"ccache empty", model.ScanConfig{Domain: "corp.local", Server: "dc01.corp.local", CCachePath: empty}, false},
 		{"ccache missing", model.ScanConfig{Domain: "corp.local", Server: "dc01.corp.local", CCachePath: filepath.Join(dir, "nope")}, false},
 	}
 	for _, c := range cases {
@@ -177,5 +187,52 @@ func TestClassifyLDAPSDialErrCertFailure(t *testing.T) {
 	got := classifyLDAPSDialErr(dialErr)
 	if errors.Is(got, errDial) {
 		t.Fatalf("a TLS/certificate verification error must NOT classify as errDial (no plaintext fallback), got: %v", got)
+	}
+}
+
+// What follows the logon belongs to the domain of the DC, not to a wrong --domain, but the account
+// and the host stay the ones that logged on.
+func TestScannedDomain(t *testing.T) {
+	for _, tc := range []struct{ domain, server, user, wantServer, wantUser string }{
+		{"corp.local", "", `bob`, "", `bob`},
+		{"corp.local.", "dc01", `bob`, "dc01", `CORP\bob`},
+		{"corp", "", `CORP\bob`, "corp", `CORP\bob`},
+		{"typo.local", "10.0.0.5", `CORP\bob`, "10.0.0.5", `CORP\bob`},
+		{"parent.local", "dc.corp.local", `bob`, "dc.corp.local", `PARENT\bob`},
+	} {
+		cfg := &model.ScanConfig{Domain: tc.domain, Server: tc.server, Username: tc.user, Password: "p"}
+		got := ScannedDomain(cfg, "corp.local")
+		if got.Domain != "corp.local" || got.Server != tc.wantServer || got.Username != tc.wantUser || got.Password != "p" {
+			t.Errorf("%+v: got domain %s, server %s, user %s", tc, got.Domain, got.Server, got.Username)
+		}
+		if cfg.Domain != tc.domain || cfg.Username != tc.user {
+			t.Errorf("%+v: the given configuration was changed", tc)
+		}
+	}
+}
+
+// These values ended in a failed TLS handshake that named neither flag.
+func TestTargetThatCannotBeAName(t *testing.T) {
+	for _, tc := range []struct{ domain, server, want string }{
+		{"", "dc01", "--domain"},
+		{"  ", "", "--domain"},
+		{`CORP\bob`, "", "--domain"},
+		{"corp.local", "dc01.corp.local:636", "--server"},
+		{"corp.local", "10.0.0.5:389", "--server"},
+		{"corp.local", "ldaps://dc01.corp.local", "--server"},
+		{"corp.local", "[fd00::5]:636", "--server"},
+		{"corp.local", "", ""},
+		{"corp.local.", "dc01", ""},
+		{"corp", "10.0.0.5", ""},
+		{"corp.local", "fd00::5", ""},
+		{"corp.local", "fe80::1%eth0", ""},
+	} {
+		err := validateTarget(&model.ScanConfig{Domain: tc.domain, Server: tc.server})
+		if (err == nil) != (tc.want == "") || err != nil && !strings.HasPrefix(err.Error(), tc.want) {
+			t.Errorf("-d %q -s %q: %v, want %q", tc.domain, tc.server, err, tc.want)
+		}
+	}
+	if _, err := Connect(&model.ScanConfig{}); err == nil || !strings.HasPrefix(err.Error(), "--domain") {
+		t.Errorf("Connect: %v", err)
 	}
 }

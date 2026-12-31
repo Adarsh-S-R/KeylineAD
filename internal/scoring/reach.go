@@ -87,14 +87,20 @@ func (m method) scoreFunc() ScoreFunc {
 // currentWeights reports whether checks carry the rule weights of v0.5.0 or later, where a
 // Critical rule weighs 12. Before, 10 was the top of the scale. The weights are stored with the
 // score they gave, so they say more than ScanData.Version, which names the version that collected
-// the data (and is "bh-import" for an import) even when another one scored it.
+// the data (and is "bh-import" for an import) even when another one scored it. One rule can be set
+// to 12 by hand in an older scan, so rules with a weight only the older scale has count against it.
 func currentWeights(checks []model.CheckResult) bool {
+	now, before := 0, 0
 	for _, c := range checks {
-		if c.Weight > 10 {
-			return true
+		switch {
+		case c.IsCustom:
+		case c.Weight > 10:
+			now++
+		case c.Weight != 6 && c.Weight != 3 && c.Weight != 1:
+			before++
 		}
 	}
-	return false
+	return now > 0 && now >= before
 }
 
 func matching(sr *model.ScanResult, g *graph.Graph) []method {
@@ -146,6 +152,21 @@ func ScoreLike(sr *model.ScanResult, sg *graph.Graph, checks []model.CheckResult
 		}
 	}
 	return score, available, true
+}
+
+// Rescore scores an edited scan: checks with g the way sr was scored (with sg) before the edit, so
+// that the new score says what the edit changed and not what another formula makes of the scan. When
+// more than one way is possible the newest is taken, and Posture when none is.
+func Rescore(sr *model.ScanResult, sg *graph.Graph, checks []model.CheckResult, g *graph.Graph) int {
+	if n, _, ok := ScoreLike(sr, sg, checks, g); ok {
+		return n
+	}
+	score := method(Posture).scoreFunc()
+	if ms := Methods(sr, sg); len(ms) > 0 {
+		score = ms[0]
+	}
+	n, _ := score(checks, g)
+	return n
 }
 
 // Apply sets the score of sr from its checks and g.

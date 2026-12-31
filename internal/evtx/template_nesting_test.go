@@ -3,6 +3,7 @@ package evtx
 import (
 	"bytes"
 	"encoding/binary"
+	"strings"
 	"testing"
 	"time"
 )
@@ -75,5 +76,82 @@ func TestTokenBudgetKeepsRealRecords(t *testing.T) {
 	skipped, err := Read(bytes.NewReader(b), int64(len(b)), func(Event) { n++ })
 	if err != nil || skipped != 0 || n != 2 {
 		t.Fatalf("events=%d skipped=%d err=%v", n, skipped, err)
+	}
+}
+
+// repeatedValueChunk returns a chunk with one record whose event uses one value of valueLen
+// characters n times, in as many Data fields.
+func repeatedValueChunk(n, valueLen int) []byte {
+	w := &bx{b: make([]byte, chunkHeaderSize)}
+	copy(w.b, "ElfChnk\x00")
+	start := len(w.b)
+	w.u32(0x00002a2a)
+	w.u32(0) // size, patched below
+	w.u64(1)
+	w.u64(0)
+	w.u8(0x0c)
+	w.u8(1)
+	w.u32(7)
+	w.u32(uint32(len(w.b) + 4))
+	w.b = append(w.b, make([]byte, 20)...)
+	sizeAt := len(w.b)
+	w.u32(0)
+	body := len(w.b)
+	w.open("Event", false)
+	w.closeStart()
+	w.open("EventData", false)
+	w.closeStart()
+	name := 0
+	for range n {
+		w.u8(0x01)
+		w.u16(0xffff)
+		w.u32(0)
+		if name == 0 {
+			name = len(w.b) + 4
+			w.name("Data")
+		} else {
+			w.u32(uint32(name))
+		}
+		w.closeStart()
+		w.sub(0, 0x01)
+		w.end()
+	}
+	w.end()
+	w.end()
+	w.u8(0x00)
+	binary.LittleEndian.PutUint32(w.b[sizeAt:], uint32(len(w.b)-body))
+	w.u32(1)
+	w.u16(uint16(2 * valueLen))
+	w.u8(0x01)
+	w.u8(0)
+	w.b = append(w.b, utf16le(strings.Repeat("a", valueLen))...)
+	w.u8(0x00)
+	size := len(w.b) - start + 4
+	w.u32(uint32(size))
+	binary.LittleEndian.PutUint32(w.b[start+4:], uint32(size))
+	binary.LittleEndian.PutUint32(w.b[48:], uint32(len(w.b)))
+	return w.b
+}
+
+// One value used thousands of times made a record of a few KB take gigabytes of memory. The
+// largest value a real record can hold is still read.
+func TestRepeatedValueStaysBounded(t *testing.T) {
+	for _, tc := range []struct{ uses, valueLen, events int }{
+		{1500, 14000, 0}, // 21 MB of text from a 64 KB chunk
+		{2, 30000, 1},
+	} {
+		file := fuzzFile(repeatedValueChunk(tc.uses, tc.valueLen))
+		events, most := 0, 0
+		skipped, err := Read(bytes.NewReader(file), int64(len(file)), func(ev Event) {
+			events++
+			sum := 0
+			for _, v := range ev.Data {
+				sum += len(v)
+			}
+			most = max(most, sum)
+		})
+		if err != nil || events != tc.events || skipped != 1-tc.events || most > maxRecordText {
+			t.Errorf("%d uses of %d characters: %d events, %d skipped, %d bytes of text, err %v", tc.uses, tc.valueLen, events, skipped, most, err)
+		}
 	}
 }

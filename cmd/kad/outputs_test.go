@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -121,12 +120,7 @@ func TestExportCannotReplaceItsOwnFiles(t *testing.T) {
 // A path that cannot be written fails before the domain is contacted, and a scan that then fails
 // leaves neither an empty database nor an empty report.
 func TestScanChecksItsDestinationsBeforeConnecting(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := l.Addr().String()
-	l.Close() // nothing answers there
+	const server = "dc01.invalid" // nothing answers there
 	dir := t.TempDir()
 	noDir := filepath.Join(dir, "missing")
 	notDB := filepath.Join(dir, "notes.txt")
@@ -203,10 +197,42 @@ func TestScanIsExportedWhenItCannotBeSaved(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not saved") || !strings.Contains(err.Error(), "export: ") {
 		t.Errorf("both failed: %v", err)
 	}
-	if err := saveAndExport(sr, g, bad, "standard", "cli", "", "html"); err == nil || strings.Contains(err.Error(), "export") {
+	// An analyzed file is still there. A live scan with -f sqlite or none has no export: it was lost.
+	t.Chdir(dir)
+	if err := saveAndExport(sr, g, bad, "analyzed", "cli-analyze", "", "html"); err == nil || strings.Contains(err.Error(), "export") {
 		t.Errorf("no export asked for: %v", err)
 	}
+	if err := saveAndExport(sr, g, bad, "standard", "cli", "", "sqlite"); err == nil || !strings.Contains(err.Error(), id+".json") {
+		t.Errorf("-f sqlite: %v, want the name of the file that holds the scan", err)
+	}
+	if err := b8Run(t, "analyze", id+".json", "--db", ""); err != nil {
+		t.Errorf("the scan cannot be read back: %v", err)
+	}
+	t.Chdir(filepath.Dir(b8ExamplePath)) // lets Windows remove the folder
 	if err := saveAndExport(sr, g, db, "standard", "cli", "", "html"); err != nil {
 		t.Errorf("save only: %v", err)
 	}
+}
+
+// "-o -" wrote a file called "-", and --db :memory: said that the scan was saved.
+func TestOutputsThatHoldNothingAreRefused(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for _, tc := range []struct{ args, want string }{
+		{"-o - --db", "-o: this command cannot write to the standard output"},
+		{"--db :memory:", "--db :memory:: a database in memory"},
+		{"--db file::memory:", "a database in memory"},
+	} {
+		args := append([]string{"analyze", b8ExamplePath}, strings.Fields(tc.args)...)
+		if strings.HasSuffix(tc.args, "--db") {
+			args = append(args, "")
+		}
+		if err := b8Run(t, args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.args, err, tc.want)
+		}
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("left %v", entries)
+	}
+	t.Chdir(filepath.Dir(b8ExamplePath)) // lets Windows remove the folder
 }

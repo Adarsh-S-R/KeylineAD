@@ -2,7 +2,9 @@ package telemetry
 
 import (
 	"fmt"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/evtx"
 )
@@ -31,5 +33,22 @@ func TestGroupCapIsPerList(t *testing.T) {
 	}
 	if _, ok := r.Truncated["kerberosRc4"]; ok {
 		t.Fatalf("RC4 list flagged as truncated: %v", r.Truncated)
+	}
+}
+
+// A crafted record can name a user with a megabyte of text; the summary keeps the start of it.
+func TestLongNamesAreCut(t *testing.T) {
+	a := NewAggregator()
+	long := strings.Repeat("é", 500000)
+	a.Add(evtx.Event{Provider: "Microsoft-Windows-Security-Auditing", EventID: 4624, Computer: long, Channel: long,
+		Data: map[string]string{"TargetUserName": long, "WorkstationName": long, "LmPackageName": "NTLM V1"}})
+	got := a.Result().LegacyAuth
+	if len(got) != 1 {
+		t.Fatalf("groups = %d, want 1", len(got))
+	}
+	for _, v := range []string{got[0].User, got[0].Source, got[0].Computer} {
+		if len(v) > maxName || !utf8.ValidString(v) {
+			t.Errorf("a name of %d bytes was kept (valid UTF-8: %v)", len(v), utf8.ValidString(v))
+		}
 	}
 }

@@ -123,6 +123,36 @@ func TestCfg064ForeignAndMissingGPLinks(t *testing.T) {
 	}
 }
 
+// A GPO whose read right was taken from the scan account is not in the list of GPOs. Its link was
+// reported as one to a GPO that does not exist.
+func TestCfg064HiddenGPOIsNotMissing(t *testing.T) {
+	link := func(guid string) model.GPLink {
+		return model.GPLink{GUID: guid, Path: "LDAP://cn=" + guid + ",cn=policies,cn=system,DC=corp,DC=local"}
+	}
+	for _, tc := range []struct {
+		name              string
+		hidden, unchecked []string
+		gpos              []model.GPO
+		links             []model.GPLink
+		want              model.Outcome
+	}{
+		{"missing", nil, nil, []model.GPO{{GUID: "{AAAA}"}}, []model.GPLink{link("{AAAA}"), link("{BBBB}")}, model.OutcomeVulnerable},
+		{"hidden", []string{"{bbbb}"}, nil, []model.GPO{{GUID: "{AAAA}"}}, []model.GPLink{link("{AAAA}"), link("{BBBB}")}, model.OutcomeSecure},
+		{"not known", nil, []string{"{BBBB}"}, []model.GPO{{GUID: "{AAAA}"}}, []model.GPLink{link("{AAAA}"), link("{BBBB}")}, model.OutcomeNotEvaluable},
+		{"one missing, one not known", nil, []string{"{BBBB}"}, []model.GPO{{GUID: "{AAAA}"}}, []model.GPLink{link("{BBBB}"), link("{CCCC}")}, model.OutcomeVulnerable},
+		{"no GPO read", nil, nil, nil, []model.GPLink{link("{AAAA}")}, model.OutcomeNotEvaluable},
+	} {
+		d := fgBase()
+		d.GPLinkScopeCollected = true
+		d.Coverage = &model.Coverage{Source: "ldap", HiddenGPOs: tc.hidden, UncheckedGPOs: tc.unchecked}
+		d.GPOs, d.DomainGPLinks = tc.gpos, tc.links
+		r := fgRun(t, "kad-cfg-064", d)
+		if r.Outcome != tc.want || tc.want == model.OutcomeVulnerable && len(r.AffectedObjects) != 1 {
+			t.Errorf("%s: %s %+v, want %s", tc.name, r.Outcome, r.AffectedObjects, tc.want)
+		}
+	}
+}
+
 func TestCfg065RedirectedGPOPath(t *testing.T) {
 	d := fgBase()
 	d.GPOs = []model.GPO{{GUID: "{AAAA}", Name: "x"}}

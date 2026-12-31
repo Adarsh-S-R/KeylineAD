@@ -948,6 +948,8 @@ type EventTelemetry struct {
 	// SkippedFiles names the .evtx files that could not be read ("file name: reason"); the events
 	// of the other files are still used.
 	SkippedFiles []string `json:"skippedFiles,omitempty"`
+	// SkippedRecords counts the event records of the files read that could not be decoded.
+	SkippedRecords int `json:"skippedRecords,omitempty"`
 	// Truncated names the lists that hold only part of what the logs had, by JSON list name
 	// (legacyAuth, ntlmAudit, insecureLdapBinds, kerberosRc4), with the number of events not
 	// listed. A rule must never read a truncated list as clean.
@@ -1070,6 +1072,10 @@ type Coverage struct {
 	// belongs to a GPO, SysvolACLsCut when some SYSVOL permissions could not be read.
 	SysvolListingCut bool `json:"sysvolListingCut,omitempty"`
 	SysvolACLsCut    bool `json:"sysvolAclsCut,omitempty"`
+	// HiddenGPOs are the linked GPOs ({GUID}) that exist but that the scan account may not read.
+	// UncheckedGPOs are those for which it could not be told whether they exist.
+	HiddenGPOs    []string `json:"hiddenGpos,omitempty"`
+	UncheckedGPOs []string `json:"uncheckedGpos,omitempty"`
 	// UnreadACLs lists the kinds of critical objects of which some permissions could not be read:
 	// "domain" (its root), "adminsdholder", "ou" (Domain Controllers), "schema", "pki" and "admins"
 	// (groups and users with adminCount=1). A rule that finds nothing in the rest is not Secure.

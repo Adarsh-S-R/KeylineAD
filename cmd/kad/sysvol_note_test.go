@@ -53,3 +53,12 @@ func TestSysvolUnreadNote(t *testing.T) {
 		t.Errorf("note: %q", n)
 	}
 }
+
+func TestSysvolLimitNote(t *testing.T) {
+	if n := sysvolLimitNote(&collector.SysvolGaps{Unread: 1}); n != "" {
+		t.Errorf("note without a limit: %q", n)
+	}
+	if n := sysvolLimitNote(&collector.SysvolGaps{Netlogon: true, Beyond: `scripts\z.bat (kad reads 5000 scripts)`}); !strings.Contains(n, `first left out scripts\z.bat`) {
+		t.Errorf("note: %q", n)
+	}
+}

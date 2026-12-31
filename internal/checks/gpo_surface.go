@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -139,6 +140,17 @@ func init() {
 		for _, g := range data.GPOs {
 			known[strings.ToLower(strings.Trim(g.GUID, "{}"))] = true
 		}
+		// A GPO that AD does not show to the scan account is not a missing one.
+		open := map[string]bool{}
+		if data.Coverage != nil {
+			for _, guid := range data.Coverage.HiddenGPOs {
+				known[strings.ToLower(strings.Trim(guid, "{}"))] = true
+			}
+			for _, guid := range data.Coverage.UncheckedGPOs {
+				open[strings.ToLower(strings.Trim(guid, "{}"))] = true
+			}
+		}
+		notChecked := 0
 		var affected []model.AffectedObject
 		for _, w := range all {
 			for _, l := range w.links {
@@ -154,7 +166,10 @@ func init() {
 					reason = "is not a valid GPO path"
 				case !forest[dom]:
 					reason = "points to a GPO in " + dom + ", which is not this domain or a domain of this forest"
-				case dom == strings.ToLower(data.Domain.FQDN) && len(data.GPOs) > 0 && !known[strings.ToLower(strings.Trim(l.GUID, "{}"))]:
+				case dom != strings.ToLower(data.Domain.FQDN) || known[strings.ToLower(strings.Trim(l.GUID, "{}"))]:
+				case len(data.GPOs) == 0 || open[strings.ToLower(strings.Trim(l.GUID, "{}"))]:
+					notChecked++
+				default:
 					reason = "points to GPO " + l.GUID + ", which does not exist"
 				}
 				if reason != "" {
@@ -162,6 +177,9 @@ func init() {
 						DisplayName: "gPLink on " + w.name + " " + reason, DN: w.dn})
 				}
 			}
+		}
+		if len(affected) == 0 && notChecked > 0 {
+			return notEvaluable(fmt.Sprintf("it could not be told whether the GPOs of %d link(s) exist", notChecked))
 		}
 		if len(affected) == 0 {
 			return secure()

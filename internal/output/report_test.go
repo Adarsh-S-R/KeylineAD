@@ -3,6 +3,7 @@ package output
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/checks"
 	"github.com/Adarsh-S-R/KeylineAD/internal/config"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 )
 
 func TestWriteHTMLToWriterLightReport(t *testing.T) {
@@ -174,7 +176,13 @@ func TestAIEnrichmentFallbacks(t *testing.T) {
 		}
 	}
 
-	// 1. Disabled / unconfigured API key -> silent deterministic fallback
+	// said returns what was printed since the last call.
+	var printed bytes.Buffer
+	term.LogTo(&printed)
+	t.Cleanup(func() { term.LogTo(nil) })
+	said := func() string { defer printed.Reset(); return printed.String() }
+
+	// 1. Disabled -> silent deterministic fallback
 	t.Setenv("GEMINI_API_KEY", "")
 	t.Setenv("KEYLINEAD_DISABLE_AI_REPORT", "1")
 	aiCache = sync.Map{}
@@ -186,9 +194,20 @@ func TestAIEnrichmentFallbacks(t *testing.T) {
 		t.Fatalf("missing finding content on fallback")
 	}
 
-	// 2. Rate limited (429) and Service Unavailable (503) -> silent fallback
+	if out := said(); out != "" {
+		t.Errorf("disabled: printed %q", out)
+	}
+
+	// 2. Asked for without a key, rate limited (429) or unavailable (503) -> the report says nothing
+	// about it, so kad does
 	t.Setenv("KEYLINEAD_DISABLE_AI_REPORT", "")
 	t.Setenv("KEYLINEAD_AI_REPORT", "1")
+	if err := WriteHTMLToWriter(mkScan("s-nokey"), &model.ScanData{}, nil, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if out := said(); !strings.Contains(out, "AI brief left out") || !strings.Contains(out, "GEMINI_API_KEY is not set") {
+		t.Errorf("without a key: printed %q", out)
+	}
 	t.Setenv("GEMINI_API_KEY", "dummy-test-key")
 	for _, code := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 		aiCache = sync.Map{}
@@ -205,14 +224,20 @@ func TestAIEnrichmentFallbacks(t *testing.T) {
 		if strings.Contains(buf.String(), "Executive Brief") {
 			t.Fatalf("HTTP %d should not render AI brief box", code)
 		}
+		if out := said(); !strings.Contains(out, fmt.Sprint("answered with status ", code)) {
+			t.Errorf("HTTP %d: printed %q", code, out)
+		}
 	}
 
-	// 3. Unreachable server -> silent fallback
+	// 3. Unreachable server -> fallback
 	aiCache = sync.Map{}
 	aiBaseURL = "http://127.0.0.1:1"
 	buf.Reset()
 	if err := WriteHTMLToWriter(mkScan("s-down"), &model.ScanData{}, nil, &buf); err != nil {
 		t.Fatalf("unreachable AI endpoint should fall back cleanly: %v", err)
+	}
+	if out := said(); !strings.Contains(out, "could not be reached") {
+		t.Errorf("unreachable: printed %q", out)
 	}
 
 	// 4. Valid AI response -> enriches the brief; the analyst's custom finding is never sent

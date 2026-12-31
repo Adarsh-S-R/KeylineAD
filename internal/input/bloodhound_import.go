@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,15 +40,19 @@ var maxBHFileBytes int64 = 1 << 30
 //     SharpHound export holds about 210,000; the cap leaves room for forests about five times
 //     that, which would need tens of GB of memory anyway.
 //     KEYLINEAD_IMPORT_MAX_RECORDS overrides it (0 = no cap).
-//   - maxBHRatio refuses an entry larger than bhRatioFloor whose declared size is more than that
-//     many times its compressed size. Real SharpHound files compress about 10-60:1; repeated
-//     records compress several hundred to one. archive/zip enforces the declared size, so the
-//     check is made from the header, before anything is inflated. KEYLINEAD_IMPORT_MAX_RATIO
-//     overrides it (0 = no check).
+//   - Files that compress more than maxBHRatio to one ("dense" ones) may hold maxDenseBytes and
+//     maxDenseRecords in one archive, all together. Compression alone proves nothing: records with
+//     the same permissions repeat almost in full, and a regular domain comes close to 130:1.
+//     Deflate gets little further with data where every record has its own SID, though (a repeat of
+//     at most 258 bytes costs about 2), so a big file far above that is made to exhaust memory. At
+//     these limits the worst one takes about 2.5 GB, as much as maxBHRecords allows anyway.
+//     archive/zip enforces the declared size, so the check is made from the header, before anything
+//     is inflated. KEYLINEAD_IMPORT_MAX_RATIO overrides the ratio (0 = no check).
 var (
-	maxBHRecords int64 = 1_000_000
-	maxBHRatio   int64 = 200
-	bhRatioFloor int64 = 8 << 20
+	maxBHRecords    int64 = 1_000_000
+	maxBHRatio      int64 = 200
+	maxDenseBytes   int64 = 64 << 20
+	maxDenseRecords int64 = 250_000
 )
 
 // bhLimit reads a limit from the environment, falling back to def when unset or invalid.
@@ -61,10 +66,18 @@ func bhLimit(env string, def int64) int64 {
 }
 
 // bhRecordBudget counts the records of one import against maxBHRecords.
-type bhRecordBudget struct{ n, max int64 }
+type bhRecordBudget struct {
+	n, max int64
+	dense  bool // max is maxDenseRecords, because of how far a file compresses
+}
+
+const denseHint = "real BloodHound data compresses about 10-130:1, so this looks like a zip bomb and the import was refused. If the archive is genuine, set KEYLINEAD_IMPORT_MAX_RATIO=0 to skip this check"
 
 func (b *bhRecordBudget) take() error {
 	b.n++
+	if b.max > 0 && b.n > b.max && b.dense {
+		return &bhCapError{fmt.Sprintf("the archive holds more than %d records in files that inflate more than %d:1; %s", b.max, maxBHRatio, denseHint)}
+	}
 	if b.max > 0 && b.n > b.max {
 		return &bhCapError{fmt.Sprintf("the export holds more than %d records, refusing to import (a crafted or corrupt archive can exhaust memory this way). If this is a real export of a very large forest, raise the limit with KEYLINEAD_IMPORT_MAX_RECORDS=<records>", b.max)}
 	}
@@ -361,6 +374,7 @@ func ImportBloodHoundZipWith(r io.ReaderAt, size int64, opt ImportOptions) (*mod
 	acc := newBHAccumulator(opt)
 	maxRatio := bhLimit("KEYLINEAD_IMPORT_MAX_RATIO", maxBHRatio)
 	var totalBytes int64
+	var denseBytes uint64
 	entryCount := 0
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || !strings.HasSuffix(strings.ToLower(f.Name), ".json") || macOSResourceFork(f.Name) {
@@ -370,10 +384,15 @@ func ImportBloodHoundZipWith(r io.ReaderAt, size int64, opt ImportOptions) (*mod
 		if entryCount > maxBHEntries {
 			return nil, fmt.Errorf("archive has more than %d JSON entries, refusing to import (possible resource-exhaustion attempt)", maxBHEntries)
 		}
-		if maxRatio > 0 && f.UncompressedSize64 > uint64(bhRatioFloor) &&
-			f.UncompressedSize64 > f.CompressedSize64*uint64(maxRatio) {
-			return nil, fmt.Errorf("%s inflates %d:1 (%d MiB from %d KiB); real BloodHound data compresses about 10-60:1, so this looks like a zip bomb and the import was refused. If the file is genuine, set KEYLINEAD_IMPORT_MAX_RATIO=0 to skip this check",
-				f.Name, f.UncompressedSize64/max(f.CompressedSize64, 1), f.UncompressedSize64>>20, f.CompressedSize64>>10)
+		if maxRatio > 0 && f.UncompressedSize64/uint64(maxRatio) > f.CompressedSize64 {
+			// Added up over the files, so that a bomb split into many gets no further.
+			if denseBytes += f.UncompressedSize64; denseBytes > uint64(maxDenseBytes) || denseBytes < f.UncompressedSize64 {
+				return nil, fmt.Errorf("%s inflates %d:1 (%d MiB from %d KiB); %s",
+					f.Name, f.UncompressedSize64/max(f.CompressedSize64, 1), f.UncompressedSize64>>20, f.CompressedSize64>>10, denseHint)
+			}
+			if b := acc.budget; b.max == 0 || b.max > maxDenseRecords {
+				b.max, b.dense = maxDenseRecords, true
+			}
 		}
 		rc, err := f.Open()
 		if err != nil {
@@ -442,6 +461,7 @@ type bhAccumulator struct {
 	budget      *bhRecordBudget
 	// domainSkipped is set when a domain record was dropped (and already warned about).
 	domainSkipped bool
+	stopped       bool // the file being read is broken, and nothing more can be read from it
 }
 
 func newBHAccumulator(opt ImportOptions) *bhAccumulator {
@@ -792,6 +812,8 @@ func bhMergeCARegistry(a, b *bhCARegistryData) *bhCARegistryData {
 // multi-file map.
 type bhEnvelope struct {
 	name     string
+	badType  int    // records with a property of another type than kad reads
+	badFirst string // the first of them
 	meta     bhMeta
 	hasMeta  bool
 	items    []bhRawNode
@@ -819,8 +841,34 @@ func (a *bhAccumulator) addStream(r io.Reader, name string) error {
 		return fmt.Errorf("%s is UTF-16 encoded; save it as UTF-8 and import again", displayName(name))
 	}
 	dec := json.NewDecoder(br)
-	label := displayName(name)
+	a.stopped = false
+	if err := a.addDocument(dec, name); err != nil {
+		return err
+	}
+	// Files put together with "cat" hold one document after the other.
+	for !a.stopped {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		var capErr *bhCapError
+		if errors.As(err, &capErr) {
+			return capErr
+		}
+		if err != nil || tok != json.Delim('{') {
+			a.warnings = append(a.warnings, displayName(name)+" holds something else after its JSON, which was ignored")
+			return nil
+		}
+		if err := a.addObject(dec, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
+// addDocument reads the first JSON document of a file.
+func (a *bhAccumulator) addDocument(dec *json.Decoder, name string) error {
+	label := displayName(name)
 	tok, err := dec.Token()
 	if err != nil {
 		if errors.Is(err, io.EOF) {
@@ -834,8 +882,18 @@ func (a *bhAccumulator) addStream(r io.Reader, name string) error {
 		if name == "" {
 			return fmt.Errorf("unrecognized BloodHound JSON format")
 		}
-		return nil // valid JSON that is not a BloodHound file (an array, a scalar): ignore it
+		// Valid JSON that is not a BloodHound file (an array, a scalar): ignore it, to its end.
+		if d == '[' {
+			_ = skipBHValue(dec, 1)
+		}
+		return nil
 	}
+	return a.addObject(dec, name)
+}
+
+// addObject reads a JSON object whose opening brace has been read.
+func (a *bhAccumulator) addObject(dec *json.Decoder, name string) error {
+	label := displayName(name)
 	top := &bhEnvelope{name: name}
 	var subs []*bhEnvelope
 	for dec.More() {
@@ -887,7 +945,7 @@ func (a *bhAccumulator) envelopes(top *bhEnvelope, subs []*bhEnvelope) []*bhEnve
 		out = append(out, top)
 	}
 	for _, s := range subs {
-		if s.hasData {
+		if s.hasData || s.hasMeta {
 			out = append(out, s)
 		}
 	}
@@ -896,6 +954,9 @@ func (a *bhAccumulator) envelopes(top *bhEnvelope, subs []*bhEnvelope) []*bhEnve
 
 func (a *bhAccumulator) addEnvelope(file string, e *bhEnvelope) {
 	if !e.hasData {
+		if inferBHTypeFromName(e.meta.Type) != "" { // "Data" for "data", for example: JSON keys have to match exactly
+			a.warnings = append(a.warnings, fmt.Sprintf("%s says it holds %s, but has no list named \"data\"; nothing in it was imported", cmp.Or(e.name, displayName(file)), e.meta.Type))
+		}
 		return
 	}
 	a.sawEnvelope = true
@@ -923,6 +984,9 @@ func (a *bhAccumulator) addEnvelope(file string, e *bhEnvelope) {
 		return
 	}
 	a.buckets[kind] = append(a.buckets[kind], e.items...)
+	if e.badType > 0 {
+		a.warnings = append(a.warnings, fmt.Sprintf("%s: %d record(s) hold a value of a type BloodHound does not write (the first: %s); such a value counts as not collected", src, e.badType, e.badFirst))
+	}
 	a.sourceFiles = append(a.sourceFiles, model.SourceFile{Name: src, Type: kind, Records: len(e.items), Skipped: e.skipped})
 	if e.skipped > 0 {
 		msg := fmt.Sprintf("%s: %d of %d record(s) did not match the expected schema and were skipped", src, e.skipped, e.skipped+len(e.items))
@@ -932,7 +996,7 @@ func (a *bhAccumulator) addEnvelope(file string, e *bhEnvelope) {
 			// functional level and the root's GPO links with it: never a quiet note.
 			a.warnings = append(a.warnings, msg+"; the domain ACL, trusts, MachineAccountQuota and functional level of the skipped domain(s) are missing")
 		} else {
-			a.parseIssues = append(a.parseIssues, msg)
+			a.warnings = append(a.warnings, msg)
 		}
 	}
 	// SharpHound and bloodhound.py write the record count in meta; fewer than that means records
@@ -952,6 +1016,7 @@ func (a *bhAccumulator) addEnvelope(file string, e *bhEnvelope) {
 // broken reports a JSON file that does not parse. Without AllowPartial it fails the import;
 // with it, the envelopes read so far are kept and flagged.
 func (a *bhAccumulator) broken(label string, dec *json.Decoder, err error, partial []*bhEnvelope) error {
+	a.stopped = true
 	where := fmt.Sprintf("byte %d: %v", dec.InputOffset(), err)
 	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
 		where = fmt.Sprintf("ends after %d bytes in the middle of the JSON", dec.InputOffset())
@@ -988,6 +1053,42 @@ func displayName(name string) string {
 	return name
 }
 
+// bhBoolProps and bhNumberProps are the properties the import reads as true or false and as numbers.
+var (
+	bhBoolProps = []string{"admincount", "blocksinheritance", "dontreqpreauth", "enabled", "encryptedtextpwdallowed", "enrolleesuppliessubject",
+		"gmsa", "haslaps", "isaclprotected", "isdc", "isuserspecifiessanenabled", "nosecurityextension", "passwordnotreqd", "pwdneverexpires",
+		"requiresmanagerapproval", "subjectaltrequiredns", "subjectaltrequireupn", "trustedtoauth", "unconstraineddelegation", "usedeskeyonly"}
+	bhNumberProps = []string{"authorizedsignatures", "lastlogontimestamp", "machineaccountquota", "pwdlastset", "schemaversion", "useraccountcontrol", "whencreated"}
+)
+
+// bhWrongType names the first property whose value has a type the import cannot read, "" for none.
+// Such a value counts as missing.
+func bhWrongType(p map[string]any) string {
+	for _, k := range bhBoolProps {
+		switch p[k].(type) {
+		case nil, bool:
+		case float64:
+			if k != "admincount" { // some collectors write the attribute's number
+				return k
+			}
+		default:
+			return k
+		}
+	}
+	for _, k := range bhNumberProps {
+		switch v := p[k].(type) {
+		case nil, float64:
+		case string:
+			if _, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err != nil && strings.TrimSpace(v) != "" {
+				return k
+			}
+		default:
+			return k
+		}
+	}
+	return ""
+}
+
 // decodeBHArray reads the "data" array one record at a time, each one counted against budget.
 func decodeBHArray(dec *json.Decoder, e *bhEnvelope, budget *bhRecordBudget) error {
 	tok, err := dec.Token()
@@ -1012,6 +1113,14 @@ func decodeBHArray(dec *json.Decoder, e *bhEnvelope, budget *bhRecordBudget) err
 			}
 			e.skipped++ // decoded past this record; keep going
 			continue
+		}
+		if key := bhWrongType(n.Properties); key != "" {
+			if e.badType++; e.badFirst == "" {
+				e.badFirst = fmt.Sprintf("%s is %.40q", key, fmt.Sprint(n.Properties[key]))
+				if name := propStr(n.Properties, "name"); name != "" {
+					e.badFirst += fmt.Sprintf(" on %.80q", name)
+				}
+			}
 		}
 		e.items = append(e.items, n)
 	}
@@ -1060,7 +1169,7 @@ func decodeBHNested(dec *json.Decoder, e *bhEnvelope, budget *bhRecordBudget) (b
 		}
 	}
 	_, err = dec.Token() // '}'
-	return e.hasData, err
+	return e.hasData || e.hasMeta, err
 }
 
 // skipBHValue consumes tokens until the container opened before the call is closed.
@@ -1856,6 +1965,15 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 		}
 	}
 
+	// An export of other objects only, such as groups.json alone, names its domain on each of them.
+	for _, kind := range []string{"groups", "gpos", "ous", "containers", "certtemplates", "enterprisecas", "rootcas", "aiacas", "ntauthstores", "issuancepolicies"} {
+		for _, n := range buckets[kind] {
+			if data.Domain != nil {
+				break
+			}
+			ensureDomainFallback(data, propStr(n.Properties, "domain"), propStr(n.Properties, "domainsid"))
+		}
+	}
 	if data.Domain == nil {
 		return nil, fmt.Errorf("BloodHound archive/JSON contained no recognizable AD objects")
 	}

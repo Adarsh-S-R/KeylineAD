@@ -2,7 +2,9 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,5 +131,60 @@ func TestHardenGetScanReportsCorruptGraph(t *testing.T) {
 	}
 	if _, _, _, err := st.GetScan("g"); err == nil {
 		t.Fatal("a corrupt stored graph must be an error, not an empty graph")
+	}
+}
+
+// Only 250 Tier-0 paths are kept in full. The lists of new and resolved paths were made from those,
+// so one admin less, or one more, moved other principals into the 250 and showed them as new.
+func TestDiffComparesAllPaths(t *testing.T) {
+	scan := func(id string, delegates []int) (*model.ScanResult, *graph.Graph) {
+		const dom = "S-1-5-21-1-2-3-"
+		g := &graph.Graph{Nodes: []graph.Node{{ID: dom + "512", Kind: "Group", Name: "DOMAIN ADMINS", IsTier0: true, Enabled: true}}}
+		for i := range 300 {
+			g.Nodes = append(g.Nodes, graph.Node{ID: fmt.Sprint(dom, 1000+i), Kind: "User", Name: fmt.Sprintf("USER%03d", i), Enabled: true})
+		}
+		for _, n := range delegates {
+			g.Edges = append(g.Edges, graph.Edge{ID: fmt.Sprint(n), Source: fmt.Sprint(dom, 1000+n), Target: dom + "512", Kind: "GenericAll"})
+		}
+		graph.Analyze(g)
+		return &model.ScanResult{ScanID: id, ScanData: &model.ScanData{}}, g
+	}
+	var all, without7 []int
+	for i := range 299 {
+		all = append(all, i)
+		if i != 7 {
+			without7 = append(without7, i)
+		}
+	}
+	st, err := Open(filepath.Join(t.TempDir(), "d.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	save := func(sr *model.ScanResult, g *graph.Graph) {
+		if err := st.SaveScan(sr, g, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(scan("old", all))
+	save(scan("new", append(without7, 299)))
+	d, err := st.DiffScans("old", "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.NewPaths) != 1 || !strings.Contains(d.NewPaths[0], "USER299") || len(d.ResolvedPaths) != 1 || !strings.Contains(d.ResolvedPaths[0], "USER007") || d.PathsNote != "" {
+		t.Errorf("new %v, resolved %v, note %q; want USER299 and USER007 only", d.NewPaths, d.ResolvedPaths, d.PathsNote)
+	}
+
+	// A scan stored before all routes were kept has 250 of them. A principal it does not list may
+	// have had a path then too.
+	sr, g := scan("ancient", all)
+	g.Routes = nil
+	save(sr, g)
+	if d, err = st.DiffScans("ancient", "new"); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.NewPaths) != 0 || len(d.ResolvedPaths) != 1 || d.PathsNote == "" {
+		t.Errorf("against a cut list: new %v, resolved %v, note %q", d.NewPaths, d.ResolvedPaths, d.PathsNote)
 	}
 }

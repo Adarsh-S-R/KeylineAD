@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/config"
@@ -21,6 +23,9 @@ import (
 type Store struct {
 	db    *sql.DB
 	cache scanCache
+	// edits is held from the read to the write of a change to a stored scan, so changes made at
+	// the same time do not overwrite each other.
+	edits sync.Mutex
 }
 
 // ScanMeta is a lightweight summary row returned by ListScans.
@@ -63,6 +68,8 @@ type ScanDiff struct {
 	PathCountDelta         int                 `json:"pathCountDelta"`
 	NewPaths               []string            `json:"newPaths"`
 	ResolvedPaths          []string            `json:"resolvedPaths"`
+	// PathsNote says that the two lists above are not complete.
+	PathsNote string `json:"pathsNote,omitempty"`
 }
 
 // ErrInvalidFinding marks a finding edit the store refuses (bad enum, built-in ID clash).
@@ -83,6 +90,23 @@ func Open(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", dbPath, err)
 	}
+	// SQLite does not wait for a lock when a new file is switched to WAL, so another kad that
+	// opens the same new database at that moment makes this fail at once: try again.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		s, err := open(dbPath, created)
+		if err == nil || !isBusy(err) || time.Now().After(deadline) {
+			return s, err
+		}
+	}
+}
+
+func isBusy(err error) bool {
+	var se *sqlite.Error
+	return errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY
+}
+
+// open is one try of Open. created: the file is a new one that Open made.
+func open(dbPath string, created bool) (*Store, error) {
 	// Pragmas go in the DSN so the driver applies them to every connection it opens: a
 	// foreign_keys pragma run once with Exec only covers the connection that ran it, and a
 	// reopened connection would silently stop cascading deletes. secure_delete overwrites what
@@ -115,7 +139,10 @@ func Open(dbPath string) (*Store, error) {
 		return nil, err
 	}
 	if created {
-		_ = s.markClean()
+		if err := s.markClean(); isBusy(err) {
+			_ = db.Close()
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -131,8 +158,7 @@ func CheckWritable(dbPath string) error {
 	// A write that changes nothing fails on a read-only file or folder all the same. Another kad
 	// that is saving right now is no reason to stop.
 	_, err = s.db.Exec("UPDATE scans SET scan_id = scan_id WHERE 0")
-	var se *sqlite.Error
-	if errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY {
+	if isBusy(err) {
 		return nil
 	}
 	return err
@@ -166,6 +192,8 @@ func (s *Store) emptyOrOurs() bool {
 
 // ErrScanNotFound is returned for a scan ID that is not in the database.
 var ErrScanNotFound = errors.New("scan not found")
+
+func scanNotFound(scanID string) error { return fmt.Errorf("%w: %s", ErrScanNotFound, scanID) }
 
 // migrateRuleIDs rewrites finding IDs saved by older releases to the current kad-<area>-<number> IDs.
 // It is idempotent and matches on rule name and category, so stored scans and analyst overrides survive.
@@ -286,6 +314,10 @@ CREATE INDEX IF NOT EXISTS idx_edges_scan ON graph_edges(scan_id);
 	if err != nil {
 		return err
 	}
+	// Best effort, for afterDelete: a database that may only be read is still opened.
+	_, _ = s.db.Exec(`
+CREATE TABLE IF NOT EXISTS scans_deleted (id INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS scans_note_delete AFTER DELETE ON scans BEGIN INSERT INTO scans_deleted (id) VALUES (NULL); END;`)
 	// Backfill schema addition on existing keylinead.db files safely
 	_, _ = s.db.Exec(`ALTER TABLE graph_nodes ADD COLUMN is_owned INTEGER NOT NULL DEFAULT 0`)
 	return nil
@@ -457,6 +489,9 @@ func (s *Store) getScanUncached(scanID string) (*model.ScanResult, *graph.Graph,
 		SELECT scan_id, domain, scanned_at, profile, source, score, summary_json, scan_data_json, graph_json, node_count, edge_count, path_count, notes
 		FROM scans WHERE scan_id = ?
 	`, scanID).Scan(&m.ScanID, &m.Domain, &ts, &m.Profile, &m.Source, &m.Score, &sumJSON, &dataJSON, &graphJSON, &m.NodeCount, &m.EdgeCount, &m.PathCount, &m.Notes)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, nil, scanNotFound(scanID)
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -466,7 +501,7 @@ func (s *Store) getScanUncached(scanID string) (*model.ScanResult, *graph.Graph,
 	var sd *model.ScanData // stays nil for a stored "null"
 	if len(dataJSON) > 0 {
 		if err := decodeBlob(dataJSON, &sd); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, fmt.Errorf("decode stored data for scan %s: %w", scanID, err)
 		}
 	}
 
@@ -489,7 +524,8 @@ func (s *Store) getScanUncached(scanID string) (*model.ScanResult, *graph.Graph,
 		refreshed := graph.RefreshPoCs(g, sd)
 		if refreshed || g.Stats.TotalPaths != origTotalPaths || (origExposure == 0 && g.Stats.Exposure > 0) {
 			if updated, merr := encodeBlob(g); merr == nil {
-				_, _ = s.db.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ?`, updated, g.Stats.TotalPaths, scanID)
+				// Only over the graph read above: a node may have been tagged since.
+				_, _ = s.db.Exec(`UPDATE scans SET graph_json = ?, path_count = ? WHERE scan_id = ? AND CAST(graph_json AS BLOB) = ?`, updated, g.Stats.TotalPaths, scanID, graphJSON)
 			}
 		}
 	}
@@ -548,9 +584,38 @@ func (s *Store) loadFindings(scanID string) ([]model.CheckResult, error) {
 	return out, rows.Err()
 }
 
+// ErrFindingNotFound is returned for a finding that is not in the scan.
+var ErrFindingNotFound = errors.New("finding not found")
+
+// EditFinding changes one stored finding: edit gets the current one. It returns the scan after the
+// change.
+func (s *Store) EditFinding(scanID, testID string, edit func(*model.CheckResult)) (*model.ScanResult, error) {
+	s.edits.Lock()
+	defer s.edits.Unlock()
+	old, rescore, err := s.rescorer(scanID)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(old.Checks, func(c model.CheckResult) bool { return c.TestID == testID })
+	if i < 0 {
+		return nil, ErrFindingNotFound
+	}
+	c := old.Checks[i]
+	edit(&c)
+	return s.upsertFinding(scanID, c, rescore)
+}
+
 // UpsertFinding adds a newly crafted custom finding or edits/overrides an existing finding,
 // then recalculates the scan's Score and Summary in SQLite.
 func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanResult, error) {
+	s.edits.Lock()
+	defer s.edits.Unlock()
+	return s.upsertFinding(scanID, c, nil)
+}
+
+// upsertFinding is UpsertFinding for a caller that holds edits. rescore comes from rescorer, nil to
+// make one here.
+func (s *Store) upsertFinding(scanID string, c model.CheckResult, rescore func() (*model.ScanResult, error)) (*model.ScanResult, error) {
 	defer s.cache.drop(scanID)
 	if strings.TrimSpace(c.TestID) == "" {
 		return nil, errors.New("finding test ID is required")
@@ -571,7 +636,7 @@ func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanRe
 		if exists, err := s.ScanExists(scanID); err != nil {
 			return nil, err
 		} else if !exists {
-			return nil, fmt.Errorf("scan %s not found", scanID)
+			return nil, scanNotFound(scanID)
 		}
 	case err != nil:
 		return nil, err
@@ -611,6 +676,11 @@ func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanRe
 	if err != nil {
 		return nil, err
 	}
+	if rescore == nil {
+		if _, rescore, err = s.rescorer(scanID); err != nil {
+			return nil, err
+		}
+	}
 
 	_, err = s.db.Exec(`
 		INSERT INTO findings (
@@ -634,13 +704,18 @@ func (s *Store) UpsertFinding(scanID string, c model.CheckResult) (*model.ScanRe
 	if err != nil {
 		return nil, err
 	}
-
-	return s.recomputeScanScore(scanID)
+	return rescore()
 }
 
 // DeleteFinding removes a custom crafted finding and recalculates the scan score.
 func (s *Store) DeleteFinding(scanID, testID string) (*model.ScanResult, error) {
+	s.edits.Lock()
+	defer s.edits.Unlock()
 	defer s.cache.drop(scanID)
+	_, rescore, err := s.rescorer(scanID)
+	if err != nil {
+		return nil, err
+	}
 	res, err := s.db.Exec(`DELETE FROM findings WHERE scan_id = ? AND test_id = ? AND is_custom = 1`, scanID, testID)
 	if err != nil {
 		return nil, err
@@ -649,38 +724,58 @@ func (s *Store) DeleteFinding(scanID, testID string) (*model.ScanResult, error) 
 	if n == 0 {
 		return nil, errors.New("custom finding not found (built-in checks cannot be deleted; set outcome to NotEvaluable instead)")
 	}
-	return s.recomputeScanScore(scanID)
+	return rescore()
 }
 
-func (s *Store) recomputeScanScore(scanID string) (*model.ScanResult, error) {
-	checks, err := s.loadFindings(scanID)
-	if err != nil {
-		return nil, err
-	}
+// rescorer reads a scan before one of its findings changes and returns it (not to be changed) with
+// the step for afterwards: that brings the stored summary and score up to date and returns the scan. The score is worked out the
+// way the scan was scored before, and stays as it is when nothing that counts for it changed, such
+// as after an edited note.
+func (s *Store) rescorer(scanID string) (old *model.ScanResult, after func() (*model.ScanResult, error), err error) {
 	old, g, _, err := s.getScanUncached(scanID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	score, _, _ := scoring.Posture(checks, g)
-	summary := scoring.Summarize(checks)
-	summary.NotGradable = old.Summary.NotGradable
-	sumB, _ := json.Marshal(summary)
+	return old, func() (*model.ScanResult, error) {
+		checks, err := s.loadFindings(scanID)
+		if err != nil {
+			return nil, err
+		}
+		score := old.Score
+		if !slices.EqualFunc(old.Checks, checks, countsAlike) {
+			score = scoring.Rescore(old, g, checks, g)
+		}
+		summary := scoring.Summarize(checks)
+		summary.NotGradable = old.Summary.NotGradable
+		sumB, err := json.Marshal(summary)
+		if err != nil {
+			return nil, err
+		}
+		s.cache.drop(scanID)
+		if _, err := s.db.Exec(`UPDATE scans SET score = ?, summary_json = ? WHERE scan_id = ?`, score, string(sumB), scanID); err != nil {
+			return nil, err
+		}
+		sr, _, _, err := s.GetScan(scanID)
+		return sr, err
+	}, nil
+}
 
-	s.cache.drop(scanID)
-	if _, err := s.db.Exec(`UPDATE scans SET score = ?, summary_json = ? WHERE scan_id = ?`, score, string(sumB), scanID); err != nil {
-		return nil, err
-	}
-	sr, _, _, err := s.GetScan(scanID)
-	return sr, err
+// countsAlike reports whether two findings weigh the same in every formula for the score.
+func countsAlike(a, b model.CheckResult) bool {
+	return a.TestID == b.TestID && a.Outcome == b.Outcome && a.Severity == b.Severity && a.Weight == b.Weight && a.StarRating == b.StarRating &&
+		slices.EqualFunc(a.AffectedObjects, b.AffectedObjects, func(x, y model.AffectedObject) bool { return x.ID == y.ID })
 }
 
 // SetNodeTag updates IsOwned and/or IsTier0 on a node, recalculates attack paths, and persists to SQLite.
 func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Graph, error) {
+	s.edits.Lock()
+	defer s.edits.Unlock()
 	defer s.cache.drop(scanID)
 	sr, g, _, err := s.getScanUncached(scanID)
 	if err != nil {
 		return nil, err
 	}
+	before := &graph.Graph{Paths: g.Paths, Routes: g.Routes}
 	found := false
 	for i := range g.Nodes {
 		if g.Nodes[i].ID == nodeID {
@@ -711,7 +806,7 @@ func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Gr
 	defer func() { _ = tx.Rollback() }()
 
 	// A node marked Tier-0 is no longer an ordinary account with a route, which the score uses.
-	score, _, _ := scoring.Posture(sr.Checks, g)
+	score := scoring.Rescore(sr, before, sr.Checks, g)
 	if _, err := tx.Exec(`UPDATE scans SET graph_json = ?, path_count = ?, score = ? WHERE scan_id = ?`, graphB, goTotalPaths(g), score, scanID); err != nil {
 		return nil, err
 	}
@@ -724,12 +819,12 @@ func (s *Store) SetNodeTag(scanID, nodeID string, owned, tier0 *bool) (*graph.Gr
 // DeleteScan deletes a scan and all cascading findings/graph rows.
 func (s *Store) DeleteScan(scanID string) error {
 	defer s.cache.drop(scanID)
-	res, err := s.db.Exec(`DELETE FROM scans WHERE scan_id = ?`, scanID)
+	n, err := s.deleteScans(`DELETE FROM scans WHERE scan_id = ?`, scanID)
 	if err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return ErrScanNotFound
+	if n == 0 {
+		return scanNotFound(scanID)
 	}
 	s.afterDelete()
 	return nil
@@ -738,7 +833,7 @@ func (s *Store) DeleteScan(scanID string) error {
 // ClearAllScans removes all stored scans, findings, and graph data from SQLite.
 func (s *Store) ClearAllScans() error {
 	defer s.cache.clear()
-	if _, err := s.db.Exec(`DELETE FROM scans`); err != nil {
+	if _, err := s.deleteScans(`DELETE FROM scans`); err != nil {
 		return err
 	}
 	s.afterDelete()
@@ -749,11 +844,11 @@ func (s *Store) ClearAllScans() error {
 func (s *Store) DiffScans(oldID, newID string) (*ScanDiff, error) {
 	oldSR, oldG, _, err := s.GetScan(oldID)
 	if err != nil {
-		return nil, fmt.Errorf("load old scan %s: %w", oldID, err)
+		return nil, err
 	}
 	newSR, newG, _, err := s.GetScan(newID)
 	if err != nil {
-		return nil, fmt.Errorf("load new scan %s: %w", newID, err)
+		return nil, err
 	}
 
 	oldMap := map[string]model.CheckResult{}
@@ -801,24 +896,42 @@ func (s *Store) DiffScans(oldID, newID string) (*ScanDiff, error) {
 		}
 	}
 
-	oldPaths := map[string]bool{}
-	for _, p := range oldG.Paths {
-		oldPaths[p.Summary] = true
-	}
-	newPaths := map[string]bool{}
-	for _, p := range newG.Paths {
-		newPaths[p.Summary] = true
-		if !oldPaths[p.Summary] {
-			diff.NewPaths = append(diff.NewPaths, p.Summary)
-		}
-	}
-	for _, p := range oldG.Paths {
-		if !newPaths[p.Summary] {
-			diff.ResolvedPaths = append(diff.ResolvedPaths, p.Summary)
-		}
+	var oldCut, newCut bool
+	diff.NewPaths, oldCut = routesNotIn(newG, oldG)
+	diff.ResolvedPaths, newCut = routesNotIn(oldG, newG)
+	if oldCut || newCut {
+		diff.PathsNote = "One of these scans keeps only its riskiest Tier-0 paths, so the lists of new and resolved paths are not complete."
 	}
 
 	return diff, nil
+}
+
+// routesNotIn lists the Tier-0 routes of g that other does not have, riskiest first. It compares
+// every stored route, not the 250 kept in full: a principal that moves in or out of those has not
+// gained or lost a path. cut is true when other holds only a part of its routes; a principal whose
+// route is missing there is then left out, unless it is new in the directory.
+func routesNotIn(g, other *graph.Graph) (out []string, cut bool) {
+	list := graph.ListRoutes(other, "", 0, 0)
+	cut = !list.Complete
+	routes, starts := make(map[string]bool, len(list.Paths)), make(map[string]bool, len(list.Paths))
+	for _, p := range list.Paths {
+		routes[p.Summary] = true
+		starts[p.StartID] = true
+	}
+	unknown := map[string]bool{}
+	if cut {
+		for i := range other.Nodes {
+			if id := other.Nodes[i].ID; !starts[id] {
+				unknown[id] = true
+			}
+		}
+	}
+	for _, p := range graph.ListRoutes(g, "", 0, 0).Paths {
+		if !routes[p.Summary] && !unknown[p.StartID] {
+			out = append(out, p.Summary)
+		}
+	}
+	return out, cut
 }
 
 // goTotalPaths is the uncapped Tier-0 path count, falling back to the kept paths for graphs

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/krb"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/go-ldap/ldap/v3"
 	"github.com/go-ldap/ldap/v3/gssapi"
@@ -55,6 +57,25 @@ func netbiosDomain(cfg *model.ScanConfig) string {
 
 func hasPasswordCred(cfg *model.ScanConfig) bool {
 	return cfg.PasswordSet || cfg.Password != ""
+}
+
+// ScannedDomain returns cfg for the domain the DC serves (fqdn). A --domain that is short or wrong
+// can still log on, with DOMAIN\user, and everything after the logon, such as the SYSVOL folder,
+// belongs to the domain of the DC. The account and the host stay the ones that logged on. cfg itself
+// is returned when it already names the domain.
+func ScannedDomain(cfg *model.ScanConfig, fqdn string) *model.ScanConfig {
+	if fqdn == "" || strings.EqualFold(cfg.Domain, fqdn) {
+		return cfg
+	}
+	out := *cfg
+	if out.Server == "" {
+		out.Server = cfg.Domain
+	}
+	if out.Username != "" {
+		out.Username = netbiosDomain(cfg) + `\` + splitUser(cfg.Username)
+	}
+	out.Domain = fqdn
+	return &out
 }
 
 // ntlmBindUser preserves DOMAIN\user (or derives <NETBIOS>\user) so Type 3 NTLMv2 computes with DomainName.
@@ -177,6 +198,22 @@ func passwordBind(conn *ldap.Conn, cfg *model.ScanConfig) error {
 	return fmt.Errorf("LDAP bind failed: %s%w (tried %s%s)", why, err, tried, hint)
 }
 
+// validateTarget rejects a --domain or --server that cannot be a name to connect to. Such a value
+// used to end in an error of the TLS handshake.
+func validateTarget(cfg *model.ScanConfig) error {
+	bad := func(s string) bool { return strings.ContainsAny(s, "/\\:@[] \t\r\n") }
+	if d := strings.TrimSpace(cfg.Domain); d == "" || bad(d) {
+		return fmt.Errorf("--domain needs the DNS name of the domain, such as corp.local, not %q", cfg.Domain)
+	}
+	if cfg.Server == "" || net.ParseIP(cfg.Server) != nil {
+		return nil
+	}
+	if _, err := netip.ParseAddr(cfg.Server); err != nil && bad(cfg.Server) { // an IPv6 address may name an interface
+		return fmt.Errorf("--server needs the name or the IP address of a DC alone, not %q: kad uses the standard ports", cfg.Server)
+	}
+	return nil
+}
+
 // validateAuth rejects ambiguous or unusable credential combinations up front so a flag is never silently ignored.
 func validateAuth(cfg *model.ScanConfig) error {
 	kinds := 0
@@ -218,7 +255,7 @@ func validateAuth(cfg *model.ScanConfig) error {
 		}
 	}
 	if cfg.CCachePath != "" {
-		if _, err := os.Stat(cfg.CCachePath); err != nil {
+		if _, err := krb.LoadCCache(cfg.CCachePath, time.Now()); err != nil {
 			return fmt.Errorf("--ccache: %w", err)
 		}
 		if cfg.Domain == "" {
@@ -309,12 +346,20 @@ func bind(conn *ldap.Conn, cfg *model.ScanConfig, server string) error {
 			return err
 		}
 		defer cleanup()
+		cc, err := krb.LoadCCache(cfg.CCachePath, time.Now())
+		if err != nil {
+			return fmt.Errorf("--ccache: %w", err)
+		}
+		realm := krb.RealmHint(cc, cfg.Domain)
 		client, err := gssapi.NewClientFromCCache(cfg.CCachePath, confPath)
 		if err != nil {
-			return fmt.Errorf("kerberos ccache: %w", err)
+			return fmt.Errorf("kerberos ccache: %w%s", err, realm)
 		}
 		defer client.Close()
 		if err := conn.GSSAPIBind(client, "ldap/"+server, ""); err != nil {
+			if realm != "" {
+				return fmt.Errorf("kerberos bind: %w%s", err, realm)
+			}
 			return fmt.Errorf("kerberos bind: %w (if this is \"data 57\"/AcceptSecurityContext, the DC may enforce an LDAP SASL security layer that this client's GSSAPI negotiation does not request; verify with 'ldapsearch -Y GSSAPI' - a nonzero SASL SSF confirms it, and there is no workaround via this client's Kerberos path)", err)
 		}
 	case cfg.NTHash != "":

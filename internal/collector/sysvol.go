@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf16"
 
@@ -782,6 +783,8 @@ const (
 	netlogonMaxScripts = 5000
 )
 
+func folderLimit(levels int) string { return fmt.Sprintf("kad reads %d folder levels", levels) }
+
 // walkNetlogon reads the logon scripts in SYSVOL\<domain>\scripts (shared as NETLOGON).
 func walkNetlogon(sysvolRoot string, result *SysvolResult, unread func(kind sysvolKind, guid, p string, err error)) {
 	dir, err := colFindCI(sysvolRoot, "scripts")
@@ -805,12 +808,20 @@ func walkNetlogon(sysvolRoot string, result *SysvolResult, unread func(kind sysv
 		rel, _ := filepath.Rel(dir, p)
 		if d.IsDir() {
 			if rel != "." && strings.Count(filepath.ToSlash(rel), "/") >= netlogonMaxDepth {
+				entries, _ := os.ReadDir(p)
+				if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.IsDir() || isScriptFile(e.Name()) }) {
+					result.Gaps.beyond(sysvolNetlogon, "scripts/"+filepath.ToSlash(rel), folderLimit(netlogonMaxDepth))
+				}
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !isScriptFile(p) || result.NetlogonScripts >= netlogonMaxScripts {
+		if !isScriptFile(p) {
 			return nil
+		}
+		if result.NetlogonScripts >= netlogonMaxScripts {
+			result.Gaps.beyond(sysvolNetlogon, "scripts/"+filepath.ToSlash(rel), fmt.Sprintf("kad reads %d scripts", netlogonMaxScripts))
+			return filepath.SkipAll
 		}
 		data, readErr := readFilePath(p)
 		if readErr != nil {

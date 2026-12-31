@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,5 +46,33 @@ func TestScanChecksEvtxPathsFirst(t *testing.T) {
 		"--db", filepath.Join(dir, "scans.db"), "-o", filepath.Join(dir, "report.html"), "--evtx", filepath.Join(dir, "missing.evtx"))
 	if err == nil || !strings.HasPrefix(err.Error(), "--evtx: ") || !strings.Contains(err.Error(), "missing.evtx") {
 		t.Fatalf("scan with a missing --evtx path: %v, want the --evtx error before connecting", err)
+	}
+}
+
+// Event records that cannot be decoded were dropped without a word, so a damaged log looked as if
+// it held nothing.
+func TestAttachEvtxSaysHowManyRecordsWereSkipped(t *testing.T) {
+	b := make([]byte, 4096+65536)
+	copy(b, "ElfFile\x00")
+	c := b[4096:]
+	copy(c, "ElfChnk\x00")
+	const size = 40
+	for i := range 3 {
+		r := c[512+i*size:]
+		binary.LittleEndian.PutUint32(r, 0x2a2a)
+		binary.LittleEndian.PutUint32(r[4:], size)
+		r[24] = 0x06 // no BinXML starts with an attribute
+	}
+	binary.LittleEndian.PutUint32(c[48:], 512+3*size)
+	path := filepath.Join(t.TempDir(), "Security.evtx")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data := &model.ScanData{Coverage: &model.Coverage{}}
+	if err := attachEvtx(data, []string{path}); err != nil {
+		t.Fatal(err)
+	}
+	if notes := strings.Join(data.Coverage.Notes, " "); !strings.Contains(notes, "3 event record(s) could not be decoded") {
+		t.Errorf("notes = %q, want the 3 skipped records", notes)
 	}
 }

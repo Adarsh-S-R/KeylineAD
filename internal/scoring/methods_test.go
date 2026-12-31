@@ -128,3 +128,17 @@ func TestScoreLikeAmbiguous(t *testing.T) {
 		t.Errorf("agreeing methods: %d %v", n, ok)
 	}
 }
+
+// One rule raised to Critical by hand, or a custom finding, does not turn a scan with the older
+// weights into one of today: it is still scored on its own scale.
+func TestWeightSetByHandKeepsTheOlderScale(t *testing.T) {
+	checks := append(collidingChecks(10, 5), model.CheckResult{TestID: "e", Outcome: model.OutcomeVulnerable, Severity: model.SeverityLow, Weight: 2, StarRating: 5})
+	checks[3].Severity, checks[3].Weight = model.SeverityCritical, 12
+	checks = append(checks, model.CheckResult{TestID: "custom-1", IsCustom: true, Outcome: model.OutcomeVulnerable, Severity: model.SeverityCritical, Weight: 12, StarRating: 2})
+	if currentWeights(checks) {
+		t.Error("taken for a scan with today's weights")
+	}
+	if !currentWeights(collidingChecks(12, 6)) {
+		t.Error("today's weights not recognised")
+	}
+}
