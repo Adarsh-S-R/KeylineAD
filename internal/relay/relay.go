@@ -31,8 +31,10 @@ package relay
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
@@ -62,6 +64,7 @@ type Path struct {
 }
 
 type host struct {
+	stale           bool
 	sid, name, dn   string
 	isDC            bool
 	enabled         bool
@@ -99,9 +102,22 @@ func hosts(data *model.ScanData) []host {
 		}
 		out = append(out, host{sid: c.SID, name: strings.ToUpper(name), dn: c.DN, enabled: c.IsEnabled,
 			smbSigning: c.SMBSigningRequired, webClient: c.WebClientRunning, coercion: c.Coercion,
-			localAdmins: c.LocalAdmins, memberOf: c.MemberOf, primaryGroupRID: c.PrimaryGroupID})
+			localAdmins: c.LocalAdmins, memberOf: c.MemberOf, primaryGroupRID: c.PrimaryGroupID, stale: stale(data, c)})
 	}
 	return out
+}
+
+// stale reports an account left behind by a machine that is gone: no logon in the 90 days before
+// the scan. An unread signal on it is no gap. Logon times that were never collected prove nothing.
+func stale(data *model.ScanData, c model.Computer) bool {
+	if c.LastLogon == nil || c.LastLogon.IsZero() {
+		return false
+	}
+	now := data.RunDate
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return now.Sub(*c.LastLogon) > 90*24*time.Hour
 }
 
 // NTLM restriction settings (GptTmpl.inf [Registry Values]).
@@ -255,8 +271,16 @@ func Analyze(data *model.ScanData) Result {
 
 	// --- SMB: a computer is local admin on a host without SMB signing.
 	unsignedNoAdmins := 0
+	smbRead := slices.ContainsFunc(all, func(h host) bool { return h.smbSigning != nil })
+	var smbUnread []string
 	for _, t := range all {
 		if t.smbSigning == nil {
+			// A path may be there: a victim is a local admin, or nothing about the host was read
+			// although other hosts answered.
+			if t.enabled && !t.stale && t.sid != "" && !refusesInboundNTLM(scope, t) &&
+				(len(t.localAdmins) == 0 && !swept && smbRead || victimIsAdmin(t, victims, groupsOf)) {
+				smbUnread = append(smbUnread, t.name)
+			}
 			continue
 		}
 		if *t.smbSigning || !t.enabled || t.sid == "" {
@@ -303,6 +327,11 @@ func Analyze(data *model.ScanData) Result {
 		res.Gaps = append(res.Gaps, fmt.Sprintf("%d host(s) do not require SMB signing but their local administrators were not read (use --sweep-hosts)", unsignedNoAdmins))
 	}
 
+	if len(smbUnread) > 0 {
+		sort.Strings(smbUnread)
+		res.Gaps = append(res.Gaps, "SMB signing not read on "+strings.Join(smbUnread, ", "))
+	}
+
 	// --- LDAP / LDAPS: WebClient victims relayed to a DC without signing / channel binding.
 	ldapDCs, ldapsDCs := map[string]string{}, map[string]string{}
 	dcHosts := map[string]host{}
@@ -314,6 +343,7 @@ func Analyze(data *model.ScanData) Result {
 	// DCs whose LDAP signing was not read: a WebClient host relayed to one of them may have a
 	// path, so they are a gap, never "no path".
 	ldapUnknown := map[string]string{}
+	ldapsUnknown := map[string]string{} // LDAPS answered (its certificate was read), binding was not
 	for _, dc := range data.DCs {
 		inbound := refusesInboundNTLM(scope, dcHosts[dc.SID])
 		if dc.LDAPSigningEnforced != nil {
@@ -329,6 +359,8 @@ func Analyze(data *model.ScanData) Result {
 			if !*dc.LDAPSChannelBinding && !inbound {
 				ldapsDCs[dc.SID] = strings.ToUpper(dc.Hostname)
 			}
+		} else if dc.LDAPSCertNotAfter != nil && !inbound {
+			ldapsUnknown[dc.SID] = strings.ToUpper(dc.Hostname)
 		}
 	}
 	relayTargets := func(dcs map[string]string, self string) []string {
@@ -343,7 +375,17 @@ func Analyze(data *model.ScanData) Result {
 	webClientKnown := false
 	unreadTargets := map[string]bool{}
 	unprobedTargets := map[string]bool{} // the same, for hosts that were not probed for WebClient
+	unreadLDAPS := map[string]bool{}
+	var webClientUnread []string
 	for _, v := range sortedVictims(victims) {
+		if v.webClient == nil && !v.stale && len(relayTargets(ldapDCs, v.sid))+len(relayTargets(ldapsDCs, v.sid))+len(relayTargets(ldapUnknown, v.sid)) > 0 {
+			webClientUnread = append(webClientUnread, v.name)
+		}
+		if v.webClient != nil && *v.webClient {
+			for _, name := range relayTargets(ldapsUnknown, v.sid) {
+				unreadLDAPS[name] = true
+			}
+		}
 		if v.webClient != nil {
 			webClientKnown = true
 		} else if len(unprobedTargets) < len(ldapUnknown) {
@@ -370,6 +412,12 @@ func Analyze(data *model.ScanData) Result {
 	}
 	if (len(ldapDCs) > 0 || len(ldapsDCs) > 0) && !webClientKnown {
 		res.Gaps = append(res.Gaps, "a DC does not enforce LDAP signing or LDAPS channel binding but no host was probed for WebClient (use --sweep-hosts)")
+	}
+	if webClientKnown && len(webClientUnread) > 0 {
+		res.Gaps = append(res.Gaps, "WebClient not read on "+strings.Join(webClientUnread, ", ")+", which could be relayed to a DC (use --sweep-hosts)")
+	}
+	if len(unreadLDAPS) > 0 {
+		res.Gaps = append(res.Gaps, "LDAPS channel binding not read on "+strings.Join(sortedKeys(unreadLDAPS), ", ")+", where a host running WebClient could be relayed")
 	}
 	if len(unreadTargets) > 0 {
 		res.Gaps = append(res.Gaps, "LDAP signing not read on "+strings.Join(sortedKeys(unreadTargets), ", ")+
@@ -424,6 +472,19 @@ func Analyze(data *model.ScanData) Result {
 			" and no host was probed for WebClient (use --sweep-hosts; the signing probe needs --insecure-ldap, otherwise the DC's LDAPServerIntegrity registry value must be readable)")
 	}
 	return res
+}
+
+// victimIsAdmin reports whether some other victim is a local administrator of t.
+func victimIsAdmin(t host, victims map[string]host, groupsOf func(string) map[string]bool) bool {
+	for _, a := range t.localAdmins {
+		a = strings.TrimSpace(a)
+		for sid := range victims {
+			if sid != t.sid && (sid == a || groupsOf(sid)[a]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // caHostEntry finds the host entry of the computer that runs the CA.
@@ -503,13 +564,16 @@ func relayTemplate(data *model.ScanData, ca model.CertificateAuthority, v host, 
 		if t.SchemaVersion > 1 && t.AuthorizedSignatures > 0 {
 			continue
 		}
-		enrollers := map[string]bool{}
+		enrollers, denied := map[string]bool{}, map[string]bool{}
 		for _, a := range t.ACEs {
 			if adcs.EnrollRight(a) {
 				enrollers[a.PrincipalSID] = true
 			}
+			if adcs.DenyEnroll(a) {
+				denied[a.PrincipalSID] = true
+			}
 		}
-		if hostCovered(v, enrollers, groupsOf) {
+		if hostCovered(v, enrollers, groupsOf) && !hostCovered(v, denied, groupsOf) {
 			return t.Name
 		}
 	}

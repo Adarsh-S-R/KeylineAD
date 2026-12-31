@@ -266,8 +266,12 @@ func hyCheckEntraConnectControl(data *model.ScanData) model.CheckResult {
 			if name == "" {
 				name = ace.PrincipalSID
 			}
+			rights := ace.Rights
+			if len(rights) == 0 {
+				rights = acl.AccessMaskNames(ace.AccessMask)
+			}
 			out = append(out, model.AffectedObject{ID: ace.PrincipalSID, Type: "principal", DN: dn,
-				DisplayName: fmt.Sprintf("%s: %s on %s", name, strings.Join(ace.Rights, "/"), label)})
+				DisplayName: fmt.Sprintf("%s: %s on %s", name, strings.Join(rights, "/"), label)})
 		}
 	}
 	for _, a := range connectors {

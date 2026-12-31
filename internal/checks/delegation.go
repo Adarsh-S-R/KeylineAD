@@ -511,7 +511,7 @@ func newDelegations(data *model.ScanData) *delegations {
 			}
 			old.ouRule = old.ouRule || g.ouRule
 			for k, r := range g.rights {
-				if old.rights[k] == "" {
+				if acl.StrongerRight(r, old.rights[k]) {
 					old.rights[k] = r
 				}
 			}
@@ -605,8 +605,10 @@ func newDelegations(data *model.ScanData) *delegations {
 			if t.cluster && holder == holderSingle || a.IsInherited && fromAbove(a.PrincipalSID, dn) {
 				continue
 			}
-			if !slices.ContainsFunc(hits, func(h found) bool { return h.sid == a.PrincipalSID }) {
+			if i := slices.IndexFunc(hits, func(h found) bool { return h.sid == a.PrincipalSID }); i < 0 {
 				hits = append(hits, found{a.PrincipalSID, right, holder})
+			} else if acl.StrongerRight(right, hits[i].right) {
+				hits[i].right = right
 			}
 		}
 		for _, h := range hits {

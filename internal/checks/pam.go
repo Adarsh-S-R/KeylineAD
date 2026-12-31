@@ -3,6 +3,7 @@ package checks
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -264,6 +265,18 @@ func registerPAMChecks() {
 					break
 				}
 			}
+		}
+		tier0History := func(o model.AffectedObject, history []string) {
+			if i := slices.IndexFunc(history, r1Tier0SID); i >= 0 {
+				o.DisplayName += " (sIDHistory " + history[i] + ")"
+				affected = append(affected, o)
+			}
+		}
+		for _, g := range data.Groups {
+			tier0History(groupObj(g), g.SIDHistory)
+		}
+		for _, c := range data.Computers {
+			tier0History(computerObj(c), c.SIDHistory)
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -631,7 +644,9 @@ func registerPAMChecks() {
 			return notEvaluable("host registry AutoLogon probe not run (use --sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnSweptHosts(data, "AutoLogon registry values",
+				func(dc model.DomainController) bool { return dc.AutoLogonPassword != nil },
+				func(c model.Computer) bool { return c.AutoLogonPassword != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -691,13 +706,31 @@ func registerPAMChecks() {
 		}
 		closure := acl.PrivilegedGroupDNs(data)
 		var affected []model.AffectedObject
+		scope := acl.NewDomainScope(data)
+		// An import gives a member it has no object for as a bare SID.
+		foreignSID := func(m string) bool {
+			i := strings.Index(m, "S-1-")
+			if i < 0 || strings.Contains(m, "=") {
+				return false
+			}
+			sid := m[i:]
+			if sid == "S-1-1-0" || sid == "S-1-5-7" || sid == "S-1-5-11" {
+				return true
+			}
+			j := strings.LastIndex(sid, "-")
+			if !strings.HasPrefix(sid, "S-1-5-21-") || j < 0 {
+				return false
+			}
+			in := scope.Membership(sid[:j])
+			return in == acl.DomainForeign || in == acl.DomainUnknown
+		}
 		for _, g := range data.Groups {
 			if !closure[strings.ToLower(g.DN)] {
 				continue
 			}
 			var fsps []string
 			for _, m := range g.Members {
-				if strings.Contains(strings.ToLower(m), "cn=foreignsecurityprincipals") {
+				if strings.Contains(strings.ToLower(m), "cn=foreignsecurityprincipals") || foreignSID(m) {
 					fsps = append(fsps, r1MemberName(data, m))
 				}
 			}

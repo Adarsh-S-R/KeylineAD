@@ -260,6 +260,16 @@ func fdCheckInvisibleUnicode(data *model.ScanData) model.CheckResult {
 		check(fdPrincipal{c.SID, "computer", c.Name + "$", c.DN},
 			map[string][]string{"sAMAccountName": {c.Name}, "dNSHostName": {c.DNSHostName}, "SPN": c.SPNs})
 	}
+	inComputers := map[string]bool{}
+	for _, c := range data.Computers {
+		inComputers[strings.ToLower(c.DN)] = true
+	}
+	for _, dc := range data.DCs {
+		if inComputers[strings.ToLower(dc.DN)] {
+			continue // already checked as a computer
+		}
+		check(fdPrincipal{dc.SID, "dc", dc.Hostname, dc.DN}, map[string][]string{"dNSHostName": {dc.Hostname}, "SPN": dc.SPNs})
+	}
 	for _, g := range data.Groups {
 		check(fdPrincipal{g.SID, "group", g.SAMAccountName, g.DN}, map[string][]string{"sAMAccountName": {g.SAMAccountName}})
 	}
@@ -301,6 +311,8 @@ func fdSelfUPNRight(a model.ACE) string {
 		return "WriteProperty (all attributes)"
 	case m&0x20 != 0 && strings.Contains(ot, fdUPNGUID):
 		return "WriteProperty (userPrincipalName)"
+	case m&0x20 != 0 && strings.Contains(ot, hyPublicInfoSet):
+		return "WriteProperty (Public-Information, which holds userPrincipalName)"
 	}
 	return ""
 }

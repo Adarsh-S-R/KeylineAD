@@ -54,6 +54,8 @@ Details behind the [README](../README.md): what is collected, how rules and path
 
 ### Host sweep (`--sweep-hosts`)
 
+A host sweep rule says `Secure` only when every DC and every member computer in use answered: enabled, and logged on in the 90 days before the scan (every enabled one when logon times were not collected). Otherwise it names the silent hosts and is `NotEvaluable`; what it did find is still reported.
+
 - **Needs a domain credential:** active sessions, local Admin/RDP/WinRM/DCOM groups, WebClient (WebDAV, read from the `DAV RPC SERVICE` pipe over an authenticated SMB session), and cleartext AutoLogon credentials (stored redacted unless `--reveal-secrets`).
 - **Unauthenticated probes:** SMB signing, VNC, SNMP default communities, anonymous FTP, Telnet, outdated or weak SSH banners, and Redis/MongoDB without authentication.
 
@@ -201,7 +203,7 @@ MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p L
 - Patch-level rules (`kad-cfg-049`, `kad-cfg-050`) need the OS build and UBR that `--profile full` reads over remote registry; they compare them with Microsoft's first fixed build per CVE (see `internal/patchlevel`, table review date in the rule guidance) and cannot see hotpatch-only installs or manual mitigations.
 - Coerce-and-relay paths are only as complete as the signals behind them: DC signing and channel binding need `--profile full`, member-host SMB signing, local admins and WebClient need `--sweep-hosts`, and the coercion probe on member hosts needs both. Outgoing-NTLM restrictions are read from GPOs only (not from host registry), and AD site links are not used to pick a computer's GPOs.
 - Host edges (`AdminTo`, `HasSession`, `CanRDP`) and workstation SMB signing checks come from `--sweep-hosts` (SRVSVC session enum + SAMR local-group membership + SMB2 negotiate) or a SharpHound import.
-- Six rules have no implementation (one is covered by `kad-dir-027`; the others require Entra ID cloud APIs, DRS/DFSR RPC replication state, network topology, or WSUS client registry) and always report `NotEvaluable`; the in-app Docs page lists each one with its reason. SYSVOL permission rules need the SMB SYSVOL fetch (a `--sysvol` copy does not keep NTFS ACLs), and event-log rules need `--evtx`.
+- Seven rules have no implementation (two are covered by `kad-dir-027` and `kad-dir-021`; the others require Entra ID cloud APIs, DRS/DFSR RPC replication state, network topology, or WSUS client registry) and always report `NotEvaluable`; the in-app Docs page lists each one with its reason. SYSVOL permission rules need the SMB SYSVOL fetch (a `--sysvol` copy does not keep NTFS ACLs), and event-log rules need `--evtx`.
 
 ### How data is interpreted
 

@@ -43,6 +43,8 @@ type runCache struct {
 	templates map[templateID]int
 	// delegations is the shared pass over all permissions (delegation.go).
 	delegations *delegations
+	// gpoEffect is which GPOs apply together on some computer (gpo_effect.go).
+	gpoEffect *gpoEffect
 }
 
 var runCaches struct {

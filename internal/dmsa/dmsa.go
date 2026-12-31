@@ -437,17 +437,19 @@ func fdName(sid, name string) string {
 	return acl.WellKnownSIDName(sid)
 }
 
-// fdDedupe keeps one grant per principal/object (the first, strongest-listed right) in a
-// stable order.
+// fdDedupe keeps one grant per principal/object, the strongest right, in a stable order.
 func fdDedupe(in []Grant) []Grant {
-	seen := map[string]bool{}
+	at := map[string]int{}
 	var out []Grant
 	for _, g := range in {
 		k := g.PrincipalSID + "|" + strings.ToLower(g.ObjectDN)
-		if seen[k] {
+		if i, ok := at[k]; ok {
+			if acl.StrongerRight(g.Right, out[i].Right) {
+				out[i] = g
+			}
 			continue
 		}
-		seen[k] = true
+		at[k] = len(out)
 		out = append(out, g)
 	}
 	sort.SliceStable(out, func(i, j int) bool {

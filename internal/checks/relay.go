@@ -30,7 +30,7 @@ func init() {
 			return notEvaluable("coercion RPC probe not run (use --profile full)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "coercion RPC interfaces", func(dc model.DomainController) bool { return dc.Coercion != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}

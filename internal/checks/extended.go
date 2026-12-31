@@ -5,6 +5,7 @@ import (
 	"net"
 	"strings"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -175,8 +176,12 @@ func registerExtendedChecks() {
 	Registry["kad-dir-025"] = func(data *model.ScanData) model.CheckResult {
 		probed := false
 		var affected []model.AffectedObject
+		var unread []string
 		for _, z := range data.DNSZones {
 			if z.AllowUnsecureUpdate == nil {
+				if !strings.HasPrefix(z.Name, "..") { // trust anchors, root hints
+					unread = append(unread, z.Name)
+				}
 				continue
 			}
 			probed = true
@@ -186,6 +191,9 @@ func registerExtendedChecks() {
 		}
 		if !probed {
 			return notEvaluable("AD DNS zone dNSProperty update policy not collected")
+		}
+		if len(affected) == 0 && len(unread) > 0 {
+			return notEvaluable("the update policy of " + r1Join(unread, 5) + " was not read; nothing was found in the rest")
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -259,7 +267,8 @@ func registerExtendedChecks() {
 			return notEvaluable("computer SMB signing requires --sweep-hosts with reachable hosts")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnSweptHosts(data, "SMB signing", func(model.DomainController) bool { return true }, // DCs are kad-cfg-007's
+				func(c model.Computer) bool { return c.SMBSigningRequired != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -309,18 +318,26 @@ func registerExtendedChecks() {
 			}
 		}
 		const schannelBase = `system\currentcontrolset\control\securityproviders\schannel\protocols\`
-		for _, g := range appliedGPOs(data) {
-			for _, proto := range []string{"ssl 2.0", "ssl 3.0", "tls 1.0", "tls 1.1"} {
-				if v, ok := gpoRegDWORD(g, schannelBase+proto+`\server\enabled`); ok {
-					evaluated = true
-					if v == 1 {
-						affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + strings.ToUpper(proto) + " enabled", DN: g.DN})
-					}
+		protocols := []string{"ssl 2.0", "ssl 3.0", "tls 1.0", "tls 1.1"}
+		off := map[string]bool{}
+		for _, proto := range protocols {
+			read := func(g model.GPO) (uint32, bool) { return gpoRegDWORD(g, schannelBase+proto+`\server\enabled`) }
+			for _, g := range appliedGPOs(data) {
+				if v, ok := read(g); ok && v == 0 {
+					off[proto] = true
 				}
 			}
+			for _, g := range gposInEffect(data, func(gpos []model.GPO) (model.GPO, bool) {
+				v, from, ok := gposcope.Winning(gpos, read)
+				return from, ok && v == 1
+			}) {
+				evaluated = true
+				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + strings.ToUpper(proto) + " enabled", DN: g.DN})
+			}
 		}
-		if !evaluated {
-			return notEvaluable("requires HTTPS WSUS endpoint (--profile full) or SCHANNEL GPO data")
+		// Without the probe, policy says something only when it switches every old protocol off.
+		if len(affected) == 0 && !evaluated && len(off) < len(protocols) {
+			return notEvaluable("requires HTTPS WSUS endpoint (--profile full) or a GPO that disables SSL 2.0, SSL 3.0, TLS 1.0 and TLS 1.1")
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -421,24 +438,31 @@ func registerExtendedChecks() {
 			})
 		}
 		const lsa = `MACHINE\System\CurrentControlSet\Control\Lsa\`
+		restrict, sam := r2SecOpt(lsa+"RestrictAnonymous"), r2SecOpt(lsa+"RestrictAnonymousSAM")
+		everyone := r2SecOpt(lsa + "EveryoneIncludesAnonymous")
 		for _, g := range appliedGPOs(data) {
-			if g.SecurityOptions == nil {
-				continue
+			_, raSet := restrict(g)
+			_, samSet := sam(g)
+			evaluated = evaluated || raSet || samSet
+		}
+		// Each value is the one that wins on a computer, which may come from another GPO.
+		why := map[string][]string{}
+		note := func(reason string, judge func([]model.GPO) (model.GPO, bool)) {
+			for _, g := range gposInEffect(data, judge) {
+				why[g.GUID+g.Name] = append(why[g.GUID+g.Name], reason)
 			}
-			var reasons []string
-			ra, raSet := r2SecOpt(lsa + "RestrictAnonymous")(g)
-			sam, samSet := r2SecOpt(lsa + "RestrictAnonymousSAM")(g)
-			eia, _ := r2SecOpt(lsa + "EveryoneIncludesAnonymous")(g)
-			if raSet || samSet {
-				evaluated = true
-			}
-			if samSet && sam == "0" {
-				reasons = append(reasons, "RestrictAnonymousSAM=0")
-			}
-			if raSet && ra == "0" && (eia == "1" || anonInPre2k) {
-				reasons = append(reasons, "RestrictAnonymous=0 with anonymous granted Everyone access")
-			}
-			if len(reasons) > 0 {
+		}
+		note("RestrictAnonymousSAM=0", func(gpos []model.GPO) (model.GPO, bool) {
+			v, from, ok := gposcope.Winning(gpos, sam)
+			return from, ok && v == "0"
+		})
+		note("RestrictAnonymous=0 with anonymous granted Everyone access", func(gpos []model.GPO) (model.GPO, bool) {
+			v, from, ok := gposcope.Winning(gpos, restrict)
+			eia, _, _ := gposcope.Winning(gpos, everyone)
+			return from, ok && v == "0" && (eia == "1" || anonInPre2k)
+		})
+		for _, g := range appliedGPOs(data) {
+			if reasons := why[g.GUID+g.Name]; len(reasons) > 0 {
 				affected = append(affected, model.AffectedObject{
 					Type:        "gpo",
 					DisplayName: fmt.Sprintf("%s (%s)", g.Name, strings.Join(reasons, ", ")),
@@ -515,7 +539,7 @@ func registerExtendedChecks() {
 			return notEvaluable("VNC reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secureOnReadDCs(data, "VNC reachability", sweepAnswered)
+			return secureOnSweptHosts(data, "VNC reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -546,7 +570,7 @@ func registerExtendedChecks() {
 			return notEvaluable("SNMP reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secureOnReadDCs(data, "SNMP reachability", sweepAnswered)
+			return secureOnSweptHosts(data, "SNMP reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -577,7 +601,7 @@ func registerExtendedChecks() {
 			return notEvaluable("FTP reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secureOnReadDCs(data, "FTP reachability", sweepAnswered)
+			return secureOnSweptHosts(data, "FTP reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -608,7 +632,7 @@ func registerExtendedChecks() {
 			return notEvaluable("Telnet reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secureOnReadDCs(data, "Telnet reachability", sweepAnswered)
+			return secureOnSweptHosts(data, "Telnet reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -639,7 +663,7 @@ func registerExtendedChecks() {
 			return notEvaluable("SSH reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secureOnReadDCs(data, "SSH reachability", sweepAnswered)
+			return secureOnSweptHosts(data, "SSH reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -670,7 +694,7 @@ func registerExtendedChecks() {
 			return notEvaluable("Redis reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secureOnReadDCs(data, "Redis reachability", sweepAnswered)
+			return secureOnSweptHosts(data, "Redis reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -701,7 +725,7 @@ func registerExtendedChecks() {
 			return notEvaluable("MongoDB reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secureOnReadDCs(data, "MongoDB reachability", sweepAnswered)
+			return secureOnSweptHosts(data, "MongoDB reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}

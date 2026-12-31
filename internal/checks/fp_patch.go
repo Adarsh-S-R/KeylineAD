@@ -299,7 +299,13 @@ func init() {
 			return notEvaluable("no domain controllers collected")
 		}
 		fromGPO, gpoOK := fpArmorFromGPO(data)
-		lowDFL := data.Domain != nil && data.Domain.DomainFunctionalLevel > 0 && data.Domain.DomainFunctionalLevel < 5
+		lowDFL := func(dn string) bool {
+			d := domainOfDN(data, dn)
+			if d == nil {
+				d = data.Domain
+			}
+			return d != nil && d.DomainFunctionalLevel > 0 && d.DomainFunctionalLevel < 5
+		}
 		var affected []model.AffectedObject
 		var unknown, nonWindows []string
 		for i, dc := range data.DCs {
@@ -322,7 +328,7 @@ func init() {
 				unknown = append(unknown, dc.Hostname)
 			case !on:
 				affected = append(affected, fpDCObj(dc, "KDC armoring policy not enabled"))
-			case lowDFL:
+			case lowDFL(dc.DN):
 				affected = append(affected, fpDCObj(dc, "policy enabled, but domain functional level is below 2012 so armoring is not advertised"))
 			}
 		}

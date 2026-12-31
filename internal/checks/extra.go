@@ -336,8 +336,9 @@ func registerExtraChecks() {
 			return notEvaluable("Protected Users group not found")
 		}
 		var affected []model.AffectedObject
+		isPriv := r1PrivAccounts(data)
 		for _, a := range data.Accounts {
-			if !a.IsEnabled || !a.IsPrivileged || strings.EqualFold(a.SAMAccountName, "krbtgt") {
+			if !a.IsEnabled || !isPriv(a) || strings.EqualFold(a.SAMAccountName, "krbtgt") {
 				continue
 			}
 			if len(lowDomains) > 0 && tooLow(domainOfDN(data, a.DN)) {
@@ -455,6 +456,9 @@ func registerExtraChecks() {
 				}
 				owners[k][key] = true
 			}
+		}
+		for _, dc := range data.DCs { // a live scan keeps DC accounts out of Computers
+			add(dc.SPNs, fpDCObj(dc, ""))
 		}
 		for _, a := range data.Accounts {
 			if r1DomainRID(data, a.SID, 502) { // every domain's krbtgt has kadmin/changepw
@@ -587,18 +591,15 @@ func registerExtraChecks() {
 	Registry["kad-cfg-019"] = func(data *model.ScanData) model.CheckResult {
 		collected := false
 		var affected []model.AffectedObject
-		applies := gpoAppliesFn(data)
 		for _, g := range data.GPOs {
-			if g.SecurityOptions == nil {
-				continue
-			}
-			collected = true
-			if !applies(g) {
-				continue
-			}
-			if v, _ := r2SecOpt(`MACHINE\System\CurrentControlSet\Services\LDAP\LDAPClientIntegrity`)(g); v == "0" {
-				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name, DN: g.DN})
-			}
+			collected = collected || g.SecurityOptions != nil
+		}
+		integrity := r2SecOpt(`MACHINE\System\CurrentControlSet\Services\LDAP\LDAPClientIntegrity`)
+		for _, g := range gposInEffect(data, func(gpos []model.GPO) (model.GPO, bool) {
+			v, from, ok := gposcope.Winning(gpos, integrity)
+			return from, ok && v == "0"
+		}) {
+			affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name, DN: g.DN})
 		}
 		if !collected {
 			return notEvaluable(sysvolReason)

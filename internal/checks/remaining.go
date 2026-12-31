@@ -436,7 +436,6 @@ func registerRemainingChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 	Registry["kad-dir-021"] = func(d *model.ScanData) model.CheckResult { return custom(d, false) }
-	Registry["kad-cfg-022"] = func(d *model.ScanData) model.CheckResult { return custom(d, false) }
 	Registry["kad-dir-020"] = func(d *model.ScanData) model.CheckResult { return custom(d, true) }
 
 	// Directory Service Auditing Not Enabled by Policy: directory service access or changes auditing must be on
@@ -604,7 +603,7 @@ func registerRemainingChecks() {
 		}
 		var affected []model.AffectedObject
 		for _, a := range domACL.ACEs {
-			if name, ok := exch[a.PrincipalSID]; ok && a.IsAllow && a.AccessMask&(aceWriteDacl|aceGenericAll|aceWriteOwner) != 0 {
+			if name, ok := exch[a.PrincipalSID]; ok && a.IsAllow && !a.InheritOnly && a.AccessMask&(aceWriteDacl|aceGenericAll|aceWriteOwner) != 0 {
 				affected = append(affected, aclObj(*domACL, model.ACE{PrincipalSID: a.PrincipalSID, PrincipalName: name}))
 			}
 		}
@@ -620,6 +619,7 @@ func registerRemainingChecks() {
 		var affected []model.AffectedObject
 		bySID := r2LocalizedNames(data)
 		applies := gpoAppliesFn(data)
+		inEffect := restrictedInEffect(data)
 		for _, g := range data.GPOs {
 			if g.RestrictedGroups == nil && !g.LocalGroupsCollected {
 				continue
@@ -653,6 +653,9 @@ func registerRemainingChecks() {
 					if !r2AdminClassLocalGroup(bySID(strings.TrimSuffix(k, "__members"))) {
 						continue
 					}
+					if !inEffect(key, g.GUID) {
+						continue
+					}
 					for _, m := range members {
 						if broadSID(bySID(m)) {
 							affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + acl.WellKnownSIDName(strings.TrimPrefix(strings.TrimSpace(m), "*")) + " in " + key, DN: g.DN})
@@ -683,58 +686,48 @@ func registerRemainingChecks() {
 
 	// WSUS Configured Over HTTP / WSUS User Proxy Fallback Enabled
 	const wuKey = `software\policies\microsoft\windows\windowsupdate\`
-	wsus := func(data *model.ScanData) (urls []string, gpos []model.GPO) {
-		for _, g := range appliedGPOs(data) {
-			if u, ok := g.RegistrySettings[wuKey+"wuserver"].(string); ok && strings.TrimSpace(u) != "" {
-				urls = append(urls, strings.TrimSpace(u))
-				gpos = append(gpos, g)
-			}
-		}
-		return
+	wsusURL := func(g model.GPO) (string, bool) {
+		u, ok := g.RegistrySettings[wuKey+"wuserver"].(string)
+		return strings.TrimSpace(u), ok && strings.TrimSpace(u) != ""
 	}
-	Registry["kad-cfg-021"] = func(data *model.ScanData) model.CheckResult {
+	useWSUS := func(g model.GPO) (uint32, bool) { return gpoRegDWORD(g, wuKey+`au\usewuserver`) }
+	proxyFallback := func(g model.GPO) (uint32, bool) { return gpoRegDWORD(g, wuKey+"setproxybehaviorforupdatedetection") }
+	// wsusRule reports the GPOs that give some computer an http:// WSUS server it uses and bad
+	// accepts.
+	wsusRule := func(data *model.ScanData, bad func(gpos []model.GPO) bool, label func(name, url string) string) model.CheckResult {
 		if !gpoRegistry(data) {
 			return notEvaluable(sysvolReason)
 		}
-		urls, gpos := wsus(data)
-		if len(urls) == 0 {
+		if !slices.ContainsFunc(appliedGPOs(data), func(g model.GPO) bool { _, ok := wsusURL(g); return ok }) {
 			return notEvaluable("WSUS not configured by GPO")
 		}
 		var affected []model.AffectedObject
-		for i, u := range urls {
-			if strings.HasPrefix(strings.ToLower(u), "http://") {
-				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: gpos[i].Name + ": " + u, DN: gpos[i].DN})
+		for _, g := range gposInEffect(data, func(gpos []model.GPO) (model.GPO, bool) {
+			u, from, ok := gposcope.Winning(gpos, wsusURL)
+			if use, _, set := gposcope.Winning(gpos, useWSUS); set && use == 0 {
+				return from, false
 			}
+			return from, ok && strings.HasPrefix(strings.ToLower(u), "http://") && bad(gpos)
+		}) {
+			u, _ := wsusURL(g)
+			affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: label(g.Name, u), DN: g.DN})
 		}
 		if len(affected) == 0 {
 			return secure()
 		}
 		return vulnerable(len(affected), affected...)
 	}
+	Registry["kad-cfg-021"] = func(data *model.ScanData) model.CheckResult {
+		return wsusRule(data, func([]model.GPO) bool { return true }, func(name, url string) string { return name + ": " + url })
+	}
 	Registry["kad-cfg-020"] = func(data *model.ScanData) model.CheckResult {
-		if !gpoRegistry(data) {
-			return notEvaluable(sysvolReason)
-		}
-		urls, gpos := wsus(data)
-		if len(urls) == 0 {
-			return notEvaluable("WSUS not configured by GPO")
-		}
 		// Since the September 2020 update the client uses only the system proxy unless
 		// SetProxyBehaviorForUpdateDetection=1 allows falling back to the user proxy, and the
 		// user-proxy attack (WSUSpect-style injection) only matters for an http:// server.
-		var affected []model.AffectedObject
-		for i, u := range urls {
-			if !strings.HasPrefix(strings.ToLower(u), "http://") {
-				continue
-			}
-			if v, ok := gpoRegDWORD(gpos[i], wuKey+"setproxybehaviorforupdatedetection"); ok && v == 1 {
-				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: gpos[i].Name + ": user proxy fallback allowed for " + u, DN: gpos[i].DN})
-			}
-		}
-		if len(affected) == 0 {
-			return secure()
-		}
-		return vulnerable(len(affected), affected...)
+		return wsusRule(data, func(gpos []model.GPO) bool {
+			v, _, set := gposcope.Winning(gpos, proxyFallback)
+			return set && v == 1
+		}, func(name, url string) string { return name + ": user proxy fallback allowed for " + url })
 	}
 
 	// LAPS Passwords Readable by Non-Privileged Principals: Control Access on a LAPS password

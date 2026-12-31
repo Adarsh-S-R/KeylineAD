@@ -114,6 +114,11 @@ func registerPolicyChecks() {
 		if probed {
 			// A DC the probe did not read is decided by the GPO that wins for it, as below.
 			decided := map[string]bool{}
+			if _, ok := dcEffectiveGPOs(data); !ok && smbSigningRequiredByGPO(data) {
+				for _, dc := range data.DCs {
+					decided[dc.Hostname+"|"+dc.DN] = true
+				}
+			}
 			if perDC, ok := dcEffectiveGPOs(data); ok {
 				for i, dc := range data.DCs {
 					if dc.SMBSigningRequired != nil || dc.IsEntraKerberos() {
@@ -158,17 +163,12 @@ func registerPolicyChecks() {
 			}
 			return notEvaluable("SMB signing requires DC probe, or a GPO linked to every DC that requires it")
 		}
-		// Link order unknown: any GPO that turns signing off makes the answer unknown.
-		required := false
 		for _, gpo := range appliedGPOs(data) {
-			if on, set := smbSigningSetting(gpo); set {
-				if !on {
-					return notEvaluable("SMB signing: GPOs both require and turn off SMB signing, and GPO link order was not collected")
-				}
-				required = true
+			if on, set := smbSigningSetting(gpo); set && !on {
+				return notEvaluable("SMB signing: a GPO turns SMB signing off, and GPO link order was not collected")
 			}
 		}
-		if required {
+		if smbSigningRequiredByGPO(data) {
 			return secure()
 		}
 		return notEvaluable("SMB signing requires DC probe or GPO/SYSVOL data")
@@ -351,7 +351,7 @@ func registerPolicyChecks() {
 				affected = append(affected, obj)
 			}
 		} else {
-			for _, gpo := range domainPolicyGPOs(data) {
+			for _, gpo := range accountPolicyGPOs(data) {
 				if gpo.PasswordPolicy == nil {
 					continue
 				}
@@ -413,6 +413,12 @@ func registerPolicyChecks() {
 				}
 				who = append(who, name)
 			}
+			// The owner can rewrite the permissions, unless OWNER RIGHTS entries take that away.
+			if o := gpo.OwnerSID; o != "" && !seen[o] && untrustedPrincipal(o, priv) {
+				if access := acl.EffectiveOwnerAccess("gpo", gpo.ACEs, false, false); access.Implicit || ownerGrantsControl(access.Limited) {
+					who = append(who, r1MemberName(data, o)+" (owner)")
+				}
+			}
 			if len(who) > 0 {
 				affected = append(affected, model.AffectedObject{ID: gpo.GUID, Type: "gpo", DisplayName: gpo.Name + " <- " + strings.Join(who, ", "), DN: gpo.DN})
 			}
@@ -460,6 +466,22 @@ func registerPolicyChecks() {
 		}
 		return vulnerable(1, model.AffectedObject{Type: "domain", DisplayName: "dSHeuristics=" + dsh + ": " + strings.Join(reasons, "; ")})
 	}
+}
+
+// smbSigningRequiredByGPO answers for DCs when GPO link options were not collected: a GPO that
+// reaches them requires signing and none turns it off. Without link lists any applied GPO counts.
+func smbSigningRequiredByGPO(data *model.ScanData) bool {
+	reaching, known := r1DCLinkedGPOs(data)
+	if !known {
+		reaching = appliedGPOs(data)
+	}
+	on := func(want bool) func(model.GPO) bool {
+		return func(g model.GPO) bool {
+			v, set := smbSigningSetting(g)
+			return set && v == want
+		}
+	}
+	return slices.ContainsFunc(reaching, on(true)) && !slices.ContainsFunc(appliedGPOs(data), on(false))
 }
 
 // r1DCLinkedGPOs returns, without link options, the GPOs linked to OU=Domain Controllers
@@ -553,6 +575,15 @@ func linkedOrAll(links []model.GPLink, gpos []model.GPO) []model.GPO {
 		}
 	}
 	return out
+}
+
+// accountPolicyGPOs is domainPolicyGPOs that also leaves out disabled links when only the links,
+// not the rest of the scope, were collected.
+func accountPolicyGPOs(data *model.ScanData) []model.GPO {
+	if data.GPLinkScopeCollected {
+		return domainPolicyGPOs(data)
+	}
+	return linkedOrAll(data.DomainGPLinks, domainPolicyGPOs(data))
 }
 
 // minLengthsDisagree reports whether some GPO sets a minimum length that passes and another one

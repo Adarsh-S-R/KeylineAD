@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -61,18 +62,30 @@ func checkDangerousRights(data *model.ScanData) model.CheckResult {
 		name := g.Name + ": " + right + " -> " + r1MemberName(data, sid)
 		found[name] = model.AffectedObject{Type: "gpo", DisplayName: name, DN: g.DN}
 	}
-	applies := gpoAppliesFn(data)
+	broad := func(m string) bool {
+		return m == "S-1-1-0" || m == "S-1-5-11" || m == "S-1-5-32-545" || m == "S-1-5-7" ||
+			strings.HasSuffix(m, "-513") || strings.HasSuffix(m, "-515")
+	}
+	rights := map[string]bool{} // rights that some GPO gives to everybody
 	for _, g := range data.GPOs {
-		if g.PrivilegeRights == nil || !applies(g) {
-			continue
-		}
 		for right, members := range g.PrivilegeRights {
-			if dcOnly, dangerous := dangerousRights[strings.ToLower(right)]; !dangerous || dcOnly {
-				continue
+			if dcOnly, dangerous := dangerousRights[strings.ToLower(right)]; dangerous && !dcOnly &&
+				slices.ContainsFunc(policyPrincipals(data, members), broad) {
+				rights[right] = true
 			}
-			for _, m := range policyPrincipals(data, members) {
-				if m == "S-1-1-0" || m == "S-1-5-11" || m == "S-1-5-32-545" || m == "S-1-5-7" ||
-					strings.HasSuffix(m, "-513") || strings.HasSuffix(m, "-515") {
+		}
+	}
+	for _, right := range sortedKeys(rights) {
+		read := func(g model.GPO) ([]string, bool) {
+			members, ok := g.PrivilegeRights[right]
+			return members, ok
+		}
+		for _, g := range gposInEffect(data, func(gpos []model.GPO) (model.GPO, bool) {
+			members, from, ok := gposcope.Winning(gpos, read)
+			return from, ok && slices.ContainsFunc(policyPrincipals(data, members), broad)
+		}) {
+			for _, m := range policyPrincipals(data, g.PrivilegeRights[right]) {
+				if broad(m) {
 					report(g, right, m)
 				}
 			}

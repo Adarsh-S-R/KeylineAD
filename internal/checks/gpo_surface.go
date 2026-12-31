@@ -22,6 +22,7 @@ func init() {
 		type container struct {
 			dn, name, kind string
 			aces           []model.ACE
+			owner          string
 		}
 		var cs []container
 		evaluated := false
@@ -35,7 +36,7 @@ func init() {
 					}
 					name += " " + dom
 				}
-				cs = append(cs, container{o.ObjectDN, name, "domain", o.ACEs})
+				cs = append(cs, container{dn: o.ObjectDN, name: name, kind: "domain", aces: o.ACEs}) // its owner is kad-pam-007's
 			}
 		}
 		if hasOUs(data) {
@@ -45,7 +46,7 @@ func init() {
 				}
 				evaluated = true
 				if fgHoldsAny(ou.DN, tier0) {
-					cs = append(cs, container{ou.DN, "OU " + ou.Name, "ou", ou.ACEs})
+					cs = append(cs, container{ou.DN, "OU " + ou.Name, "ou", ou.ACEs, ou.OwnerSID})
 				}
 			}
 		}
@@ -56,7 +57,7 @@ func init() {
 				}
 				evaluated = true
 				if len(s.DCDNs) > 0 {
-					cs = append(cs, container{s.DN, "site " + s.Name, "site", s.ACEs})
+					cs = append(cs, container{dn: s.DN, name: "site " + s.Name, kind: "site", aces: s.ACEs})
 				}
 			}
 		}
@@ -87,6 +88,13 @@ func init() {
 				}
 				affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: c.kind,
 					DisplayName: r2PrincipalName(a) + " -> " + c.name + ": " + what, DN: c.dn})
+			}
+			// The owner can give itself that right, unless OWNER RIGHTS entries take that away.
+			if o := c.owner; o != "" && !seen[o] && untrustedPrincipal(o, priv) {
+				if access := acl.EffectiveOwnerAccess("ou", c.aces, false, false); access.Implicit || ownerGrantsControl(access.Limited) {
+					affected = append(affected, model.AffectedObject{ID: o, Type: c.kind,
+						DisplayName: r1MemberName(data, o) + " -> " + c.name + ": owner, so can link GPOs", DN: c.dn})
+				}
 			}
 		}
 		if len(affected) == 0 {

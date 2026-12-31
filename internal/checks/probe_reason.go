@@ -54,6 +54,44 @@ func secureOnReadDCs(data *model.ScanData, what string, read func(model.DomainCo
 	return secure()
 }
 
+// activeComputers are the member computers a host sweep has to answer for: enabled ones that logged
+// on in the 90 days before the scan, or all enabled ones when logon times were not collected. An
+// account left behind by a machine that is gone holds no answer back.
+func activeComputers(data *model.ScanData) []model.Computer {
+	dcs := map[string]bool{}
+	for _, dc := range data.DCs {
+		if dc.DN != "" {
+			dcs[strings.ToLower(dc.DN)] = true
+		}
+	}
+	logons := r1HasLastLogon(data)
+	return keep(data.Computers, func(c model.Computer) bool {
+		return c.IsEnabled && !dcs[strings.ToLower(c.DN)] &&
+			(!logons || c.LastLogon != nil && !r1Older(data, c.LastLogon, 90, r1ReplSlack))
+	})
+}
+
+// secureOnSweptHosts is secureOnReadDCs that also needs an answer from every active member computer.
+func secureOnSweptHosts(data *model.ScanData, what string, readDC func(model.DomainController) bool, read func(model.Computer) bool) model.CheckResult {
+	miss := dcsNotRead(data, readDC)
+	var members []string
+	for _, c := range activeComputers(data) {
+		if !read(c) {
+			members = append(members, c.Name)
+		}
+	}
+	sort.Strings(members)
+	if miss = append(miss, members...); len(miss) > 0 {
+		return notEvaluable(fmt.Sprintf("%s not read on %s; nothing found on the other hosts", what, r1Join(miss, 5)))
+	}
+	return secure()
+}
+
+func computerSweepAnswered(c model.Computer) bool {
+	return c.VNCOpen != nil || c.SNMPPublicCommunity != nil || c.FTPAnonymousAccess != nil || c.TelnetOpen != nil ||
+		c.SSHOutdatedOrWeak != nil || c.RedisUnauthAccess != nil || c.MongoDBUnauthAccess != nil
+}
+
 // sweepAnswered reports whether a DC answered any of the --sweep-hosts service probes. The probes
 // leave a value nil when the port is closed or filtered (FTP, SSH, Redis and MongoDB always, VNC
 // and Telnet when the firewall drops the packet), so a nil on a DC that answered another probe

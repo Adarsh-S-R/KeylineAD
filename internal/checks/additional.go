@@ -400,7 +400,6 @@ func registerAdditionalChecks() {
 						DisplayName: aclPrincipalName(data, sid, names[sid]) + " can read " + o.ObjectDN,
 						DN:          o.ObjectDN,
 					})
-					break
 				}
 			}
 		}

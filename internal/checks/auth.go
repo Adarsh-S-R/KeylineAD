@@ -341,7 +341,7 @@ func registerAuthChecks() {
 			// SYSVOL-only data: the highest-precedence domain-linked GPO that sets a threshold
 			// decides. A GPO that sets only the duration carries Threshold 0 and must not decide.
 			var first *model.GPO
-			gpos := domainPolicyGPOs(data)
+			gpos := accountPolicyGPOs(data)
 			for i := range gpos {
 				lp := gpos[i].LockoutPolicy
 				if lp == nil {

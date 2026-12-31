@@ -320,7 +320,11 @@ func registerDirectoryChecks() {
 		// explicit values in imported JSON) can decide this rule.
 		probed := false
 		var affected []model.AffectedObject
+		var unprobed []string
 		for _, z := range data.DNSZones {
+			if !z.TransferProbed && z.AXFRProbeable() {
+				unprobed = append(unprobed, z.Name)
+			}
 			if z.TransferProbed {
 				probed = true
 			}
@@ -337,6 +341,9 @@ func registerDirectoryChecks() {
 		}
 		if !probed {
 			return notEvaluable("zone transfers were not probed (run kad scan with --profile full)")
+		}
+		if len(unprobed) > 0 {
+			return notEvaluable("zone transfers got no answer or were not probed for " + r1Join(unprobed, 5) + "; nothing was found in the rest")
 		}
 		return secure()
 	}
@@ -372,7 +379,7 @@ func registerDirectoryChecks() {
 			priv := privOn(z.DN)
 			seen := map[string]bool{}
 			for _, ace := range z.ACEs {
-				if !ace.IsAllow || ace.InheritOnly || ace.AccessMask&0x1 == 0 || seen[ace.PrincipalSID] {
+				if !ace.IsAllow || ace.InheritOnly || ace.AccessMask&(0x1|aceGenericAll) == 0 || seen[ace.PrincipalSID] {
 					continue
 				}
 				if dnsAdmins[ace.PrincipalSID] || !untrustedPrincipal(ace.PrincipalSID, priv) {
