@@ -195,10 +195,16 @@ type DomainController struct {
 	SID             string
 	OperatingSystem string
 	IsRODC          bool
-	ManagedBy       string
-	RevealOnDemand  []string // msDS-RevealOnDemandGroup (Allowed RODC password replication)
-	NeverReveal     []string // msDS-NeverRevealGroup (Denied)
-	RevealedList    []string // msDS-RevealedList (accounts whose secrets are cached)
+	// ReplRead: this DC returned its inbound replication partners (ReplNeighbors).
+	ReplRead      bool           `json:"replRead,omitempty"`
+	ReplNeighbors []ReplNeighbor `json:"replNeighbors,omitempty"`
+	// SysvolVersions is each GPO's GPT.INI version in this DC's own SYSVOL, by policy GUID;
+	// -1 = the file is missing there. nil = not read.
+	SysvolVersions map[string]int `json:"sysvolVersions,omitempty"`
+	ManagedBy      string
+	RevealOnDemand []string // msDS-RevealOnDemandGroup (Allowed RODC password replication)
+	NeverReveal    []string // msDS-NeverRevealGroup (Denied)
+	RevealedList   []string // msDS-RevealedList (accounts whose secrets are cached)
 	// RevealedUsers is msDS-RevealedUsers, kept only when the server gave no msDS-RevealedList: the
 	// accounts whose secrets the RODC received, including those that have changed since.
 	RevealedUsers          []string `json:"revealedUsers,omitempty"`
@@ -610,6 +616,15 @@ type GPOLocalMember struct {
 	Name string `json:"name,omitempty"`
 }
 
+// ReplNeighbor is one inbound replication partner of a DC for one partition.
+type ReplNeighbor struct {
+	NC          string
+	Source      string
+	LastSuccess string
+	LastResult  uint32
+	Failures    int // consecutive failed attempts
+}
+
 // ADSite is an AD site object (CN=<site>,CN=Sites,<config NC>) with its DACL and the domain
 // controllers whose server objects sit under it.
 type ADSite struct {
@@ -896,6 +911,8 @@ type ScanData struct {
 	// sites hold DCs). ADSitesCollected is false when the site search failed or did not run.
 	ADSites          []ADSite `json:"adSites,omitempty"`
 	ADSitesCollected bool     `json:"adSitesCollected,omitempty"`
+	// DMZSites are the AD sites the person running the scan named as a DMZ (--dmz-sites).
+	DMZSites []string `json:"dmzSites,omitempty"`
 	// SysvolOrphanFolders lists Policies\{GUID} folders found in SYSVOL with no matching GPO in
 	// AD; SysvolListed is true when SYSVOL's Policies folder was listed.
 	SysvolOrphanFolders []string `json:"sysvolOrphanFolders,omitempty"`

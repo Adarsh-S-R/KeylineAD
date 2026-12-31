@@ -22,7 +22,7 @@ Details behind the [README](../README.md): what is collected, how rules and path
 | LDAP | every scan | Directory objects, security descriptors, ADCS, GPO links, DNS zones, replication metadata, SCCM, hybrid identity, managed service accounts, shadow principals, authentication policies and silos |
 | SYSVOL | `standard` and `full` profiles over SMB (password or `--nthash`), or `--sysvol` for a local copy | GPO settings, logon scripts and, over SMB only, NTFS permissions |
 | Full DACLs | `--all-acls` | Object DACLs for multi-hop ACL paths |
-| DC and CA probes | `--profile full` | Signing, channel binding, SMB, registry, patch level, WSUS, DNS transfer and coercion checks |
+| DC and CA probes | `--profile full` | Signing, channel binding, SMB, registry, patch level, WSUS, DNS transfer, coercion, replication and SYSVOL checks |
 | Host sweep | `--sweep-hosts` | Sessions, local groups, AutoLogon credentials and exposed services on reachable computers |
 | Share search | `--search-shares` | Passwords, hashes and private keys in small text files on the shares of reachable DCs and computers |
 | Offline | `kad import`, `kad snapshot`, `--evtx` | SharpHound / BloodHound CE, AD Explorer snapshots, DC event logs |
@@ -49,6 +49,8 @@ Details behind the [README](../README.md): what is collected, how rules and path
 - **Remote registry (MS-RRP):** CA, KDC, Schannel, Netlogon, NTDS, Lsa and LanmanServer settings, plus OS build and UBR on DCs and CA servers.
 - **Kerberos:** the KDC's `DefaultDomainSupportedEncTypes`, `RC4DefaultDisablementPhase` and armoring policy.
 - **WSUS:** TLS configuration.
+- **Replication status:** kad binds to every DC over LDAP with the scan credential (the same transport rules as the first connection) and reads each partition's inbound partners and their last result. A DC that returns no partner although the domain has others is counted as not read. A refused logon stops the binds.
+- **SYSVOL health:** each DC's own SYSVOL is read over SMB and the `GPT.INI` version of every GPO compared between DCs. A policy edited moments before the scan can differ briefly.
 - **DNS zone transfer:** one unauthenticated AXFR request per AD-integrated zone, reading the first reply only.
 - **Coercion surface:** MS-EFSR, MS-RPRN, MS-DFSNM, MS-FSRVP and MS-EVEN reachability. The empty-body RPC calls are rejected before the method runs, so no authentication is ever triggered.
 
@@ -203,7 +205,7 @@ MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p L
 - Patch-level rules (`kad-cfg-049`, `kad-cfg-050`) need the OS build and UBR that `--profile full` reads over remote registry; they compare them with Microsoft's first fixed build per CVE (see `internal/patchlevel`, table review date in the rule guidance) and cannot see hotpatch-only installs or manual mitigations.
 - Coerce-and-relay paths are only as complete as the signals behind them: DC signing and channel binding need `--profile full`, member-host SMB signing, local admins and WebClient need `--sweep-hosts`, and the coercion probe on member hosts needs both. Outgoing-NTLM restrictions are read from GPOs only (not from host registry), and AD site links are not used to pick a computer's GPOs.
 - Host edges (`AdminTo`, `HasSession`, `CanRDP`) and workstation SMB signing checks come from `--sweep-hosts` (SRVSVC session enum + SAMR local-group membership + SMB2 negotiate) or a SharpHound import.
-- Seven rules have no implementation (two are covered by `kad-dir-027` and `kad-dir-021`; the others require Entra ID cloud APIs, DRS/DFSR RPC replication state, network topology, or WSUS client registry) and always report `NotEvaluable`; the in-app Docs page lists each one with its reason. SYSVOL permission rules need the SMB SYSVOL fetch (a `--sysvol` copy does not keep NTFS ACLs), and event-log rules need `--evtx`.
+- One rule has no implementation: `kad-auth-023` needs Entra ID Conditional Access data from a cloud API. It always reports `NotEvaluable`. `kad-dir-024` needs `--dmz-sites`, because AD does not record which sites are a DMZ, and `kad-cfg-026` can report certificate pinning turned off but never proves it enforced. SYSVOL permission rules need the SMB SYSVOL fetch (a `--sysvol` copy does not keep NTFS ACLs), and event-log rules need `--evtx`.
 
 ### How data is interpreted
 

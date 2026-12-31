@@ -287,8 +287,8 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox</pre>
             <tbody>
               <tr>
                 <td class="mono">kad scan</td>
-                <td class="mono">-d, --domain; -s, --server; -u, --username; -p, --password; --nthash; --ccache; --pfx; --pfx-pass; --cert; --key; --profile (passive|standard|full); --sysvol; --all-acls; --sweep-hosts; --search-shares; --evtx; --reveal-secrets; --tls-verify (default true); --insecure-ldap; --db; -f, --format (html|pdf|json|bloodhound|sqlite); -o, --output</td>
-                <td>Connect to a DC over LDAP/LDAPS, collect AD/ADCS/ACL data, replication metadata, SCCM and hybrid identity objects and GPO WMI filters (plus SYSVOL fetched over SMB automatically (password or <code>--nthash</code>; <code>--sysvol</code> overrides it with a local copy) and DC probes with <code>--profile full</code>), score checks, build the attack graph, persist to SQLite, and write a report. <code>-f sqlite</code> stores the scan without writing a report file.</td>
+                <td class="mono">-d, --domain; -s, --server; -u, --username; -p, --password; --nthash; --ccache; --pfx; --pfx-pass; --cert; --key; --profile (passive|standard|full); --sysvol; --all-acls; --sweep-hosts; --search-shares; --evtx; --dmz-sites; --reveal-secrets; --tls-verify (default true); --insecure-ldap; --db; -f, --format (html|pdf|json|bloodhound|sqlite); -o, --output</td>
+                <td>Connect to a DC over LDAP/LDAPS, collect AD/ADCS/ACL data, replication metadata, SCCM and hybrid identity objects and GPO WMI filters (plus SYSVOL fetched over SMB automatically (password or <code>--nthash</code>; <code>--sysvol</code> overrides it with a local copy) and DC probes with <code>--profile full</code>, which also binds to every DC for its replication status and reads every DC's SYSVOL; <code>--dmz-sites</code> names the sites where a writable DC is a finding), score checks, build the attack graph, persist to SQLite, and write a report. <code>-f sqlite</code> stores the scan without writing a report file.</td>
               </tr>
               <tr>
                 <td class="mono">kad analyze &lt;file.json&gt;</td>

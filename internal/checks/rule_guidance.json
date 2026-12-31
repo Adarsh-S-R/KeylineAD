@@ -1311,20 +1311,6 @@
     ]
   },
   {
-    "id": "kad-cfg-022",
-    "name": "Unrecognized Display Specifier Entries",
-    "description": "Custom AD display specifiers can be used to hide objects or modify the UI in ways that facilitate malicious activity.",
-    "hacker_insight": "Attackers modify display specifiers to hide backdoors or malicious objects from administrators.",
-    "verification_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
-    "remediation_summary": "Find out who added each listed menu or property page entry and what it runs. Remove the ones that no product you use needs.",
-    "remediation_cli": "Set-ADObject '<listed DN>' -Remove @{adminContextMenu='<listed value>'}   # or adminPropertyPages, whichever holds the value",
-    "remediation_gui": "1. Open ADSI Edit. 2. Navigate to Configuration > CN=DisplaySpecifiers. 3. Review and remove unauthorized objects.",
-    "validation_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
-    "references": [
-      "Microsoft Learn: AD Display Specifiers"
-    ]
-  },
-  {
     "id": "kad-cfg-023",
     "name": "Fine-Grained Password Policy Without Assigned Targets",
     "description": "Fine-Grained Password Policies (FGPP) allow for different password requirements for different groups. Not using them limits the ability to enforce stronger policies for privileged accounts.",
@@ -1869,20 +1855,6 @@
     "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Allowed",
     "references": [
       "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/rodc-guidance"
-    ]
-  },
-  {
-    "id": "kad-pam-025",
-    "name": "AdminSDHolder Writable by Non-Privileged Principals",
-    "description": "The AdminSDHolder object controls permissions for protected groups; unauthorized changes are critical.",
-    "hacker_insight": "Modifying AdminSDHolder allows attackers to maintain persistence by injecting backdoors into all protected objects.",
-    "verification_cmd": "(Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
-    "remediation_summary": "Remove the listed entries from AdminSDHolder. SDProp copies its permissions to every protected account and group about once an hour.",
-    "remediation_cli": "dsacls \"CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>\" /R \"<DOMAIN>\\<principal>\"",
-    "remediation_gui": "Use ADSI Edit to inspect and reset ACLs on the AdminSDHolder container.",
-    "validation_cmd": "(Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
-    "references": [
-      "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-accounts-manager-accounts"
     ]
   },
   {

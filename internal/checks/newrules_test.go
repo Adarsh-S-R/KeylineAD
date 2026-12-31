@@ -1,0 +1,73 @@
+package checks
+
+import (
+	"testing"
+
+	"github.com/Adarsh-S-R/KeylineAD/internal/config"
+	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+)
+
+func TestDuplicateRulesAreGone(t *testing.T) {
+	for _, m := range config.AllChecks() {
+		if m.TestID == "kad-cfg-022" || m.TestID == "kad-pam-025" {
+			t.Errorf("%s duplicates another rule", m.TestID)
+		}
+	}
+}
+
+func TestWSUSCertPinning(t *testing.T) {
+	const wu = `software\policies\microsoft\windows\windowsupdate\`
+	gpo := func(url string, off uint32) model.GPO {
+		return model.GPO{RegistrySettings: map[string]interface{}{wu + "wuserver": url,
+			wu + "donotenforceenterprisetlscertpinningforupdatedetection": off}}
+	}
+	alWant(t, "disabled", "kad-cfg-026", alLinked(gpo("https://wsus", 1), model.GPO{}), model.OutcomeVulnerable, "first")
+	// pinning also needs certificates on each client, which a GPO does not show
+	alWant(t, "left on", "kad-cfg-026", alLinked(gpo("https://wsus", 0), model.GPO{}), model.OutcomeNotEvaluable)
+	alWant(t, "http", "kad-cfg-026", alLinked(gpo("http://wsus", 1), model.GPO{}), model.OutcomeNotEvaluable)
+	alWant(t, "overridden", "kad-cfg-026", alLinked(gpo("https://wsus", 0), gpo("https://wsus", 1)), model.OutcomeNotEvaluable)
+}
+
+func twoDCs() *model.ScanData {
+	d := alData()
+	d.DCs = []model.DomainController{alDC("DC1"), alDC("DC2")}
+	return d
+}
+
+func TestReplicationFailures(t *testing.T) {
+	d := twoDCs()
+	alWant(t, "not read", "kad-dir-030", d, model.OutcomeNotEvaluable)
+	d.DCs[0].ReplRead, d.DCs[0].ReplNeighbors = true, []model.ReplNeighbor{{Source: "DC2", NC: alRoot}}
+	alWant(t, "one DC unread", "kad-dir-030", d, model.OutcomeNotEvaluable)
+	d.DCs[1].ReplRead, d.DCs[1].ReplNeighbors = true, []model.ReplNeighbor{{Source: "DC1", NC: alRoot}}
+	alWant(t, "healthy", "kad-dir-030", d, model.OutcomeSecure)
+	d.DCs[1].ReplNeighbors[0].Failures, d.DCs[1].ReplNeighbors[0].LastResult = 7, 8453
+	alWant(t, "failing", "kad-dir-030", d, model.OutcomeVulnerable, "DC1", "8453")
+}
+
+func TestSysvolReplicationHealth(t *testing.T) {
+	d := twoDCs()
+	d.GPOs = []model.GPO{{GUID: "{A}", Name: "Baseline"}}
+	alWant(t, "not read", "kad-dir-026", d, model.OutcomeNotEvaluable)
+	d.DCs[0].SysvolVersions = map[string]int{"{A}": 3}
+	alWant(t, "one DC unread", "kad-dir-026", d, model.OutcomeNotEvaluable)
+	d.DCs[1].SysvolVersions = map[string]int{"{A}": 3}
+	alWant(t, "same", "kad-dir-026", d, model.OutcomeSecure)
+	d.DCs[1].SysvolVersions["{A}"] = 2
+	alWant(t, "behind", "kad-dir-026", d, model.OutcomeVulnerable, "Baseline", "2", "3")
+	d.DCs[1].SysvolVersions["{A}"] = -1
+	alWant(t, "missing", "kad-dir-026", d, model.OutcomeVulnerable, "missing")
+}
+
+func TestWritableDCInDMZ(t *testing.T) {
+	d := twoDCs()
+	d.ADSitesCollected = true
+	d.ADSites = []model.ADSite{{Name: "HQ", DCDNs: []string{d.DCs[0].DN}}, {Name: "Edge", DCDNs: []string{d.DCs[1].DN}}}
+	alWant(t, "no DMZ named", "kad-dir-024", d, model.OutcomeNotEvaluable)
+	d.DMZSites = []string{"edge"}
+	alWant(t, "writable", "kad-dir-024", d, model.OutcomeVulnerable, "DC2")
+	d.DCs[1].IsRODC = true
+	alWant(t, "read-only", "kad-dir-024", d, model.OutcomeSecure)
+	d.DMZSites = []string{"nowhere"}
+	alWant(t, "unknown site", "kad-dir-024", d, model.OutcomeNotEvaluable)
+}

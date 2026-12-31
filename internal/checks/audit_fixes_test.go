@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Adarsh-S-R/KeylineAD/internal/config"
 	"github.com/Adarsh-S-R/KeylineAD/internal/dmsa"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
@@ -129,12 +128,6 @@ func TestEveryBitLockerReaderIsListed(t *testing.T) {
 		{PrincipalSID: alDom + "-1101", PrincipalName: "bob", IsAllow: true, AccessMask: 0x10000000},
 	}}}
 	alWant(t, "two readers", "kad-cfg-034", d, model.OutcomeVulnerable, "eve", "bob")
-}
-
-func TestDuplicateSpecifierRuleIsNotScoredTwice(t *testing.T) {
-	if Registry["kad-cfg-022"] != nil || config.PendingReasons["kad-cfg-022"] == "" {
-		t.Error("kad-cfg-022 is the same check as kad-dir-021: list it as not implemented")
-	}
 }
 
 func TestExchangeInheritOnlyWriteDaclIsFixed(t *testing.T) {

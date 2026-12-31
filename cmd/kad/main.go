@@ -169,7 +169,7 @@ func checkLog(cmd *cobra.Command, args []string, path string) error {
 
 func scanCmd() *cobra.Command {
 	cfg := &model.ScanConfig{}
-	var evtxPaths []string
+	var evtxPaths, dmzSites []string
 	var (
 		outFile   string
 		format    string
@@ -229,6 +229,7 @@ func scanCmd() *cobra.Command {
 			if err := attachEvtx(data, evtxPaths); err != nil {
 				return err
 			}
+			data.DMZSites = dmzSites
 			acl.ResolveScanPrincipals(data)
 
 			term.Printf("[*] Running %d checks...\n", len(checks.Registry))
@@ -277,6 +278,7 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&cfg.RevealSecrets, "reveal-secrets", false, "Store the real plaintext AutoLogon password found by --sweep-hosts in the scan data/exports instead of a redacted placeholder (handle the resulting .db/.json/.html/.pdf as highly sensitive)")
 	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", true, "Verify the DC's TLS certificate on LDAPS (disable only against a lab DC with a self-signed/untrusted cert)")
 	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
+	cmd.Flags().StringSliceVar(&dmzSites, "dmz-sites", nil, "AD sites that are a DMZ, comma separated: a writable DC in one of them is reported")
 	cmd.Flags().BoolVar(&cfg.InsecureLDAP, "insecure-ldap", false, "Allow a password, --nthash or --ccache bind to fall back to plaintext LDAP:389 when LDAPS:636 is unreachable, and let --profile full's LDAP signing probe send the scan account's NTLM authentication (password or --nthash scans) unsigned over LDAP:389 to every DC, plus a simple bind with the password in clear to a DC that refuses NTLM. Anyone on the network path can relay or crack that authentication. Without this flag nothing is sent over 389 with a credential: the scan fails instead of falling back, and the signing probe is skipped (LDAP signing then comes from each DC's registry or GPOs)")
 	_ = cmd.MarkFlagRequired("domain")
 	return cmd
@@ -1273,6 +1275,9 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		var probed int
 		data.DCs, probed = c.RunDCProbes(data.DCs, *cfg)
 		cov.DCProbes = probed > 0
+		term.Printf("[*] Reading replication status and SYSVOL versions from each DC...\n")
+		c.RunReplicationProbes(data.DCs, *cfg)
+		c.RunSysvolVersionProbes(data.DCs, data.GPOs, *cfg)
 		if probed == 0 && colRealDCs(data.DCs) > 0 {
 			cov.Notes = append(cov.Notes, "No domain controller answered the network probes; DC wire and registry checks were not evaluated.")
 		} else if probed < colRealDCs(data.DCs) {
