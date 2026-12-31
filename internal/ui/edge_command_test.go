@@ -184,6 +184,28 @@ const oid = steps("GenericAll", ...bob, "Container", "1.2.3", { tgtDN: "CN=1.2.3
 order("issuance policy on Windows", oid, /^Get-ADObject .* -Properties msDS-OIDToGroupLink$/, / -Replace /, / -Clear msDS-OIDToGroupLink$/);
 if (!/old value/.test(oid)) fail("issuance policy on Windows: a link that was there is wiped");
 
+const sql = steps("SQLAdmin", ...bob, "Computer", "SQL01.CORP.LOCAL");
+order("SQLAdmin on Linux", sql.linuxSteps, /sys\.configurations/, / enable_xp_cmdshell$/, / disable_xp_cmdshell$/);
+order("SQLAdmin on Windows", sql.windowsSteps, /sys\.configurations/, /'xp_cmdshell', 1/, /'xp_cmdshell', 0; RECONFIGURE; EXEC sp_configure 'show advanced options', 0/);
+
+const dmsa = steps("BadSuccessor", ...bob, "Domain", "CORP.LOCAL");
+// badsuccessor.py puts the $ behind the name itself
+order("BadSuccessor on Linux", dmsa.linuxSteps, / -action add -dmsa-name kad_dmsa .*-target-ou '<OU DN>'/, / -action delete -dmsa-name kad_dmsa -target-ou '<OU DN>'/);
+order("BadSuccessor on Windows", dmsa.windowsSteps, /^New-ADServiceAccount -Name kad_dmsa .*-Path '<OU DN>'$/, /^Rubeus/, /^Remove-ADObject -Identity 'CN=kad_dmsa,<OU DN>'/);
+
+const self = steps("SelfGrantDelegation", "Computer", "WS01.CORP.LOCAL", "Computer", "DC01.CORP.LOCAL");
+order("SelfGrantDelegation on Linux", self.linuxSteps, / get object 'WS01\$' --attr msDS-AllowedToDelegateTo$/, / set object 'WS01\$' msDS-AllowedToDelegateTo -v /, /^impacket-getST /, / set object 'WS01\$' msDS-AllowedToDelegateTo$/);
+order("SelfGrantDelegation on Windows", self.windowsSteps, /^Get-ADComputer /, / -Add @\{'msDS-AllowedToDelegateTo'/, / -Remove @\{'msDS-AllowedToDelegateTo'/, / '<old_account>'$/, / -Clear msDS-AllowedToActOnBehalfOfOtherIdentity$/);
+
+order("OwnsLimitedRights on Linux", steps("OwnsLimitedRights", ...bob, "Group", "IT@CORP.LOCAL").linuxSteps, / add genericAll 'IT' 'bob'$/, / -action write /, / remove genericAll 'IT' 'bob'$/, / -action remove /);
+const limited = steps("WriteOwnerLimitedRights", ...bob, "Group", "IT@CORP.LOCAL");
+order("WriteOwnerLimitedRights on Linux", limited.linuxSteps, / remove genericAll 'IT' 'bob'$/, / set owner 'IT' '<original_owner>'$/);
+order("WriteOwnerLimitedRights on Windows", limited.windowsSteps, /^Remove-DomainObjectAcl -TargetIdentity 'IT' /, give);
+
+const officer = steps("ESC7", ...bob, "EnterpriseCA", "corp-CA").linuxSteps;
+order("ESC7 on Linux", officer, / -list-templates$/, / -enable-template SubCA$/, / -disable-template SubCA$/, / -remove-officer 'bob'$/);
+if (!/only if it was not in the list before\ncertipy ca .* -disable-template/.test(officer)) fail("ESC7 on Linux: SubCA is taken off a CA that offered it before");
+
 const link = steps("WriteGPLink", ...bob, "OU", "Servers", { tgtDN: "OU=Servers,DC=corp,DC=local" }).windowsSteps;
 order("GPO link on Windows", link, /^SharpGPOAbuse/, /^New-GPLink/, /^Remove-GPLink/, /^gpmc\.msc$/);
 process.exit(bad ? 1 : 0);

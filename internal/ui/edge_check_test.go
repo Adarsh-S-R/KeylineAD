@@ -135,6 +135,7 @@ want(isProse("Get-ADUser -Filter *"), false, "a cmdlet");
 want(placeholders("x '<user>' '<password>' '<user>'"), ["user", "password"], "placeholders");
 want(placeholders("-v 'X509:<SHA1-PUKEY><thumbprint>'"), ["thumbprint"], "a mapping tag is not a placeholder");
 want(fillPlaceholders("-u '<user>'", { user: "a'; id" }), "-u 'a__ id'", "typed value stays inside its quotes");
+for (const typed of ["bob", "CORP\\bob", "corp.local\\bob", "corp.local/bob", "bob@corp.local"]) want(fillPlaceholders("-u '<user>@corp.local'", { user: typed }), "-u 'bob@corp.local'", "typed as " + typed);
 want(fillPlaceholders("-u '<user>'", { user: " " }), "-u '<user>'", "empty value");
 process.exit(bad ? 1 : 0);
 `)

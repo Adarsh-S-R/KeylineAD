@@ -1,4 +1,4 @@
-import { state, hooks, qs, el, svgEl, api, showToast, withBusy } from "./state.js";
+import { state, hooks, qs, el, svgEl, makeActivatable, api, showToast, withBusy } from "./state.js";
 import { isDangerEdge, edgeFamily, EDGE_FAMILIES, EDGE_FAMILY_COLORS, COVERAGE_STEPS } from "./ad-meta.js";
 import { syncSelectUI } from "./ui-controls.js";
 
@@ -302,19 +302,6 @@ export function bindOverview() {
   }));
 }
 
-// makeActivatable lets a list item work like a button from the keyboard.
-function makeActivatable(item, fn) {
-  item.tabIndex = 0;
-  item.setAttribute("role", "button");
-  item.addEventListener("click", fn);
-  item.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" || ev.key === " ") {
-      ev.preventDefault();
-      fn();
-    }
-  });
-}
-
 export function renderOverview(d) {
   const sum = d.summary || {};
   const gs = d.graphStats || {};
@@ -461,7 +448,7 @@ export function renderOverview(d) {
       item.appendChild(left);
       item.appendChild(el("span", `tag sev-${f.Severity}`, f.Severity));
       makeActivatable(item, () => {
-        document.querySelector('.nav-item[data-tab="findings"]').click();
+        jumpToFindings(); // a filter left from before could hide it
         hooks.openInspector(f);
       });
       qwBox.appendChild(item);

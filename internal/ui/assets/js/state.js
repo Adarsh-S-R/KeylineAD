@@ -78,6 +78,20 @@ export function el(tag, cls, text) {
   return node;
 }
 
+// makeActivatable lets something that is not a button work like one, from the keyboard too. A cell
+// of a table keeps its own role.
+export function makeActivatable(item, fn, role = "button") {
+  item.tabIndex = 0;
+  if (role) item.setAttribute("role", role);
+  item.addEventListener("click", fn);
+  item.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      fn();
+    }
+  });
+}
+
 export function svgEl(tag, attrs = {}, text) {
   const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -277,12 +291,16 @@ export function setContainerLoader(host, active, title = "Loading...", subtitle 
   overlay.appendChild(buildBrandLoader(title, subtitle));
 }
 
+const busyButtons = new Map();
+
 export async function withBusy(btn, busyLabel, fn) {
   if (!btn) return fn();
   // Swap only the label: a button that holds an icon keeps it.
   const label = btn.querySelector("svg") ? btn.querySelector("span") || btn : btn;
-  const prevText = label.textContent;
-  const prevDisabled = btn.disabled;
+  // Work started another way (Enter, a saved query) can overlap: the last to end restores the button.
+  const before = busyButtons.get(btn) || { runs: 0, text: label.textContent, disabled: btn.disabled };
+  before.runs++;
+  busyButtons.set(btn, before);
   btn.disabled = true;
   btn.classList.add("is-busy");
   btn.setAttribute("aria-busy", "true");
@@ -290,9 +308,12 @@ export async function withBusy(btn, busyLabel, fn) {
   try {
     return await fn();
   } finally {
-    btn.classList.remove("is-busy");
-    btn.removeAttribute("aria-busy");
-    label.textContent = prevText;
-    btn.disabled = prevDisabled;
+    if (--before.runs === 0) {
+      busyButtons.delete(btn);
+      btn.classList.remove("is-busy");
+      btn.removeAttribute("aria-busy");
+      label.textContent = before.text;
+      btn.disabled = before.disabled;
+    }
   }
 }

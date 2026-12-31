@@ -179,3 +179,41 @@ func TestCypherCountSaysWhenItStopped(t *testing.T) {
 		}
 	}
 }
+
+// A query without LIMIT gets 120 rows and none gets more than 500. The note says so, unless the
+// reader set the limit that was reached.
+func TestCypherSaysWhenItCutTheRows(t *testing.T) {
+	g := &Graph{}
+	for i := 0; i < 600; i++ {
+		kind := "User"
+		if i < 50 {
+			kind = "Group"
+		}
+		g.Nodes = append(g.Nodes, Node{ID: fmt.Sprint(i), Kind: kind, Name: fmt.Sprint(i), Enabled: true})
+		g.Edges = append(g.Edges, Edge{ID: fmt.Sprint("e", i), Source: fmt.Sprint(i), Target: "0", Kind: "GenericAll"})
+	}
+	for _, c := range []struct {
+		query string
+		rows  int
+		note  string
+	}{
+		{"MATCH (n) RETURN n", 120, "first 120 rows"},
+		{"MATCH p=(s)-[r]->(t) RETURN p", 120, "first 120 rows"},
+		{"MATCH (n) RETURN n LIMIT 1000", 500, "first 500 rows"},
+		{"MATCH (n) RETURN n LIMIT 10", 10, ""},
+		{"MATCH (n:Group) RETURN n", 50, ""},
+		{"MATCH (n) RETURN count(n)", 1, ""},
+	} {
+		res, err := ExecuteCypher(g, c.query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Rows) != c.rows || !strings.Contains(res.Note, c.note) || (res.Note == "") != (c.note == "") || res.View.Truncated != (c.note != "") {
+			t.Errorf("%s: %d rows, truncated=%v, note=%q; want %d and %q", c.query, len(res.Rows), res.View.Truncated, res.Note, c.rows, c.note)
+		}
+	}
+	g.Edges = nil
+	if view := QueryView(g, "all", ""); len(view.Nodes) != 100 || !view.Truncated {
+		t.Errorf("the full graph draws %d of 600 objects, truncated=%v", len(view.Nodes), view.Truncated)
+	}
+}

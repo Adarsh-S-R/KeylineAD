@@ -545,3 +545,27 @@ func TestTier0ViewExcludesUnrelatedContainsAndNonPathEdges(t *testing.T) {
 		}
 	}
 }
+
+// The AD CS view lists the paths that the summary counts as AD CS paths, and draws them.
+func TestADCSViewListsItsPaths(t *testing.T) {
+	g := &Graph{Nodes: []Node{
+		{ID: "bob", Kind: "User", Name: "BOB", Enabled: true}, {ID: "it", Kind: "Group", Name: "IT", Enabled: true},
+		{ID: "eve", Kind: "User", Name: "EVE", Enabled: true}, {ID: "ca", Kind: "EnterpriseCA", Name: "CA", Enabled: true, IsTier0: true},
+		{ID: "da", Kind: "Group", Name: "DA", Enabled: true, IsTier0: true},
+	}, Edges: []Edge{
+		{ID: "e1", Source: "bob", Target: "it", Kind: "MemberOf"}, {ID: "e2", Source: "it", Target: "ca", Kind: "ESC1"},
+		{ID: "e3", Source: "eve", Target: "da", Kind: "AddMember"},
+	}}
+	Analyze(g)
+	view := QueryView(g, "adcs", "")
+	if len(view.Paths) != g.Stats.ADCSPaths || g.Stats.ADCSPaths != 2 {
+		t.Errorf("the view lists %d paths, the summary counts %d, want 2", len(view.Paths), g.Stats.ADCSPaths)
+	}
+	drawn := map[string]bool{}
+	for _, e := range view.Edges {
+		drawn[e.ID] = true
+	}
+	if !drawn["e1"] || !drawn["e2"] || drawn["e3"] {
+		t.Errorf("edges drawn: %v, want the hops of the listed paths and no other route", drawn)
+	}
+}

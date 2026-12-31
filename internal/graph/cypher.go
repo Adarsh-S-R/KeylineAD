@@ -153,6 +153,7 @@ type parsedMatch struct {
 	where       *whereExpr
 	returnItems []string
 	limit       int
+	limitWhy    string // set when limit is not what the query asked for: why
 	// countCol is set when RETURN is a single count(...) aggregate; it holds
 	// the result column name.
 	countCol string
@@ -167,6 +168,12 @@ type parsedMatch struct {
 
 // maxCountRows bounds how many matches a count() query will enumerate.
 const maxCountRows = 100000
+
+// A query without LIMIT returns defaultLimit rows, and no LIMIT gives more than maxLimit.
+const (
+	defaultLimit = 120
+	maxLimit     = 500
+)
 
 // cypherMaxSteps and cypherTimeout bound the work of one relationship query across all its
 // start nodes. A query that hits either returns what it found so far with View.Truncated set.
@@ -399,6 +406,11 @@ func ExecuteCypherContext(ctx context.Context, g *Graph, query string) (CypherRe
 			res.View.Truncated = true
 			res.Note = fmt.Sprintf("Some routes may be missing: from at least one start, the query looked at only the first %d objects it reaches. Add relationship types, a direction, a lower hop limit or node filters to narrow it.", cypherStartSteps)
 		}
+	}
+
+	if pm.countCol == "" && pm.limitWhy != "" && len(rows) >= pm.limit {
+		res.View.Truncated = true
+		res.Note = strings.TrimSpace(fmt.Sprintf("These are the first %d rows and there may be more, because %s. %s", pm.limit, pm.limitWhy, res.Note))
 	}
 
 	if pm.countCol != "" {
@@ -680,12 +692,14 @@ func startChosen(pm parsedMatch) bool {
 }
 
 func parseCypherPattern(raw string) (parsedMatch, error) {
-	pm := parsedMatch{limit: 120}
+	pm := parsedMatch{limit: defaultLimit, limitWhy: fmt.Sprintf("the query has no LIMIT. Add LIMIT %d for as many as a query may return", maxLimit)}
 	q := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), ";"))
 	if m := reLimit.FindStringSubmatch(q); len(m) == 2 {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
-			if n > 500 {
-				n = 500
+			pm.limitWhy = ""
+			if n > maxLimit {
+				n = maxLimit
+				pm.limitWhy = "a query returns no more. Narrow it to see the rest"
 			}
 			pm.limit = n
 		}

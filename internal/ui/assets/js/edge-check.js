@@ -330,11 +330,13 @@ export function placeholders(cmd) {
 }
 
 // fillPlaceholders puts values the reader typed into a command. Values land inside single quotes,
-// so a quote is dropped rather than allowed to end the word.
+// so a quote is dropped rather than allowed to end the word. The commands name the domain
+// themselves, so of CORP\bob and bob@corp.local only the account name goes in.
 export function fillPlaceholders(cmd, values) {
   let out = cmd;
   for (const [name, value] of Object.entries(values)) {
-    const v = commandSafe(String(value || "").trim());
+    const typed = String(value || "").trim();
+    const v = commandSafe(name === "user" ? typed.replace(/^.*[\\/]/, "").replace(/@.*$/, "") : typed);
     if (v) out = out.replaceAll(`<${name}>`, v);
   }
   return out;

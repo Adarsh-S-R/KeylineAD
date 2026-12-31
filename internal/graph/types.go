@@ -123,6 +123,8 @@ type Graph struct {
 	// SafePoC is set when every command in the graph was built by cmdf; graphs stored by older
 	// versions lack it (see RefreshPoCs).
 	SafePoC bool `json:"safePoC,omitempty"`
+	// PoCVersion is the pocVersion the commands were built by.
+	PoCVersion int `json:"pocVersion,omitempty"`
 }
 
 // PathRoute is one start's most likely route to Tier-0, stored compactly (short JSON keys:

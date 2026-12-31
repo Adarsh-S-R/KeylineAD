@@ -60,3 +60,44 @@ func TestBlobMatchesEncodingJSON(t *testing.T) {
 		t.Fatal("decode round trip changed the scan data")
 	}
 }
+
+// A scan saved with an older version's commands shows today's, without a new scan, and keeps them.
+func TestGetScanRefreshesOldCommands(t *testing.T) {
+	raw, err := os.ReadFile("../../examples/corp-local.json")
+	if err != nil {
+		t.Skip("sample not found:", err)
+	}
+	data := &model.ScanData{}
+	if err := json.Unmarshal(raw, data); err != nil {
+		t.Fatal(err)
+	}
+	st := stOpen(t)
+	want, old := graph.Build(data), graph.Build(data)
+	old.PoCVersion = 0
+	for i := range old.Edges {
+		old.Edges[i].PoC = "certipy template -save-old"
+	}
+	if err := st.SaveScan(&model.ScanResult{ScanID: "old", Domain: "corp.local", ScanData: data}, old, "standard", "cli"); err != nil {
+		t.Fatal(err)
+	}
+	_, g, _, err := st.GetScan("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range g.Edges {
+		if e.PoC != want.Edges[i].PoC {
+			t.Fatalf("%s: got %q, want %q", e.Kind, e.PoC, want.Edges[i].PoC)
+		}
+	}
+	var blob []byte
+	if err := st.db.QueryRow(`SELECT graph_json FROM scans WHERE scan_id = 'old'`).Scan(&blob); err != nil {
+		t.Fatal(err)
+	}
+	stored := &graph.Graph{}
+	if err := decodeBlob(blob, stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.PoCVersion == 0 || stored.Edges[0].PoC != want.Edges[0].PoC {
+		t.Error("the refreshed commands are not stored, so every start would build them again")
+	}
+}
