@@ -423,7 +423,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		return out
 	}
 	// primaryGroup builds PrimaryGroupSID from primaryGroupID; 0 means it was not collected,
-	// which stays empty rather than inventing Domain Users membership. DCs are always 516.
+	// which stays empty rather than inventing Domain Users membership. DCs default to 516.
 	primaryGroup := func(dom *bhDomainInfo, id, def int) string {
 		if dom.sid == "" {
 			return ""
@@ -576,7 +576,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		localGroups, userRights := hostAccess(dom, dc.SID, dc.Hostname, true, dc.LocalAdmins, rdp, dc.CanPSRemote, dc.ExecuteDCOM)
 		computers = append(computers, bhComputer{
 			ObjectIdentifier:  dc.SID,
-			PrimaryGroupSID:   primaryGroup(dom, 0, 516),
+			PrimaryGroupSID:   primaryGroup(dom, dc.PrimaryGroupID, 516),
 			AllowedToDelegate: []bhTypedPrincipal{},
 			AllowedToAct:      nonNilSlice(actTargets),
 			DumpSMSAPassword:  nonNilSlice(smsaOn[strings.ToLower(dc.DN)]),
@@ -596,6 +596,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 				"unconstraineddelegation": !dc.IsRODC,
 				"isdc":                    true,
 				"lastlogontimestamp":      timeOr(dc.LastLogon),
+				"pwdlastset":              timeOr(dc.PasswordLastSet),
 			},
 		})
 	}

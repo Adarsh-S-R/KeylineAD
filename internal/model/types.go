@@ -285,6 +285,10 @@ type DomainController struct {
 	// (an RBCD backdoor on a DC is a domain takeover).
 	AllowedToActPrincipals []string `json:"allowedToActPrincipals,omitempty"`
 	UAC                    int64    `json:"uac,omitempty"`
+	// PasswordLastSet is pwdLastSet of the DC's machine account (nil when not collected).
+	PasswordLastSet *time.Time `json:"passwordLastSet,omitempty"`
+	PrimaryGroupID  int        `json:"primaryGroupID,omitempty"`
+	SPNs            []string   `json:"spns,omitempty"`
 	// Domain is the FQDN of the DC's domain in a multi-domain input (empty: primary domain).
 	Domain string `json:"domain,omitempty"`
 }
@@ -581,6 +585,9 @@ type ADSite struct {
 	Name  string
 	ACEs  []ACE
 	DCDNs []string // serverReference of each server object in the site (DC computer DNs)
+	// NoNTDSSettings are those of DCDNs whose server object has no NTDS Settings object below it. It
+	// stays empty when no NTDS Settings object was visible at all.
+	NoNTDSSettings []string `json:"noNTDSSettings,omitempty"`
 }
 
 type PasswordPolicy struct {

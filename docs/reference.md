@@ -85,12 +85,12 @@ Rules have stable `kad-<area>-<nnn>` IDs, easy-win flags, and pentest and remedi
 | :--- | :--- |
 | **Authentication and Kerberos** | Roastable accounts, RC4 defaults (KB5073381), Kerberos armoring, SPN/UPN hygiene (UPN collisions, invisible-Unicode names, possible ghost SPNs), credential roaming |
 | **ADCS** | `ESC1`-`ESC11` and `ESC13`-`ESC17`, certificate mapping (`StrongCertificateBindingEnforcement`, `CertificateMappingMethods`, `altSecurityIdentities`), Certighost, CA audit settings |
-| **Privileged access** | Delegation, PAM, owner implicit rights, dMSA abuse (BadSuccessor, migrated dMSAs, KDS root key readers), PAM shadow principals, authentication policy and silo coverage of Tier-0 users |
-| **Group Policy and SYSVOL** | Link and path tampering, GPOs that apply nowhere, WMI filters, NTFS permissions on GPO files and scripts, RODC write access, off-SYSVOL logon scripts, cleartext credentials in NETLOGON scripts |
+| **Privileged access** | Delegation (constrained delegation to DCs and to hosts that no longer exist included), PAM, owner implicit rights, dMSA abuse (BadSuccessor, migrated dMSAs, KDS root key readers), smart card logon for the built-in Administrator, administrator passwords that never expire, PAM shadow principals, authentication policy and silo coverage of Tier-0 users |
+| **Group Policy and SYSVOL** | Link and path tampering, GPOs that apply nowhere, ordinary accounts that may create GPOs, WMI filters, NTFS permissions on GPO files and scripts, RODC write access, off-SYSVOL logon scripts, cleartext credentials in NETLOGON scripts |
 | **NTLM and network** | Coercion, coerce-and-relay, DNS zone transfers, exposed FTP/Telnet/SSH/Redis/MongoDB |
 | **Patching and lifecycle** | DC and CA builds against a reviewed table of AD-relevant CVEs (`internal/patchlevel`); end-of-support DCs, CA servers and member computers |
-| **Directory hygiene** | Last AD backup (`dSASignature`), `pwdLastSet` refreshed without a password change, recent sensitive changes on Tier-0 objects |
-| **Hybrid identity and SCCM** | SyncJacking, Entra Connect account or server control, Seamless SSO key age, `CN=System Management` writes, site-system takeover, PXE servers |
+| **Directory hygiene** | Last AD backup (`dSASignature`), `pwdLastSet` refreshed without a password change, recent sensitive changes on Tier-0 objects, hidden membership through a changed primary group, inactive computers and DCs, DC accounts without a DC behind them, machine passwords that no longer change |
+| **Hybrid identity and SCCM** | SyncJacking, Entra Connect account or server control, sync accounts in privileged groups, Seamless SSO key age, `CN=System Management` writes, site-system takeover, PXE servers |
 | **DC event logs** (`--evtx`) | NTLMv1/LM logons, unsigned or cleartext LDAP binds, LDAPS without channel binding, KDC-logged RC4 use |
 
 **Scoring**

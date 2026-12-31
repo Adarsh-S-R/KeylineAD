@@ -397,10 +397,10 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 		colDCFilter,
 		[]string{
 			"distinguishedName", "dNSHostName", "objectSid", "operatingSystem",
-			"operatingSystemVersion", "userAccountControl", "lastLogonTimestamp",
+			"operatingSystemVersion", "userAccountControl", "lastLogonTimestamp", "pwdLastSet",
 			"whenCreated", "msDS-isRODC", "servicePrincipalName", "sAMAccountName", "cn",
 			"msDS-SupportedEncryptionTypes", "nTSecurityDescriptor", "managedBy",
-			"msDS-RevealOnDemandGroup", "msDS-NeverRevealGroup", "msDS-RevealedList",
+			"msDS-RevealOnDemandGroup", "msDS-NeverRevealGroup", "msDS-RevealedList", "primaryGroupID",
 			"msDS-AllowedToActOnBehalfOfOtherIdentity",
 		},
 	)
@@ -421,6 +421,8 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 			NeverReveal:     e.GetAttributeValues("msDS-NeverRevealGroup"),
 			RevealedList:    revealedDNs(e.GetAttributeValues("msDS-RevealedList")),
 			UAC:             uac,
+			PrimaryGroupID:  attrInt(e, "primaryGroupID"),
+			SPNs:            e.GetAttributeValues("servicePrincipalName"),
 			OSBuild:         colOSBuild(e.GetAttributeValue("operatingSystemVersion")),
 		}
 		if dc.OperatingSystem != "" && !patchlevel.IsWindowsOS(dc.OperatingSystem) {
@@ -438,6 +440,7 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 		if ll := e.GetAttributeValue("lastLogonTimestamp"); ll != "" {
 			dc.LastLogon = fileTimeToTime(ll)
 		}
+		dc.PasswordLastSet = fileTimeToTime(e.GetAttributeValue("pwdLastSet"))
 		encTypes := attrInt(e, "msDS-SupportedEncryptionTypes")
 		dc.SupportedEncTypes = decodeEncTypes(encTypes)
 

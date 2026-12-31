@@ -120,14 +120,14 @@ func registerExtendedChecks() {
 	}
 
 	// Insecure RODC Configuration: missing Denied PRP list, overly broad RevealOnDemand, a Tier-0 group
-	// in it, or missing ManagedBy.
+	// in it, missing ManagedBy, or members in the domain-wide allowed group.
 	Registry["kad-dir-017"] = func(data *model.ScanData) model.CheckResult {
-		rs := rodcs(data)
-		if len(rs) == 0 {
+		affected := rodcAllowedGroupMembers(data)
+		rs := model.RealDCs(rodcs(data))
+		if len(rs) == 0 && len(affected) == 0 {
 			return notEvaluable("no RODCs in domain")
 		}
 		privGroups, privMembers := privScope(data)
-		var affected []model.AffectedObject
 		for _, dc := range rs {
 			var reasons []string
 			if len(dc.NeverReveal) == 0 {

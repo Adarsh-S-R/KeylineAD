@@ -5,7 +5,6 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
@@ -401,26 +400,49 @@ func registerExtraChecks() {
 		return secure()
 	}
 
-	// Inactive Domain Controller Accounts (no logon for 90+ days)
+	// Inactive Domain Controllers and DC Passwords Not Rotated: no logon for 90 days, or a machine
+	// password older than 45 days (Microsoft Defender for Identity and ANSSI
+	// vuln1_password_change_dc_no_change use the same limit; Windows changes it every 30 days).
 	Registry["kad-dir-012"] = func(data *model.ScanData) model.CheckResult {
-		known := false
+		dcs := model.RealDCs(data.DCs)
+		if len(dcs) == 0 {
+			return notEvaluable("domain controllers not collected")
+		}
+		var noLogon, noPassword []string
 		var affected []model.AffectedObject
-		for _, dc := range data.DCs {
-			if dc.LastLogon == nil {
+		for _, dc := range dcs {
+			var notes []string
+			if r1Older(data, dc.LastLogon, 90, 0) || (dc.IsStale && dc.LastLogon != nil) {
+				notes = append(notes, "no logon since "+r1Date(dc.LastLogon))
+			}
+			disabled := dc.UAC&0x2 != 0 // among others, an RODC account created in advance
+			if !disabled && r1Older(data, dc.PasswordLastSet, 45, 0) {
+				notes = append(notes, "machine password set "+r1Date(dc.PasswordLastSet))
+			}
+			if len(notes) > 0 {
+				affected = append(affected, fpDCObj(dc, strings.Join(notes, ", ")))
 				continue
 			}
-			known = true
-			if dc.IsStale || rmRefTime(data).Sub(*dc.LastLogon) > 90*24*time.Hour {
-				affected = append(affected, model.AffectedObject{Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+			if disabled {
+				continue
+			}
+			if dc.LastLogon == nil {
+				noLogon = append(noLogon, dc.Hostname)
+			}
+			if dc.PasswordLastSet == nil {
+				noPassword = append(noPassword, dc.Hostname)
 			}
 		}
-		if !known {
-			return notEvaluable("DC last logon not collected")
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(noLogon) > 0 {
+			return notEvaluable("DC last logon not collected for " + r1Join(noLogon, 5))
 		}
-		return vulnerable(len(affected), affected...)
+		if len(noPassword) > 0 {
+			return notEvaluable("DC machine password date (pwdLastSet) not collected for " + r1Join(noPassword, 5))
+		}
+		return secure()
 	}
 
 	// Duplicate Service Principal Names: one affected object per account/computer, listing its duplicate SPNs.

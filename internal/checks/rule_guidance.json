@@ -453,16 +453,18 @@
   },
   {
     "id": "kad-dir-008",
-    "name": "Computer Account Passwords Not Rotated",
-    "description": "Computer accounts that have not changed their password in over 30-90 days are considered stale. These accounts are prime targets for credential harvesting.",
-    "hacker_insight": "Attackers use stale computer accounts to perform Kerberoasting or to impersonate machines. The blast radius is lateral movement.",
-    "verification_cmd": "Search-ADAccount -ComputersOnly -AccountInactive -TimeSpan 90.00:00:00",
-    "remediation_summary": "Identify and disable or remove stale computer accounts.",
-    "remediation_cli": "Disable-ADAccount -Identity 'StaleComputer'",
-    "remediation_gui": "1. Open ADUC. 2. Find the computer. 3. Right-click and select 'Disable Account'.",
-    "validation_cmd": "Get-ADComputer -Identity 'StaleComputer' -Properties Enabled",
+    "name": "Inactive Computers and Machine Passwords Not Rotated",
+    "description": "Enabled computer accounts that have not logged on for 90 days, or whose password is older than 90 days. Windows changes a machine password every 30 days, so servers are also listed when they logged on with a password that is by now older than 45 days: the server is alive but has stopped changing it (DisablePasswordChange, a long MaximumPasswordAge, or a broken secure channel). A server that was only switched off is not listed before 90 days. Domain controllers are in kad-dir-012.",
+    "hacker_insight": "A stolen machine password or hash stays valid until the password changes. For a server it is enough to forge service tickets as any user to that server (Silver Ticket), and an account nobody uses any more can be taken over without anyone noticing.",
+    "verification_cmd": "Get-ADComputer -Filter 'Enabled -eq $true' -Properties OperatingSystem,PasswordLastSet,LastLogonDate | Where-Object { $_.PasswordLastSet -lt (Get-Date).AddDays(-45) -or $_.LastLogonDate -lt (Get-Date).AddDays(-90) } | Select-Object Name,OperatingSystem,PasswordLastSet,LastLogonDate",
+    "remediation_summary": "Disable, then remove, the computers that no longer exist. On those that still log on, let Windows change the password again: remove DisablePasswordChange, set the maximum machine password age back to 30 days, and repair the secure channel.",
+    "remediation_cli": "Disable-ADAccount -Identity '<computer>$'   # gone for good. On a computer still in use: Set-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters DisablePasswordChange 0; Test-ComputerSecureChannel -Repair; nltest /sc_change_pwd:<domain>",
+    "remediation_gui": "1. Find out whether the computer still exists. 2. If not, right-click it in Active Directory Users and Computers and select 'Disable Account', and delete it later. 3. If it does, check in the applied policy that 'Domain member: Disable machine account password changes' is off and 'Domain member: Maximum machine account password age' is 30 days.",
+    "validation_cmd": "Get-ADComputer -Identity '<computer>' -Properties Enabled,PasswordLastSet,LastLogonDate",
     "references": [
-      "Microsoft Learn: AD DS Security Best Practices"
+      "ANSSI AD security checklist: vuln3_password_change_inactive_servers, vuln3_password_change_server_no_change_45",
+      "Microsoft Learn: Domain member: Maximum machine account password age",
+      "ASD: Detecting and mitigating Active Directory compromises (Silver Ticket)"
     ]
   },
   {
@@ -510,15 +512,17 @@
   },
   {
     "id": "kad-dir-012",
-    "name": "Inactive Domain Controller Accounts",
-    "description": "Stale DC objects in the configuration partition can lead to replication errors and security inconsistencies. They should be cleaned up after a DC is decommissioned.",
-    "hacker_insight": "Attackers may use stale DC objects to inject malicious replication data. Cleaning them up reduces the attack surface.",
-    "verification_cmd": "Get-ADDomainController -Filter *",
-    "remediation_summary": "Remove a DC's metadata only after confirming it is gone for good (decommissioned, never coming back). Metadata cleanup of a DC that is only offline or unreachable breaks that DC for good; it then has to be rebuilt.",
-    "remediation_cli": "ntdsutil \"metadata cleanup\" \"remove selected server CN=<dc>,CN=Servers,CN=<site>,CN=Sites,CN=Configuration,DC=<domain>,DC=<tld>\" quit quit   # only for a DC that is gone for good, never for one that is just offline",
-    "remediation_gui": "1. Confirm the DC is permanently gone. 2. In AD Users and Computers, delete its computer object from the Domain Controllers OU and confirm that it is permanently offline, which also removes its metadata. 3. In AD Sites and Services, delete the server object if it is still there.",
-    "validation_cmd": "Get-ADDomainController -Filter *",
+    "name": "Inactive Domain Controllers and DC Passwords Not Rotated",
+    "description": "Domain controllers that have not logged on for 90 days, or whose machine account password is older than 45 days. A DC changes its password every 30 days, so an older one means that the change is switched off or failing, or that the DC is gone and its account was left behind.",
+    "hacker_insight": "Whoever holds a DC's machine password can replicate every secret of the domain (DCSync) or forge tickets for the DC. While the password does not change, a hash from an old backup, disk image or decommissioned DC keeps working.",
+    "verification_cmd": "Get-ADComputer -LDAPFilter '(userAccountControl:1.2.840.113556.1.4.803:=8192)' -Properties PasswordLastSet,LastLogonDate | Select-Object Name,PasswordLastSet,LastLogonDate; Get-ADDomainController -Filter 'IsReadOnly -eq $true'",
+    "remediation_summary": "On a DC that is in use, let the password change again: DisablePasswordChange must be 0 or absent and MaximumPasswordAge 30. Remove a DC's metadata only after confirming it is gone for good (decommissioned, never coming back). Metadata cleanup of a DC that is only offline or unreachable breaks that DC for good; it then has to be rebuilt.",
+    "remediation_cli": "reg query HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters   # on the DC: check DisablePasswordChange and MaximumPasswordAge. For a DC that is gone for good, never for one that is just offline: ntdsutil \"metadata cleanup\" \"remove selected server CN=<dc>,CN=Servers,CN=<site>,CN=Sites,CN=Configuration,DC=<domain>,DC=<tld>\" quit quit",
+    "remediation_gui": "1. If the DC is in use, check 'Domain member: Disable machine account password changes' (off) and 'Domain member: Maximum machine account password age' (30 days) in the policy that applies to it, and the DC's replication health. 2. If the DC is permanently gone, delete its computer object from the Domain Controllers OU in AD Users and Computers and confirm that it is permanently offline, which also removes its metadata. 3. In AD Sites and Services, delete the server object if it is still there.",
+    "validation_cmd": "Get-ADComputer -Identity '<dc>' -Properties PasswordLastSet,LastLogonDate",
     "references": [
+      "Microsoft Defender for Identity: Change Domain Controller computer account old password",
+      "ANSSI AD security checklist: vuln1_password_change_dc_no_change",
       "Microsoft Learn: Cleaning up Server Metadata"
     ]
   },
@@ -582,15 +586,17 @@
   {
     "id": "kad-dir-017",
     "name": "Insecure RODC Configuration",
-    "description": "Read-Only Domain Controllers (RODCs) must have restricted Password Replication Policies (PRP) to prevent credential caching for unauthorized users. kad flags an RODC with no msDS-NeverRevealGroup deny list, no ManagedBy delegation, or an Allowed list that names a broad principal (Everyone, Authenticated Users, BUILTIN\\Users, Domain Users or Domain Computers, by SID or exact DN). It also flags a Tier-0 group or account named on the Allowed list that only the denied list keeps from being cached: deny wins, so nothing is cached while that holds, but one change to the denied list exposes it (without the denial kad-pam-024 reports it). The default Allowed RODC Password Replication Group is not broad.",
+    "description": "Read-Only Domain Controllers (RODCs) must have restricted Password Replication Policies (PRP) to prevent credential caching for unauthorized users. kad flags an RODC with no msDS-NeverRevealGroup deny list, no ManagedBy delegation, or an Allowed list that names a broad principal (Everyone, Authenticated Users, BUILTIN\\Users, Domain Users or Domain Computers, by SID or exact DN). It also flags a Tier-0 group or account named on the Allowed list that only the denied list keeps from being cached: deny wins, so nothing is cached while that holds, but one change to the denied list exposes it (without the denial kad-pam-024 reports it). The default Allowed RODC Password Replication Group (RID 571) on that list is no finding, but members in it are: Windows creates it empty, and it applies to every RODC of the domain, also to one installed later. Use a group of its own for each RODC.",
     "hacker_insight": "Attackers compromise the RODC host to extract cached credentials from the NTDS.dit file. This provides lateral movement paths into the production environment.",
     "verification_cmd": "Get-ADDomainController -Filter 'IsReadOnly -eq $true' | ForEach-Object { Get-ADDomainControllerPasswordReplicationPolicy -Identity $_ -Allowed }",
-    "remediation_summary": "Configure the Password Replication Policy to only allow necessary accounts to cache credentials.",
+    "remediation_summary": "Configure the Password Replication Policy to only allow necessary accounts to cache credentials. Move the members of the Allowed RODC Password Replication Group to a group that only the RODC of their site has on its allowed list.",
     "remediation_cli": "Remove-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -AllowedList '<broad group>'; Add-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -DeniedList 'Denied RODC Password Replication Group'",
     "remediation_gui": "1. Open AD Users and Computers. 2. Navigate to the Domain Controllers OU. 3. Right-click the RODC and select Properties. 4. Configure the Password Replication Policy tab.",
     "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Allowed",
     "references": [
-      "Microsoft Learn: RODC Password Replication Policy"
+      "Microsoft Learn: RODC Password Replication Policy",
+      "Microsoft Learn: Active Directory security groups (Allowed RODC Password Replication)",
+      "ANSSI AD security checklist: vuln3_rodc_allowed_group"
     ]
   },
   {
@@ -1819,15 +1825,17 @@
   {
     "id": "kad-pam-022",
     "name": "Incomplete RODC Password Replication Deny List",
-    "description": "Tier-0 groups (Domain/Enterprise/Schema Admins, Administrators, Account/Server/Backup Operators) must be kept off RODCs, either through the Denied RODC Password Replication Group (directly or nested) or through every RODC's msDS-NeverRevealGroup list, where Administrators and the operator groups sit by default. Domain Controllers, Read-only Domain Controllers, Key Admins, Enterprise Key Admins, Print Operators and Replicator are not required here (privileged members of any group are still covered by kad-pam-024).",
+    "description": "Tier-0 groups (Domain/Enterprise/Schema Admins, Administrators, Account/Server/Backup Operators) must be kept off RODCs, either through the Denied RODC Password Replication Group (directly or nested) or through every RODC's msDS-NeverRevealGroup list, where Administrators and the operator groups sit by default. The other default members of the Denied group must still be there as well: Domain Controllers, Read-only Domain Controllers, Cert Publishers, Group Policy Creator Owners and krbtgt. Missing default members are reported even without an RODC, because the group applies to the next one. Key Admins, Enterprise Key Admins, Print Operators and Replicator are not required here (privileged members of any group are still covered by kad-pam-024).",
     "hacker_insight": "If a RODC is compromised, credentials of users in privileged groups cached on it can be extracted.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Denied RODC Password Replication Group'",
-    "remediation_summary": "Add the listed privileged groups to the Denied RODC Password Replication Group, or to the denied list of every RODC.",
+    "remediation_summary": "Add the listed groups and accounts back to the Denied RODC Password Replication Group, or for a Tier-0 group to the denied list of every RODC.",
     "remediation_cli": "Add-ADGroupMember -Identity 'Denied RODC Password Replication Group' -Members '<PrivilegedGroup>'",
     "remediation_gui": "Open ADUC, go to the RODC computer object, Password Replication Policy tab, and add groups to Denied.",
     "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Denied",
     "references": [
-      "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/rodc-guidance"
+      "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/rodc-guidance",
+      "Microsoft Learn: Active Directory security groups (Denied RODC Password Replication)",
+      "ANSSI AD security checklist: vuln3_rodc_denied_group"
     ]
   },
   {
@@ -2016,8 +2024,8 @@
   },
   {
     "id": "kad-pam-036",
-    "name": "RBCD Configured on Domain Controllers or Privileged Accounts",
-    "description": "The msDS-AllowedToActOnBehalfOfOtherIdentity attribute allows a specified principal to impersonate any user to the target object. When set on a Domain Controller or privileged account, it allows full domain compromise.",
+    "name": "RBCD Configured on Domain Controllers, Privileged Accounts or the Seamless SSO Account",
+    "description": "The msDS-AllowedToActOnBehalfOfOtherIdentity attribute allows a specified principal to impersonate any user to the target object. When set on a Domain Controller or privileged account, it allows full domain compromise. On AZUREADSSOACC, the computer account of Microsoft Entra seamless single sign-on, it gives tickets that Entra ID accepts for any synchronized user; Microsoft says that no other account should have delegation permissions on it.",
     "hacker_insight": "Attackers who control a computer account with this attribute set can impersonate Domain Admins to the target DC. This is a common technique for privilege escalation and lateral movement.",
     "verification_cmd": "Get-ADComputer -Filter 'msDS-AllowedToActOnBehalfOfOtherIdentity -like \"*\"' -Properties msDS-AllowedToActOnBehalfOfOtherIdentity",
     "remediation_summary": "Clear the msDS-AllowedToActOnBehalfOfOtherIdentity attribute and mark privileged accounts as sensitive and cannot be delegated.",
@@ -2026,6 +2034,7 @@
     "validation_cmd": "Get-ADComputer -Identity <DCName> -Properties msDS-AllowedToActOnBehalfOfOtherIdentity",
     "references": [
       "Microsoft Learn: Resource-Based Constrained Delegation",
+      "Microsoft Defender for Identity: Remove resource-based constrained delegation for Microsoft Entra seamless SSO account",
       "MITRE ATT&CK T1558.003"
     ]
   },
@@ -2953,6 +2962,129 @@
     "references": [
       "MITRE ATT&CK T1552.001: Credentials In Files",
       "MITRE ATT&CK T1135: Network Share Discovery"
+    ]
+  },
+  {
+    "id": "kad-dir-041",
+    "name": "Accounts with a Changed Primary Group (Hidden Group Membership)",
+    "description": "Users, computers and domain controllers whose primary group (primaryGroupID) is not the one Windows gives their type: Domain Users or Domain Guests for users, Domain Computers for computers and managed service accounts, Domain Controllers for DCs, Read-only Domain Controllers for RODCs. The account is a full member of its primary group, but neither the group's member list nor the account's memberOf shows it. Each line names the group the account gains; Tier-0 groups come first. Groups are recognized by RID, whatever their name or language.",
+    "hacker_insight": "Setting the primary group to Domain Admins or Domain Controllers keeps an attacker's account in the group while tools that read the member attribute show nothing. A computer with primary group Domain Controllers can replicate every password (DCSync).",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(&(primaryGroupID=*)(!(primaryGroupID=513))(!(primaryGroupID=514))(!(primaryGroupID=515))(!(primaryGroupID=516))(!(primaryGroupID=521)))' -Properties primaryGroupID,objectSid   # RIDs 512, 518 and 519 are Domain, Schema and Enterprise Admins; also check users with 515 or 516 and computers with 513 or 516",
+    "remediation_summary": "For each account find out who changed the primary group and why. If the account should be in the group, add it as an ordinary member so that it shows; then set the primary group back to the default and remove the memberships it does not need.",
+    "remediation_cli": "$u = Get-ADUser <account> -Properties primaryGroupID; Add-ADGroupMember -Identity 'Domain Users' -Members $u; Set-ADUser $u -Replace @{primaryGroupID=513}   # 515 for a computer (Set-ADComputer, group Domain Computers), 516 for a DC, 521 for an RODC. The old primary group then becomes an ordinary membership: remove it with Remove-ADGroupMember if it is not needed",
+    "remediation_gui": "1. In Active Directory Users and Computers open the account's 'Member Of' tab. 2. Select Domain Users (Domain Computers for a computer) and click 'Set Primary Group'. 3. Remove the former primary group from the list if the account does not need it.",
+    "validation_cmd": "Rescan and confirm kad-dir-041 no longer lists the account",
+    "references": [
+      "Microsoft Defender for Identity: Accounts with non-default Primary Group ID",
+      "ANSSI AD security checklist: vuln1_primary_group_id_1000, vuln3_primary_group_id_nochange",
+      "MITRE ATT&CK T1098: Account Manipulation"
+    ]
+  },
+  {
+    "id": "kad-auth-035",
+    "name": "Built-in Administrator (RID 500) Not Restricted to Smart Card Logon",
+    "description": "The built-in Administrator of the domain is enabled and does not have 'Smart card is required for interactive logon' (userAccountControl 0x40000), so its password alone is enough to log on. Microsoft recommends the flag for this account, together with 'Account is sensitive and cannot be delegated' (kad-pam-009). It is not set by default. The account is found by its RID, also when it was renamed.",
+    "hacker_insight": "The built-in Administrator is never locked out for good and exists in every domain, which makes it the best target for password guessing and for reused passwords.",
+    "verification_cmd": "Get-ADUser -Identity \"$((Get-ADDomain).DomainSID)-500\" -Properties SmartcardLogonRequired,Enabled",
+    "remediation_summary": "Plan this together with your recovery procedure: the account is the last way in, so first make sure that a smart card or certificate logon for it works, or that forest recovery does not depend on its password. Then set the flag. Setting it replaces the account's password with a random one.",
+    "remediation_cli": "Set-ADUser -Identity \"$((Get-ADDomain).DomainSID)-500\" -SmartcardLogonRequired $true   # replaces the password with a random one: test the smart card logon first",
+    "remediation_gui": "1. In Active Directory Users and Computers open the built-in Administrator's Properties > Account. 2. Under Account options select 'Smart card is required for interactive logon' and 'Account is sensitive and cannot be delegated'. 3. Check that a password logon now asks for a smart card.",
+    "validation_cmd": "Get-ADUser -Identity \"$((Get-ADDomain).DomainSID)-500\" -Properties SmartcardLogonRequired",
+    "references": [
+      "Microsoft Learn: Appendix D: Securing Built-In Administrator Accounts in Active Directory"
+    ]
+  },
+  {
+    "id": "kad-pam-050",
+    "name": "Constrained Delegation to Domain Controller Services",
+    "description": "Enabled users, computers and managed service accounts that may delegate to a service on a domain controller (msDS-AllowedToDelegateTo). Which service is listed makes no difference: the ticket is encrypted for the DC's account and the service name in it can be changed, so a time/ or cifs/ entry also gives ldap/ and with it DCSync. With protocol transition (TRUSTED_TO_AUTH_FOR_DELEGATION) the account can name any user itself; without it, it needs that user's ticket. kad resolves each target by the account that registered the SPN, then by host name, short names, ports and DC GUID names included, and knows the DCs of the forest's other domains from the site objects. The krbtgt service counts as well.",
+    "hacker_insight": "Take over the delegating account (Kerberoasting, a local administrator on its host), ask for a ticket to the DC as an administrator who is not marked as sensitive, rename the service to ldap and replicate the krbtgt key.",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(msDS-AllowedToDelegateTo=*)' -Properties msDS-AllowedToDelegateTo,userAccountControl | Select-Object Name,userAccountControl,msDS-AllowedToDelegateTo",
+    "remediation_summary": "Remove the entries for domain controllers. If an application really needs one, treat its account and its servers as Tier 0. Mark administrators as 'Account is sensitive and cannot be delegated' or put them in Protected Users.",
+    "remediation_cli": "Set-ADObject -Identity '<account DN>' -Remove @{'msDS-AllowedToDelegateTo'='<SPN>'}; Set-ADAccountControl -Identity <account> -TrustedToAuthForDelegation $false   # the second one only if no other listed service needs protocol transition",
+    "remediation_gui": "1. In Active Directory Users and Computers open the account's Delegation tab. 2. Remove the services on domain controllers from the list. 3. Where delegation must stay, prefer 'Use Kerberos only'.",
+    "validation_cmd": "Get-ADObject -Identity '<account DN>' -Properties msDS-AllowedToDelegateTo",
+    "references": [
+      "ANSSI AD security checklist: vuln1_delegation_a2d2, vuln1_delegation_t2a4d",
+      "Microsoft Defender for Identity: Unsecure Kerberos delegation",
+      "MITRE ATT&CK T1558.003"
+    ]
+  },
+  {
+    "id": "kad-pam-053",
+    "name": "Constrained Delegation to Hosts That Do Not Exist",
+    "description": "Enabled accounts that may delegate (msDS-AllowedToDelegateTo) to a service whose host name matches no computer, no domain controller and no registered SPN that kad could see in the domain, usually a server that was removed. Targets in domains that were not read are not judged.",
+    "hacker_insight": "SPN-jacking: whoever controls the delegating account and may write the servicePrincipalName of some other computer registers the missing name there. The delegation then works against that computer, as any user who can be delegated.",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(msDS-AllowedToDelegateTo=*)' -Properties msDS-AllowedToDelegateTo | Select-Object Name,msDS-AllowedToDelegateTo; setspn -Q <listed SPN>",
+    "remediation_summary": "Check that the host is really gone, then remove the listed targets from the account. If that was the last one, turn delegation off for it.",
+    "remediation_cli": "Set-ADObject -Identity '<account DN>' -Remove @{'msDS-AllowedToDelegateTo'='<SPN>'}",
+    "remediation_gui": "1. In Active Directory Users and Computers open the account's Delegation tab. 2. Remove the services of hosts that no longer exist.",
+    "validation_cmd": "Rescan and confirm kad-pam-053 no longer lists the account",
+    "references": [
+      "Semperis: SPN-jacking: An Edge Case in WriteSPN Abuse",
+      "Microsoft Learn: Kerberos constrained delegation overview"
+    ]
+  },
+  {
+    "id": "kad-auth-036",
+    "name": "Entra Connect Account Is a Member of a Privileged Group",
+    "description": "An account that Microsoft Entra Connect or Cloud Sync uses (the MSOL_ connector account, the older Sync_ and AAD_ accounts, the sync service gMSAs) is a member of a Tier-0 group such as Domain Admins, directly, through a nested group or by its primary group. Synchronization needs a few rights on the directory, no such membership, and since version 1.4 Entra Connect refuses Domain and Enterprise Admins as the connector account. A connector account with a name of its own cannot be recognized from AD.",
+    "hacker_insight": "The connector account's password can be read by any administrator of the Entra Connect server. When the account is a Domain Admin, that server is a domain controller in all but name, usually with far less protection.",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(|(sAMAccountName=MSOL_*)(sAMAccountName=Sync_*)(sAMAccountName=AAD_*))' -Properties MemberOf,primaryGroupID | Select-Object SamAccountName,primaryGroupID,MemberOf",
+    "remediation_summary": "Give the account only the rights synchronization needs (the ADSyncConfig PowerShell module sets them), then take it out of the privileged groups and check that a sync cycle still runs.",
+    "remediation_cli": "Import-Module 'C:\\Program Files\\Microsoft Azure Active Directory Connect\\AdSyncConfig\\AdSyncConfig.psm1'; Set-ADSyncBasicReadPermissions -ADConnectorAccountName <account> -ADConnectorAccountDomain <domain>; Set-ADSyncPasswordHashSyncPermissions -ADConnectorAccountName <account> -ADConnectorAccountDomain <domain>   # only the features in use; then: Remove-ADGroupMember -Identity '<group>' -Members <account>",
+    "remediation_gui": "1. On the Entra Connect server open Synchronization Service Manager > Connectors and note the account of the AD DS connector. 2. Give it the permissions of the features in use. 3. In Active Directory Users and Computers remove the account from the privileged groups. 4. Run Start-ADSyncSyncCycle and check it for errors.",
+    "validation_cmd": "Get-ADPrincipalGroupMembership -Identity <account> | Select-Object Name",
+    "references": [
+      "Microsoft Defender for Identity: Replace Enterprise or Domain Admin account for Microsoft Entra Connect AD DS Connector account",
+      "Microsoft Learn: Microsoft Entra Connect: Accounts and permissions"
+    ]
+  },
+  {
+    "id": "kad-pam-051",
+    "name": "Privileged Accounts Whose Password Never Expires",
+    "description": "Enabled members of Tier-0 groups (nested groups and the primary group included) and the built-in Administrator that have 'Password never expires' (userAccountControl 0x10000), whatever the domain password policy says. Managed service accounts are left out: they change their password by themselves. kad-auth-010 lists the same setting on every enabled account.",
+    "hacker_insight": "An administrator's hash from an old backup, memory dump or breach keeps working for years, and offline cracking has all the time it needs.",
+    "verification_cmd": "Get-ADGroupMember 'Domain Admins' -Recursive | Where-Object objectClass -eq 'user' | Get-ADUser -Properties PasswordNeverExpires,PasswordLastSet | Where-Object PasswordNeverExpires   # repeat for the other privileged groups",
+    "remediation_summary": "Change the password of each listed account, then clear the option. A service that runs as an administrator needs a gMSA, or an account without these rights, rather than a password that never changes.",
+    "remediation_cli": "Set-ADUser -Identity <account> -PasswordNeverExpires $false   # after changing the password; an old password expires at once",
+    "remediation_gui": "1. In Active Directory Users and Computers open the account's Properties > Account. 2. Reset its password. 3. Under Account options clear 'Password never expires'.",
+    "validation_cmd": "Get-ADUser -Identity <account> -Properties PasswordNeverExpires,PasswordLastSet",
+    "references": [
+      "ANSSI AD security checklist: vuln1_dont_expire_priv",
+      "Microsoft Learn: Password Policy"
+    ]
+  },
+  {
+    "id": "kad-dir-042",
+    "name": "Domain Controller Accounts in an Inconsistent State",
+    "description": "Computer accounts that have the rights of a domain controller but not what belongs to one: no server object in any AD site, a server object without NTDS Settings, or account flags that no DC has (a writable DC that is disabled or not trusted for delegation, an RODC without its workstation flag, both kinds at once). It is either what is left of a DC that was not removed cleanly, or an ordinary account that was given the flags of a DC. An RODC account that was created in advance and the Entra Kerberos object are no findings.",
+    "hacker_insight": "An account flagged as a DC can replicate every password hash of the domain (DCSync), and nobody watches or patches a DC that does not exist. A leftover DC account still accepts the password from its old disk.",
+    "verification_cmd": "Get-ADComputer -LDAPFilter '(|(userAccountControl:1.2.840.113556.1.4.803:=8192)(userAccountControl:1.2.840.113556.1.4.803:=67108864))' -Properties userAccountControl,serverReferenceBL,whenCreated,PasswordLastSet | Select-Object Name,userAccountControl,serverReferenceBL,whenCreated,PasswordLastSet",
+    "remediation_summary": "First find out whether the machine is or ever was a DC. If it never was, treat the account as a possible intrusion: disable it, find out who set the flags, and assume that the domain's secrets were copied. If it was removed for good, finish the metadata cleanup and delete the account. If it is a running DC, repair its flags or its site objects.",
+    "remediation_cli": "Get-ADReplicationAttributeMetadata -Object '<listed DN>' -Server <dc> -Properties userAccountControl | Select-Object LastOriginatingChangeTime,LastOriginatingChangeDirectoryServerIdentity   # who and when, before you change anything. For a DC that is gone for good: Remove-ADComputer -Identity '<name>'",
+    "remediation_gui": "1. In Active Directory Sites and Services look for the DC under its site's Servers, with NTDS Settings below it. 2. If the DC no longer exists, delete its account from the Domain Controllers OU and confirm that it is permanently offline. 3. If the account never was a DC, disable it and start an investigation.",
+    "validation_cmd": "Rescan and confirm kad-dir-042 no longer lists the account",
+    "references": [
+      "ANSSI AD security checklist: vuln1_dc_inconsistent_uac",
+      "[MS-ADTS]: Domain Controller Object; Read-Only Domain Controller Object",
+      "MITRE ATT&CK T1207: Rogue Domain Controller"
+    ]
+  },
+  {
+    "id": "kad-pam-052",
+    "name": "Ordinary Accounts in Group Policy Creator Owners",
+    "description": "Enabled accounts outside Tier 0 that are members of Group Policy Creator Owners (RID 520), directly, through a nested group or by their primary group. By default only the built-in Administrator is a member. A member can create GPOs and keeps full control of the ones it created, also after an administrator links them. Microsoft does not consider the group safe to delegate.",
+    "hacker_insight": "Create a harmless GPO, wait until an administrator links it to servers or to the domain, then add a scheduled task or a startup script to it: it runs as SYSTEM on every computer the GPO applies to.",
+    "verification_cmd": "Get-ADGroupMember -Identity \"$((Get-ADDomain).DomainSID)-520\" -Recursive",
+    "remediation_summary": "Remove the listed accounts from the group and let Tier-0 administrators create GPOs. Check who owns the existing GPOs and give those that are linked an administrator as owner (kad reports owners and rights on GPOs in its Group Policy rules).",
+    "remediation_cli": "Remove-ADGroupMember -Identity \"$((Get-ADDomain).DomainSID)-520\" -Members <account>",
+    "remediation_gui": "1. In Active Directory Users and Computers open Users > Group Policy Creator Owners > Members. 2. Remove everyone but the administrators who create GPOs. 3. In Group Policy Management check the owner on the Details tab of the GPOs these accounts created.",
+    "validation_cmd": "Get-ADGroupMember -Identity \"$((Get-ADDomain).DomainSID)-520\" -Recursive",
+    "references": [
+      "Microsoft Learn: Active Directory security groups (Group Policy Creator Owners)",
+      "MITRE ATT&CK T1078.002: Domain Accounts",
+      "MITRE ATT&CK T1484.001: Group Policy Modification"
     ]
   }
 ]

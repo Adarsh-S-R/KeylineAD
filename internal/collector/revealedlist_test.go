@@ -35,7 +35,8 @@ func TestRODCRevealedUsersWithoutTheConstructedList(t *testing.T) {
 func collectRODC(t *testing.T, attrs map[string][]string) model.DomainController {
 	t.Helper()
 	types := map[string]uint32{"distinguishedName": adexplorer.TypeDN, "objectClass": adexplorer.TypeObjectClass,
-		"objectCategory": adexplorer.TypeDN, "objectSid": adexplorer.TypeOctets, "userAccountControl": adexplorer.TypeInteger}
+		"objectCategory": adexplorer.TypeDN, "objectSid": adexplorer.TypeOctets, "userAccountControl": adexplorer.TypeInteger,
+		"pwdLastSet": adexplorer.TypeLargeInt, "primaryGroupID": adexplorer.TypeInteger}
 	rodc := adexplorer.WriteEntry{"distinguishedName": {"CN=RODC01,OU=Domain Controllers,DC=corp,DC=local"}, "objectClass": {"top", "computer"},
 		"objectCategory": {"CN=Computer,CN=Schema,CN=Configuration,DC=corp,DC=local"}, "sAMAccountName": {"RODC01$"}, "dNSHostName": {"rodc01.corp.local"}, "userAccountControl": {"83890176"},
 		"objectSid": {string(fdTestSID(1001))}}
@@ -65,4 +66,18 @@ func collectRODC(t *testing.T, attrs map[string][]string) model.DomainController
 		t.Fatalf("dcs: %+v %v", dcs, err)
 	}
 	return dcs[0]
+}
+
+// The rules on a DC's own account need more than its name.
+func TestDCAccountAttributesAreKept(t *testing.T) {
+	dc := collectRODC(t, map[string][]string{"pwdLastSet": {"133600000000000000"}, "primaryGroupID": {"521"}, "servicePrincipalName": {"HOST/rodc01.corp.local"}})
+	if dc.PasswordLastSet == nil || dc.PasswordLastSet.Format("2006-01-02") != "2024-05-12" {
+		t.Errorf("PasswordLastSet: %v", dc.PasswordLastSet)
+	}
+	if len(dc.SPNs) != 1 || dc.SPNs[0] != "HOST/rodc01.corp.local" {
+		t.Errorf("SPNs: %q", dc.SPNs)
+	}
+	if dc.PrimaryGroupID != 521 {
+		t.Errorf("PrimaryGroupID: %d", dc.PrimaryGroupID)
+	}
 }
