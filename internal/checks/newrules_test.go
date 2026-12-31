@@ -55,8 +55,15 @@ func TestSysvolReplicationHealth(t *testing.T) {
 	alWant(t, "same", "kad-dir-026", d, model.OutcomeSecure)
 	d.DCs[1].SysvolVersions["{A}"] = 2
 	alWant(t, "behind", "kad-dir-026", d, model.OutcomeVulnerable, "Baseline", "2", "3")
+	d.GPOs = append(d.GPOs, model.GPO{GUID: "{B}", Name: "Restricted"})
+	d.DCs[0].SysvolVersions["{B}"] = 1
+	d.DCs[1].SysvolVersions["{A}"] = 3
+	alWant(t, "one file unread", "kad-dir-026", d, model.OutcomeNotEvaluable)
 	d.DCs[1].SysvolVersions["{A}"] = -1
 	alWant(t, "missing", "kad-dir-026", d, model.OutcomeVulnerable, "missing")
+	// no DC has any of the files: the copies agree, and nothing was compared
+	d.DCs[0].SysvolVersions["{A}"], d.DCs[1].SysvolVersions["{A}"] = -1, -1
+	alWant(t, "nowhere", "kad-dir-026", d, model.OutcomeNotEvaluable)
 }
 
 func TestWritableDCInDMZ(t *testing.T) {
@@ -70,4 +77,33 @@ func TestWritableDCInDMZ(t *testing.T) {
 	alWant(t, "read-only", "kad-dir-024", d, model.OutcomeSecure)
 	d.DMZSites = []string{"nowhere"}
 	alWant(t, "unknown site", "kad-dir-024", d, model.OutcomeNotEvaluable)
+}
+
+// Precedence holds in a domain without member computers: the DCs still get one winner.
+func TestOverriddenSettingWithoutMemberComputers(t *testing.T) {
+	const wu = `software\policies\microsoft\windows\windowsupdate\`
+	gpo := func(off uint32) model.GPO {
+		return model.GPO{RegistrySettings: map[string]interface{}{wu + "wuserver": "https://wsus",
+			wu + "donotenforceenterprisetlscertpinningforupdatedetection": off}}
+	}
+	d := alLinked(gpo(0), gpo(1))
+	d.Computers = nil
+	d.DCs = []model.DomainController{alDC("DC1")}
+	alWant(t, "overridden", "kad-cfg-026", d, model.OutcomeNotEvaluable)
+	d = alLinked(gpo(1), gpo(0))
+	d.Computers = nil
+	d.DCs = []model.DomainController{alDC("DC1")}
+	alWant(t, "wins", "kad-cfg-026", d, model.OutcomeVulnerable, "first")
+}
+
+// A principal with several entries is one finding, whatever its first entry grants.
+func TestBitLockerReaderListedOnce(t *testing.T) {
+	d := alData()
+	d.BitLockerRecoveryACLs = []model.ObjectACL{{ObjectDN: "CN=r,CN=WS1," + alRoot, ACEs: []model.ACE{
+		{PrincipalSID: alEve, IsAllow: true, AccessMask: 0x4}, // list contents only
+		{PrincipalSID: alEve, IsAllow: true, AccessMask: 0xF01FF},
+	}}}
+	if r := Registry["kad-cfg-034"](d); len(r.AffectedObjects) != 1 {
+		t.Errorf("%d findings:\n%s", len(r.AffectedObjects), alNames(r))
+	}
 }

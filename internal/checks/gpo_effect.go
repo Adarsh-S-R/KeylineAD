@@ -45,12 +45,12 @@ func cachedGPOEffect(data *model.ScanData) *gpoEffect {
 	return c.gpoEffect
 }
 
-// newGPOEffect works out the chains. Without link scope or computers each GPO stands alone. So does
-// one linked to a site: which member computers sit there is not known.
+// newGPOEffect works out the chains. Without link scope, or with no DC or computer at all, each GPO
+// stands alone. So does one linked to a site: which member computers sit there is not known.
 func newGPOEffect(data *model.ScanData) *gpoEffect {
 	e := &gpoEffect{applied: appliedGPOs(data)}
 	alone := func(g model.GPO) { e.chains = append(e.chains, []model.GPO{g}) }
-	if !data.GPLinkScopeCollected || len(data.Computers) == 0 {
+	if !data.GPLinkScopeCollected || len(data.Computers) == 0 && len(data.DCs) == 0 {
 		for _, g := range e.applied {
 			alone(g)
 		}
@@ -93,6 +93,11 @@ func newGPOEffect(data *model.ScanData) *gpoEffect {
 		if c.IsEnabled && c.DN != "" && !isDC[strings.ToLower(c.DN)] {
 			visit(c.DN, c.SID, false)
 		}
+	}
+	// With no member computer yet, the next one joined to the default container shows what
+	// members get: a policy on the DCs' OU says nothing about them.
+	if len(data.Computers) == 0 && data.Domain != nil && data.Domain.FQDN != "" {
+		visit("CN=Computers,DC="+strings.ReplaceAll(data.Domain.FQDN, ".", ",DC="), "", false)
 	}
 	return e
 }

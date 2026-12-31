@@ -8,6 +8,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-ldap/ldap/v3"
 
@@ -93,9 +94,11 @@ func parseReplNeighbor(v string) (model.ReplNeighbor, bool) {
 	return model.ReplNeighbor{NC: x.NC, Source: source, LastSuccess: x.Success, LastResult: x.Result, Failures: x.Failures}, true
 }
 
+// sysvolProbeBudget bounds the session with one DC: a domain can have thousands of GPOs.
+const sysvolProbeBudget = 10 * time.Minute
+
 // RunSysvolVersionProbes reads each GPO's GPT.INI version from every DC's own SYSVOL. Copies that
-// differ between DCs show that SYSVOL replication is not working. A DC stays unread when any file
-// could not be read for a reason other than being absent.
+// differ between DCs show that SYSVOL replication is not working.
 func (c *Client) RunSysvolVersionProbes(dcs []model.DomainController, gpos []model.GPO, cfg model.ScanConfig) {
 	if len(gpos) == 0 {
 		return
@@ -109,27 +112,34 @@ func (c *Client) RunSysvolVersionProbes(dcs []model.DomainController, gpos []mod
 		if host == "" {
 			continue
 		}
-		versions, err := readGPTVersions(host, gpos, cfg, pcfg)
+		sess, err := dialAuthSMBFor(host, cfg, pcfg.Timeout, sysvolProbeBudget)
 		if isSMBLogonRefused(err) {
-			return
+			return // more logons only lock the account
 		}
-		if err == nil {
-			dcs[i].SysvolVersions = versions
+		if err != nil {
+			continue
 		}
+		if share, err := sess.Mount(`\\` + host + `\SYSVOL`); err == nil {
+			versions := gptVersions(cfg.Domain, gpos, func(name string) ([]byte, error) {
+				f, err := share.Open(name)
+				if err != nil {
+					return nil, err
+				}
+				defer f.Close()
+				return io.ReadAll(io.LimitReader(f, 64<<10))
+			})
+			if len(versions) > 0 {
+				dcs[i].SysvolVersions = versions
+			}
+			_ = share.Umount()
+		}
+		_ = sess.Logoff()
 	}
 }
 
-func readGPTVersions(host string, gpos []model.GPO, cfg model.ScanConfig, pcfg ProbeConfig) (map[string]int, error) {
-	sess, err := dialAuthSMB(host, cfg, pcfg.Timeout)
-	if err != nil {
-		return nil, err
-	}
-	defer sess.Logoff()
-	share, err := sess.Mount(`\\` + host + `\SYSVOL`)
-	if err != nil {
-		return nil, err
-	}
-	defer share.Umount()
+// gptVersions returns each GPO's version by policy GUID, -1 where the file is absent. A GPO whose
+// file could not be read or parsed is left out.
+func gptVersions(domain string, gpos []model.GPO, read func(string) ([]byte, error)) map[string]int {
 	out := map[string]int{}
 	for _, g := range gpos {
 		// The folder is named by the policy GUID, as the last part of gPCFileSysPath.
@@ -137,23 +147,14 @@ func readGPTVersions(host string, gpos []model.GPO, cfg model.ScanConfig, pcfg P
 		if !strings.HasPrefix(dir, "{") {
 			dir = "{" + strings.Trim(g.GUID, "{}") + "}"
 		}
-		f, err := share.Open(cfg.Domain + `\Policies\` + dir + `\GPT.INI`)
+		raw, err := read(domain + `\Policies\` + dir + `\GPT.INI`)
 		if errors.Is(err, fs.ErrNotExist) {
 			out[g.GUID] = -1
-			continue
+		} else if v, ok := parseGPTVersion(raw); err == nil && ok {
+			out[g.GUID] = v
 		}
-		if err != nil {
-			return nil, err
-		}
-		raw, err := io.ReadAll(io.LimitReader(f, 64<<10))
-		f.Close()
-		v, ok := parseGPTVersion(raw)
-		if err != nil || !ok {
-			return nil, errors.New("GPT.INI could not be read")
-		}
-		out[g.GUID] = v
 	}
-	return out, nil
+	return out
 }
 
 func parseGPTVersion(raw []byte) (int, bool) {

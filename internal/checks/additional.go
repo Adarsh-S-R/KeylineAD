@@ -377,7 +377,7 @@ func registerAdditionalChecks() {
 				ot := strings.ToLower(a.ObjectType)
 				onAttr := ot == "" || strings.Contains(ot, bitlockerGUID)
 				sid := a.PrincipalSID
-				if !read[sid] && !ctrl[sid] && !full[sid] {
+				if _, seen := names[sid]; !seen {
 					order = append(order, sid)
 				}
 				if names[sid] == "" {

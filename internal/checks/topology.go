@@ -91,7 +91,7 @@ func checkReplication(data *model.ScanData) model.CheckResult {
 // checkSysvolHealth compares the version of each GPO's files between the DCs' SYSVOL copies.
 func checkSysvolHealth(data *model.ScanData) model.CheckResult {
 	var affected []model.AffectedObject
-	read := false
+	read, found := false, false
 	dcs := model.RealDCs(data.DCs)
 	for _, g := range data.GPOs {
 		var states []string
@@ -101,7 +101,7 @@ func checkSysvolHealth(data *model.ScanData) model.CheckResult {
 			if !ok {
 				continue
 			}
-			read = true
+			read, found = true, found || v >= 0
 			versions = append(versions, v)
 			state := "version " + fmt.Sprint(v)
 			if v < 0 {
@@ -122,7 +122,15 @@ func checkSysvolHealth(data *model.ScanData) model.CheckResult {
 	if !read {
 		return notProbed(data, "SYSVOL copies", "no DC's SYSVOL could be read over SMB", "require --profile full")
 	}
-	return secureOnReadDCs(data, "SYSVOL", func(dc model.DomainController) bool { return dc.SysvolVersions != nil })
+	if !found {
+		return notEvaluable("no GPT.INI was found on any DC: there was nothing to compare")
+	}
+	return secureOnReadDCs(data, "GPT.INI of every GPO", func(dc model.DomainController) bool {
+		return dc.SysvolVersions != nil && !slices.ContainsFunc(data.GPOs, func(g model.GPO) bool {
+			_, ok := dc.SysvolVersions[g.GUID]
+			return !ok
+		})
+	})
 }
 
 // checkWSUSPinning can only show pinning turned off. That it is enforced also takes certificates
@@ -135,6 +143,9 @@ func checkWSUSPinning(data *model.ScanData) model.CheckResult {
 	server := func(g model.GPO) (string, bool) {
 		u, _ := g.RegistrySettings[wuKey+"wuserver"].(string)
 		return strings.ToLower(strings.TrimSpace(u)), strings.TrimSpace(u) != ""
+	}
+	if !slices.ContainsFunc(appliedGPOs(data), func(g model.GPO) bool { _, ok := server(g); return ok }) {
+		return notEvaluable("WSUS not configured by GPO")
 	}
 	setting := func(name string) func(model.GPO) (uint32, bool) {
 		return func(g model.GPO) (uint32, bool) { return gpoRegDWORD(g, wuKey+name) }
@@ -154,5 +165,5 @@ func checkWSUSPinning(data *model.ScanData) model.CheckResult {
 	if len(affected) > 0 {
 		return vulnerable(len(affected), affected...)
 	}
-	return notEvaluable("no policy turns WSUS certificate pinning off; whether clients hold the pinned certificates cannot be read from AD or SYSVOL")
+	return notEvaluable("no policy turns pinning off for an HTTPS WSUS server; whether clients hold the pinned certificates cannot be read from AD or SYSVOL (an http:// server is kad-cfg-021)")
 }
