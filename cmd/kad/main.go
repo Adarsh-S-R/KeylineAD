@@ -1206,6 +1206,10 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	cov.UnreadACLs = unreadACLs
 	failed("ACLs", "Permissions on some critical directory objects could not be read ("+checks.ACLKindNames(unreadACLs)+"); rules that found nothing in the rest were not evaluated.", aclErr)
 	data.ACLs = acls
+	control, unreadControl, controlErr := c.CollectControlACLs()
+	cov.UnreadACLs = append(cov.UnreadACLs, unreadControl...)
+	failed("ACLs of containers and forest settings", "Permissions on some containers and settings could not be read ("+checks.ACLKindNames(unreadControl)+"); rules that found nothing in the rest were not evaluated.", controlErr)
+	data.ACLs = append(data.ACLs, control...)
 	if cfg != nil && cfg.AllACLs {
 		term.Printf("[*] Collecting DACLs for all users, groups and computers...\n")
 		more, moreErr := c.CollectAllObjectACLs(data.ACLs)
@@ -1213,6 +1217,26 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		data.ACLs = append(data.ACLs, more...)
 		cov.AllACLs = moreErr == nil
 	}
+
+	// Groups that hold rights are worth taking over; --all-acls has read them all.
+	groupsRead := map[string]bool{}
+	readGroupACLs := func() {
+		if cov.AllACLs {
+			return
+		}
+		acl.ResolveScanPrincipals(data) // names the attributes of the forest's own schema GUIDs
+		var sids []string
+		for _, sid := range checks.GroupsWithRights(data) {
+			if !groupsRead[sid] {
+				groupsRead[sid] = true
+				sids = append(sids, sid)
+			}
+		}
+		more, groupErr := c.CollectGroupACLs(sids, data.ACLs)
+		failed("ACLs of groups that hold rights", "Permissions on some groups that hold rights could not be read.", groupErr)
+		data.ACLs = append(data.ACLs, more...)
+	}
+	readGroupACLs()
 
 	wmiFilters, wmiErr := c.CollectWMIFilters()
 	failed("WMI filters", "Group Policy WMI filters could not be read; WMI filter rules were not evaluated and filtered GPOs were treated as applying.", wmiErr)
@@ -1281,6 +1305,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		term.Printf("[+] Host sweep: %d/%d reachable (%d sessions, %d local-group memberships)\n",
 			sw.Reachable, sw.Attempted, sw.Sessions, sw.LocalGroups)
 		cov.HostSweep = sw.Reachable > 0
+		readGroupACLs() // the sweep shows which groups are local administrators
 		if sw.Attempted > 0 && sw.Reachable < sw.Attempted {
 			cov.Notes = append(cov.Notes, fmt.Sprintf("Host sweep reached %d of %d hosts.", sw.Reachable, sw.Attempted))
 		}

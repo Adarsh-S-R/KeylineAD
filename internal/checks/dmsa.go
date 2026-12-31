@@ -113,10 +113,25 @@ func fdCheckLinkedDMSA(data *model.ScanData) model.CheckResult {
 }
 
 // fdCheckKDSReaders: non-Tier-0 principals can read KDS root key data (or grant themselves
-// read): Golden gMSA / Golden dMSA, every gMSA and dMSA password computed offline.
+// read): Golden gMSA / Golden dMSA, every gMSA and dMSA password computed offline. The containers of
+// the keys count too, and any user can read their permissions; by default only Enterprise Admins and
+// SYSTEM can change them (Microsoft, forest-wide updates, operations 95 and 96).
 func fdCheckKDSReaders(data *model.ScanData) model.CheckResult {
 	if fromBloodHound(data) {
 		return notEvaluable("KDS root keys are not in BloodHound data")
+	}
+	r := dmsa.Analyze(data)
+	var out []model.AffectedObject
+	for _, g := range r.KDSReaders {
+		what := "KDS root key"
+		if g.ObjectKind == "kdscontainer" {
+			what = "the container of the KDS root keys,"
+		}
+		out = append(out, model.AffectedObject{ID: g.PrincipalSID, Type: "kdsrootkey", DN: g.ObjectDN,
+			DisplayName: fmt.Sprintf("%s: %s on %s %s", aclPrincipalName(data, g.PrincipalSID, g.PrincipalName), g.Right, what, fdShortDN(g.ObjectDN))})
+	}
+	if len(out) > 0 {
+		return vulnerable(len(out), out...)
 	}
 	if !data.KDSRootKeysCollected {
 		return notEvaluable("KDS root keys not collected")
@@ -127,16 +142,7 @@ func fdCheckKDSReaders(data *model.ScanData) model.CheckResult {
 		}
 		return notEvaluable("no KDS root key visible to the scanning account; by default only forest-root Domain Admins, Enterprise Admins and SYSTEM can see them (rescan with such an account)")
 	}
-	r := dmsa.Analyze(data)
-	if len(r.KDSReaders) == 0 {
-		return secure()
-	}
-	var out []model.AffectedObject
-	for _, g := range r.KDSReaders {
-		out = append(out, model.AffectedObject{ID: g.PrincipalSID, Type: "kdsrootkey", DN: g.ObjectDN,
-			DisplayName: fmt.Sprintf("%s: %s on KDS root key %s", g.PrincipalName, g.Right, fdShortDN(g.ObjectDN))})
-	}
-	return vulnerable(len(out), out...)
+	return secure()
 }
 
 // fdPatchSummary describes the CVE-2025-53779 state of the Windows Server 2025 DCs.

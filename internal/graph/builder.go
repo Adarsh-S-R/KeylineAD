@@ -825,8 +825,9 @@ func build(data *model.ScanData) *Graph {
 
 	// ObjectACLs (Domain root, AdminSDHolder, PKI containers, privileged users/groups)
 	for _, objACL := range data.ACLs {
-		if objACL.ObjectType == "pkiother" {
-			continue // judged by the ESC5 rule; control over it is not control of the domain
+		switch objACL.ObjectType {
+		case "pkiother", "schemaobject", "kds", "dfsr":
+			continue // judged by their own rules; no edge says what control over them leads to
 		}
 		tgtID := dnToID[strings.ToLower(objACL.ObjectDN)]
 		tgtName := objACL.ObjectDN
@@ -1069,11 +1070,11 @@ func build(data *model.ScanData) *Graph {
 		emitInheritable("OU:"+strings.ToUpper(ou.DN), ou.DN, "ou", "OU", ou.Name, ou.InheritableACEs)
 	}
 	for _, o := range data.ACLs {
-		if o.ObjectType != "domain" || len(o.InheritableACEs) == 0 {
+		if o.ObjectType != "domain" && o.ObjectType != "container" || len(o.InheritableACEs) == 0 {
 			continue
 		}
-		if domID := dnToID[strings.ToLower(o.ObjectDN)]; domID != "" {
-			emitInheritable(domID, o.ObjectDN, "domain", "domain", nodeMap[domID].Name, o.InheritableACEs)
+		if id := dnToID[strings.ToLower(o.ObjectDN)]; id != "" {
+			emitInheritable(id, o.ObjectDN, o.ObjectType, o.ObjectType, nodeMap[id].Name, o.InheritableACEs)
 		}
 	}
 

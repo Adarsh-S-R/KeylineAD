@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -76,5 +77,34 @@ func TestDomainRootInheritOnlyGenericAllIsNotControlOfTheDomain(t *testing.T) {
 	}
 	if !targets[dom+"-1101"] || !targets["OU:OU=STAFF,DC=CORP,DC=LAB"] || targets[dom+"-1102"] {
 		t.Errorf("want bob and OU Staff (ann through the OU), got %v", targets)
+	}
+}
+
+// Control of the default Computers container that flows to what is in it reaches every computer
+// there, through the container.
+func TestComputersContainerControlReachesComputers(t *testing.T) {
+	const dom = "S-1-5-21-1-1-1"
+	g := Build(&model.ScanData{
+		Domain:   &model.DomainInfo{FQDN: "corp.lab", SID: dom},
+		Accounts: []model.Account{{SAMAccountName: "eve", SID: dom + "-1100", DN: "CN=eve,OU=Staff,DC=corp,DC=lab", IsEnabled: true}},
+		Computers: []model.Computer{{Name: "PC1", SID: dom + "-1300", DN: "CN=PC1,CN=Computers,DC=corp,DC=lab", IsEnabled: true},
+			{Name: "PC2", SID: dom + "-1301", DN: "CN=PC2,OU=Staff,DC=corp,DC=lab", IsEnabled: true}},
+		ACLs: []model.ObjectACL{
+			{ObjectDN: "CN=Computers,DC=corp,DC=lab", ObjectType: "container", InheritableACEs: []model.ACE{
+				{PrincipalSID: dom + "-1100", IsAllow: true, AccessMask: 0xF01FF, InheritOnly: true, Inheritable: true}}},
+			{ObjectDN: "CN=DFSR-GlobalSettings,CN=System,DC=corp,DC=lab", ObjectType: "dfsr", ACEs: []model.ACE{
+				{PrincipalSID: dom + "-1100", IsAllow: true, AccessMask: 0xF01FF}}},
+		},
+	})
+	from := map[string][]string{}
+	for _, e := range g.Edges {
+		from[e.Source] = append(from[e.Source], e.Kind+" "+e.Target)
+	}
+	const box = "ACL:CN=COMPUTERS,DC=CORP,DC=LAB"
+	if got := from[dom+"-1100"]; !slices.Contains(got, "GenericAll "+box) || len(got) != 1 {
+		t.Errorf("edges of eve: %v, want only GenericAll on the container", got)
+	}
+	if got := from[box]; len(got) != 1 || got[0] != "Contains "+dom+"-1300" {
+		t.Errorf("edges of the container: %v, want Contains PC1", got)
 	}
 }

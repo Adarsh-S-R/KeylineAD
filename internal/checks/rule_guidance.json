@@ -1438,10 +1438,10 @@
   {
     "id": "kad-cfg-031",
     "name": "Unprivileged Control over OUs and GPO Links",
-    "description": "A non-Tier-0 principal holds explicit full control, generic write, WriteDacl, WriteOwner, or a write to all properties, gPLink or gPOptions on an OU (or the same rights flowing to its child OUs), so it can link a malicious GPO, block inheritance or take over everything beneath it. When the right covers every kind of object below the OU but not the OU itself, and no child OU inherits it, no GPO can be linked with it: the line then names the users, computers and groups it reaches. Delegations that flow to computer objects under an OU holding domain controllers are reported too, since they give control of the DCs. Ordinary delegations scoped to users or computers elsewhere are not flagged.",
+    "description": "A non-Tier-0 principal holds explicit full control, generic write, WriteDacl, WriteOwner, or a write to all properties, gPLink or gPOptions on an OU (or the same rights flowing to its child OUs), so it can link a malicious GPO, block inheritance or take over everything beneath it. When the right covers every kind of object below the OU but not the OU itself, and no child OU inherits it, no GPO can be linked with it: the line then names the users, computers and groups it reaches. Delegations that flow to computer objects under an OU holding domain controllers are reported too, since they give control of the DCs. Ordinary delegations scoped to users or computers elsewhere are not flagged. The default Users and Computers containers are judged the same way (no GPO can be linked to them).",
     "hacker_insight": "Check for WriteProperty on gPLink or GenericAll/WriteDacl on OUs, then link an attacker-controlled GPO or take over child objects. This provides a direct path to domain-wide configuration control.",
     "verification_cmd": "(Get-Acl 'AD:\\<OU DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
-    "remediation_summary": "Remove direct ACEs for non-admin principals on OUs; use scoped delegation groups limited to the intended object classes.",
+    "remediation_summary": "Remove direct ACEs for non-admin principals on OUs and on the Users and Computers containers; use scoped delegation groups limited to the intended object classes.",
     "remediation_cli": "dsacls \"<OU DN>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Right-click OU > Properties > Security. 3. Remove unnecessary principals or restrict permissions to specific object types.",
     "validation_cmd": "(Get-Acl 'AD:\\<OU DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
@@ -2258,17 +2258,19 @@
   {
     "id": "kad-pam-043",
     "name": "Non-Tier-0 Principals Can Read KDS Root Keys (Golden gMSA / Golden dMSA)",
-    "description": "A KDS root key object (msKds-ProvRootKey under CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services in the configuration partition) grants a non-Tier-0 principal read access to its attributes, full control, WriteDacl, WriteOwner or ownership. The default DACL gives access only to Domain Admins and Enterprise Admins of the forest root and SYSTEM. kad reads only the object's DACL, never the key data. Non-admin scans usually cannot see these objects at all, so the rule is Not evaluable unless a key is visible.",
+    "description": "A KDS root key object (msKds-ProvRootKey under CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services in the configuration partition) grants a non-Tier-0 principal read access to its attributes, full control, WriteDacl, WriteOwner or ownership. The default DACL gives access only to Domain Admins and Enterprise Admins of the forest root and SYSTEM. The containers of the keys count too: whoever can change their permissions can give themselves read access to every key, and whoever can create a key there can have the DCs use one they know. By default only Enterprise Admins and SYSTEM can change them, and every user can read their permissions. kad reads only DACLs, never the key data. Non-admin scans usually cannot see the keys, so without a finding on the containers the rule is then Not evaluable.",
     "hacker_insight": "With msKds-RootKeyData an attacker computes the password of every gMSA and dMSA in the forest offline (Golden gMSA, Golden dMSA; the dMSA password ID has only 1,024 possible values), at any time and without touching the accounts. Microsoft does not treat it as a vulnerability, so the only control is who can read the key.",
     "verification_cmd": "Get-ADObject -SearchBase \"CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Filter * | % { (Get-Acl \"AD:$($_.DistinguishedName)\").Access }",
-    "remediation_summary": "Restore the default DACL on every KDS root key (Domain Admins and Enterprise Admins of the forest root and SYSTEM only) and add a SACL auditing reads so access raises event 4662.",
+    "remediation_summary": "Restore the default DACL on every KDS root key (Domain Admins and Enterprise Admins of the forest root and SYSTEM only) and on its containers (Enterprise Admins and SYSTEM), and add a SACL auditing reads so access raises event 4662.",
     "remediation_cli": "dsacls \"CN=<key-guid>,CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services,CN=Configuration,DC=<forest>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Open ADSI Edit, connect to the Configuration naming context. 2. Go to CN=Services > CN=Group Key Distribution Service > CN=Master Root Keys. 3. For each key, Properties > Security > Advanced: remove non-Tier-0 entries and fix the owner. 4. Add an auditing entry for read access.",
     "validation_cmd": "Rescan as a forest-root Domain Admin and confirm kad-pam-043 is Secure",
     "references": [
       "Semperis: Golden dMSA, authentication bypass for delegated managed service accounts",
       "Semperis: Golden gMSA attack",
-      "Microsoft [MS-ADSC] msKds-ProvRootKey class (default security descriptor)"
+      "Microsoft [MS-ADSC] msKds-ProvRootKey class (default security descriptor)",
+      "ANSSI AD security checklist: vuln1_permissions_gmsa_keys, vuln2_permissions_gmsa_keys",
+      "Microsoft Learn: Forest-Wide Updates (operations 95 and 96, default permissions of the containers)"
     ]
   },
   {
@@ -3085,6 +3087,86 @@
       "Microsoft Learn: Active Directory security groups (Group Policy Creator Owners)",
       "MITRE ATT&CK T1078.002: Domain Accounts",
       "MITRE ATT&CK T1484.001: Group Policy Modification"
+    ]
+  },
+  {
+    "id": "kad-pam-055",
+    "name": "Schema Can Be Changed by Non-Tier-0 Principals",
+    "description": "A principal outside Tier 0 can change the schema: full control, generic write, WriteDacl, WriteOwner, a property write, object creation or ownership on the schema container, or on one of the schema objects kad reads (the classes user, inetOrgPerson, computer, group, organizationalUnit, container, groupPolicyContainer, managed service accounts, certificate templates and enrollment services, and the LAPS password and KDS key attributes). By default only Schema Admins change the schema. Accounts that no longer exist are not listed. Schema objects other than these are not read.",
+    "hacker_insight": "The defaultSecurityDescriptor of a class is stamped on every new object of that class. Whoever can edit it for users, groups or GPOs gets control of everything created from then on, and existing objects take it over when an administrator restores the default permissions. Clearing the confidential bit in searchFlags makes a LAPS password readable to anyone with ordinary read access. Schema changes replicate to the whole forest and additions cannot be deleted.",
+    "verification_cmd": "$s = (Get-ADRootDSE).schemaNamingContext; (Get-Acl \"AD:$s\").Access; Get-ADObject -SearchBase $s -LDAPFilter '(|(lDAPDisplayName=user)(lDAPDisplayName=group)(lDAPDisplayName=computer)(lDAPDisplayName=groupPolicyContainer))' | % { (Get-Acl \"AD:$($_.DistinguishedName)\").Access | ? { -not $_.IsInherited } }",
+    "remediation_summary": "Remove the entry and set the owner back to Schema Admins. Then compare defaultSecurityDescriptor of the listed classes with the values in Microsoft's AD schema reference, because an earlier change stays after the permission is gone.",
+    "remediation_cli": "dsacls \"CN=Schema,CN=Configuration,DC=<forest root>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. Open ADSI Edit and connect to the Schema naming context. 2. Open Properties > Security > Advanced on the schema container, or on the class that is named. 3. Remove the entry and check the owner. 4. Check defaultSecurityDescriptor of the class.",
+    "validation_cmd": "Rescan and confirm kad-pam-055 is Secure",
+    "references": [
+      "ANSSI AD security checklist: vuln1_permissions_schema, vuln2_permissions_schema",
+      "Microsoft Learn: Default Security Descriptor",
+      "Microsoft Learn: Active Directory Security Groups (Schema Admins)"
+    ]
+  },
+  {
+    "id": "kad-pam-056",
+    "name": "DFSR Settings of SYSVOL Can Be Changed by Non-Tier-0 Principals",
+    "description": "A principal outside Tier 0 can change the DFSR settings that replicate SYSVOL: full control, generic write, WriteDacl, WriteOwner, a property write, object creation or ownership on CN=DFSR-GlobalSettings,CN=System, on its Domain System Volume replication group, or on the DFSR-LocalSettings of a DC. By default these objects give full control to Domain Admins, SYSTEM and the DC or administrator that created them, and read to Authenticated Users. Replication groups of file servers are not judged, and accounts that no longer exist are not listed. The rule is Not evaluable when SYSVOL is not replicated by DFSR.",
+    "hacker_insight": "SYSVOL holds the GPO files and logon scripts that every domain member runs. Whoever controls its replication group can add a member of their own or point a DC at another folder, and so replicate changed GPO files to every DC.",
+    "verification_cmd": "Get-ADObject -SearchBase \"CN=DFSR-GlobalSettings,CN=System,$((Get-ADDomain).DistinguishedName)\" -Filter * | % { (Get-Acl \"AD:$($_.DistinguishedName)\").Access }",
+    "remediation_summary": "Remove the entry, set the owner to Domain Admins, and check the members of the Domain System Volume group: only DCs belong there.",
+    "remediation_cli": "dsacls \"CN=DFSR-GlobalSettings,CN=System,<domain DN>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. Open ADSI Edit > Default naming context > CN=System > CN=DFSR-GlobalSettings. 2. Open Properties > Security > Advanced on the object that is named. 3. Remove the entry and check the owner. 4. Compare CN=Topology below CN=Domain System Volume with the list of DCs.",
+    "validation_cmd": "Rescan and confirm kad-pam-056 is Secure",
+    "references": [
+      "ANSSI AD security checklist: vuln1_permissions_dfsr_sysvol, vuln2_permissions_dfsr_sysvol",
+      "Microsoft AD schema: ms-DFSR-GlobalSettings and ms-DFSR-LocalSettings classes (default security descriptor)"
+    ]
+  },
+  {
+    "id": "kad-pam-057",
+    "name": "Everyone Can Take Over Users, Computers or Groups",
+    "description": "A group that every user or every computer is in (Everyone, Authenticated Users, Domain Users, Domain Computers, Domain Guests, Pre-Windows 2000 Compatible Access, or an ordinary group with one of these as a member) holds a right that takes over users, computers or groups outside Tier 0: full control, generic write, WriteDacl, WriteOwner, a password reset, all extended rights, or a write to the group members, key credentials, servicePrincipalName, altSecurityIdentities, scriptPath or RBCD attribute. There is one line per holder and right with the number of objects and the place they are in, for grants on the domain root, OUs and the Users and Computers containers as well as on the objects themselves. Windows gives none of these rights by default.",
+    "hacker_insight": "Any stolen account will do, and any user can usually create a computer account that is in Domain Computers. Write access to a computer gives administrator access to it through resource-based constrained delegation or a key credential; write access to a user gives a password reset, a key credential or a targeted Kerberoast.",
+    "verification_cmd": "(Get-Acl 'AD:\\<DN>').Access | ? { $_.IdentityReference -match 'Everyone|Authenticated Users|Domain Users|Domain Computers' -and $_.ActiveDirectoryRights -match 'GenericAll|Write|ExtendedRight' }",
+    "remediation_summary": "Remove the write permission from the broad group. Where a process needs it, give it to a group made for that process, on the OU it works in and for one object class only.",
+    "remediation_cli": "dsacls \"<DN>\" /R \"<DOMAIN>\\<group>\"",
+    "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Open Properties > Security > Advanced on the OU or object that is named. 3. Remove the entry of the broad group. An inherited entry names the parent it comes from.",
+    "validation_cmd": "Rescan with --all-acls and confirm kad-pam-057 is Secure",
+    "references": [
+      "ASD: Detecting and mitigating Active Directory compromises (remove write permissions on objects from Domain Computers)",
+      "BloodHound: GenericWrite, WriteSPN and AddKeyCredentialLink edges",
+      "SpecterOps: An ACE Up the Sleeve"
+    ]
+  },
+  {
+    "id": "kad-pam-058",
+    "name": "Groups That Hold Rights Can Be Taken Over by Non-Tier-0 Principals",
+    "description": "A principal outside Tier 0 can add members to, own, or rewrite the permissions of a group that is sensitive or holds rights itself, and so gets what the group has. Sensitive groups are those that Microsoft Defender for Identity treats as sensitive and that are not Tier 0 already (Group Policy Creator Owners, the read-only DC groups, Network Configuration Operators, Incoming Forest Trust Builders, Exchange's own groups) and DnsAdmins. The other groups are those that kad finds with control of a Tier-0 object, OU, GPO, account or group, a gMSA password, a LAPS password or local administrator access. Each line says what the group can do. Not listed: an ordinary group that inherits its right over an ordinary group from an OU (delegated group administration), the manager in managedBy who may edit the member list, and the group's own members. Certificate template rights are not counted among what a group holds.",
+    "hacker_insight": "Adding an account to the group is quiet and gives every right the group has at the next logon. A group that is not in the usual list of admin groups is rarely watched.",
+    "verification_cmd": "$g = Get-ADGroup '<group>' -Properties managedBy; (Get-Acl \"AD:$($g.DistinguishedName)\") | Select-Object Owner -ExpandProperty Access",
+    "remediation_summary": "Decide who runs the group, give that right to administrators of the same tier as what the group controls, remove the other entries and set the owner to Domain Admins.",
+    "remediation_cli": "dsacls \"<group DN>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Open the group > Properties > Security > Advanced. 3. Remove the entry of the principal that is named and check the owner. 4. Check Managed By.",
+    "validation_cmd": "Rescan and confirm kad-pam-058 is Secure",
+    "references": [
+      "Microsoft Defender for Identity: Ensure non-admin identities cannot have WriteDACL permissions on sensitive groups",
+      "Microsoft Defender for Identity: entity tags (groups sensitive by default)",
+      "SpecterOps: An ACE Up the Sleeve"
+    ]
+  },
+  {
+    "id": "kad-pam-059",
+    "name": "Single Accounts Hold Takeover Rights over Other Accounts",
+    "description": "One ordinary user, computer or service account, not a group, holds a right that takes over other users or computers outside Tier 0: full control, generic write, WriteDacl, WriteOwner, a password reset on users, or a write to key credentials, servicePrincipalName, altSecurityIdentities, scriptPath or the RBCD attribute. There is one line per holder and right with the number of objects. Not listed because Windows or Microsoft's own setup steps give them: what the creator of a computer account gets, a password reset and account restriction writes on computers (domain join accounts), full control of failover cluster computer objects, and Entra Connect accounts. A single account's control of a whole OU is kad-cfg-031, and over groups kad-pam-058. Rights that ordinary groups hold are in the attack graph only.",
+    "hacker_insight": "A right given to one account is easy to forget: it stays when the person changes jobs and shows up in no group review. A write to servicePrincipalName allows a targeted Kerberoast of a user, or SPN-jacking of a computer when another host has constrained delegation to one of its services.",
+    "verification_cmd": "(Get-Acl 'AD:\\<DN>').Access | ? { -not $_.IsInherited } | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType",
+    "remediation_summary": "Remove rights that nobody can explain. Where the account needs the right (a provisioning service, say), give it through a group, on one OU and one object class, and protect the account like the accounts it controls.",
+    "remediation_cli": "dsacls \"<DN>\" /R \"<DOMAIN>\\<account>\"",
+    "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Open Properties > Security > Advanced on the object or OU that is named. 3. Remove the entry of the account, or replace it with a group.",
+    "validation_cmd": "Rescan with --all-acls and confirm kad-pam-059 is Secure",
+    "references": [
+      "SpecterOps: An ACE Up the Sleeve",
+      "Semperis: SPN-jacking, an edge case in WriteSPN abuse",
+      "Microsoft Learn: Active Directory domain join permissions",
+      "Microsoft Learn: Prestage cluster computer objects in AD DS"
     ]
   }
 ]

@@ -243,6 +243,11 @@ var CheckCatalog = []CheckMeta{
 	{"kad-pam-051", "Privileged Accounts Whose Password Never Expires", "Tier-0 and Delegation", model.SeverityModerate, 3, 2, true},
 	{"kad-pam-052", "Ordinary Accounts in Group Policy Creator Owners", "Tier-0 and Delegation", model.SeverityModerate, 3, 1, true},
 	{"kad-pam-053", "Constrained Delegation to Hosts That Do Not Exist", "Tier-0 and Delegation", model.SeverityModerate, 3, 1, true},
+	{"kad-pam-055", "Schema Can Be Changed by Non-Tier-0 Principals", "Tier-0 and Delegation", model.SeverityHigh, 6, 2, true},
+	{"kad-pam-056", "DFSR Settings of SYSVOL Can Be Changed by Non-Tier-0 Principals", "Tier-0 and Delegation", model.SeverityHigh, 6, 2, true},
+	{"kad-pam-057", "Everyone Can Take Over Users, Computers or Groups", "Tier-0 and Delegation", model.SeverityHigh, 6, 2, true},
+	{"kad-pam-058", "Groups That Hold Rights Can Be Taken Over by Non-Tier-0 Principals", "Tier-0 and Delegation", model.SeverityHigh, 6, 2, false},
+	{"kad-pam-059", "Single Accounts Hold Takeover Rights over Other Accounts", "Tier-0 and Delegation", model.SeverityModerate, 3, 3, false},
 }
 
 // AllChecks returns every rule in the catalog.

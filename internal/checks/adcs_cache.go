@@ -41,6 +41,8 @@ type runCache struct {
 	enroll   map[enrollKey]enrollAnswer
 	// templates counts the templates per identity: an answer is kept only for one that is unique.
 	templates map[templateID]int
+	// delegations is the shared pass over all permissions (delegation.go).
+	delegations *delegations
 }
 
 var runCaches struct {

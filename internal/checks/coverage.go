@@ -64,7 +64,8 @@ func withoutGPOFiles(data *model.ScanData) *model.ScanData {
 // aclKindNames names the kinds of model.Coverage.UnreadACLs.
 var aclKindNames = map[string]string{"domain": "the domain root", "adminsdholder": "AdminSDHolder",
 	"ou": "the Domain Controllers OU", "schema": "the schema", "pki": "certificate services objects",
-	"admins": "privileged groups and users"}
+	"admins": "privileged groups and users", "containers": "the Users and Computers containers",
+	"kds": "the KDS root key containers", "dfsr": "the DFSR settings of SYSVOL", "schemaobjects": "the schema's classes"}
 
 // ACLKindNames lists kinds in plain words.
 func ACLKindNames(kinds []string) string {
@@ -85,6 +86,12 @@ var aclRules = map[string][]string{
 	"kad-pam-026":    {"domain"},
 	"kad-cfg-004":    {"domain"},
 	"kad-cfg-063":    {"domain"},
+	"kad-cfg-031":    {"containers"},
+	"kad-pam-043":    {"kds"},
+	"kad-pam-055":    {"schema", "schemaobjects"},
+	"kad-pam-056":    {"dfsr"},
+	"kad-pam-057":    {"domain", "containers"},
+	"kad-pam-059":    {"domain", "containers"},
 	"kad-dir-027":    {"adminsdholder"},
 	"kad-adcs-esc5":  {"pki"},
 	"kad-adcs-esc14": {"admins"},

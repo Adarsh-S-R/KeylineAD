@@ -32,6 +32,7 @@ const (
 	GUIDPrecededByLink = "a0945b2b-57a2-43bd-b327-4d112a4e8bd1" // msDS-ManagedAccountPrecededByLink
 	GUIDDelegatedState = "2f5c138a-bd38-4016-88b4-0ec87cbb4919" // msDS-DelegatedMSAState
 	GUIDKdsRootKeyData = "26627c27-08a2-0a40-a1b1-8dce85b42993" // msKds-RootKeyData
+	GUIDKdsRootKey     = "aa02fd41-17e0-4f18-8687-b2239649736b" // msKds-ProvRootKey class
 	ws2025Build        = 26100
 	badSuccessorFixUBR = 4946 // KB5063878, CVE-2025-53779
 	badSuccessorHotUBR = 4851 // KB5064010 hotpatch build listed for CVE-2025-53779
@@ -70,7 +71,7 @@ type Grant struct {
 	PrincipalSID  string
 	PrincipalName string
 	ObjectDN      string
-	ObjectKind    string // "ou" | "dmsa" | "kdsrootkey"
+	ObjectKind    string // "ou" | "dmsa" | "kdsrootkey" | "kdscontainer"
 	Right         string
 }
 
@@ -106,7 +107,7 @@ type Result struct {
 	Creators []Grant
 	Links    []Link
 	// KDSReaders are non-Tier-0 principals that can read (or grant themselves read of) KDS
-	// root key data.
+	// root key data, or control the containers of the keys.
 	KDSReaders []Grant
 }
 
@@ -210,6 +211,34 @@ func Analyze(data *model.ScanData) Result {
 		}
 		if k.OwnerSID != "" && fdUntrusted(k.OwnerSID, priv) {
 			r.KDSReaders = append(r.KDSReaders, Grant{k.OwnerSID, fdName(k.OwnerSID, ""), k.DN, "kdsrootkey", "Owner"})
+		}
+	}
+	// The containers of the keys. Any user can read their permissions, unlike those of the keys.
+	holds := map[string]bool{} // one line per principal: the lower container inherits from the upper
+	for _, o := range data.ACLs {
+		if o.ObjectType != "kds" {
+			continue
+		}
+		add := func(sid, name, right string) {
+			if right != "" && !holds[sid] && fdUntrusted(sid, priv) {
+				holds[sid] = true
+				r.KDSReaders = append(r.KDSReaders, Grant{sid, fdName(sid, name), o.ObjectDN, "kdscontainer", right})
+			}
+		}
+		for _, a := range o.ACEs {
+			if a.IsAllow {
+				add(a.PrincipalSID, a.PrincipalName, fdKDSContainerRight(a, o.ObjectDN))
+			}
+		}
+		for _, a := range o.InheritableACEs {
+			if a.IsAllow && (a.InheritedObjectType == "" || strings.EqualFold(a.InheritedObjectType, GUIDKdsRootKey)) {
+				if right := fdKDSReadRight(a); right != "" {
+					add(a.PrincipalSID, a.PrincipalName, right+", inherited by the keys")
+				}
+			}
+		}
+		if acl.EffectiveOwnerAccess(o.ObjectType, o.ACEs, false, false).Implicit {
+			add(o.OwnerSID, "", "Owner")
 		}
 	}
 	r.KDSReaders = fdDedupe(r.KDSReaders)
@@ -336,6 +365,24 @@ func fdKDSReadRight(a model.ACE) string {
 		return "ReadProperty (all attributes)"
 	case m&0x10 != 0 && strings.Contains(ot, GUIDKdsRootKeyData):
 		return "ReadProperty (msKds-RootKeyData)"
+	}
+	return ""
+}
+
+// fdKDSContainerRight names a right that gives control of the KDS root keys in a container, or "":
+// a change of its permissions, which the keys inherit, or the creation of a key of one's own, which
+// DCs use once its msKds-UseStartTime is the highest (MS-GKDI, GetKey).
+func fdKDSContainerRight(a model.ACE, containerDN string) string {
+	m, ot := a.AccessMask, strings.ToLower(a.ObjectType)
+	switch {
+	case m&0x10000000 != 0 || m&0xF01FF == 0xF01FF:
+		return "GenericAll"
+	case m&0x40000 != 0:
+		return "WriteDacl"
+	case m&0x80000 != 0:
+		return "WriteOwner"
+	case m&0x1 != 0 && (ot == "" || strings.Contains(ot, GUIDKdsRootKey)) && strings.HasPrefix(strings.ToLower(containerDN), "cn=master root keys,"):
+		return "CreateChild"
 	}
 	return ""
 }
