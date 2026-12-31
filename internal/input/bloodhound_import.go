@@ -1996,6 +1996,18 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 	if data.Domain == nil {
 		return nil, fmt.Errorf("BloodHound archive/JSON contained no recognizable AD objects")
 	}
+	var missing []string
+	for _, k := range []struct {
+		name string
+		n    int
+	}{{"users", len(data.Accounts)}, {"computers", len(data.Computers) + len(data.DCs)}, {"groups", len(data.Groups)}} {
+		if k.n == 0 {
+			missing = append(missing, k.name)
+		}
+	}
+	if len(missing) > 0 {
+		cov.Notes = append(cov.Notes, "The import holds no "+strings.Join(missing, ", no ")+": upload the complete collection. Checks that need them are not evaluated.")
+	}
 	data.Coverage = cov
 	acl.ResolveScanPrincipals(data)
 	return data, nil

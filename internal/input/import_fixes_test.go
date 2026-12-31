@@ -274,7 +274,7 @@ func TestImportRefusesHighCompressionRatio(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "KEYLINEAD_IMPORT_MAX_RATIO") {
 			t.Errorf("%s: zip of %d bytes: err %v, want a compression-ratio refusal", what, len(z), err)
 		}
-		if d := time.Since(start); d > 2*time.Second {
+		if d := time.Since(start); d > 10*time.Second { // generous: CI runs with -race
 			t.Errorf("%s: refusal took %v", what, d)
 		}
 	}

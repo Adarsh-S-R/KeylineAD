@@ -851,7 +851,11 @@ func lapsReadersOfComputers(data *model.ScanData, priv map[string]bool, listed [
 	inherited := fromBloodHound(data)
 	where := map[string][]string{}
 	var out []model.AffectedObject
-	for _, o := range data.ACLs {
+	acls := slices.Clone(data.ACLs)
+	slices.SortStableFunc(acls, func(a, b model.ObjectACL) int {
+		return strings.Compare(strings.ToLower(a.ObjectDN), strings.ToLower(b.ObjectDN))
+	})
+	for _, o := range acls {
 		if o.ObjectType != "computer" {
 			continue
 		}

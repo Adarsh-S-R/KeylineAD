@@ -617,9 +617,9 @@ func newDelegations(data *model.ScanData) *delegations {
 				d.objects[k] = g
 			}
 			g.n++
-			if len(g.names) < 3 {
-				g.names = append(g.names, t.name)
-			}
+			// The three names first in order, so the line does not change with the order of the objects.
+			i, _ := slices.BinarySearch(g.names, t.name)
+			g.names = slices.Insert(g.names, i, t.name)[:min(len(g.names)+1, 3)]
 			for g.parent != "" && !dnUnderOrSame(o.ObjectDN, g.parent) {
 				g.parent = dnParent(g.parent)
 			}

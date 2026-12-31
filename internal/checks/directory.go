@@ -43,7 +43,8 @@ func registerDirectoryChecks() {
 		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		collected := map[string]bool{}
-		seen := map[string]bool{}
+		seen := map[string]int{}      // object and principal -> line in affected
+		rights := map[string]uint32{} // what its entries add up to
 		for _, a := range data.ACLs {
 			if !strings.Contains(strings.ToLower(a.ObjectDN), "cn=adminsdholder,") {
 				continue
@@ -52,7 +53,14 @@ func registerDirectoryChecks() {
 			priv := privOn(a.ObjectDN)
 			for _, ace := range a.ACEs {
 				key := strings.ToLower(a.ObjectDN) + "|" + ace.PrincipalSID
-				if !ace.IsAllow || ace.InheritOnly || seen[key] || !acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) {
+				if !ace.IsAllow || ace.InheritOnly || !acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) {
+					continue
+				}
+				if i, ok := seen[key]; ok {
+					o := &affected[i]
+					old := "(" + strings.Join(acl.AccessMaskNames(rights[key]), "|")
+					rights[key] |= ace.AccessMask
+					o.DisplayName = strings.Replace(o.DisplayName, old, "("+strings.Join(acl.AccessMaskNames(rights[key]), "|"), 1)
 					continue
 				}
 				note := ""
@@ -65,7 +73,7 @@ func registerDirectoryChecks() {
 						note += ". Privileged only as a member of a privileged group, but keeps this control after it leaves the group"
 					}
 				}
-				seen[key] = true
+				seen[key], rights[key] = len(affected), ace.AccessMask
 				name := ace.PrincipalName
 				if name == "" {
 					name = r1MemberName(data, ace.PrincipalSID)

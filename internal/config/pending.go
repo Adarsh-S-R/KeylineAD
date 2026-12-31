@@ -7,6 +7,7 @@ var PendingReasons = map[string]string{
 	"kad-dir-026":  "needs DFSR/SYSVOL replication state (WMI or RPC probe)",
 	"kad-dir-030":  "needs replication metadata from the DRS RPC interface",
 	"kad-cfg-026":  "needs WSUS client registry data that GPO files do not carry",
+	"kad-pam-025":  "tracked under kad-dir-027 (Non-Default Permissions on AdminSDHolder) to avoid double-counting",
 }
 
 // PendingReason returns why a rule is not evaluable yet, or a generic message.

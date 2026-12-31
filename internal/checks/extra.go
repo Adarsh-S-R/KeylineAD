@@ -704,14 +704,6 @@ func registerExtraChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// AdminSDHolder Writable by Non-Privileged Principals: kad-dir-027 already evaluates the exact same
-	// AdminSDHolder ACEs. Returning its result here too (the previous behavior) double-counted
-	// one real issue as two findings and scored its weight twice; this is tracked under
-	// kad-dir-027 alone.
-	Registry["kad-pam-025"] = func(data *model.ScanData) model.CheckResult {
-		return notEvaluable("tracked under kad-dir-027 (Non-Default Permissions on AdminSDHolder) to avoid double-counting")
-	}
-
 	// gMSA Password Readable by Non-Privileged Principals: a non-Tier-0 user, a broad group, or a
 	// non-Tier-0 group that holds users may read the password. Computers (the hosts that run the
 	// service) and groups made only of computers are the intended readers.

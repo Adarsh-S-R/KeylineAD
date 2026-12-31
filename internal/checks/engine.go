@@ -67,6 +67,11 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 				result = notEvaluable("the data holds no users, groups, computers or domain controllers")
 			}
 			if result.Outcome == model.OutcomeSecure {
+				if reason := missingObjects(meta.TestID, data); reason != "" {
+					result = notEvaluable(reason)
+				}
+			}
+			if result.Outcome == model.OutcomeSecure {
 				if reason := unreadACLs(meta.TestID, data); reason != "" {
 					result = notEvaluable(reason)
 				}

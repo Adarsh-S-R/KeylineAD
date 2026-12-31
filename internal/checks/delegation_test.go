@@ -239,7 +239,7 @@ func TestDelegationsThatAreFindings(t *testing.T) {
 		{"one account on two users", func(t *testing.T, d *model.ScanData) {
 			on("CN=asmith,"+dlgStaff, "(A;;WD;;;S-1-5-21-1-2-3-1201)")(t, d)
 			on("CN=jdoe,"+dlgStaff, "(A;;WD;;;S-1-5-21-1-2-3-1201)")(t, d)
-		}, map[string]string{"kad-pam-059": "PC1: WriteDacl on 2 users (jdoe, asmith) below " + dlgStaff}},
+		}, map[string]string{"kad-pam-059": "PC1: WriteDacl on 2 users (asmith, jdoe) below " + dlgStaff}},
 		{"SPN of a computer", on("CN=PC2,CN=Computers,"+dlgBase, "(OA;;WP;f3a64788-5306-11d1-a9c5-0000f80367c1;"+jdoe[2:]), map[string]string{"kad-pam-059": "jdoe: write to servicePrincipalName on computer PC2"}},
 		{"one account on the users of an OU", on(dlgStaff, "(A;CIIO;WD;;bf967aba-0de6-11d0-a285-00aa003049e2;S-1-5-21-1-2-3-1106)"), map[string]string{"kad-pam-059": "asmith: WriteDacl on users (3 there now) below OU Staff"}},
 		{"computer controls the Computers container", on("CN=Computers,"+dlgBase, "(A;CI;RPWPCRCCDCLCLORCWOWDSDDTSW;;;S-1-5-21-1-2-3-1201)"), map[string]string{"kad-cfg-031": "PC1 -> Computers"}},

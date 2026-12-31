@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -290,6 +291,10 @@ func registerPolicyChecks() {
 			// that sets only other [System Access] keys carries MinLength 0 and must not decide.
 			var first, winner *model.GPO
 			gpos := domainPolicyGPOs(data)
+			if !data.GPLinkScopeCollected {
+				gpos = linkedOrAll(data.DomainGPLinks, gpos)
+			}
+			unordered := !data.GPLinkScopeCollected && len(data.DomainGPLinks) == 0 && minLengthsDisagree(gpos)
 			for i := range gpos {
 				if gpos[i].PasswordPolicy == nil {
 					continue
@@ -303,6 +308,8 @@ func registerPolicyChecks() {
 				}
 			}
 			switch {
+			case unordered:
+				return notEvaluable("the GPOs set different minimum password lengths, and without link data it is not known which one applies to the domain")
 			case winner != nil:
 				decided = true
 				if winner.PasswordPolicy.MinLength < 14 {
@@ -529,4 +536,33 @@ func smbSigningSetting(g model.GPO) (on, set bool) {
 		return true, true
 	}
 	return false, false
+}
+
+// linkedOrAll is the GPOs of the enabled links, highest precedence first, or all of them when the
+// links are not known.
+func linkedOrAll(links []model.GPLink, gpos []model.GPO) []model.GPO {
+	if len(links) == 0 {
+		return gpos
+	}
+	links = slices.Clone(links)
+	slices.SortStableFunc(links, func(a, b model.GPLink) int { return a.Order - b.Order })
+	var out []model.GPO
+	for _, l := range links {
+		if i := slices.IndexFunc(gpos, func(g model.GPO) bool { return normGUID(g.GUID) == normGUID(l.GUID) }); i >= 0 && !l.Disabled {
+			out = append(out, gpos[i])
+		}
+	}
+	return out
+}
+
+// minLengthsDisagree reports whether some GPO sets a minimum length that passes and another one
+// that does not.
+func minLengthsDisagree(gpos []model.GPO) bool {
+	var weak, strong bool
+	for _, g := range gpos {
+		if p := g.PasswordPolicy; p != nil && p.MinLength > 0 {
+			weak, strong = weak || p.MinLength < 14, strong || p.MinLength >= 14
+		}
+	}
+	return weak && strong
 }
