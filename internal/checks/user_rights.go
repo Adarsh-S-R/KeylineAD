@@ -93,7 +93,7 @@ func checkDangerousRights(data *model.ScanData) model.CheckResult {
 	unknown := map[string]bool{}
 	perDC, _ := dcEffectiveGPOs(data)
 	for i, dc := range data.DCs {
-		if dc.AzureADKerberos {
+		if dc.IsEntraKerberos() {
 			continue
 		}
 		decided := map[string]bool{}

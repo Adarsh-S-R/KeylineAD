@@ -279,7 +279,7 @@ func (p *principalIndex) deleted(sid string) bool {
 func (p *principalIndex) kind(sid, dn string) holderKind {
 	key := sid
 	if p.multi { // another forest's own admins are trusted on its objects only
-		key = dnDomain(dn) + "|" + sid
+		key = acl.DNDomain(dn) + "|" + sid
 	}
 	if k, ok := p.kinds[key]; ok {
 		return k

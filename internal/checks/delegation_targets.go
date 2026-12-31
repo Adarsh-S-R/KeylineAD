@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -49,7 +50,7 @@ func delegationTargets(data *model.ScanData) func(spn string) delegationTarget {
 			set(hosts, n, t)
 			if short, _, dotted := strings.Cut(n, "."); dotted {
 				set(hosts, short, t)
-			} else if d := dnDomain(dn); n != "" && d != "" {
+			} else if d := acl.DNDomain(dn); n != "" && d != "" {
 				set(hosts, n+"."+d, t)
 			}
 		}
@@ -103,7 +104,7 @@ func delegationTargets(data *model.ScanData) func(spn string) delegationTarget {
 	inSites := map[string]bool{}
 	for _, s := range data.ADSites {
 		for _, dn := range s.DCDNs {
-			d := strings.ToLower(dnDomain(dn))
+			d := strings.ToLower(acl.DNDomain(dn))
 			inSites[d] = true
 			if n := firstRDN(dn); n != "" && !collected[d] {
 				foreign[d] = true

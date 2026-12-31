@@ -544,7 +544,7 @@ func bfsCypherPaths(
 				continue
 			}
 			nextNode, ok := nodeMap[e.Target]
-			if !ok {
+			if !ok || pm.attackOnly && !goEndsRoute(e, nextNode) {
 				continue
 			}
 			nextDepth := depth + 1

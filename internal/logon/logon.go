@@ -194,7 +194,7 @@ func (e *Evaluator) holders(i int, right string) (sids []string, gpo string, set
 
 func (e *Evaluator) skip(i int) bool {
 	dc := e.data.DCs[i]
-	return !e.ok || dc.AzureADKerberos || dc.IsRODC // RODCs are often run by branch staff on purpose
+	return !e.ok || dc.IsEntraKerberos() || dc.IsRODC // RODCs are often run by branch staff on purpose
 }
 
 // RemoteDesktop returns the principals passing keep that can open a Remote Desktop session on

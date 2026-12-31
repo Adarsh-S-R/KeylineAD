@@ -130,7 +130,9 @@ func IDs(fixes []Fix) []string {
 // build, for data without a build number (BloodHound imports). 0 when unknown.
 func BuildFromOSName(os string) int {
 	s := strings.ToLower(os)
-	if !strings.Contains(s, "windows server") {
+	// The words between are part of some editions: "Windows Storage Server 2012 R2", "Windows 2000
+	// Server", "Windows Server® 2008".
+	if !IsWindowsOS(s) || !strings.Contains(s, "server") {
 		return 0
 	}
 	switch {
@@ -146,7 +148,7 @@ func BuildFromOSName(os string) int {
 		return Build2012R2
 	case strings.Contains(s, "2012"):
 		return Build2012
-	case strings.Contains(s, "2008 r2"):
+	case strings.Contains(s, "2008 r2"), strings.Contains(s, "server 2011"): // Small Business and Home Server 2011
 		return 7601
 	case strings.Contains(s, "2008"):
 		return 6003

@@ -216,3 +216,24 @@ func TestBloodHoundImportGMSAAndEntraIDSyncSeparation(t *testing.T) {
 		t.Fatalf("expected EntraIDSyncDetected for AZUREADSSOACC$, got %+v", data.Domain)
 	}
 }
+
+// Only the names that Entra setup gives count: an ordinary account called aad_reports is no
+// synchronization account, and the sync service account is not the connector.
+func TestImportKnowsEntraAccountsByTheirFullName(t *testing.T) {
+	for sam, want := range map[string]struct {
+		sync      bool
+		connector string
+	}{
+		"MSOL_0b1c2d3e4f5a": {true, "MSOL_0b1c2d3e4f5a"}, "AAD_0b1c2d3e4f5a": {true, ""}, "aad_reports": {false, ""}, "sync_backup": {false, ""},
+	} {
+		data, err := ImportBloodHoundJSON([]byte(`{"meta": {"type": "users", "count": 1, "version": 5}, "data": [{"ObjectIdentifier": "S-1-5-21-1-2-3-2001",
+			"Properties": {"name": "` + sam + `@CORP.LOCAL", "samaccountname": "` + sam + `", "distinguishedname": "CN=` + sam + `,CN=Users,DC=corp,DC=local",
+			"domain": "CORP.LOCAL", "domainsid": "S-1-5-21-1-2-3", "enabled": true}}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data.Domain.EntraIDSyncDetected != want.sync || data.Domain.MSOnlineAccount != want.connector {
+			t.Errorf("%s: sync %v connector %q, want %+v", sam, data.Domain.EntraIDSyncDetected, data.Domain.MSOnlineAccount, want)
+		}
+	}
+}

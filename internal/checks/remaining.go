@@ -146,7 +146,7 @@ func auditOnDCs(data *model.ScanData, gap func([]model.GPO) string) ([]model.Aff
 	perDC, ok := dcEffectiveGPOs(data)
 	var affected []model.AffectedObject
 	for i, dc := range data.DCs {
-		if why := gap(perDC[i]); ok && why != "" && !dc.AzureADKerberos {
+		if why := gap(perDC[i]); ok && why != "" && !dc.IsEntraKerberos() {
 			affected = append(affected, fpDCObj(dc, why))
 		}
 	}
@@ -194,7 +194,7 @@ func checkNTLMv1OnDCs(data *model.ScanData) model.CheckResult {
 	var affected []model.AffectedObject
 	var unread, noDefault, other []string
 	for i, dc := range data.DCs {
-		if dc.AzureADKerberos {
+		if dc.IsEntraKerberos() {
 			continue
 		}
 		if dc.OperatingSystem != "" && !patchlevel.IsWindowsOS(dc.OperatingSystem) {
@@ -275,16 +275,40 @@ func rodcs(data *model.ScanData) []model.DomainController {
 	return out
 }
 
+// replicationPolicyUnread reports whether neither list of the RODC's password replication policy
+// was read. A new RODC has default groups in both. The Entra Kerberos object is no host.
+func replicationPolicyUnread(dc model.DomainController) bool {
+	return len(dc.RevealOnDemand) == 0 && len(dc.NeverReveal) == 0 && !dc.IsEntraKerberos()
+}
+
+func replicationPolicyReason(unread []string) string {
+	sort.Strings(unread)
+	return "the password replication policy of " + strings.Join(unread, ", ") + " (msDS-RevealOnDemandGroup, msDS-NeverRevealGroup) came back empty; an RODC has default entries in both, so it was not read"
+}
+
+// deniedRODCGroup returns the Denied RODC Password Replication Group (RID 572) of the domain the
+// RODC with the given DN is in, or nil.
+func deniedRODCGroup(data *model.ScanData, rodcDN string) *model.Group {
+	for i, g := range data.Groups {
+		if strings.HasSuffix(g.SID, "-572") && sameDomain(data, g.DN, rodcDN) {
+			return &data.Groups[i]
+		}
+	}
+	return nil
+}
+
+// sameDomain reports whether two objects are in one domain. Data of one domain is not compared.
+func sameDomain(data *model.ScanData, dn, other string) bool {
+	return len(data.ExtraDomains) == 0 || strings.EqualFold(acl.DNDomain(dn), acl.DNDomain(other))
+}
+
 // rodcDenied returns the test for whether the RODC may not cache the account or group with the
 // given DN: it is, directly or nested, in the RODC's msDS-NeverRevealGroup or in the Denied RODC
 // Password Replication Group. Deny wins over the allowed list.
 func rodcDenied(data *model.ScanData, dc model.DomainController) func(dn string) bool {
 	deny := append([]string(nil), dc.NeverReveal...)
-	for _, g := range data.Groups {
-		if strings.HasSuffix(g.SID, "-572") {
-			deny = append(deny, g.DN)
-			break
-		}
+	if g := deniedRODCGroup(data, dc.DN); g != nil {
+		deny = append(deny, g.DN)
 	}
 	dGroups, dMembers := r2Expand(data, deny)
 	memberOf := map[string][]string{}
@@ -476,7 +500,12 @@ func registerRemainingChecks() {
 		}
 		privGroups, privMembers := privScope(data)
 		var affected []model.AffectedObject
+		var unread []string
 		for _, dc := range rs {
+			if replicationPolicyUnread(dc) {
+				unread = append(unread, dcName(dc))
+				continue
+			}
 			denied := rodcDenied(data, dc)
 			for _, entry := range dc.RevealOnDemand {
 				aGroups, aMembers := r2Expand(data, []string{entry})
@@ -497,10 +526,13 @@ func registerRemainingChecks() {
 				}
 			}
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		return vulnerable(len(affected), affected...)
+		if len(unread) > 0 {
+			return notEvaluable(replicationPolicyReason(unread))
+		}
+		return secure()
 	}
 
 	// Privileged Credentials Cached on RODC. The deny list does not matter here: an account added to
@@ -512,7 +544,7 @@ func registerRemainingChecks() {
 		var unread []string
 		found := false
 		for _, dc := range rodcs(data) {
-			if dc.AzureADKerberos {
+			if dc.IsEntraKerberos() {
 				continue // the Entra Kerberos object caches nothing
 			}
 			found = true
@@ -705,7 +737,9 @@ func registerRemainingChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// LAPS Passwords Readable by Non-Privileged Principals (non-admin Control-Access on OUs or the domain root)
+	// LAPS Passwords Readable by Non-Privileged Principals: Control Access on a LAPS password
+	// attribute (what the LAPS delegation cmdlets grant), all extended rights or full control, on
+	// OUs, the domain root or, where an import shows it only there, on the computers.
 	Registry["kad-pam-026"] = func(data *model.ScanData) model.CheckResult {
 		lapsInUse := false
 		for _, c := range data.Computers {
@@ -720,7 +754,13 @@ func registerRemainingChecks() {
 		priv := privilegedSIDs(data)
 		risky := func(a model.ACE) bool {
 			return a.IsAllow && !a.IsInherited && untrustedPrincipal(a.PrincipalSID, priv) &&
-				(a.AccessMask&aceGenericAll != 0 || (a.AccessMask&aceExtRight != 0 && a.ObjectType == ""))
+				(a.AccessMask&aceGenericAll != 0 || (a.AccessMask&aceExtRight != 0 && (a.ObjectType == "" || lapsPasswordAttr(a.ObjectType))))
+		}
+		who := func(a model.ACE) string {
+			if ot := strings.ToLower(a.ObjectType); a.AccessMask&aceGenericAll == 0 && (strings.Contains(ot, "encrypted") || strings.Contains(ot, lapsEncryptedSet)) {
+				return r2PrincipalName(a) + " (encrypted password; reading it also takes a principal the LAPS policy lets decrypt it)"
+			}
+			return r2PrincipalName(a)
 		}
 		// LAPS read delegations on OUs are usually inherit-only ACEs scoped to computer objects,
 		// so they live in InheritableACEs.
@@ -741,13 +781,13 @@ func registerRemainingChecks() {
 				}
 				if !seen[a.PrincipalSID] && risky(a) && toComputers(a) {
 					seen[a.PrincipalSID] = true
-					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: r2PrincipalName(a) + " -> " + ou.Name, DN: ou.DN})
+					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: who(a) + " -> " + ou.Name, DN: ou.DN})
 				}
 			}
 			for _, a := range ou.InheritableACEs {
 				if !seen[a.PrincipalSID] && risky(a) && toComputers(a) {
 					seen[a.PrincipalSID] = true
-					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: r2PrincipalName(a) + " -> computers in " + ou.Name, DN: ou.DN})
+					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: who(a) + " -> computers in " + ou.Name, DN: ou.DN})
 				}
 			}
 		}
@@ -761,7 +801,7 @@ func registerRemainingChecks() {
 			for _, a := range o.InheritableACEs {
 				if !seen[a.PrincipalSID] && risky(a) && toComputers(a) {
 					seen[a.PrincipalSID] = true
-					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "domain", DisplayName: r2PrincipalName(a) + " -> computers in the whole domain", DN: o.ObjectDN})
+					affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "domain", DisplayName: who(a) + " -> computers in the whole domain", DN: o.ObjectDN})
 				}
 			}
 			if !flagsKnown {
@@ -773,11 +813,99 @@ func registerRemainingChecks() {
 				}
 			}
 		}
+		affected = append(affected, lapsReadersOfComputers(data, priv, affected)...)
 		if len(affected) == 0 {
+			if n := unnamedLAPSGrant(data, priv); n != "" {
+				return notEvaluable("the schema GUIDs of the LAPS attributes were not read, and " + n + " may read an attribute of computers that is not known to kad")
+			}
 			return secure()
 		}
 		return vulnerable(len(affected), affected...)
 	}
+}
+
+// lapsEncryptedSet is the property set ms-LAPS-Encrypted-Password-Attributes.
+const lapsEncryptedSet = "f3531ec6-6330-4f8e-8d39-7a671fbac605"
+
+// lapsPasswordAttr reports whether an ACE's object type names an attribute that holds a LAPS
+// password, or the property set of the encrypted ones. The GUIDs of the attributes come from the
+// forest's schema (model.ScanData.SchemaAttributeNames).
+func lapsPasswordAttr(objectType string) bool {
+	ot := strings.ToLower(objectType)
+	for _, n := range []string{"ms-mcs-admpwd", "mslaps-password", "mslaps-encrypted", lapsEncryptedSet} {
+		if strings.HasPrefix(ot, n) || strings.Contains(ot, "("+n) {
+			return !strings.Contains(ot, "expirationtime")
+		}
+	}
+	return false
+}
+
+// lapsReadersOfComputers lists who may read the LAPS password of single computers, one line per
+// principal, without those the rule already lists for a container above the computer. BloodHound
+// records an OU's delegation only on the computers it reaches.
+func lapsReadersOfComputers(data *model.ScanData, priv map[string]bool, listed []model.AffectedObject) []model.AffectedObject {
+	above := map[string][]string{}
+	for _, o := range listed {
+		above[o.ID] = append(above[o.ID], o.DN)
+	}
+	inherited := fromBloodHound(data)
+	where := map[string][]string{}
+	var out []model.AffectedObject
+	for _, o := range data.ACLs {
+		if o.ObjectType != "computer" {
+			continue
+		}
+		for _, a := range o.ACEs {
+			if !a.IsAllow || a.IsInherited && !inherited || a.AccessMask&aceExtRight == 0 || !lapsPasswordAttr(a.ObjectType) ||
+				!untrustedPrincipal(a.PrincipalSID, priv) || fgUnderAny(o.ObjectDN, above[a.PrincipalSID]) {
+				continue
+			}
+			on := where[a.PrincipalSID]
+			if len(on) == 0 {
+				out = append(out, model.AffectedObject{ID: a.PrincipalSID, Type: "computer", DisplayName: r2PrincipalName(a), DN: o.ObjectDN})
+			}
+			if name := fdShortDN(o.ObjectDN); !slices.Contains(on[max(0, len(on)-1):], name) {
+				where[a.PrincipalSID] = append(on, name)
+			}
+		}
+	}
+	for i, o := range out {
+		on := where[o.ID]
+		out[i].DisplayName += fmt.Sprintf(" -> %d computer(s): %s", len(on), r1Join(on, 3))
+	}
+	return out
+}
+
+// unnamedLAPSGrant names a principal outside Tier 0 with Control Access on one attribute of the
+// computers below an OU or the domain root, when the scan could not name the forest's LAPS
+// attributes.
+func unnamedLAPSGrant(data *model.ScanData, priv map[string]bool) string {
+	if len(data.SchemaAttributeNames) > 0 || fromBloodHound(data) {
+		return ""
+	}
+	find := func(aces []model.ACE) string {
+		for _, a := range aces {
+			// A right kad knows is stored as "name (GUID)"; both bits together only fit an attribute.
+			if a.IsAllow && a.AccessMask&aceExtRight != 0 && a.AccessMask&aceReadProp != 0 && len(a.ObjectType) == 36 &&
+				strings.EqualFold(a.InheritedObjectType, "computer") && untrustedPrincipal(a.PrincipalSID, priv) {
+				return r2PrincipalName(a)
+			}
+		}
+		return ""
+	}
+	for _, ou := range data.OUs {
+		if n := find(ou.InheritableACEs); n != "" {
+			return n
+		}
+	}
+	for _, o := range data.ACLs {
+		if o.ObjectType == "domain" {
+			if n := find(o.InheritableACEs); n != "" {
+				return n
+			}
+		}
+	}
+	return ""
 }
 
 // aceInheritanceFlagsKnown reports whether the scan carries ACE inheritance flags at all. kad's

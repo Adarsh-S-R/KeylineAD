@@ -24,17 +24,20 @@ func notProbed(data *model.ScanData, what, why, need string) model.CheckResult {
 	return notEvaluable(what + " " + need)
 }
 
+func dcName(dc model.DomainController) string {
+	if dc.Hostname == "" {
+		return dc.DN
+	}
+	return dc.Hostname
+}
+
 // dcsNotRead names the real DCs (not the Entra Kerberos object) for which read reports that the
 // value was not collected: unreachable, or registry or share access refused.
 func dcsNotRead(data *model.ScanData, read func(model.DomainController) bool) []string {
 	var out []string
 	for _, dc := range model.RealDCs(data.DCs) {
 		if !read(dc) {
-			name := dc.Hostname
-			if name == "" {
-				name = dc.DN
-			}
-			out = append(out, name)
+			out = append(out, dcName(dc))
 		}
 	}
 	sort.Strings(out)

@@ -3,6 +3,7 @@ package graph
 import (
 	"strings"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -27,6 +28,8 @@ type multiDomain struct {
 	domains     []mdDomain
 	bySID       map[string]string // domain SID (upper) -> FQDN (upper)
 	byFQDN      map[string]string // FQDN (upper) -> domain SID (upper)
+	// forestOf returns the forest the object with the given DN belongs to.
+	forestOf func(dn string) *acl.Forest
 }
 
 func newMultiDomain(data *model.ScanData, primaryFQDN string) *multiDomain {
@@ -50,6 +53,7 @@ func newMultiDomain(data *model.ScanData, primaryFQDN string) *multiDomain {
 		add(primaryFQDN, data.Domain.SID, data.DomainGPLinks, true)
 	}
 	if data != nil {
+		md.forestOf = acl.ForestsOf(data)
 		for _, d := range data.ExtraDomains {
 			add(d.FQDN, d.SID, d.GPLinks, false)
 		}
@@ -105,7 +109,8 @@ func (md *multiDomain) domainSIDFor(sid string) string {
 }
 
 // isPriv reports whether sid is a Tier-0 principal of any collected domain (see
-// isPrivPrincipalSID: domain-relative RIDs count only under a domain the input covers).
+// isPrivPrincipalSID: domain-relative RIDs count only under a domain the input covers). The admins
+// of a partner forest that was not collected are ordinary foreign principals.
 func (md *multiDomain) isPriv(sid string) bool {
 	if sid == "" {
 		return false
@@ -113,6 +118,9 @@ func (md *multiDomain) isPriv(sid string) bool {
 	if p := sidDomainPrefix(sid); p != "" {
 		if _, ok := md.bySID[p]; ok {
 			return isPrivPrincipalSID(sid, sid[:strings.LastIndex(sid, "-")])
+		}
+		if md.foreignTo(sid, "") {
+			return false
 		}
 	}
 	primarySID := ""
@@ -122,6 +130,18 @@ func (md *multiDomain) isPriv(sid string) bool {
 		}
 	}
 	return isPrivPrincipalSID(sid, primarySID)
+}
+
+// foreignTo reports whether sid is a principal of another forest than the object with the given DN,
+// and not in a privileged group of the object's forest. Its rights on the object are a finding even
+// when it is an admin in its own forest.
+func (md *multiDomain) foreignTo(sid, dn string) bool {
+	p := sidDomainPrefix(sid)
+	if p == "" || md.forestOf == nil {
+		return false
+	}
+	f := md.forestOf(dn)
+	return f.Scope.Membership(p) == acl.DomainForeign && !f.SIDs[sid]
 }
 
 // groupID is goGroupID, except that a BUILTIN group of a domain other than the primary one gets

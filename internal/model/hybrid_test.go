@@ -14,12 +14,15 @@ func TestParseEntraConnectDescription(t *testing.T) {
 }
 
 func TestHybridAccountRole(t *testing.T) {
-	for sam, want := range map[string]bool{"MSOL_0b1c2d3e4f5a": true, "Sync_AADC01_1a2b3c": true, "AZUREADSSOACC$": true, "ADSyncMSA1a2b3$": true, "msol": false, "bob": false, "AAD_": false} {
+	for sam, want := range map[string]bool{"MSOL_0b1c2d3e4f5a": true, "Sync_AADC01_1a2b3c": true, "AZUREADSSOACC$": true, "ADSyncMSA1a2b3$": true, "msol": false, "bob": false, "AAD_": false,
+		"AAD_0b1c2d3e4f5a": true, "ADSyncMSA_1a2b$": true, "provAgentgMSA$": true,
+		// Ordinary accounts that only start like one.
+		"aad_reports": false, "AAD_Admin": false, "sync_backup": false, "Sync_printers_berlin": false} {
 		if got := HybridAccountRole(sam) != ""; got != want {
 			t.Errorf("%s: got %v", sam, got)
 		}
 	}
-	if !IsEntraConnectorAccount("MSOL_abc") || IsEntraConnectorAccount("AZUREADSSOACC$") {
+	if !IsEntraConnectorAccount("MSOL_abc") || !IsEntraConnectorAccount("provAgentgMSA$") || IsEntraConnectorAccount("AZUREADSSOACC$") || IsEntraConnectorAccount("sync_backup") {
 		t.Fatal("connector detection")
 	}
 }

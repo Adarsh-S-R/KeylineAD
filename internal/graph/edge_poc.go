@@ -153,6 +153,9 @@ func edgePoC(kind string, src, tgt *Node) shellCmd {
 		case "Domain":
 			return cmdf("impacket-secretsdump '%s/%s:<pass>@<dc>' -just-dc-ntlm", me.domain, me.user)
 		case "Computer":
+			if tgt.Props["isDC"] == true {
+				return steps("# Resetting a DC's own password breaks its replication: never on a live domain", resetPassword())
+			}
 			return readLAPS()
 		}
 		return resetPassword()

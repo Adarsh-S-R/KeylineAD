@@ -29,8 +29,11 @@ func init() {
 			if o.ObjectType == "domain" && len(o.ACEs) > 0 {
 				evaluated = true
 				name := "domain root"
-				if data.Domain != nil && data.Domain.FQDN != "" {
-					name = "domain root " + data.Domain.FQDN
+				if dom := acl.DNDomain(o.ObjectDN); dom != "" {
+					if info := domainOfDN(data, o.ObjectDN); info != nil && strings.EqualFold(info.FQDN, dom) {
+						dom = info.FQDN
+					}
+					name += " " + dom
 				}
 				cs = append(cs, container{o.ObjectDN, name, "domain", o.ACEs})
 			}
@@ -135,6 +138,9 @@ func init() {
 				forest[strings.ToLower(strings.TrimSuffix(t.TrustPartner, "."))] = true
 			}
 		}
+		for _, d := range data.Domain.ForestDomains { // also those this domain has no direct trust with
+			forest[strings.ToLower(d)] = true
+		}
 		hosts := fgDomainHosts(data)
 		known := map[string]bool{}
 		for _, g := range data.GPOs {
@@ -214,7 +220,7 @@ func init() {
 				continue
 			}
 			collected = true
-			sv, ok := others[strings.ToLower(dnDomain(g.DN))]
+			sv, ok := others[strings.ToLower(acl.DNDomain(g.DN))]
 			if !ok {
 				sv = own
 			}

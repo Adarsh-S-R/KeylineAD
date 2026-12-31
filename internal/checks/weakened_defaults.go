@@ -71,7 +71,7 @@ func checkWeakenedDefaults(data *model.ScanData) model.CheckResult {
 		}
 		for _, dc := range data.DCs {
 			isDC[strings.ToLower(dc.DN)] = true
-			if g := winner(dc.DN, dc.SID, true); g != "" && !dc.AzureADKerberos {
+			if g := winner(dc.DN, dc.SID, true); g != "" && !dc.IsEntraKerberos() {
 				dcs[g] = append(dcs[g], dc.Hostname)
 			}
 		}

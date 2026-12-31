@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Scan config
 type ScanConfig struct {
@@ -566,6 +569,20 @@ type SysvolACL struct {
 	ACEs     []ACE  `json:"aces,omitempty"`
 }
 
+// SecurityOption returns a security option by its registry path in any case: the security template
+// keeps the path as whatever wrote it spelled it, and the registry does not tell cases apart.
+func (g GPO) SecurityOption(key string) (string, bool) {
+	if v, ok := g.SecurityOptions[key]; ok {
+		return v, true
+	}
+	for k, v := range g.SecurityOptions {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
 // GPOLocalGroup is one local-group setting of a GPO.
 type GPOLocalGroup struct {
 	// GroupSID is the BUILTIN group's SID: S-1-5-32-544 Administrators, -555 Remote Desktop
@@ -806,6 +823,10 @@ type DomainInfo struct {
 	// logon hours expire"): true when sessions may go on after the logon hours of a user end. nil =
 	// not read.
 	ForceLogoffOff *bool `json:"forceLogoffOff,omitempty"`
+
+	// ForestDomains are the DNS names of all domains of the forest, from their crossRef objects.
+	// Trusts show only the domain's direct neighbours.
+	ForestDomains []string `json:"forestDomains,omitempty"`
 
 	// GPLinks are the GPOs linked at this domain's root. Only ExtraDomains entries use it: the
 	// primary domain's links are ScanData.DomainGPLinks.

@@ -42,13 +42,13 @@ func registerDirectoryChecks() {
 	Registry["kad-dir-027"] = func(data *model.ScanData) model.CheckResult {
 		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
-		collected := false
+		collected := map[string]bool{}
 		seen := map[string]bool{}
 		for _, a := range data.ACLs {
 			if !strings.Contains(strings.ToLower(a.ObjectDN), "cn=adminsdholder,") {
 				continue
 			}
-			collected = true
+			collected[strings.ToLower(acl.DNDomain(a.ObjectDN))] = true
 			priv := privOn(a.ObjectDN)
 			for _, ace := range a.ACEs {
 				key := strings.ToLower(a.ObjectDN) + "|" + ace.PrincipalSID
@@ -78,11 +78,22 @@ func registerDirectoryChecks() {
 				})
 			}
 		}
-		if !collected {
+		if len(collected) == 0 {
 			return notEvaluable("AdminSDHolder ACL not collected")
 		}
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
+		}
+		if len(data.ExtraDomains) > 0 {
+			var missing []string
+			for _, info := range collectedDomains(data) {
+				if info != nil && info.FQDN != "" && !collected[strings.ToLower(info.FQDN)] {
+					missing = append(missing, info.FQDN)
+				}
+			}
+			if len(missing) > 0 {
+				return notEvaluable("AdminSDHolder ACL not collected in " + strings.Join(missing, ", ") + "; nothing found in the other domains")
+			}
 		}
 		return secure()
 	}
@@ -271,7 +282,7 @@ func registerDirectoryChecks() {
 	// account). Detected by those objects, not by DC SPNs: the E3514235-... SPN is the DRS
 	// replication SPN every writable DC carries.
 	Registry["kad-dir-010"] = func(data *model.ScanData) model.CheckResult {
-		if data.Domain == nil || !data.Domain.EntraIDSyncDetected {
+		if data.Domain == nil || !data.Domain.EntraIDSyncDetected && !hySyncRole(data) {
 			return notEvaluable("no Entra ID sync detected")
 		}
 		for _, dc := range data.DCs {
@@ -340,21 +351,23 @@ func registerDirectoryChecks() {
 		if !haveACLs {
 			return notEvaluable("DNS zone container ACLs not collected")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
+		dnsAdmins := map[string]bool{} // full control on zones by design
 		for _, g := range data.Groups {
-			if strings.EqualFold(g.SAMAccountName, "DnsAdmins") && g.SID != "" { // full control on zones by design
-				priv[g.SID] = true
+			if strings.EqualFold(g.SAMAccountName, "DnsAdmins") && g.SID != "" {
+				dnsAdmins[g.SID] = true
 			}
 		}
 		var affected []model.AffectedObject
 		for _, z := range data.DNSZones {
 			var broad, other []string
+			priv := privOn(z.DN)
 			seen := map[string]bool{}
 			for _, ace := range z.ACEs {
 				if !ace.IsAllow || ace.InheritOnly || ace.AccessMask&0x1 == 0 || seen[ace.PrincipalSID] {
 					continue
 				}
-				if !untrustedPrincipal(ace.PrincipalSID, priv) {
+				if dnsAdmins[ace.PrincipalSID] || !untrustedPrincipal(ace.PrincipalSID, priv) {
 					continue
 				}
 				ot := strings.ToLower(ace.ObjectType)

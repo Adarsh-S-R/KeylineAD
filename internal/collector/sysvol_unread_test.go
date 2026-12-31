@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -306,5 +307,57 @@ func TestSysvolPermissionsThatCannotBeRead(t *testing.T) {
 		if !ok || cut != c.cut || len(acls) == 0 {
 			t.Errorf("%s: %d read, cut %v, ok %v", c.name, len(acls), cut, ok)
 		}
+	}
+}
+
+// Scripts beyond the depth and number kad reads are a gap, not "nothing found".
+func TestLogonScriptsBeyondTheLimitsAreAGap(t *testing.T) {
+	const deep = "a/b/c/d/e/f/g"
+	fs := faultyShare()
+	fs.files["corp.local/scripts/"+deep+"/map.bat"] = netUse
+	_, res, err := readShare(t, fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Gaps.Netlogon || !strings.Contains(res.Gaps.Beyond, `scripts\a\b\c\d\e\f\g (kad reads`) {
+		t.Errorf("fetched over SMB: %+v", res.Gaps)
+	}
+
+	root := t.TempDir()
+	write := func(rel string) {
+		p := filepath.Join(root, "scripts", filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("rem"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	walk := func() SysvolGaps {
+		res, err := WalkSYSVOL(root, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Gaps
+	}
+	if err := os.MkdirAll(filepath.Join(root, "Policies"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range netlogonMaxScripts {
+		write(fmt.Sprintf("s%d.bat", i))
+	}
+	if g := walk(); g.Netlogon {
+		t.Errorf("as many scripts as kad reads: %+v", g)
+	}
+	write("zz.bat")
+	if g := walk(); !g.Netlogon || !strings.Contains(g.Beyond, "kad reads 5000 scripts") {
+		t.Errorf("one script more: %+v", g)
+	}
+	if err := os.Remove(filepath.Join(root, "scripts", "zz.bat")); err != nil {
+		t.Fatal(err)
+	}
+	write(deep + "/map.bat")
+	if g := walk(); !g.Netlogon {
+		t.Errorf("a script in a deep folder of a local copy: %+v", g)
 	}
 }

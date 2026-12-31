@@ -360,9 +360,10 @@ func registerAdditionalChecks() {
 		if len(data.BitLockerRecoveryACLs) == 0 && !scannerIsAdmin(data) {
 			return notEvaluable("no BitLocker recovery object is visible to the scanning account; by default only administrators can see them (rescan with a Domain Admin account)")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		for _, o := range data.BitLockerRecoveryACLs {
+			priv := privOn(o.ObjectDN)
 			read := map[string]bool{}
 			ctrl := map[string]bool{}
 			full := map[string]bool{}

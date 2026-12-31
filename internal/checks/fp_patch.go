@@ -161,11 +161,12 @@ func fpArmorFromGPO(data *model.ScanData) (map[int]bool, bool) {
 func init() {
 	// Domain Controllers Missing AD Security Updates.
 	Registry["kad-cfg-049"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.DCs) == 0 {
+		dcs := model.RealDCs(data.DCs)
+		if len(dcs) == 0 {
 			return notEvaluable("no domain controllers collected")
 		}
-		hosts := make([]fpPatchHost, 0, len(data.DCs))
-		for _, dc := range data.DCs {
+		hosts := make([]fpPatchHost, 0, len(dcs))
+		for _, dc := range dcs {
 			dc := dc
 			hosts = append(hosts, fpPatchHost{name: dc.Hostname, build: dc.OSBuild,
 				obj: func(d string) model.AffectedObject { return fpDCObj(dc, d) }})
@@ -191,7 +192,8 @@ func init() {
 
 	// Domain Controllers or CA Servers on Windows Server at or Near End of Support.
 	Registry["kad-cfg-051"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.DCs) == 0 && len(adcs.EnterpriseCAs(data)) == 0 {
+		dcs := model.RealDCs(data.DCs)
+		if len(dcs) == 0 && len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no domain controllers or CA servers collected")
 		}
 		now := fpNow()
@@ -215,7 +217,7 @@ func init() {
 		}
 		seen := map[string]bool{}
 		var nonWindows []string
-		for _, dc := range data.DCs {
+		for _, dc := range dcs {
 			dc := dc
 			seen[strings.ToLower(dc.Hostname)] = true
 			if dc.OperatingSystem != "" && !patchlevel.IsWindowsOS(dc.OperatingSystem) {
@@ -259,12 +261,13 @@ func init() {
 
 	// Domain Controllers Allow RC4 by Default for Accounts Without Encryption Types.
 	Registry["kad-auth-027"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.DCs) == 0 {
+		dcs := model.RealDCs(data.DCs)
+		if len(dcs) == 0 {
 			return notEvaluable("no domain controllers collected")
 		}
 		var affected []model.AffectedObject
 		var unknown, nonWindows []string
-		for _, dc := range data.DCs {
+		for _, dc := range dcs {
 			if dc.OperatingSystem != "" && !patchlevel.IsWindowsOS(dc.OperatingSystem) {
 				nonWindows = append(nonWindows, dc.Hostname+" ("+dc.OperatingSystem+")")
 				continue
@@ -283,7 +286,7 @@ func init() {
 		if len(unknown) > 0 {
 			return fpUnknown("KDC RC4 default", unknown, "needs DefaultDomainSupportedEncTypes, RC4DefaultDisablementPhase and build/UBR from remote registry in --profile full")
 		}
-		if len(nonWindows) == len(data.DCs) {
+		if len(nonWindows) == len(dcs) {
 			sort.Strings(nonWindows)
 			return notEvaluable("no Windows DC: " + strings.Join(nonWindows, ", ") + " is not Windows, so the Windows KDC default (KB5073381) does not apply; on Samba check 'kdc default domain supported enctypes' in smb.conf")
 		}
@@ -300,7 +303,7 @@ func init() {
 		var affected []model.AffectedObject
 		var unknown, nonWindows []string
 		for i, dc := range data.DCs {
-			if dc.AzureADKerberos {
+			if dc.IsEntraKerberos() {
 				continue
 			}
 			if otherOS(dc) {

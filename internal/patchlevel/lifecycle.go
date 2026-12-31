@@ -66,7 +66,8 @@ func OSBuildFromVersion(v string) int {
 // "Samba-4.x" (and a fake Windows 6.1/7600 version over SMB and remote registry), Linux and macOS
 // hosts joined with sssd or Centrify report their own names; none of them follow Windows dates.
 func IsWindowsOS(os string) bool {
-	return strings.Contains(strings.ToLower(os), "windows")
+	n := strings.ToLower(os)
+	return strings.Contains(n, "windows") || strings.Contains(n, "hyper-v server")
 }
 
 // MemberSupport says where a computer's operating system stands at time now. known=false when the

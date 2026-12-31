@@ -255,6 +255,15 @@ var SupportByBuild = map[int]Support{
 	Build2012:   {Name: "Windows Server 2012", End: day(2023, time.October, 10), ESUEnd: day(2026, time.October, 13)},
 	Build2012R2: {Name: "Windows Server 2012 R2", End: day(2023, time.October, 10), ESUEnd: day(2026, time.October, 13)},
 	Build2016:   {Name: "Windows Server 2016", End: day(2027, time.January, 12)},
+	// Semi-Annual and Annual Channel releases. Version 1809 has Windows Server 2019's build, so it
+	// cannot be told apart.
+	16299:     {Name: "Windows Server, version 1709", End: day(2019, time.April, 9)},
+	17134:     {Name: "Windows Server, version 1803", End: day(2019, time.November, 12)},
+	18362:     {Name: "Windows Server, version 1903", End: day(2020, time.December, 8)},
+	18363:     {Name: "Windows Server, version 1909", End: day(2021, time.May, 11)},
+	19041:     {Name: "Windows Server, version 2004", End: day(2021, time.December, 14)},
+	19042:     {Name: "Windows Server, version 20H2", End: day(2022, time.August, 9)},
+	Build23H2: {Name: "Windows Server, version 23H2", End: day(2026, time.May, 12)},
 }
 
 // Pre2012End is the end of extended support of Windows Server 2008 and 2008 R2.

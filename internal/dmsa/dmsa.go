@@ -98,6 +98,8 @@ func (l Link) Effective(r Result) bool { return l.Mutual || r.Unpatched() }
 type Result struct {
 	// DCOSKnown is false when no DC carried operating system data.
 	DCOSKnown bool
+	// NoOSDCs names the DCs without operating system data: each may run Windows Server 2025.
+	NoOSDCs   []string
 	WS2025DCs []DC
 	KDS       KeyState
 	// KDSEvidence says why the key is known to exist ("1 KDS root key", "gMSAs exist", ...).
@@ -135,13 +137,14 @@ func Analyze(data *model.ScanData) Result {
 	if data == nil {
 		return r
 	}
-	r.WS2025DCs, r.DCOSKnown = fdWS2025DCs(data.DCs)
+	r.WS2025DCs, r.NoOSDCs, r.DCOSKnown = fdWS2025DCs(data.DCs)
 	r.KDS, r.KDSEvidence = fdKDSState(data)
-	priv := fdPrivilegedSIDs(data)
+	forestOf := acl.ForestsOf(data)
 
 	// BadSuccessor rights on OUs: CreateChild (dMSA or all classes), full control, WriteDacl,
 	// WriteOwner, or ownership.
 	for _, ou := range data.OUs {
+		priv := forestOf(ou.DN)
 		for _, a := range ou.ACEs {
 			if !a.IsAllow || !fdUntrusted(a.PrincipalSID, priv) {
 				continue
@@ -158,6 +161,7 @@ func Analyze(data *model.ScanData) Result {
 	// Existing dMSAs: anyone who can rewrite the link or state takes it over.
 	writers := map[string][]Grant{}
 	for _, d := range data.DMSAs {
+		priv := forestOf(d.DN)
 		for _, a := range d.ACEs {
 			if !a.IsAllow || !fdUntrusted(a.PrincipalSID, priv) {
 				continue
@@ -189,6 +193,7 @@ func Analyze(data *model.ScanData) Result {
 		l := Link{DMSA: d, TargetDN: d.PrecededBy, TargetName: t.name, TargetSID: t.sid,
 			Mutual:  t.backLink != "" && strings.EqualFold(t.backLink, d.DN),
 			Writers: fdDedupe(writers[strings.ToLower(d.DN)])}
+		priv := forestOf(d.DN)
 		for _, sid := range d.PrincipalsAllowedToRetrieve {
 			if fdUntrusted(sid, priv) {
 				l.Readers = append(l.Readers, sid)
@@ -201,6 +206,7 @@ func Analyze(data *model.ScanData) Result {
 
 	// KDS root key readers.
 	for _, k := range data.KDSRootKeys {
+		priv := forestOf(k.DN)
 		for _, a := range k.ACEs {
 			if !a.IsAllow || !fdUntrusted(a.PrincipalSID, priv) {
 				continue
@@ -219,6 +225,7 @@ func Analyze(data *model.ScanData) Result {
 		if o.ObjectType != "kds" {
 			continue
 		}
+		priv := forestOf(o.ObjectDN)
 		add := func(sid, name, right string) {
 			if right != "" && !holds[sid] && fdUntrusted(sid, priv) {
 				holds[sid] = true
@@ -245,25 +252,23 @@ func Analyze(data *model.ScanData) Result {
 	return r
 }
 
-// fdWS2025DCs lists the Windows Server 2025 (build 26100+) DCs and their CVE-2025-53779 state.
-func fdWS2025DCs(dcs []model.DomainController) ([]DC, bool) {
-	var out []DC
-	known := false
-	for _, dc := range dcs {
-		if dc.AzureADKerberos {
-			continue
+// fdWS2025DCs lists the Windows Server 2025 (build 26100+) DCs and their CVE-2025-53779 state, the
+// names of the DCs whose operating system is not known, and whether any is known.
+func fdWS2025DCs(dcs []model.DomainController) (out []DC, noOS []string, known bool) {
+	for _, dc := range model.RealDCs(dcs) {
+		name := dc.Hostname
+		if name == "" {
+			name = dc.DN
 		}
 		build, ubr := fdParseBuild(dc.OSBuild)
 		os := strings.ToLower(dc.OperatingSystem)
 		if build > 0 || os != "" {
 			known = true
+		} else {
+			noOS = append(noOS, name)
 		}
 		if build < ws2025Build && !strings.Contains(os, "2025") {
 			continue
-		}
-		name := dc.Hostname
-		if name == "" {
-			name = dc.DN
 		}
 		d := DC{Name: name, Build: dc.OSBuild, Patch: PatchUnknown}
 		switch {
@@ -276,7 +281,8 @@ func fdWS2025DCs(dcs []model.DomainController) ([]DC, bool) {
 		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, known
+	sort.Strings(noOS)
+	return out, noOS, known
 }
 
 // fdParseBuild splits "26100" or "26100.4946" into build and UBR (-1 when no UBR).
@@ -411,40 +417,17 @@ func fdPrivilegedTargets(data *model.ScanData) map[string]fdTarget {
 	return out
 }
 
-// fdPrivilegedSIDs is the Tier-0 principal set: privileged groups (nested included),
-// privileged accounts and DCs.
-func fdPrivilegedSIDs(data *model.ScanData) map[string]bool {
-	m := map[string]bool{}
-	nested := acl.PrivilegedGroupDNs(data)
-	for _, g := range data.Groups {
-		if g.SID != "" && (g.IsPrivileged || nested[strings.ToLower(g.DN)]) {
-			m[g.SID] = true
-		}
-	}
-	for _, a := range data.Accounts {
-		if a.IsPrivileged && a.SID != "" {
-			m[a.SID] = true
-		}
-	}
-	for _, dc := range data.DCs {
-		if dc.SID != "" {
-			m[dc.SID] = true
-		}
-	}
-	return m
-}
-
-// fdUntrusted reports whether sid is a real, non-Tier-0 principal. Placeholders (SELF, CREATOR
-// OWNER, OWNER RIGHTS) and Tier-0 principals (Key Admins included) are trusted.
-func fdUntrusted(sid string, priv map[string]bool) bool {
-	if sid == "" || priv[sid] || acl.IsPrivilegedSID(sid) || acl.IsProtectedGroupSID(sid) {
+// fdUntrusted reports whether sid is a real, non-Tier-0 principal of the forest. Placeholders
+// (SELF, CREATOR OWNER, OWNER RIGHTS) and Tier-0 principals (Key Admins included) are trusted.
+func fdUntrusted(sid string, forest *acl.Forest) bool {
+	if sid == "" || forest.Privileged(sid) {
 		return false
 	}
 	switch sid {
 	case "S-1-5-10", "S-1-3-0", "S-1-3-4", "S-1-5-32-544":
 		return false
 	}
-	return !(strings.HasSuffix(sid, "-526") || strings.HasSuffix(sid, "-527"))
+	return true
 }
 
 func fdName(sid, name string) string {

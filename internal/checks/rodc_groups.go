@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -23,7 +24,7 @@ func domainOfSID(sid string) string {
 
 func domainRodcs(data *model.ScanData, dn string) []model.DomainController {
 	return keep(rodcs(data), func(dc model.DomainController) bool {
-		return !dc.IsEntraKerberos() && strings.EqualFold(dnDomain(dc.DN), dnDomain(dn))
+		return !dc.IsEntraKerberos() && strings.EqualFold(acl.DNDomain(dc.DN), acl.DNDomain(dn))
 	})
 }
 
@@ -74,6 +75,7 @@ func rodcAllowedGroupMembers(data *model.ScanData) []model.AffectedObject {
 func checkRODCDeniedGroup(data *model.ScanData) model.CheckResult {
 	var affected []model.AffectedObject
 	found, anyRODC := false, false
+	var unread []string // RODCs whose deny list could have covered a group
 	for _, denied := range data.Groups {
 		domain := domainOfSID(denied.SID)
 		if domain == "" || !strings.HasSuffix(denied.SID, "-572") {
@@ -85,9 +87,18 @@ func checkRODCDeniedGroup(data *model.ScanData) model.CheckResult {
 		inGroups, inMembers := r2Expand(data, append([]string{denied.DN}, denied.Members...))
 		// Denied on every RODC of the domain itself.
 		covered := func(dn string) bool { return dn != "" && (inGroups[dn] || inMembers[dn]) }
-		if len(here) > 0 {
-			never := make([]map[string]bool, len(here))
-			for i, dc := range here {
+		var read []model.DomainController
+		var notRead []string
+		for _, dc := range here {
+			if replicationPolicyUnread(dc) {
+				notRead = append(notRead, dcName(dc))
+			} else {
+				read = append(read, dc)
+			}
+		}
+		if len(read) > 0 {
+			never := make([]map[string]bool, len(read))
+			for i, dc := range read {
 				groups, members := r2Expand(data, dc.NeverReveal)
 				for dn := range members {
 					groups[dn] = true
@@ -99,10 +110,10 @@ func checkRODCDeniedGroup(data *model.ScanData) model.CheckResult {
 				return inDenied(dn) || (dn != "" && !slices.ContainsFunc(never, func(m map[string]bool) bool { return !m[dn] }))
 			}
 		}
-		fqdn := strings.ToLower(dnDomain(denied.DN))
+		fqdn := strings.ToLower(acl.DNDomain(denied.DN))
 		rootAdmins := false
 		for _, g := range data.Groups {
-			gd := strings.ToLower(dnDomain(g.DN))
+			gd := strings.ToLower(acl.DNDomain(g.DN))
 			own := domainOfSID(g.SID) == domain
 			required := false
 			switch rid := g.SID[strings.LastIndex(g.SID, "-")+1:]; {
@@ -115,6 +126,10 @@ func checkRODCDeniedGroup(data *model.ScanData) model.CheckResult {
 				required = slices.Contains([]string{"512", "516", "517", "520", "521"}, rid)
 			}
 			if required && !covered(strings.ToLower(g.DN)) {
+				if len(read) == 0 && len(notRead) > 0 {
+					unread = append(unread, notRead...)
+					continue
+				}
 				o := groupObj(g)
 				o.DisplayName += " (not in " + denied.SAMAccountName + ")"
 				affected = append(affected, o)
@@ -122,6 +137,10 @@ func checkRODCDeniedGroup(data *model.ScanData) model.CheckResult {
 		}
 		for _, a := range data.Accounts {
 			if a.SID == domain+"-502" && !covered(strings.ToLower(a.DN)) {
+				if len(read) == 0 && len(notRead) > 0 {
+					unread = append(unread, notRead...)
+					continue
+				}
 				affected = append(affected, r1Annotated(a, "not in "+denied.SAMAccountName))
 			}
 		}
@@ -129,7 +148,7 @@ func checkRODCDeniedGroup(data *model.ScanData) model.CheckResult {
 		// be members from another domain.
 		inForest := slices.ContainsFunc(data.Trusts, func(t model.Trust) bool { return t.TrustAttributes&0x20 != 0 })
 		if !rootAdmins && inForest {
-			fromRoot := len(keep(denied.Members, func(m string) bool { return !strings.EqualFold(dnDomain(m), fqdn) }))
+			fromRoot := len(keep(denied.Members, func(m string) bool { return !strings.EqualFold(acl.DNDomain(m), fqdn) }))
 			if fromRoot < 2 {
 				o := groupObj(denied)
 				o.DisplayName += " lacks Enterprise Admins or Schema Admins of the forest root"
@@ -144,6 +163,9 @@ func checkRODCDeniedGroup(data *model.ScanData) model.CheckResult {
 		return notEvaluable("no RODCs in domain")
 	case !found:
 		return notEvaluable("Denied RODC Password Replication Group not found")
+	case len(unread) > 0:
+		slices.Sort(unread)
+		return notEvaluable(replicationPolicyReason(slices.Compact(unread)))
 	}
 	return secure()
 }

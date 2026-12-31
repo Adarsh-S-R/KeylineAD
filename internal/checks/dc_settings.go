@@ -88,7 +88,7 @@ func checkLMOnDCs(data *model.ScanData) model.CheckResult {
 	unread := map[string][]string{} // what is missing -> DCs
 	var other []string
 	for i, dc := range data.DCs {
-		if dc.AzureADKerberos {
+		if dc.IsEntraKerberos() {
 			continue
 		}
 		if otherOS(dc) {
@@ -165,7 +165,7 @@ func checkChannelBinding(data *model.ScanData) model.CheckResult {
 			}
 			continue
 		}
-		if dc.AzureADKerberos || otherOS(dc) {
+		if dc.IsEntraKerberos() || otherOS(dc) {
 			continue
 		}
 		v, g, set := gposcope.Winning(perDC[i], policyNumber(servicesKey+`NTDS\Parameters\LdapEnforceChannelBinding`))
@@ -218,7 +218,7 @@ func checkNetlogonSecureChannel(data *model.ScanData) model.CheckResult {
 	where, gpos := map[string][]string{}, map[string]model.GPO{} // by GPO GUID
 	if perDC, scoped := dcEffectiveGPOs(data); scoped {
 		for i, dc := range data.DCs {
-			if dc.AzureADKerberos {
+			if dc.IsEntraKerberos() {
 				continue
 			}
 			if v, g, set := gposcope.Winning(perDC[i], list); set && len(sddlAllowed(data, v)) > 0 {

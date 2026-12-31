@@ -122,3 +122,36 @@ func TestFDExistingDMSAWriters(t *testing.T) {
 		t.Fatalf("owner with BlockOwnerImplicitRights: %+v", r.Creators)
 	}
 }
+
+// An admin counts in the forest of the object concerned: another forest's admins that can create a
+// dMSA here are reported, whether or not their domain was collected, and at home they are not.
+func TestAdminsOfAnotherForestCanCreateDMSAs(t *testing.T) {
+	const partner, child = "S-1-5-21-7-7-7", "S-1-5-21-9-9-8"
+	full := func(sid string) []model.ACE {
+		return []model.ACE{{PrincipalSID: sid, IsAllow: true, AccessMask: 0xF01FF}}
+	}
+	for _, tc := range []struct {
+		label, ou, sid string
+		merged         bool
+		want           int
+	}{
+		{"partner admins, only the trust known", "OU=Servers,DC=corp,DC=local", partner + "-512", false, 1},
+		{"partner Enterprise Admins, only the trust known", "OU=Servers,DC=corp,DC=local", partner + "-519", false, 1},
+		{"partner admins, both forests collected", "OU=Servers,DC=corp,DC=local", partner + "-512", true, 1},
+		{"partner admins at home", "OU=Serveurs,DC=societe,DC=example", partner + "-512", true, 0},
+		{"our admins in the partner forest", "OU=Serveurs,DC=societe,DC=example", fdDom + "-512", true, 1},
+		{"child domain's admins", "OU=Servers,DC=corp,DC=local", child + "-512", false, 0},
+	} {
+		d := fdLab()
+		d.Trusts = []model.Trust{{TrustPartner: "societe.example", PartnerSID: partner, TrustAttributes: 0x8},
+			{TrustPartner: "werk.corp.local", PartnerSID: child, TrustAttributes: 0x20}}
+		if tc.merged {
+			d.ExtraDomains = []model.DomainInfo{{FQDN: "societe.example", SID: partner}}
+			d.Groups = append(d.Groups, model.Group{SAMAccountName: "Admins du domaine", SID: partner + "-512", DN: "CN=Admins du domaine,CN=Users,DC=societe,DC=example", IsPrivileged: true})
+		}
+		d.OUs = []model.OU{{DN: tc.ou, ACEs: full(tc.sid)}}
+		if r := Analyze(d); len(r.Creators) != tc.want {
+			t.Errorf("%s: creators %+v, want %d", tc.label, r.Creators, tc.want)
+		}
+	}
+}

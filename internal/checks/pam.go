@@ -122,9 +122,9 @@ func registerPAMChecks() {
 		// The limit is per domain: a forest of three small domains is not over it.
 		perDomain := map[string]int{}
 		for _, o := range affected {
-			perDomain[strings.ToLower(dnDomain(o.DN))]++
+			perDomain[strings.ToLower(acl.DNDomain(o.DN))]++
 		}
-		affected = keep(affected, func(o model.AffectedObject) bool { return perDomain[strings.ToLower(dnDomain(o.DN))] > 5 })
+		affected = keep(affected, func(o model.AffectedObject) bool { return perDomain[strings.ToLower(acl.DNDomain(o.DN))] > 5 })
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
@@ -443,7 +443,7 @@ func registerPAMChecks() {
 		if len(data.GMSAs) == 0 {
 			return notEvaluable("no gMSAs found in domain")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		closure := acl.PrivilegedGroupDNs(data)
 		inPriv := r1Members(data, closure)
 		groupName := map[string]string{} // lowercase member DN -> a privileged group naming it
@@ -475,6 +475,7 @@ func registerPAMChecks() {
 			if reaches == nil {
 				reaches = protectedReaches(data)
 			}
+			priv := privOn(gmsa.DN)
 			var gaining, others []string
 			for _, sid := range gmsa.PrincipalsAllowedToRetrieve {
 				if !untrustedPrincipal(sid, priv) {
@@ -1155,7 +1156,7 @@ func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	}
 
 	msol := func(sam string) bool {
-		return strings.HasPrefix(strings.ToUpper(sam), "MSOL_") ||
+		return model.IsEntraConnectorAccount(sam) ||
 			(sam != "" && data.Domain != nil && strings.EqualFold(sam, data.Domain.MSOnlineAccount))
 	}
 	accBySID := map[string]model.Account{}

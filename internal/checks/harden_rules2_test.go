@@ -676,3 +676,13 @@ func TestLAPSReadGrantsForUserObjectsDoNotCount(t *testing.T) {
 		}
 	}
 }
+
+// The registry does not tell cases apart, and a security template keeps the path as it was typed.
+func TestSecurityOptionPathInAnyCase(t *testing.T) {
+	d := r2GPOLab()
+	r2Link(d, "", model.GPO{GUID: "{LM}", Name: "LM", SecurityOptions: map[string]string{
+		`machine\system\CurrentControlSet\control\LSA\LMCompatibilityLevel`:  "4,1",
+		`MACHINE\SYSTEM\CurrentControlSet\Services\ldap\ldapclientintegrity`: "4,0"}})
+	r2Run(t, "kad-cfg-029", d, model.OutcomeVulnerable, "LM allowed")
+	r2Run(t, "kad-cfg-019", d, model.OutcomeVulnerable, "client signing off")
+}

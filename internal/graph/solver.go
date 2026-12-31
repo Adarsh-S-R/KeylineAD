@@ -28,7 +28,8 @@ func goStartKind(kind string) bool {
 
 // goTraversable reports whether a path may start at or pass through n as it stands. Disabled
 // accounts cannot log on, so they are no start, and a hop only when the edge into them lets the
-// attacker turn them back on (see goEntersAsHop); a disabled Tier-0 object is still a target.
+// attacker turn them back on (see goEntersAsHop). A Tier-0 object is a target as it stands; how a
+// disabled one can be reached is goEndsRoute's to say.
 func goTraversable(n Node) bool {
 	if n.IsTier0 {
 		return true
@@ -54,13 +55,23 @@ var reenableKinds = map[string]bool{
 // goEntersAsHop reports whether an attack path may follow e into to and go on from there: e must
 // be a kind an attack path follows, and to must be a node a path may pass through, or a disabled
 // account that e lets the attacker enable again. A disabled account reached any other way (a
-// group membership, a session, a password reset alone) stays a dead end. The node a path ends on
-// is checked with Traversable alone.
+// group membership, a session, a password reset alone) stays a dead end.
 func goEntersAsHop(e Edge, to Node) bool {
+	return goEndsRoute(e, to) && (goTraversable(to) || reenableKinds[e.Kind])
+}
+
+// goEndsRoute reports whether an attack path may end on to by following e. A disabled Tier-0 user
+// gives nothing until it is enabled again, so a password reset or a session is no route to Tier-0;
+// control of the OU it inherits its permissions from is, like the rights in reenableKinds. A
+// computer is a target either way, because the host holds secrets of its own.
+func goEndsRoute(e Edge, to Node) bool {
 	if !Traversable(e.Kind) {
 		return false
 	}
-	return goTraversable(to) || reenableKinds[e.Kind]
+	if to.IsTier0 && !to.Enabled && (to.Kind == "User" || to.Kind == "GMSA") {
+		return reenableKinds[e.Kind] || e.Kind == "Contains"
+	}
+	return true
 }
 
 // goSolver holds the adjacency lists of one graph.

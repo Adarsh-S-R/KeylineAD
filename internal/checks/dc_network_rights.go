@@ -60,7 +60,7 @@ func checkEveryoneNetworkLogon(data *model.ScanData) model.CheckResult {
 	found := rightFindings{}
 	var unset []string
 	for i, dc := range data.DCs {
-		if dc.AzureADKerberos {
+		if dc.IsEntraKerberos() {
 			continue
 		}
 		set := false

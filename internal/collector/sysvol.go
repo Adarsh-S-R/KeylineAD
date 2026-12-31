@@ -777,7 +777,7 @@ func decodeScript(b []byte) string {
 }
 
 // netlogonMaxDepth and netlogonMaxScripts bound the NETLOGON walk on shares that hold software
-// installers or user folders.
+// installers or user folders. What lies beyond is recorded as not read.
 const (
 	netlogonMaxDepth   = 6
 	netlogonMaxScripts = 5000

@@ -555,6 +555,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 	var computers []bhComputer
 	seenCompSID := map[string]bool{}
 	dcLogon := logon.New(data)
+	scope := acl.NewDomainScope(data)
 	for i, dc := range data.DCs {
 		if dc.SID == "" {
 			continue
@@ -568,7 +569,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 		// As in kad's own graph: where the policies were read, they say who can use Remote Desktop
 		// on a DC, not the group alone.
 		rdp := dc.CanRDP
-		if grants, known := dcLogon.RemoteDesktop(i, func(sid string) bool { return !acl.IsPrivilegedSID(sid) }); known {
+		if grants, known := dcLogon.RemoteDesktop(i, func(sid string) bool { return !scope.IsPrivilegedSID(sid) }); known {
 			rdp = nil
 			for _, g := range grants {
 				rdp = append(rdp, g.SID)
@@ -585,7 +586,7 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			Sessions:          sessions(dc.SID, dc.ActiveSessions),
 			LocalGroups:       localGroups,
 			UserRights:        userRights,
-			IsDC:              !dc.AzureADKerberos, // the Entra Kerberos server object is no host
+			IsDC:              !dc.IsEntraKerberos(), // the Entra Kerberos server object is no host
 			DomainSID:         dom.sid,
 			Properties: map[string]any{
 				"name":                    strings.ToUpper(dc.Hostname),

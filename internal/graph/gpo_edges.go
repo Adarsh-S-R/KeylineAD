@@ -57,7 +57,7 @@ type fgCtx struct {
 	ensure     func(sid, name, kind string) string
 	// acePrincipal is ensure for the principal of an ACE on the object targetID.
 	acePrincipal func(targetID string, ace model.ACE) string
-	skip         func(sid string) bool
+	skip         func(sid, targetDN string) bool
 }
 
 // fgPrincipalIndex returns a resolver of "DOMAIN\name", "name@domain" or a bare sAMAccountName to a
@@ -252,7 +252,7 @@ func fgEmitGPOLocalGroupEdges(c *fgCtx) {
 			}
 			sort.Strings(ids)
 			for _, src := range ids {
-				if src == hostID || c.skip(src) {
+				if src == hostID || c.skip(src, c.dn(hostID)) {
 					continue
 				}
 				o := state[gs][src]
@@ -340,14 +340,22 @@ func fgGPLinkWrite(a model.ACE, scoped bool) bool {
 	return m&0x20 != 0 && ot == ""
 }
 
+func (c *fgCtx) dn(id string) string {
+	if n := c.nodeMap[id]; n != nil {
+		return n.DN
+	}
+	return ""
+}
+
 // fgEmitWriteGPLinkEdges emits GPLink edges to sites and WriteGPLink edges to OUs, the domain
 // root and sites.
 func fgEmitWriteGPLinkEdges(c *fgCtx, gpoByGUID map[string]string) {
 	data := c.data
 	emit := func(targetID, targetName string, aces []model.ACE, scoped bool, where string) {
 		seen := map[string]bool{}
+		targetDN := c.dn(targetID)
 		for _, a := range aces {
-			if !fgGPLinkWrite(a, scoped) || c.skip(a.PrincipalSID) || seen[a.PrincipalSID] {
+			if !fgGPLinkWrite(a, scoped) || c.skip(a.PrincipalSID, targetDN) || seen[a.PrincipalSID] {
 				continue
 			}
 			seen[a.PrincipalSID] = true

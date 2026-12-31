@@ -82,6 +82,24 @@ func TestCfg063GPLinkWriteOnTier0Scope(t *testing.T) {
 	}
 }
 
+// A child of a child domain has a trust with its parent only. Sites are shared by the whole forest,
+// so a GPO of the forest root linked to a site is no foreign one.
+func TestSiteLinkToAGPOOfADistantForestDomain(t *testing.T) {
+	const guid = "{12121212-0000-0000-0000-000000000001}"
+	d := &model.ScanData{Domain: &model.DomainInfo{FQDN: "nord.werk.firma.example"}, GPLinkScopeCollected: true,
+		Trusts: []model.Trust{{TrustPartner: "werk.firma.example", TrustAttributes: 0x20}},
+		SiteGPLinks: []model.SiteGPLinks{{SiteDN: "CN=Hamburg,CN=Sites,CN=Configuration,DC=firma,DC=example",
+			Links: []model.GPLink{{GUID: guid, Path: "LDAP://cn=" + guid + ",cn=policies,cn=system,DC=firma,DC=example"}}}}}
+	d.Domain.ForestDomains = []string{"firma.example", "werk.firma.example", "nord.werk.firma.example"}
+	if r := fgRun(t, "kad-cfg-064", d); r.Outcome != model.OutcomeSecure {
+		t.Errorf("GPO of the forest root: %s %+v", r.Outcome, r.AffectedObjects)
+	}
+	d.SiteGPLinks[0].Links[0].Path = "LDAP://cn=" + guid + ",cn=policies,cn=system,DC=evil,DC=example"
+	if r := fgRun(t, "kad-cfg-064", d); r.Outcome != model.OutcomeVulnerable {
+		t.Errorf("GPO outside the forest: %s", r.Outcome)
+	}
+}
+
 func TestCfg064ForeignAndMissingGPLinks(t *testing.T) {
 	d := fgBase()
 	if r := fgRun(t, "kad-cfg-064", d); r.Outcome != model.OutcomeNotEvaluable {
@@ -222,4 +240,10 @@ func TestCfg013ReadsGPPLocalGroups(t *testing.T) {
 	if r := fgRun(t, "kad-cfg-013", d); r.Outcome != model.OutcomeSecure {
 		t.Fatalf("narrow member only: %v", r.Outcome)
 	}
+}
+
+func TestDomainRootIsNamedByItsOwnDomain(t *testing.T) {
+	d := mergedForests()
+	d.ACLs = []model.ObjectACL{{ObjectDN: childDN, ObjectType: "domain", ACEs: []model.ACE{{PrincipalSID: childSID + "-1500", IsAllow: true, AccessMask: 0xF01FF}}}}
+	expectReason(t, "child root", "kad-cfg-063", d, model.OutcomeVulnerable, "domain root werk.ad.beispiel.example:")
 }

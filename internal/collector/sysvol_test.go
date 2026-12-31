@@ -87,6 +87,22 @@ func TestWalkSYSVOLParsesAuditAndEncodings(t *testing.T) {
 	}
 }
 
+// audit.csv names a subcategory in the language of the computer the GPO was edited on; the GUID is
+// the same everywhere.
+func TestAuditSubcategoriesInAnyLanguage(t *testing.T) {
+	s := &GPOSettings{AdvancedAudit: map[string]int{}}
+	parseAuditCSV([]byte("Computername,Richtlinienziel,Unterkategorie,Unterkategorie-GUID,Aufnahmeeinstellung,Ausschlusseinstellung,Einstellungswert\r\n"+
+		",System,Verzeichnisdienständerungen überwachen,{0cce923c-69ae-11d9-bed3-505054503030},Erfolg,,1\r\n"+
+		",System,Auditer la validation des informations d'identification,{0CCE923F-69AE-11D9-BED3-505054503030},Succès et échec,,3\r\n"+
+		",System,Anmelden überwachen,{0CCE9215-69AE-11D9-BED3-505054503030},Erfolg und Fehler,,3\r\n"+
+		",System,Audit Something Else,{0CCE9299-69AE-11D9-BED3-505054503030},Success,,1\r\n"), s)
+	for name, want := range map[string]int{"Audit Directory Service Changes": 1, "Audit Credential Validation": 3, "Audit Logon": 3, "Audit Something Else": 1} {
+		if got := s.AdvancedAudit[name]; got != want {
+			t.Errorf("%s = %d, want %d (%v)", name, got, want, s.AdvancedAudit)
+		}
+	}
+}
+
 type fakeInfo struct {
 	name string
 	size int64
