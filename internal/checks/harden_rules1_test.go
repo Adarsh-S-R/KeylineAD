@@ -515,7 +515,10 @@ func TestR1Pam005MachineAccountPrivilege(t *testing.T) {
 	d.GPOs[4].PrivilegeRights = map[string][]string{"SeMachineAccountPrivilege": {"*S-1-5-21-1-2-3-1200"}}
 	r1tExpect(t, "right limited to a group", "kad-pam-005", d, model.OutcomeSecure, 0)
 	d.GPOs[4].PrivilegeRights["SeMachineAccountPrivilege"] = []string{"*S-1-5-11"}
-	r1tExpect(t, "authenticated users", "kad-pam-005", d, model.OutcomeVulnerable, 1)
+	r := r1tExpect(t, "authenticated users", "kad-pam-005", d, model.OutcomeVulnerable, 1)
+	if got := r.AffectedObjects[0].DisplayName; !strings.Contains(got, `policy gives NT AUTHORITY\Authenticated Users the right to add workstations`) {
+		t.Errorf("the finding does not say who holds the right: %s", got)
+	}
 }
 
 func TestR1Pam027ManagedPasswordInterval(t *testing.T) {

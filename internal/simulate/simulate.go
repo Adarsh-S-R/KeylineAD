@@ -87,6 +87,7 @@ var findingEdges = map[string]edgeRule{
 	"kad-adcs-esc13": {kinds: []string{"ESC13"}},
 	"kad-adcs-esc16": {kinds: []string{"ESC16"}},
 	"kad-dir-016":    {kinds: []string{"SpoofSIDHistory", "CrossForestTrust"}},
+	"kad-cfg-077":    {kinds: []string{"AbuseTGTDelegation"}},
 	// Fixing every coerce-and-relay path (signing, channel binding, EPA, coercion filters).
 	"kad-cfg-048":  {kinds: relayKinds},
 	"kad-auth-012": {kinds: []string{"CoerceAndRelayNTLMToLDAP"}},

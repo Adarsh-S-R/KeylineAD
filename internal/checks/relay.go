@@ -71,7 +71,10 @@ func init() {
 			if (a.Type == "dc") != (b.Type == "dc") {
 				return a.Type == "dc" // DCs first: those paths reach Tier 0
 			}
-			return a.DisplayName < b.DisplayName
+			if a.DisplayName != b.DisplayName {
+				return a.DisplayName < b.DisplayName
+			}
+			return keys[i] < keys[j]
 		})
 		var affected []model.AffectedObject
 		for _, k := range keys {

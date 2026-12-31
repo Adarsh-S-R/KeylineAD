@@ -199,7 +199,7 @@ func TestBloodHoundExportCarriesADCSChain(t *testing.T) {
 // collected. The scanned domain is marked; a trust partner known by name only is not.
 func TestBloodHoundExportMarksTheScannedDomainCollected(t *testing.T) {
 	d := adcsScan()
-	d.Trusts = []model.Trust{{TrustPartner: "partner.local", PartnerSID: "S-1-5-21-7-8-9", TrustDirection: 3, TrustAttributes: 8}}
+	d.Trusts = []model.Trust{{TrustPartner: "partner.local", PartnerSID: "S-1-5-21-7-8-9", TrustDirection: 3, TrustAttributes: 0x808}}
 	files := adcsExport(t, d)
 	doms := adcsRecords(t, files, "domains.json")
 	if len(doms) != 1 || doms[0]["ObjectIdentifier"] != "S-1-5-21-1-2-3" {
@@ -209,7 +209,7 @@ func TestBloodHoundExportMarksTheScannedDomainCollected(t *testing.T) {
 		t.Errorf("collected = %v, want true", got)
 	}
 	trust := doms[0]["Trusts"].([]any)[0].(map[string]any)
-	if _, ok := trust["collected"]; ok || trust["TargetDomainName"] != "PARTNER.LOCAL" {
+	if _, ok := trust["collected"]; ok || trust["TargetDomainName"] != "PARTNER.LOCAL" || trust["TGTDelegationEnabled"] != true {
 		t.Errorf("trust partner: %v", trust)
 	}
 }

@@ -355,3 +355,28 @@ func TestImportRecordCap(t *testing.T) {
 		t.Fatalf("cap raised by the environment: %v", err)
 	}
 }
+
+// SharpHound says since CE v6 whether TGTs may be delegated across a trust. Data without that
+// field leaves it open.
+func TestImportTGTDelegationAcrossTrusts(t *testing.T) {
+	for name, c := range map[string]struct {
+		field   string
+		attrs   int
+		unknown bool
+	}{
+		"on":        {`,"TGTDelegationEnabled":true`, 0x8 | 0x40 | 0x800, false},
+		"off":       {`,"TGTDelegationEnabled":false`, 0x8 | 0x40, false},
+		"not given": {``, 0x8 | 0x40, true},
+	} {
+		data, err := importZipBytes(t, map[string][]byte{
+			"x_domains.json": bytes.Replace(bhDomainWithTrust(`"Inbound"`, `"Forest"`), []byte(`"SidFilteringEnabled":false`), []byte(`"SidFilteringEnabled":false`+c.field), 1),
+			"x_users.json":   []byte(bhOneUser),
+		}, ImportOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr := data.Trusts[0]; tr.TrustAttributes != c.attrs || tr.TGTDelegationUnknown != c.unknown {
+			t.Errorf("%s: attributes %#x, unknown %v", name, tr.TrustAttributes, tr.TGTDelegationUnknown)
+		}
+	}
+}

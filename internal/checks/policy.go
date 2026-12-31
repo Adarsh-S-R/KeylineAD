@@ -96,25 +96,7 @@ func registerPolicyChecks() {
 	}
 
 	// LDAP Channel Binding Not Enforced
-	Registry["kad-auth-013"] = func(data *model.ScanData) model.CheckResult {
-		var affected []model.AffectedObject
-		probed := false
-		for _, dc := range data.DCs {
-			if dc.LDAPSChannelBinding != nil {
-				probed = true
-				if !*dc.LDAPSChannelBinding {
-					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
-				}
-			}
-		}
-		if !probed {
-			return notProbed(data, "LDAPS channel binding", "LDAPS on port 636 gave no clear answer", "requires probe (--profile full)")
-		}
-		if len(affected) > 0 {
-			return vulnerable(len(affected), affected...)
-		}
-		return secureOnReadDCs(data, "LDAPS channel binding", func(dc model.DomainController) bool { return dc.LDAPSChannelBinding != nil })
-	}
+	Registry["kad-auth-013"] = checkChannelBinding
 
 	// SMB Signing Not Enforced on Domain Controllers
 	Registry["kad-cfg-007"] = func(data *model.ScanData) model.CheckResult {

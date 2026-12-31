@@ -400,7 +400,7 @@ func TestR2WeakHashGPOPerDC(t *testing.T) {
 	data := r2GPOLab()
 	r2Link(data, "Workstations", model.GPO{GUID: "{LM}", Name: "Legacy LM", SecurityOptions: map[string]string{
 		`MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`: "4,1"}})
-	r2Run(t, "kad-cfg-029", data, model.OutcomeSecure, "weak setting does not reach the DC")
+	r2Run(t, "kad-cfg-029", data, model.OutcomeNotEvaluable, "weak setting does not reach the DC, whose own values are not known")
 	r2Link(data, "Domain Controllers", data.GPOs[0])
 	data.GPOs = data.GPOs[:1]
 	r2Run(t, "kad-cfg-029", data, model.OutcomeVulnerable, "weak setting on the DC")

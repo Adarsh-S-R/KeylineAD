@@ -245,3 +245,15 @@ func TestWalkSYSVOLNetlogonScripts(t *testing.T) {
 		t.Fatal("NETLOGON reported listed without a scripts folder")
 	}
 }
+
+// audit.csv names subcategories in the language of the computer it was edited on.
+func TestAuditCSVInAnotherLanguage(t *testing.T) {
+	s := &GPOSettings{AdvancedAudit: map[string]int{}}
+	parseAuditCSV([]byte("\xef\xbb\xbfMachine Name,Policy Target,Subcategory,Subcategory GUID,Inclusion Setting,Exclusion Setting,Setting Value\r\n"+
+		",System,Anmelden überwachen,{0cce9215-69ae-11d9-bed3-505054503030},Erfolg und Fehler,,3\r\n"+
+		",System,Auditer la validation des informations d'identification,{0CCE923F-69AE-11D9-BED3-505054503030},Succès,,1\r\n"+
+		",System,Etwas anderes,{0cce9999-69ae-11d9-bed3-505054503030},Erfolg,,1\r\n"), s)
+	if s.AdvancedAudit["Audit Logon"] != 3 || s.AdvancedAudit["Audit Credential Validation"] != 1 || s.AdvancedAudit["Etwas anderes"] != 1 || len(s.AdvancedAudit) != 3 {
+		t.Errorf("subcategories: %v", s.AdvancedAudit)
+	}
+}

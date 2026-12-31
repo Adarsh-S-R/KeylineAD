@@ -399,7 +399,12 @@ func registerADCSChecks() {
 		dcs := model.RealDCs(data.DCs) // the Entra Kerberos object is never probed and takes no logons
 		probed := len(dcs) > 0
 		var affected []model.AffectedObject
+		var other []string
 		for _, dc := range dcs {
+			if otherOS(dc) { // it maps certificates by its own settings, whatever its registry answers
+				other = append(other, dc.Hostname+" ("+dc.OperatingSystem+")")
+				continue
+			}
 			var reasons []string
 			if !dc.CertMappingRead && (dc.StrongCertBinding == nil || dc.CertMappingMethods == nil) {
 				probed = false // a missing value is the default only when the DC answered for both
@@ -425,6 +430,10 @@ func registerADCSChecks() {
 		}
 		if !probed {
 			return notEvaluable("StrongCertificateBindingEnforcement and CertificateMappingMethods were not read on every DC (--profile full and an account with remote registry access)")
+		}
+		if len(other) > 0 {
+			sort.Strings(other)
+			return notEvaluable(strings.Join(other, ", ") + " is not Windows, so its registry and the Windows defaults do not say how it maps certificates; on Samba check 'strong certificate binding enforcement' in smb.conf")
 		}
 		return secure()
 	}

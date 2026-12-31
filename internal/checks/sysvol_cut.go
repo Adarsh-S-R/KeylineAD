@@ -111,8 +111,11 @@ func worstGPO(g model.GPO) model.GPO {
 		lsa + "LmCompatibilityLevel": "4,0", lsa + "NoLmHash": "4,0", lsa + "RestrictAnonymous": "4,0", lsa + "RestrictAnonymousSAM": "4,0",
 		lsa + "EveryoneIncludesAnonymous": "4,1", services + `LDAP\LDAPClientIntegrity`: "4,0",
 		services + `LanmanServer\Parameters\RequireSecuritySignature`: "4,0", services + `NTDS\Parameters\LDAPServerIntegrity`: "4,1",
+		services + `NTDS\Parameters\LdapEnforceChannelBinding`: "4,0",
+		lsa + "LimitBlankPasswordUse":                          "4,0", services + `LanmanWorkstation\Parameters\EnablePlainTextPassword`: "4,1", services + `Netlogon\Parameters\RefusePasswordChange`: "4,1",
+		services + `Netlogon\Parameters\VulnerableChannelAllowList`: `1,"D:(A;;RC;;;WD)"`,
 	}
-	g.PrivilegeRights = map[string][]string{"SeDebugPrivilege": everyone, "SeInteractiveLogonRight": everyone, "SeRemoteInteractiveLogonRight": everyone,
+	g.PrivilegeRights = map[string][]string{"SeDebugPrivilege": everyone, "SeInteractiveLogonRight": everyone, "SeRemoteInteractiveLogonRight": everyone, "SeNetworkLogonRight": everyone,
 		"SeDenyInteractiveLogonRight": {}, "SeDenyRemoteInteractiveLogonRight": {}}
 	g.RestrictedGroups = map[string][]string{"*S-1-5-32-544__Members": everyone}
 	g.LocalGroups, g.LocalGroupsCollected = nil, true

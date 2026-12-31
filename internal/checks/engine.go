@@ -2,6 +2,7 @@ package checks
 
 import (
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -60,7 +61,7 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 			// and many would report a false "Secure" instead of "nothing was actually collected".
 			result = model.CheckResult{Outcome: model.OutcomeNotEvaluable, NotEvaluableReason: "no scan data collected (domain info missing)"}
 		} else {
-			result = evaluate(meta.TestID, fn, data)
+			result = evaluateVisible(meta.TestID, fn, data)
 			// An import can hold one kind of object on purpose (a CA, say), and rules about it stand.
 			if result.Outcome == model.OutcomeSecure && !data.HasDirectory() && !fromBloodHound(data) {
 				result = notEvaluable("the data holds no users, groups, computers or domain controllers")
@@ -113,6 +114,17 @@ func notEvaluable(reason string) model.CheckResult {
 		Outcome:            model.OutcomeNotEvaluable,
 		NotEvaluableReason: reason,
 	}
+}
+
+// sortObjects orders objects that came out of a map. Two domains can hold the same name, so the DN
+// decides between equal ones.
+func sortObjects(objs []model.AffectedObject) {
+	sort.Slice(objs, func(i, j int) bool {
+		if objs[i].DisplayName != objs[j].DisplayName {
+			return objs[i].DisplayName < objs[j].DisplayName
+		}
+		return objs[i].DN < objs[j].DN
+	})
 }
 
 func accountObj(a model.Account) model.AffectedObject {

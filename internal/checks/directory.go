@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
@@ -124,6 +125,34 @@ func registerDirectoryChecks() {
 			return secure()
 		}
 		return vulnerable(len(affected), affected...)
+	}
+
+	// TGT Delegation Allowed Across an Inbound Trust: the partner trusts us, and our side of the
+	// trust has TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION (0x800), so the KDC lets the
+	// tickets of our accounts and DCs be delegated to servers over there. MS-KILE 3.3.5.7.5: the flag
+	// does nothing with NO_TGT_DELEGATION (0x200) or on a quarantined trust (0x4), and inside a
+	// forest (0x20) delegation is by design. Without the flag Windows refuses since July 2019.
+	Registry["kad-cfg-077"] = func(data *model.ScanData) model.CheckResult {
+		if !hasTrusts(data) {
+			return notEvaluable("trusts not collected")
+		}
+		var affected []model.AffectedObject
+		var unknown []string
+		for _, t := range data.Trusts {
+			if t.TrustDirection&1 == 0 || t.TrustAttributes&(0x4|0x20|0x200) != 0 {
+				continue
+			}
+			if t.TrustAttributes&0x800 != 0 {
+				affected = append(affected, r1TrustObj(t, "inbound trust, TGT delegation enabled"))
+			} else if t.TGTDelegationUnknown {
+				unknown = append(unknown, t.TrustPartner)
+			}
+		}
+		if len(affected) == 0 && len(unknown) > 0 {
+			sort.Strings(unknown)
+			return notEvaluable("this BloodHound data does not say whether TGT delegation is allowed across the trust with " + strings.Join(unknown, ", ") + " (needs a current SharpHound CE)")
+		}
+		return r2Result(affected)
 	}
 
 	// Inactive Computers and Machine Passwords Not Rotated: enabled computers that have not logged on

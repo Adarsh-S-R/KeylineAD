@@ -70,7 +70,7 @@ func changed(t *testing.T, before, after map[string]model.CheckResult) []string 
 func TestRulesOnGPOFilesNeedTheWholeSYSVOLCopy(t *testing.T) {
 	fromFiles := []string{"kad-auth-012", "kad-auth-015", "kad-auth-028", "kad-cfg-001", "kad-cfg-006", "kad-cfg-007",
 		"kad-cfg-010", "kad-cfg-013", "kad-cfg-018", "kad-cfg-019", "kad-cfg-020", "kad-cfg-021", "kad-cfg-024", "kad-cfg-027",
-		"kad-cfg-029", "kad-cfg-030", "kad-cfg-037", "kad-dir-019", "kad-pam-049"}
+		"kad-cfg-029", "kad-cfg-030", "kad-cfg-037", "kad-cfg-074", "kad-dir-019", "kad-pam-049"}
 	full := outcomes(hardenedByGPO())
 	for _, id := range []string{"kad-cfg-072", "kad-dir-039"} {
 		if full[id].Outcome != model.OutcomeSecure {
@@ -131,7 +131,7 @@ func TestRulesOnGPOFilesNeedTheWholeSYSVOLCopy(t *testing.T) {
 func TestUnreadGPOCountsWhereItApplies(t *testing.T) {
 	const hidden = "{B}"
 	onDCs := []string{"kad-auth-012", "kad-auth-015", "kad-auth-028", "kad-cfg-007", "kad-cfg-024", "kad-cfg-029", "kad-dir-019", "kad-pam-049"}
-	anywhere := []string{"kad-cfg-006", "kad-cfg-010", "kad-cfg-013", "kad-cfg-018", "kad-cfg-019", "kad-cfg-020", "kad-cfg-021", "kad-cfg-027", "kad-cfg-030", "kad-cfg-037"}
+	anywhere := []string{"kad-cfg-006", "kad-cfg-010", "kad-cfg-013", "kad-cfg-018", "kad-cfg-019", "kad-cfg-020", "kad-cfg-021", "kad-cfg-027", "kad-cfg-030", "kad-cfg-037", "kad-cfg-074"}
 	all := slices.Sorted(slices.Values(append(append([]string{"kad-cfg-001"}, onDCs...), anywhere...)))
 	inAnyOU := slices.Sorted(slices.Values(append([]string{"kad-cfg-001"}, anywhere...)))
 	lab := func() *model.ScanData {

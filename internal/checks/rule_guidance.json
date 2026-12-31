@@ -173,15 +173,17 @@
   {
     "id": "kad-auth-013",
     "name": "LDAP Channel Binding Not Enforced",
-    "description": "LDAPS channel binding prevents man-in-the-middle attacks by binding the authentication to the TLS channel. Without it, LDAPS is still vulnerable to relaying.",
+    "description": "LDAPS channel binding prevents man-in-the-middle attacks by binding the authentication to the TLS channel. Without it, a relayed NTLM logon to LDAPS works although the connection is encrypted. Each DC is judged by its answer to an NTLM bind over LDAPS without a token (--profile full), else by the policy that wins on it: only Always (LdapEnforceChannelBinding 2) counts as enforced. Where neither is known the rule is NotEvaluable; the Windows default is Never up to Windows Server 2022 and When supported from Windows Server 2025, and neither of them enforces it.",
     "hacker_insight": "Attackers can relay authentication requests to LDAPS if channel binding is not enforced, even over encrypted connections.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LdapEnforceChannelBinding'",
-    "remediation_summary": "Enforce LDAP channel binding on all domain controllers.",
+    "remediation_summary": "Enforce LDAP channel binding on all domain controllers. Set the policy to When supported first, watch the Directory Service log for events 3039, 3040 and 3041, then set it to Always.",
     "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LdapEnforceChannelBinding' -Value 2",
-    "remediation_gui": "1. Open Registry Editor. 2. Navigate to HKLM\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters. 3. Set LdapEnforceChannelBinding to 2.",
+    "remediation_gui": "1. Open GPMC and edit the policy linked to the Domain Controllers OU. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options. 3. Set 'Domain controller: LDAP server channel binding token requirements' to Always.",
     "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LdapEnforceChannelBinding'",
     "references": [
-      "Microsoft Learn: LDAP Channel Binding"
+      "Microsoft Learn: Domain controller: LDAP server channel binding token requirements",
+      "Microsoft KB4520412",
+      "CIS Microsoft Windows Server Benchmark: 2.3.5.3"
     ]
   },
   {
@@ -615,8 +617,8 @@
   },
   {
     "id": "kad-dir-019",
-    "name": "Directory Service Auditing Not Enabled",
-    "description": "Inadequate AD DS auditing prevents detection of malicious activities like DCSync, credential dumping, or group policy tampering. kad checks, for each domain controller, the audit settings that win among the GPOs that actually apply to it (enabled links, link order, enforcement, block inheritance and security filtering): Directory Service Changes or Directory Service Access auditing must be on. An advanced audit setting for the subcategory wins over the legacy category; once advanced audit policy applies, legacy categories are ignored.",
+    "name": "Directory Service Auditing Not Enabled by Policy",
+    "description": "Without auditing of directory service changes or access, DCSync, permission changes and Group Policy tampering leave no trace in the Security log. kad reads Group Policy, not the audit settings in use: for each domain controller it takes the audit settings that win among the GPOs that apply to it, and Directory Service Changes or Directory Service Access must be on for success. The finding says which policy turns it off, or that no policy sets it. Windows audits some of this by default, but a default that no policy holds can be changed on one DC without anybody noticing; auditpol shows what a DC does now. An advanced audit setting wins over the legacy category, and once advanced audit policy applies, legacy categories are ignored.",
     "hacker_insight": "Attackers rely on disabled logging to perform reconnaissance and persistence without triggering security alerts. Lack of logs prevents incident response.",
     "verification_cmd": "auditpol /get /category:*",
     "remediation_summary": "Enable Advanced Audit Policy settings via GPO to log critical AD events.",
@@ -914,7 +916,7 @@
   {
     "id": "kad-adcs-esc10",
     "name": "AD CS ESC10: Weak Certificate Mapping on Domain Controllers",
-    "description": "A domain controller maps certificates weakly: StrongCertificateBindingEnforcement=0 (case 1, strong binding disabled) or Schannel CertificateMappingMethods includes the UPN bit 0x4 (case 2). Value 1 (compatibility mode) is not ESC10 by itself, and from the April 11, 2023 update a DC ignores the value 0 and acts as with 1, so case 1 needs an older build. When a key is absent the default of the DC's build applies: weak (0x1F) before the May 10, 2022 update, 0x18 since, and Full Enforcement on builds patched since February 2025.",
+    "description": "A domain controller maps certificates weakly: StrongCertificateBindingEnforcement=0 (case 1, strong binding disabled) or Schannel CertificateMappingMethods includes the UPN bit 0x4 (case 2). Value 1 (compatibility mode) is not ESC10 by itself, and from the April 11, 2023 update a DC ignores the value 0 and acts as with 1, so case 1 needs an older build. When a key is absent the default of the DC's build applies: weak (0x1F) before the May 10, 2022 update, 0x18 since, and Full Enforcement on builds patched since February 2025. A domain controller that is not Windows is not judged.",
     "hacker_insight": "Attackers use certificates with spoofed identities to authenticate to the DC. If the DC accepts weak mappings, the attacker gains the privileges of the mapped user.",
     "verification_cmd": "reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v StrongCertificateBindingEnforcement ; reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\Schannel /v CertificateMappingMethods",
     "remediation_summary": "Configure Domain Controllers to require strong certificate mapping (e.g., via SID or X.509 Subject Key Identifier).",
@@ -1338,13 +1340,13 @@
   },
   {
     "id": "kad-cfg-024",
-    "name": "Insufficient Audit Logging on Domain Controllers",
-    "description": "Insufficient logging makes it difficult to detect and investigate security incidents on Domain Controllers. kad requires success and failure auditing of Logon and Credential Validation (or the legacy Logon Events and Account Logon Events categories) in the GPO settings that win on each domain controller; a higher-precedence GPO that turns auditing off wins over one that turns it on.",
+    "name": "Logon Auditing on Domain Controllers Not Fully Enabled by Policy",
+    "description": "Without a record of failed and successful logons on domain controllers, password spraying and the use of stolen accounts are hard to see. kad reads Group Policy, not the audit settings in use: the settings that win on each domain controller must audit both success and failure of Logon and of Credential Validation (or the legacy categories Logon Events and Account Logon Events). The finding says what is missing: turned off, for success only, or set by no policy. Windows audits some of this by default, but a default that no policy holds can be changed on one DC without anybody noticing; auditpol shows what a DC does now.",
     "hacker_insight": "Attackers rely on poor logging to perform malicious activities without being detected by security teams.",
     "verification_cmd": "auditpol /get /category:*",
-    "remediation_summary": "Enable comprehensive auditing for all critical AD events.",
-    "remediation_cli": "auditpol /set /subcategory:'Directory Service Access' /success:enable /failure:enable",
-    "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration > Windows Settings > Security Settings > Advanced Audit Policy Configuration. 3. Enable required audit categories.",
+    "remediation_summary": "Audit Logon and Credential Validation for success and failure in a GPO linked to the Domain Controllers OU.",
+    "remediation_cli": "# set it in the GPO; to try it on one DC: auditpol /set /subcategory:\"{0CCE9215-69AE-11D9-BED3-505054503030}\",\"{0CCE923F-69AE-11D9-BED3-505054503030}\" /success:enable /failure:enable",
+    "remediation_gui": "1. Open GPMC and edit the policy linked to the Domain Controllers OU. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Advanced Audit Policy Configuration > Audit Policies. 3. Under Logon/Logoff set 'Audit Logon' and under Account Logon set 'Audit Credential Validation' to Success and Failure.",
     "validation_cmd": "auditpol /get /category:*",
     "references": [
       "Microsoft Learn: AD Auditing"
@@ -1409,15 +1411,17 @@
   {
     "id": "kad-cfg-029",
     "name": "LM Hash Storage or LM Authentication Enabled",
-    "description": "Domain controllers that keep LM hashes (NoLmHash=0) or accept LM/NTLMv1 authentication (LmCompatibilityLevel 0-2) expose credentials to cheap offline cracking and downgrade attacks. kad reads the DC registry when probed; otherwise it judges the NoLmHash and LmCompatibilityLevel values that win among the GPOs applying to each DC.",
-    "hacker_insight": "Attackers exploit hash collisions to replace legitimate files or data with malicious versions that produce the same hash.",
+    "description": "Domain controllers that keep LM hashes (NoLMHash=0) or use LM and NTLMv1 authentication (LmCompatibilityLevel 0-2) expose credentials to cheap offline cracking and downgrade attacks. Each DC is judged by the value in its registry when kad could read it, else by the GPO that wins on it. The Windows defaults are safe, but a DC of which neither is known is NotEvaluable, and so is a DC that is not Windows.",
+    "hacker_insight": "An LM hash is computed from the password in upper case, cut into two halves of seven characters that are cracked apart, so any password it exists for falls in minutes on one GPU. LM and NTLMv1 responses captured from the network are weak in the same way.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' | Select-Object NoLMHash,LmCompatibilityLevel",
     "remediation_summary": "Set NoLMHash to 1 and LmCompatibilityLevel to 5 on every DC through the DC policy. Accounts that still have an LM hash lose it at their next password change.",
     "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name NoLMHash -Value 1 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name LmCompatibilityLevel -Value 5 -Type DWord",
     "remediation_gui": "1. Open GPMC and edit the policy linked to the Domain Controllers OU. 2. Go to Security Settings > Local Policies > Security Options. 3. Enable 'Network security: Do not store LAN Manager hash value on next password change'. 4. Set 'Network security: LAN Manager authentication level' to 'Send NTLMv2 response only. Refuse LM & NTLM'.",
     "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' | Select-Object NoLMHash,LmCompatibilityLevel",
     "references": [
-      "NIST: Hash Function Security"
+      "Microsoft: Network security: Do not store LAN Manager hash value on next password change",
+      "CIS Microsoft Windows Server Benchmark: 2.3.11.5 and 2.3.11.7",
+      "ASD: Detecting and mitigating Active Directory compromises (DCSync)"
     ]
   },
   {
@@ -1574,16 +1578,17 @@
   {
     "id": "kad-pam-005",
     "name": "Machine Account Quota Allows Domain Join by Any User",
-    "description": "ms-DS-MachineAccountQuota > 0 lets standard authenticated users join up to 10 arbitrary machine accounts for RBCD, Kerberos relay, or SPN-based attacks. This is a common vector for privilege escalation. Secure state requires setting this quota to 0.",
+    "description": "Standard users can join computers to the domain, which gives them machine accounts for RBCD, Kerberos relay and SPN-based attacks. Two settings must allow it: ms-DS-MachineAccountQuota above 0 (10 by default) and the user right 'Add workstations to domain' (SeMachineAccountPrivilege) on the domain controllers, which Windows gives to Authenticated Users. kad reports the domain when the quota is above 0 and the policy that wins on the domain controllers gives the right to everybody, or no policy sets it. Setting the quota to 0 or giving the right only to administrators closes it.",
     "hacker_insight": "bloodyAD -u <user> -p '<pass>' -d <domain> --host <dc> add computer 'FAKEPC$' 'Pass123!'. Attackers use these accounts to perform Kerberos-based attacks.",
     "verification_cmd": "Get-ADObject (Get-ADDomain).DistinguishedName -Properties ms-DS-MachineAccountQuota | Select-Object ms-DS-MachineAccountQuota",
-    "remediation_summary": "Set ms-DS-MachineAccountQuota to 0 and give the right to join computers only to the accounts that need it.",
+    "remediation_summary": "Set ms-DS-MachineAccountQuota to 0, and set 'Add workstations to domain' to Administrators in the policy for domain controllers. Delegate computer creation in an OU to the accounts that need it.",
     "remediation_cli": "Set-ADDomain -Identity (Get-ADDomain) -Replace @{'ms-DS-MachineAccountQuota'='0'}",
-    "remediation_gui": "1. Use ADSI Edit. 2. Connect to Default Naming Context. 3. Right-click Domain object > Properties. 4. Set ms-DS-MachineAccountQuota to 0.",
+    "remediation_gui": "1. Use ADSI Edit, connect to the Default Naming Context, open the properties of the domain object and set ms-DS-MachineAccountQuota to 0. 2. In GPMC edit the policy linked to the Domain Controllers OU: Security Settings > Local Policies > User Rights Assignment > 'Add workstations to domain' > Administrators only.",
     "validation_cmd": "Get-ADObject (Get-ADDomain).DistinguishedName -Properties ms-DS-MachineAccountQuota | Select-Object ms-DS-MachineAccountQuota",
     "references": [
       "MITRE ATT&CK T1098",
-      "Microsoft Learn: Machine Account Quota"
+      "Microsoft Learn: Machine Account Quota",
+      "CIS Microsoft Windows Server Benchmark: 2.2.5 (Add workstations to domain)"
     ]
   },
   {
@@ -2116,17 +2121,17 @@
   {
     "id": "kad-cfg-036",
     "name": "Netlogon Secure Channel Not Fully Enforced (Zerologon)",
-    "description": "A domain controller has HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters\\FullSecureChannelProtection set to 0 (or unset), the legacy opt-in flag for CVE-2020-1472 (Zerologon) secure RPC enforcement. Since the February 2021 patch (KB4598838), Windows enforces secure RPC unconditionally regardless of this value, so this is a completeness/legacy-hardening signal rather than a live RCE indicator on a fully patched, supported DC - it mainly catches DCs that were never brought current.",
-    "hacker_insight": "On an unpatched DC (pre-August 2020) this registry value being 0 is directly exploitable via CVE-2020-1472 (e.g. Impacket's zerologon_tester.py / cve-2020-1472-exploit.py) to reset the DC's machine account password to an empty hash and DCSync. On any DC patched since Feb 2021, Windows enforces secure RPC regardless of this flag, so treat a finding here as 'never fully hardened/patched' housekeeping, not an active RCE path, unless you've independently confirmed the DC's patch level predates August 2020.",
-    "verification_cmd": "kad scan -d <domain> -s <dc> -u <user> -p <pass> --profile full",
-    "remediation_summary": "Set FullSecureChannelProtection=1 and confirm the DC has the August 2020 and February 2021 cumulative updates installed; on a fully patched DC this registry value is no longer load-bearing but should still be set for defense-in-depth and consistency.",
+    "description": "Two things leave the Netlogon secure channel open to Zerologon (CVE-2020-1472). A domain controller that does not enforce secure RPC: HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters\\FullSecureChannelProtection is 0 or not set and the February 2021 update, which enforces it whatever that value says, is not installed. Or a policy that wins on the DC exempts accounts: 'Domain controller: Allow vulnerable Netlogon secure channel connections' (VulnerableChannelAllowList) stays in force on fully patched DCs. The finding names the policy and the accounts.",
+    "hacker_insight": "On an unpatched DC (before August 2020) CVE-2020-1472 resets the DC's machine account password to an empty value, and DCSync follows. On a patched DC the accounts on the allow list may still connect without secure RPC, so the protection is missing exactly for them. Microsoft calls the policy a temporary measure for third party devices, warns that it exposes domain-joined devices and the forest, and that allowing trust accounts makes the forest vulnerable to attack.",
+    "verification_cmd": "kad scan -d <domain> -s <dc> -u <user> -p <pass> --profile full; reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters /v VulnerableChannelAllowList",
+    "remediation_summary": "Install the February 2021 or a later cumulative update on every DC. Remove the allow list: set 'Domain controller: Allow vulnerable Netlogon secure channel connections' back to Not Defined after updating or replacing the devices that still need it (System events 5827 to 5831 on the DCs name them).",
     "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters' -Name FullSecureChannelProtection -Value 1 -Type DWord",
-    "remediation_gui": "1. Registry Editor > HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters. 2. Set FullSecureChannelProtection (DWORD) to 1. 3. Verify the DC's Windows Update history includes KB4598838 or later.",
+    "remediation_gui": "1. Verify in Windows Update history that every DC has the February 2021 or a later cumulative update. 2. In GPMC edit the policy named in the finding. 3. Go to Security Settings > Local Policies > Security Options. 4. Clear 'Define this policy setting' for 'Domain controller: Allow vulnerable Netlogon secure channel connections'.",
     "validation_cmd": "impacket-reg '<domain>/<user>:<pass>@<dc>' query -keyName 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters' -s",
     "references": [
       "CVE-2020-1472",
-      "MITRE ATT&CK T1649",
-      "Microsoft KB4598838"
+      "Microsoft KB4557222",
+      "CIS Microsoft Windows Server Benchmark: 2.3.5.2"
     ]
   },
   {
@@ -2163,7 +2168,7 @@
   {
     "id": "kad-auth-028",
     "name": "Kerberos Armoring (FAST) Not Enabled on Domain Controllers",
-    "description": "The 'KDC support for claims, compound authentication and Kerberos armoring' policy is not enabled for these DCs (EnableCbacAndArmor under HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters). Its default is 'Not supported', so no client can wrap its AS and TGS exchanges in a FAST armor tunnel. kad reads the value from each DC's registry in --profile full, or from the winning GPO for each DC in SYSVOL. With the policy on but the domain functional level below Windows Server 2012, DCs do not advertise armoring to clients, which kad also reports.",
+    "description": "The 'KDC support for claims, compound authentication and Kerberos armoring' policy is not enabled for these DCs (EnableCbacAndArmor under HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters). Its default is 'Not supported', so no client can wrap its AS and TGS exchanges in a FAST armor tunnel. kad reads the value from each DC's registry in --profile full, or from the winning GPO for each DC in SYSVOL. With the policy on but the domain functional level below Windows Server 2012, DCs do not advertise armoring to clients, which kad also reports. A domain controller that is not Windows is not judged.",
     "hacker_insight": "Without armoring, AS-REQ pre-authentication is not protected: anyone on the wire can capture the encrypted timestamp and crack the user's password offline (AS-REQ roasting), and AS-REP and TGS replies are open to downgrade and spoofing. Armoring also lets the KDC reject unarmored requests from roast and brute-force tools once all clients support it.",
     "verification_cmd": "reg query \\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters ; Get-GPResultantSetOfPolicy -Computer <dc> -ReportType Html -Path rsop.html",
     "remediation_summary": "In a GPO linked to the Domain Controllers OU enable 'KDC support for claims, compound authentication and Kerberos armoring' (Supported), enable 'Kerberos client support for claims, compound authentication and Kerberos armoring' for clients, raise the domain functional level to Windows Server 2012 or later, and move to 'Fail unarmored authentication requests' only after every client supports armoring.",
@@ -3167,6 +3172,101 @@
       "Semperis: SPN-jacking, an edge case in WriteSPN abuse",
       "Microsoft Learn: Active Directory domain join permissions",
       "Microsoft Learn: Prestage cluster computer objects in AD DS"
+    ]
+  },
+  {
+    "id": "kad-cfg-074",
+    "name": "Group Policy Turns Off Safe Windows Defaults for Passwords",
+    "description": "Three security options are safe on every supported Windows version unless a policy changes them, and here a policy does. LimitBlankPasswordUse=0 lets local accounts with a blank password log on over the network and not only at the console (on a domain controller that is the DSRM administrator only). EnablePlainTextPassword=1 makes the SMB client send the user's password in clear text to a server that asks for it. RefusePasswordChange=1 makes domain controllers refuse new passwords for computer accounts, so these never change. A policy is reported when it wins on at least one domain controller or enabled computer. Values changed by hand in a computer's registry are not seen.",
+    "hacker_insight": "Attackers try blank passwords on local accounts first because it costs nothing, and a rogue or taken over SMB server that asks for plain-text authentication collects passwords without cracking. A computer account password that never changes keeps a stolen machine hash or a forged silver ticket valid for years.",
+    "verification_cmd": "Get-GPO -All | ForEach-Object { [xml]$x = Get-GPOReport -Guid $_.Id -ReportType Xml; $x.OuterXml | Select-String 'LimitBlankPasswordUse|EnablePlainTextPassword|RefusePasswordChange' }",
+    "remediation_summary": "In the policy named in the finding set the option back to its default: 'Accounts: Limit local account use of blank passwords to console logon only' Enabled, 'Microsoft network client: Send unencrypted password to third-party SMB servers' Disabled, 'Domain controller: Refuse machine account password changes' Disabled.",
+    "remediation_cli": "# security options are edited in GPMC; afterwards on the computers: gpupdate /force",
+    "remediation_gui": "1. Open GPMC and edit the policy named in the finding. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options. 3. Set the option named in the finding to its default. Do not only clear the setting: the last value can stay in the registry of the computers.",
+    "validation_cmd": "reg query HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa /v LimitBlankPasswordUse & reg query HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v EnablePlainTextPassword & reg query HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters /v RefusePasswordChange",
+    "references": [
+      "CIS Microsoft Windows Server Benchmark: 2.3.1.2, 2.3.5.5 and 2.3.8.3",
+      "Microsoft Learn: Security Options",
+      "MITRE ATT&CK T1078.003: Local Accounts"
+    ]
+  },
+  {
+    "id": "kad-cfg-075",
+    "name": "Everyone or Guests May Access Domain Controllers over the Network",
+    "description": "The policy that wins on a domain controller gives 'Access this computer from the network' (SeNetworkLogonRight) to Everyone, to a guest group or account, or to the anonymous logon. Everyone is there by default: Windows puts it in the Default Domain Controllers Policy for compatibility with old programs. Microsoft tells administrators to remove it and to grant the right on domain controllers only to Authenticated Users, Enterprise Domain Controllers and Administrators, and the CIS benchmark asks for the same. Because it is a default, and Everyone holds guests but no anonymous users unless another setting adds them, the finding is Low.",
+    "hacker_insight": "Everyone holds the Guest account, and the anonymous logon where EveryoneIncludesAnonymous is on. Such a session reaches the network services of the DC without a domain account. By itself it gives little; together with a readable share or a permissive Pre-Windows 2000 Compatible Access group it lets an outsider list the domain.",
+    "verification_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf   # on the DC: SeNetworkLogonRight must not hold *S-1-1-0",
+    "remediation_summary": "In the policy named in the finding set 'Access this computer from the network' to Administrators, Authenticated Users and ENTERPRISE DOMAIN CONTROLLERS. Never remove Authenticated Users or Enterprise Domain Controllers: logons, Group Policy and replication need them. Test with old systems and devices first.",
+    "remediation_cli": "# user rights are edited in GPMC; afterwards on each DC: gpupdate /force",
+    "remediation_gui": "1. Open GPMC and edit the policy named in the finding (usually Default Domain Controllers Policy). 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > User Rights Assignment. 3. Open 'Access this computer from the network' and remove Everyone. 4. Keep Administrators, Authenticated Users and ENTERPRISE DOMAIN CONTROLLERS.",
+    "validation_cmd": "Rescan with SYSVOL access and confirm kad-cfg-075 is Secure",
+    "references": [
+      "Microsoft Learn: Access this computer from the network (security policy setting)",
+      "CIS Microsoft Windows Server Benchmark: 2.2.2"
+    ]
+  },
+  {
+    "id": "kad-cfg-076",
+    "name": "SYSVOL Still Replicated with FRS",
+    "description": "SYSVOL, the share with the domain's policies and logon scripts, is replicated by the File Replication Service (FRS), or its migration to DFS Replication was begun and not finished, so FRS still runs. Microsoft deprecated FRS with Windows Server 2008 R2, and Windows Server 2019 and later domain controllers cannot join a domain that uses it. kad reads the migration state (msDFSR-Flags of CN=DFSR-GlobalSettings: 0 start, 16 prepared, 32 redirected, 48 eliminated) and the replica sets of the SYSVOL type under CN=System. Whether replication works right now is another question (kad-dir-026). Domains without a Windows domain controller are not judged.",
+    "hacker_insight": "FRS loses files and stops on journal errors without telling anybody, so a hardening policy can be missing on some domain controllers while the console shows it. It also keeps the domain on old Windows Server versions, whose known holes an attacker looks for first.",
+    "verification_cmd": "dfsrmig /getglobalstate & dfsrmig /getmigrationstate",
+    "remediation_summary": "Raise the domain functional level to Windows Server 2008 or later, check that replication is healthy and that there is a backup, then migrate SYSVOL to DFS Replication state by state: Prepared, Redirected, Eliminated. Wait until every domain controller has reached a state before going to the next; Eliminated cannot be undone.",
+    "remediation_cli": "dfsrmig /setglobalstate 1 ; dfsrmig /getmigrationstate   # repeat until all DCs are consistent, then /setglobalstate 2, then 3",
+    "remediation_gui": "There is no GUI; run dfsrmig on the domain controller that holds the PDC emulator role.",
+    "validation_cmd": "dfsrmig /getglobalstate   # expect: Eliminated",
+    "references": [
+      "ANSSI: Active Directory checklist, vuln2_sysvol_ntfrs",
+      "Microsoft Learn: Migrate SYSVOL replication to DFS Replication",
+      "MS-FRS1 and MS-FRS2: replica set and replication group objects"
+    ]
+  },
+  {
+    "id": "kad-cfg-077",
+    "name": "TGT Delegation Allowed Across an Inbound Trust",
+    "description": "Another domain trusts this one, and this side of the trust allows ticket-granting tickets to be delegated across it (TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION, 0x800 in trustAttributes). When an account of this domain signs in to a server with unconstrained delegation in the other domain, that server receives the account's TGT and can act as the account here. The flag is off by default since the July 2019 updates, so somebody turned it on. Trusts inside the forest, quarantined trusts and trusts that also carry the flag that forbids delegation (0x200) are not reported.",
+    "hacker_insight": "Whoever controls a server with unconstrained delegation in the other forest makes a domain controller of this one sign in to it (printer or file service coercion), keeps the TGT of the DC and replicates every password hash. The forest is then no boundary: a takeover of the partner is a takeover here.",
+    "verification_cmd": "Get-ADTrust -Filter * | Where-Object { $_.Direction -ne 'Outbound' } | Select-Object Name,Direction,TGTDelegation,@{n='Attributes';e={'0x{0:x}' -f $_.TrustAttributes}}",
+    "remediation_summary": "Turn TGT delegation off for the trust. First find the services in the other domain that depend on it (Security events 4768 and 4769 whose service is there) and move them to constrained or resource-based delegation.",
+    "remediation_cli": "netdom trust <this domain> /domain:<domain that trusts it> /EnableTGTDelegation:No",
+    "remediation_gui": "There is no GUI switch; run netdom on a domain controller of this, the trusted, domain.",
+    "validation_cmd": "netdom trust <this domain> /domain:<domain that trusts it> /EnableTGTDelegation",
+    "references": [
+      "ANSSI: Active Directory checklist, vuln3_trusts_tgt_deleg",
+      "Microsoft KB4490425: Updates to TGT delegation across incoming trusts in Windows Server",
+      "MS-KILE 3.3.5.7.5: Cross-Domain Trust and Referrals",
+      "MITRE ATT&CK T1558: Steal or Forge Kerberos Tickets"
+    ]
+  },
+  {
+    "id": "kad-cfg-078",
+    "name": "Sessions Outlast Logon Hours (Force Logoff Not Enabled)",
+    "description": "Some enabled accounts may log on only at certain hours (logonHours), but the domain does not end their sessions when the hours are over: 'Network security: Force logoff when logon hours expire' is disabled (forceLogoff on the domain object is never). SMB sessions that are open then go on. The setting is disabled in every new domain and changes nothing while no account has logon hours, so kad reports it only when at least one enabled account has them. Microsoft recommends enabling it.",
+    "hacker_insight": "Logon hours are often set on accounts that should be watched, such as contractors or shift workers. An attacker with such an account opens a session during the day and keeps reading files through the night, when nobody expects the account to be active.",
+    "verification_cmd": "net accounts /domain   # 'Force user logoff how long after time expires?: Never' ; Get-ADObject (Get-ADDomain).DistinguishedName -Properties forceLogoff",
+    "remediation_summary": "Enable 'Network security: Force logoff when logon hours expire' in the Default Domain Policy. Like the password policy it takes effect only from a GPO linked to the domain.",
+    "remediation_cli": "net accounts /forcelogoff:0 /domain",
+    "remediation_gui": "1. Open GPMC and edit the Default Domain Policy. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options. 3. Enable 'Network security: Force logoff when logon hours expire'.",
+    "validation_cmd": "net accounts /domain   # 'Force user logoff how long after time expires?' is 0",
+    "references": [
+      "Microsoft Learn: Network security: Force logoff when logon hours expire",
+      "CIS Microsoft Windows Server Benchmark: 2.3.11.6"
+    ]
+  },
+  {
+    "id": "kad-cfg-079",
+    "name": "Remote Desktop Logon Right on Domain Controllers Given to Non-Administrators",
+    "description": "The policy that wins on a writable domain controller gives 'Allow log on through Remote Desktop Services' (SeRemoteInteractiveLogonRight) to a user or group outside Tier 0. The right alone opens no session: Windows also asks for membership of Remote Desktop Users, which the principals listed here do not have. Those that have both are reported by kad-pam-049 instead. Holding the right leaves one group membership between them and a session on a domain controller. The Remote Desktop Users group itself, administrators and principals that a deny right covers are not reported. By default only administrators hold the right on domain controllers.",
+    "hacker_insight": "Whoever can edit the members of Remote Desktop Users, an account operator for example, turns this right into a session on a DC without touching any policy, and a change to that group draws less attention than one to Domain Admins. On a DC any local privilege escalation is the domain.",
+    "verification_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf   # on the DC: SeRemoteInteractiveLogonRight",
+    "remediation_summary": "In the policy named in the finding allow only Administrators to log on through Remote Desktop Services. Give support teams delegated rights in the directory and remote tools instead of sessions on domain controllers.",
+    "remediation_cli": "# user rights are edited in GPMC; afterwards on each DC: gpupdate /force",
+    "remediation_gui": "1. Open GPMC and edit the policy named in the finding. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > User Rights Assignment. 3. Set 'Allow log on through Remote Desktop Services' to Administrators only.",
+    "validation_cmd": "Rescan with SYSVOL access and confirm kad-cfg-079 is Secure",
+    "references": [
+      "CIS Microsoft Windows Server Benchmark: 2.2.9",
+      "Microsoft Learn: Best practices for securing Active Directory (securing domain controllers)",
+      "ASD: Detecting and mitigating Active Directory compromises (limit access to domain controllers)"
     ]
   }
 ]

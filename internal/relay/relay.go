@@ -122,8 +122,7 @@ func gpoValue(scope *gposcope.Scope, h host, key string) string {
 		return ""
 	}
 	v, _, set := gposcope.Winning(gpos, func(g model.GPO) (string, bool) {
-		val, ok := g.SecurityOptions[key]
-		return val, ok
+		return gposcope.SecurityOption(g, key)
 	})
 	if !set {
 		return ""
@@ -446,7 +445,12 @@ func sortedVictims(m map[string]host) []host {
 	for _, h := range m {
 		out = append(out, h)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].name != out[j].name {
+			return out[i].name < out[j].name
+		}
+		return out[i].sid < out[j].sid
+	})
 	return out
 }
 

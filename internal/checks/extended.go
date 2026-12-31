@@ -5,7 +5,6 @@ import (
 	"net"
 	"strings"
 
-	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -359,107 +358,12 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// LM Hash Storage or LM Authentication Enabled (NoLMHash disabled or LMCompatibilityLevel < 3 via DC registry or GPO).
-	Registry["kad-cfg-029"] = func(data *model.ScanData) model.CheckResult {
-		evaluated := false
-		var affected []model.AffectedObject
-		for _, dc := range data.DCs {
-			if dc.NoLMHash != nil {
-				evaluated = true
-				if !*dc.NoLMHash {
-					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (NoLMHash=0)", DN: dc.DN})
-					continue
-				}
-			}
-			if dc.LMCompatibilityLevel != nil {
-				evaluated = true
-				if *dc.LMCompatibilityLevel < 3 {
-					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: fmt.Sprintf("%s (LmCompatibilityLevel=%d)", dc.Hostname, *dc.LMCompatibilityLevel), DN: dc.DN})
-				}
-			}
-		}
-		if len(affected) > 0 {
-			return vulnerable(len(affected), affected...)
-		}
-		if evaluated {
-			return secureOnReadDCs(data, "NoLmHash and LmCompatibilityLevel", func(dc model.DomainController) bool { return dc.NoLMHash != nil || dc.LMCompatibilityLevel != nil })
-		}
-		const noLMKey = `MACHINE\System\CurrentControlSet\Control\Lsa\NoLmHash`
-		const lmCompatKey = `MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`
-		secOptsCollected := false
-		for _, g := range data.GPOs {
-			if g.SecurityOptions != nil {
-				secOptsCollected = true
-				break
-			}
-		}
-		// With link scope, judge the settings that win on each DC.
-		if perDC, ok := dcEffectiveGPOs(data); ok && secOptsCollected {
-			for i, dc := range data.DCs {
-				var reasons []string
-				if v, g, set := gposcope.Winning(perDC[i], r2SecOpt(noLMKey)); set && v == "0" {
-					reasons = append(reasons, "NoLmHash=0 by "+g.Name)
-				}
-				if v, g, set := gposcope.Winning(perDC[i], r2SecOpt(lmCompatKey)); set && (v == "0" || v == "1" || v == "2") {
-					reasons = append(reasons, "LmCompatibilityLevel="+v+" by "+g.Name)
-				}
-				if len(reasons) > 0 {
-					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (" + strings.Join(reasons, ", ") + ")", DN: dc.DN})
-				}
-			}
-			return r2Result(affected)
-		}
-		for _, g := range appliedGPOs(data) {
-			if g.SecurityOptions == nil {
-				continue
-			}
-			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\NoLmHash`]; ok {
-				evaluated = true
-				if strings.HasSuffix(strings.TrimSpace(v), ",0") {
-					affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + " (NoLmHash=0)", DN: g.DN})
-				}
-			}
-			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`]; ok {
-				evaluated = true
-				t := strings.TrimSpace(v)
-				if strings.HasSuffix(t, ",0") || strings.HasSuffix(t, ",1") || strings.HasSuffix(t, ",2") {
-					affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + " (LM auth allowed)", DN: g.DN})
-				}
-			}
-		}
-		if !evaluated {
-			return notEvaluable("requires DC registry probe (--profile full) or SYSVOL GPO data")
-		}
-		if len(affected) == 0 {
-			return secure()
-		}
-		return vulnerable(len(affected), affected...)
-	}
+	// LM Hash Storage or LM Authentication Enabled: NoLMHash 0 or LmCompatibilityLevel below 3.
+	Registry["kad-cfg-029"] = checkLMOnDCs
 
-	// Netlogon Secure Channel Not Fully Enforced (Zerologon, CVE-2020-1472). The Feb 2021 patch
-	// (KB4598838) makes secure RPC mandatory regardless of this registry value on any DC patched
-	// since, so this is a legacy/completeness signal rather than a live RCE indicator on a
-	// supported, patched DC; it stays useful for catching DCs that were never fully hardened.
-	Registry["kad-cfg-036"] = func(data *model.ScanData) model.CheckResult {
-		probed := false
-		var affected []model.AffectedObject
-		for _, dc := range data.DCs {
-			if dc.ZerologonEnforced == nil {
-				continue
-			}
-			probed = true
-			if !*dc.ZerologonEnforced {
-				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
-			}
-		}
-		if !probed {
-			return notProbed(data, "FullSecureChannelProtection", registryDenied, "requires DC registry probe (--profile full)")
-		}
-		if len(affected) == 0 {
-			return secureOnReadDCs(data, "FullSecureChannelProtection", func(dc model.DomainController) bool { return dc.ZerologonEnforced != nil })
-		}
-		return vulnerable(len(affected), affected...)
-	}
+	// Netlogon Secure Channel Not Fully Enforced (Zerologon, CVE-2020-1472): the DC does not
+	// enforce secure RPC, or a policy exempts accounts from it.
+	Registry["kad-cfg-036"] = checkNetlogonSecureChannel
 
 	// Anonymous SAMR / Null-Session Enumeration Allowed. RestrictAnonymous=0 is the Windows
 	// default; with RestrictAnonymousSAM=1 (also the default) anonymous SAM enumeration is already

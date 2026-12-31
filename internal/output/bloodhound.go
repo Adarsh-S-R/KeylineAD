@@ -112,12 +112,13 @@ type bhGroup struct {
 }
 
 type bhTrust struct {
-	TargetDomainSID     string `json:"TargetDomainSid"`
-	TargetDomainName    string `json:"TargetDomainName"`
-	IsTransitive        bool   `json:"IsTransitive"`
-	SidFilteringEnabled bool   `json:"SidFilteringEnabled"`
-	TrustDirection      string `json:"TrustDirection"`
-	TrustType           string `json:"TrustType"`
+	TargetDomainSID      string `json:"TargetDomainSid"`
+	TargetDomainName     string `json:"TargetDomainName"`
+	IsTransitive         bool   `json:"IsTransitive"`
+	SidFilteringEnabled  bool   `json:"SidFilteringEnabled"`
+	TrustDirection       string `json:"TrustDirection"`
+	TrustType            string `json:"TrustType"`
+	TGTDelegationEnabled *bool  `json:"TGTDelegationEnabled,omitempty"`
 }
 
 type bhDomain struct {
@@ -749,6 +750,10 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 			if name == "" {
 				name = dnToDomainName(t.PartnerDN)
 			}
+			var tgtDelegation *bool // left out when the scan's own source did not know
+			if on := t.TrustAttributes&0x800 != 0; on || !t.TGTDelegationUnknown {
+				tgtDelegation = &on
+			}
 			trusts = append(trusts, bhTrust{
 				TargetDomainName:    strings.ToUpper(name),
 				TargetDomainSID:     t.PartnerSID,
@@ -756,6 +761,8 @@ func buildBloodHoundFiles(data *model.ScanData) map[string]bhFile {
 				SidFilteringEnabled: sidFilter,
 				TrustDirection:      dir,
 				TrustType:           tType,
+
+				TGTDelegationEnabled: tgtDelegation,
 			})
 		}
 		if trusts == nil {

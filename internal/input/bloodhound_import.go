@@ -291,7 +291,7 @@ type bhRawNode struct {
 		SidFilteringEnabled bool   `json:"SidFilteringEnabled"`
 		// TGTDelegationEnabled (SharpHound CE v6+) is TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_
 		// TGT_DELEGATION (0x800) on our side of a cross-forest or external trust.
-		TGTDelegationEnabled bool `json:"TGTDelegationEnabled"`
+		TGTDelegationEnabled *bool `json:"TGTDelegationEnabled"`
 		// SharpHound and bloodhound.py's CE branch write these as names ("Bidirectional",
 		// "External"); legacy bloodhound.py writes the enum numbers.
 		TrustDirection bhEnumText `json:"TrustDirection"`
@@ -1370,7 +1370,7 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 					attrs |= 0x1 // NON_TRANSITIVE
 				}
 			}
-			if t.TGTDelegationEnabled && attrs&0x20 == 0 {
+			if t.TGTDelegationEnabled != nil && *t.TGTDelegationEnabled && attrs&0x20 == 0 {
 				attrs |= 0x800 // CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION
 			}
 			partner := strings.ToLower(t.TargetDomainName)
@@ -1382,6 +1382,8 @@ func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
 				TrustDirection:  dir,
 				TrustAttributes: attrs,
 				IsActive:        dir != 0,
+
+				TGTDelegationUnknown: t.TGTDelegationEnabled == nil,
 			}
 			if !primary {
 				tr.SourceDomainSID = d.ObjectIdentifier

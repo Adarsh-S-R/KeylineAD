@@ -292,14 +292,21 @@ func init() {
 
 	// Kerberos Armoring (FAST) Not Enabled on Domain Controllers.
 	Registry["kad-auth-028"] = func(data *model.ScanData) model.CheckResult {
-		if len(data.DCs) == 0 {
+		if len(model.RealDCs(data.DCs)) == 0 {
 			return notEvaluable("no domain controllers collected")
 		}
 		fromGPO, gpoOK := fpArmorFromGPO(data)
 		lowDFL := data.Domain != nil && data.Domain.DomainFunctionalLevel > 0 && data.Domain.DomainFunctionalLevel < 5
 		var affected []model.AffectedObject
-		var unknown []string
+		var unknown, nonWindows []string
 		for i, dc := range data.DCs {
+			if dc.AzureADKerberos {
+				continue
+			}
+			if otherOS(dc) {
+				nonWindows = append(nonWindows, dc.Hostname+" ("+dc.OperatingSystem+")")
+				continue
+			}
 			var on, known bool
 			switch {
 			case dc.KDCArmoringEnabled != nil:
@@ -321,6 +328,10 @@ func init() {
 		}
 		if len(unknown) > 0 {
 			return fpUnknown("KDC armoring policy", unknown, "needs the DC registry (--profile full) or SYSVOL Registry.pol with GPO link scope")
+		}
+		if len(nonWindows) > 0 {
+			sort.Strings(nonWindows)
+			return notEvaluable(strings.Join(nonWindows, ", ") + " is not Windows, so neither the KDC policy nor its Windows default says whether it offers armoring")
 		}
 		return secure()
 	}
