@@ -13,7 +13,6 @@
 package adexplorer
 
 import (
-	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -46,7 +45,28 @@ const (
 	headerSize    = 0x43e // the first object starts here
 	maxValues     = 1 << 20
 	maxValueBytes = 64 << 20
+	// String values are offsets that may point at shared data, so a small damaged file could
+	// decode to far more than its size. Decoded values are limited per snapshot to four times
+	// the file (no real snapshot comes near: strings shrink from UTF-16, numbers at most
+	// triple) and at least minDecodedBytes, or to unknownSizeLimit when the size is not known.
+	unknownSizeLimit = 4 << 30
+	// preallocObjects caps the entry slice allocated from the header's object count.
+	preallocObjects = 1 << 16
+	// Every value also counts once against a value limit, whatever its length: many attribute
+	// offsets pointed at one long list of empty values decode to nothing, so the byte limit
+	// never stops them, and a 4 MB file kept the read busy for minutes per object. A real
+	// snapshot spends at least 4 bytes of file per value; the limit is one value per byte of
+	// file, at least minValues, or unknownSizeValues when the size is not known.
+	unknownSizeValues = 1 << 32
 )
+
+// minDecodedBytes is the decode limit for small files (a variable so tests can lower it).
+var minDecodedBytes int64 = 256 << 20
+
+// minValues is the value limit for small files.
+var minValues int64 = 1 << 20
+
+var errTooLarge = errors.New("attribute values decode to far more than the file holds; the snapshot is damaged")
 
 // Header is the snapshot header.
 type Header struct {
@@ -80,6 +100,11 @@ type Snapshot struct {
 	Entries    []Entry
 	// Skipped counts attribute values whose type is not decoded (DN-with-binary and the like).
 	Skipped int
+
+	decoded, decodeLimit int64 // value bytes decoded so far, and the most allowed
+	values, valueLimit   int64 // values read so far, and the most allowed
+	size                 int64 // file size, -1 when not known
+	err                  error // set when a limit is passed; ends the read
 }
 
 // ReadFile parses a snapshot file.
@@ -140,11 +165,21 @@ func Read(r io.ReaderAt) (*Snapshot, error) {
 		return nil, fmt.Errorf("read property table: %w", pr.err)
 	}
 
-	// Objects.
+	// Objects. The count comes from the header, so it only sizes the first allocation up to a
+	// point; a damaged count ends at the first object that cannot be read.
+	s.decodeLimit = decodeLimit(r)
+	s.size = readerSize(r)
+	s.valueLimit = unknownSizeValues
+	if s.size >= 0 {
+		s.valueLimit = max(s.size, minValues)
+	}
 	off := int64(headerSize)
-	s.Entries = make([]Entry, 0, s.Header.NumObjects)
+	s.Entries = make([]Entry, 0, min(s.Header.NumObjects, preallocObjects))
 	for i := uint32(0); i < s.Header.NumObjects; i++ {
 		e, size, err := s.readObject(r, off)
+		if err == nil {
+			err = s.err
+		}
 		if err != nil {
 			return nil, fmt.Errorf("object %d: %w", i, err)
 		}
@@ -184,6 +219,9 @@ func (s *Snapshot) readObject(r io.ReaderAt, start int64) (Entry, uint32, error)
 		}
 		p := s.Properties[m.idx]
 		vals, ok := s.readValues(r, start+int64(m.off), p)
+		if s.err != nil {
+			return Entry{}, 0, fmt.Errorf("%s: %w", p.Name, s.err)
+		}
 		if !ok {
 			s.Skipped++
 			continue
@@ -205,6 +243,15 @@ func (s *Snapshot) readValues(r io.ReaderAt, abs int64, p Property) ([][]byte, b
 	if vr.err != nil || n > maxValues {
 		return nil, false
 	}
+	// Every value takes at least 4 bytes after the count; a count the file cannot hold is
+	// skipped like any value that cannot be read, before it is counted.
+	if s.size >= 0 && abs+4+4*int64(n) > s.size {
+		return nil, false
+	}
+	if s.values += int64(n); s.values > s.valueLimit {
+		s.err = firstErr(s.err, errTooLarge)
+		return nil, false
+	}
 	var out [][]byte
 	switch p.ADSType {
 	case adsDNString, adsCaseExactString, adsCaseIgnoreStr, adsPrintableString, adsNumericString, adsObjectClass:
@@ -212,14 +259,24 @@ func (s *Snapshot) readValues(r io.ReaderAt, abs int64, p Property) ([][]byte, b
 		for i := range offs {
 			offs[i] = vr.u32()
 		}
+		if vr.err != nil {
+			return nil, false
+		}
+		size := 0
 		for _, o := range offs {
 			// Offsets are relative to the attribute and may point backwards into shared data.
 			sr := &reader{r: r, off: abs + int64(int32(o))}
-			out = append(out, []byte(sr.wcstr()))
+			v := []byte(sr.wcstr())
 			if sr.err != nil {
 				return nil, false
 			}
+			if size += len(v); size > maxValueBytes || !s.spend(len(v)) {
+				s.err = firstErr(s.err, errTooLarge)
+				return nil, false
+			}
+			out = append(out, v)
 		}
+		return out, true
 	case adsOctetString:
 		lens := make([]uint32, n)
 		total := 0
@@ -274,7 +331,43 @@ func (s *Snapshot) readValues(r io.ReaderAt, abs int64, p Property) ([][]byte, b
 	if vr.err != nil {
 		return nil, false
 	}
+	size := 0
+	for _, v := range out {
+		size += len(v)
+	}
+	if !s.spend(size) {
+		s.err = errTooLarge
+		return nil, false
+	}
 	return out, true
+}
+
+// spend counts n decoded bytes against the snapshot's limit and reports whether it still holds.
+func (s *Snapshot) spend(n int) bool {
+	s.decoded += int64(n)
+	return s.decoded <= s.decodeLimit
+}
+
+// decodeLimit is the most value bytes a snapshot read from r may decode to.
+func decodeLimit(r io.ReaderAt) int64 {
+	size := readerSize(r)
+	if size < 0 {
+		return unknownSizeLimit
+	}
+	return max(4*size, minDecodedBytes)
+}
+
+// readerSize is the size of r when it can tell, else -1.
+func readerSize(r io.ReaderAt) int64 {
+	switch f := r.(type) {
+	case interface{ Size() int64 }:
+		return f.Size()
+	case interface{ Stat() (os.FileInfo, error) }:
+		if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
+			return fi.Size()
+		}
+	}
+	return -1
 }
 
 // ---- helpers ----------------------------------------------------------------------------------
@@ -328,21 +421,33 @@ func (r *reader) wstr(n int) string {
 	return utf16Fixed(r.bytes(n))
 }
 
-// wcstr reads a NUL-terminated UTF-16LE string (at most 64 Ki characters).
+// wcstr reads a NUL-terminated UTF-16LE string (at most 64 Ki characters). It reads in growing
+// blocks rather than two bytes at a time, so values that a damaged file points at the same long
+// string many times cost little time before the size limits stop them.
 func (r *reader) wcstr() string {
-	br := bufio.NewReader(io.NewSectionReader(r.r, r.off, 1<<17))
+	const maxChars = 1 << 16
 	var u []uint16
-	for len(u) < 1<<16 {
-		var b [2]byte
-		if _, err := io.ReadFull(br, b[:]); err != nil {
-			r.err = err
+	buf := make([]byte, 512)
+	off := r.off
+	for len(u) < maxChars {
+		want := min(len(buf), 2*(maxChars-len(u)))
+		n, err := r.r.ReadAt(buf[:want], off)
+		n &^= 1
+		for i := 0; i < n; i += 2 {
+			c := binary.LittleEndian.Uint16(buf[i:])
+			if c == 0 {
+				return string(utf16.Decode(u))
+			}
+			u = append(u, c)
+		}
+		if n < want {
+			r.err = firstErr(err, io.ErrUnexpectedEOF)
 			break
 		}
-		c := binary.LittleEndian.Uint16(b[:])
-		if c == 0 {
-			break
+		off += int64(n)
+		if len(buf) < 64<<10 {
+			buf = make([]byte, 2*len(buf))
 		}
-		u = append(u, c)
 	}
 	return string(utf16.Decode(u))
 }

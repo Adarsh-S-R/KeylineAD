@@ -1,6 +1,8 @@
 package scoring
 
 import (
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -57,5 +59,20 @@ func TestPosture(t *testing.T) {
 	Apply(sr, route(u, 0.9))
 	if sr.Score != 48 || Note(sr, route(u, 0.9)) == "" {
 		t.Errorf("applied: %d", sr.Score)
+	}
+}
+
+// Both descriptions of the score name the factors this package uses.
+func TestDocsNameTheRouteFactors(t *testing.T) {
+	for _, file := range []string{"../ui/assets/partials/docs.html", "../../docs/reference.md"} {
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, factor := range []float64{reachFactor, reachFactorOpen} {
+			if !strings.Contains(string(text), fmt.Sprint(factor)) {
+				t.Errorf("%s does not say that the score can be multiplied by %v", file, factor)
+			}
+		}
 	}
 }

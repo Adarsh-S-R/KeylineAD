@@ -56,7 +56,7 @@ func (c *Client) RunDNSZoneTransferProbes(zones []model.DNSZone, dcs []model.Dom
 func fgProbeZones(zones []model.DNSZone, addr string, timeout time.Duration) ([]model.DNSZone, int) {
 	probed, tried := 0, 0
 	for i := range zones {
-		if !fgAXFREligible(zones[i]) {
+		if !zones[i].AXFRProbeable() {
 			continue
 		}
 		if tried >= fgAXFRMaxZones {
@@ -72,19 +72,6 @@ func fgProbeZones(zones []model.DNSZone, addr string, timeout time.Duration) ([]
 		probed++
 	}
 	return zones, probed
-}
-
-// fgAXFREligible keeps AD-integrated forward zones and skips _msdcs, TrustAnchors,
-// RootDNSServers and reverse zones.
-func fgAXFREligible(z model.DNSZone) bool {
-	n := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(z.Name), "."))
-	switch {
-	case !z.IsADIntegrated, n == "", strings.HasPrefix(n, ".."), n == "_msdcs", strings.HasPrefix(n, "_msdcs."),
-		n == "trustanchors", n == "rootdnsservers",
-		strings.HasSuffix(n, ".in-addr.arpa"), strings.HasSuffix(n, ".ip6.arpa"):
-		return false
-	}
-	return true
 }
 
 // fgBuildAXFRQuery returns a length-prefixed DNS AXFR query for zone.

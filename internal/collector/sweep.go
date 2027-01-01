@@ -13,6 +13,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/term"
 	smb2 "github.com/cloudsoda/go-smb2"
 )
 
@@ -73,6 +74,7 @@ type hostAccessData struct {
 	psremote            []string
 	dcom                []string
 	sessions            []string
+	sessionsListed      *bool // whether the server let the scan account list its sessions; nil = no clear answer
 	autoLogonUser       string
 	autoLogonPassword   *string
 	smbSigningRequired  *bool
@@ -160,6 +162,9 @@ func SweepHosts(computers []model.Computer, dcs []model.DomainController, cfg mo
 					dcs[tgt.idx].CanPSRemote = mergeUniqueStrings(dcs[tgt.idx].CanPSRemote, res.psremote)
 					dcs[tgt.idx].ExecuteDCOM = mergeUniqueStrings(dcs[tgt.idx].ExecuteDCOM, res.dcom)
 					dcs[tgt.idx].ActiveSessions = mergeUniqueStrings(dcs[tgt.idx].ActiveSessions, res.sessions)
+					if res.sessionsListed != nil {
+						dcs[tgt.idx].SessionsListedByScanner = res.sessionsListed
+					}
 					if res.webClient != nil && dcs[tgt.idx].WebClientRunning == nil {
 						dcs[tgt.idx].WebClientRunning = res.webClient
 					}
@@ -268,6 +273,18 @@ func resolveSweepHost(dnsName, shortName, fallbackServer, domain string) string 
 	return ""
 }
 
+// runSweepProbe runs one network probe and turns a panic (a reply the parser did not expect) into
+// "no result" for that probe, so one broken or hostile host cannot end the whole scan. The probe's
+// result field is simply left nil (unknown).
+func runSweepProbe(host, name string, f func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			term.Printf("[!] sweep: %s probe on %s failed: %v\n", name, host, r)
+		}
+	}()
+	f()
+}
+
 func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration, haveSMBCred bool) (hostAccessData, bool) {
 	var out hostAccessData
 	// These 8 probes are each a separate blocking dial with its own timeout and are otherwise
@@ -277,14 +294,17 @@ func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration, h
 	// several unresponsive hosts.
 	var wg sync.WaitGroup
 	wg.Add(8)
-	go func() { defer wg.Done(); out.smbSigningRequired = probeSMBSigning(host, ProbeConfig{Timeout: timeout}) }()
-	go func() { defer wg.Done(); out.vncOpen = probeVNCOpen(host, timeout) }()
-	go func() { defer wg.Done(); out.snmpPublicCommunity = probeSNMPPublicCommunity(host, timeout) }()
-	go func() { defer wg.Done(); out.ftpAnonymous = probeFTPAnonymous(host, timeout) }()
-	go func() { defer wg.Done(); out.telnetOpen = probeTelnetOpen(host, timeout) }()
-	go func() { defer wg.Done(); out.redisUnauth = probeRedisUnauth(host, timeout) }()
-	go func() { defer wg.Done(); out.mongoUnauth = probeMongoUnauth(host, timeout) }()
-	go func() { defer wg.Done(); out.sshBanner, out.sshOutdatedOrWeak = probeSSHBanner(host, timeout) }()
+	probe := func(name string, f func()) {
+		go func() { defer wg.Done(); runSweepProbe(host, name, f) }()
+	}
+	probe("smb signing", func() { out.smbSigningRequired = probeSMBSigning(host, ProbeConfig{Timeout: timeout}) })
+	probe("vnc", func() { out.vncOpen = probeVNCOpen(host, timeout) })
+	probe("snmp", func() { out.snmpPublicCommunity = probeSNMPPublicCommunity(host, timeout) })
+	probe("ftp", func() { out.ftpAnonymous = probeFTPAnonymous(host, timeout) })
+	probe("telnet", func() { out.telnetOpen = probeTelnetOpen(host, timeout) })
+	probe("redis", func() { out.redisUnauth = probeRedisUnauth(host, timeout) })
+	probe("mongodb", func() { out.mongoUnauth = probeMongoUnauth(host, timeout) })
+	probe("ssh", func() { out.sshBanner, out.sshOutdatedOrWeak = probeSSHBanner(host, timeout) })
 	wg.Wait()
 
 	otherSignalsReachable := out.smbSigningRequired != nil || out.vncOpen != nil ||
@@ -322,7 +342,13 @@ func sweepSingleHost(host string, cfg model.ScanConfig, timeout time.Duration, h
 	if f, err := share.OpenFile("srvsvc", os.O_RDWR, 0); err == nil {
 		if sessions, qerr := querySrvsvcSessions(f); qerr == nil {
 			out.sessions = sessions
+			listed := true
+			out.sessionsListed = &listed
 		} else {
+			if errors.Is(qerr, srvsvcStatusError(winAccessDenied)) {
+				listed := false
+				out.sessionsListed = &listed
+			}
 			_ = f.Close()
 		}
 	}
@@ -412,7 +438,32 @@ func querySrvsvcSessions(rw io.ReadWriteCloser) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := srvsvcReturnCode(resp); err != nil {
+		return nil, err
+	}
 	return parseNetrSessionEnum10(resp)
+}
+
+// srvsvcStatusError is a Win32 error code that a srvsvc call returned.
+type srvsvcStatusError uint32
+
+func (e srvsvcStatusError) Error() string { return fmt.Sprintf("srvsvc error %d", uint32(e)) }
+
+const (
+	winAccessDenied = 5
+	winMoreData     = 234
+)
+
+// srvsvcReturnCode reads the method's return value, the last four bytes of the reply. A refused
+// call is answered with an empty list and an error code, which is not the same as no sessions.
+func srvsvcReturnCode(resp []byte) error {
+	if len(resp) < 4 {
+		return errors.New("truncated srvsvc reply")
+	}
+	if rc := binary.LittleEndian.Uint32(resp[len(resp)-4:]); rc != 0 && rc != winMoreData {
+		return srvsvcStatusError(rc)
+	}
+	return nil
 }
 
 func parseNetrSessionEnum10(resp []byte) ([]string, error) {

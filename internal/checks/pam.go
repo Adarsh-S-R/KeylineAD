@@ -2,6 +2,8 @@ package checks
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -26,7 +28,9 @@ func r1Tier0SID(sid string) bool {
 	if acl.IsProtectedGroupSID(sid) || strings.HasSuffix(sid, "-500") || r1BuiltinSID(sid, "S-1-5-9") {
 		return true
 	}
-	return strings.Contains(sid, "-21-") && strings.HasSuffix(sid, "-521") // Read-only Domain Controllers
+	// Read-only Domain Controllers and Enterprise Read-only Domain Controllers: not Tier 0, but no
+	// migration puts the SID of a DC group in sIDHistory.
+	return strings.Contains(sid, "-21-") && (strings.HasSuffix(sid, "-521") || strings.HasSuffix(sid, "-498"))
 }
 
 // r1Pre2kMembers returns the members (SIDs or DNs) of Pre-Windows 2000 Compatible Access
@@ -98,7 +102,7 @@ func registerPAMChecks() {
 		if len(affected) == 0 {
 			return secure()
 		}
-		sort.Slice(affected, func(i, j int) bool { return affected[i].DisplayName < affected[j].DisplayName })
+		sortObjects(affected)
 		return vulnerable(len(affected), affected...)
 	}
 
@@ -119,9 +123,9 @@ func registerPAMChecks() {
 		// The limit is per domain: a forest of three small domains is not over it.
 		perDomain := map[string]int{}
 		for _, o := range affected {
-			perDomain[strings.ToLower(dnDomain(o.DN))]++
+			perDomain[strings.ToLower(acl.DNDomain(o.DN))]++
 		}
-		affected = keep(affected, func(o model.AffectedObject) bool { return perDomain[strings.ToLower(dnDomain(o.DN))] > 5 })
+		affected = keep(affected, func(o model.AffectedObject) bool { return perDomain[strings.ToLower(acl.DNDomain(o.DN))] > 5 })
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
@@ -180,21 +184,22 @@ func registerPAMChecks() {
 		if maq <= 0 {
 			return secure()
 		}
-		holders, known := r1DCPrivilegeHolders(data, "SeMachineAccountPrivilege")
-		if known {
-			broad := false
+		who := "Windows gives all authenticated users the right to join computers by default"
+		if holders, known := r1DCPrivilegeHolders(data, "SeMachineAccountPrivilege"); known {
+			var broad []string
 			for _, sid := range holders {
 				if r1IsBroadSID(data, sid) {
-					broad = true
-					break
+					broad = append(broad, r1MemberName(data, sid))
 				}
 			}
-			if !broad {
+			if len(broad) == 0 {
 				return secure() // MAQ is moot: only the listed (non-broad) principals may add machines
 			}
+			sort.Strings(broad)
+			who = "policy gives " + strings.Join(broad, ", ") + " the right to add workstations to the domain"
 		}
 		obj := r1DomainObj(data)
-		obj.DisplayName += fmt.Sprintf(" (ms-DS-MachineAccountQuota = %d)", maq)
+		obj.DisplayName += fmt.Sprintf(" (ms-DS-MachineAccountQuota = %d; %s)", maq, who)
 		return vulnerable(1, obj)
 	}
 
@@ -261,6 +266,18 @@ func registerPAMChecks() {
 				}
 			}
 		}
+		tier0History := func(o model.AffectedObject, history []string) {
+			if i := slices.IndexFunc(history, r1Tier0SID); i >= 0 {
+				o.DisplayName += " (sIDHistory " + history[i] + ")"
+				affected = append(affected, o)
+			}
+		}
+		for _, g := range data.Groups {
+			tier0History(groupObj(g), g.SIDHistory)
+		}
+		for _, c := range data.Computers {
+			tier0History(computerObj(c), c.SIDHistory)
+		}
 		if len(affected) == 0 {
 			return secure()
 		}
@@ -294,7 +311,9 @@ func registerPAMChecks() {
 	// both DS-Replication-Get-Changes and DS-Replication-Get-Changes-All (or -In-Filtered-Set),
 	// or full control / all extended rights, which include both. Rights are combined per
 	// principal across the groups it belongs to. DCs, Enterprise DCs, Administrators, Domain
-	// Admins and Enterprise Admins hold this by design and are skipped.
+	// Admins and Enterprise Admins hold this by design and are skipped, with every group nested in
+	// one of the admin groups and their members. The other protected groups (Print Operators, Key
+	// Admins and so on) do not hold it by default and are reported.
 	Registry["kad-pam-012"] = func(data *model.ScanData) model.CheckResult {
 		root := r1DomainRootACL(data)
 		if root == nil {
@@ -335,7 +354,7 @@ func registerPAMChecks() {
 		if len(affected) == 0 {
 			return secure()
 		}
-		sort.Slice(affected, func(i, j int) bool { return affected[i].DisplayName < affected[j].DisplayName })
+		sortObjects(affected)
 		return vulnerable(len(affected), affected...)
 	}
 
@@ -430,12 +449,14 @@ func registerPAMChecks() {
 	// Group-Managed Service Account in an Operator Group With a Readable Password: any principal
 	// listed in PrincipalsAllowedToRetrieve that is not itself Tier-0 can read the gMSA's password,
 	// and the gMSA sitting in Backup/Server/Account/Print Operators (or another privileged group)
-	// turns that read into DC-level compromise with no need for local admin anywhere.
+	// turns that read into DC-level compromise with no need for local admin anywhere. A reader that
+	// is in the same privileged groups itself (a computer, when Domain Computers is nested in one)
+	// gains nothing by reading, and the line says so.
 	Registry["kad-pam-037"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.GMSAs) == 0 {
 			return notEvaluable("no gMSAs found in domain")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		closure := acl.PrivilegedGroupDNs(data)
 		inPriv := r1Members(data, closure)
 		groupName := map[string]string{} // lowercase member DN -> a privileged group naming it
@@ -457,30 +478,50 @@ func registerPAMChecks() {
 				}
 			}
 		}
+		var reaches []protectedReach
 		var affected []model.AffectedObject
 		for _, gmsa := range data.GMSAs {
 			dn := strings.ToLower(gmsa.DN)
 			if !inPriv[dn] {
 				continue
 			}
-			readableBy := false
+			if reaches == nil {
+				reaches = protectedReaches(data)
+			}
+			priv := privOn(gmsa.DN)
+			var gaining, others []string
 			for _, sid := range gmsa.PrincipalsAllowedToRetrieve {
-				if untrustedPrincipal(sid, priv) {
-					readableBy = true
-					break
+				if !untrustedPrincipal(sid, priv) {
+					continue
+				}
+				if gainsFrom(data, reaches, sid, dn) {
+					gaining = append(gaining, r1MemberName(data, sid))
+				} else {
+					others = append(others, r1MemberName(data, sid))
 				}
 			}
-			if !readableBy {
+			var note string
+			switch {
+			case len(gaining) > 0:
+				note = " (password readable by " + r1Join(gaining, 3) + ")"
+			case len(others) > 0:
+				note = " (password readable only by " + r1Join(others, 3) + ", already in the same privileged groups)"
+			default:
 				continue
 			}
 			gname := groupName[dn]
+			for _, r := range reaches {
+				if gname == "" && r.in[dn] { // in it by primary group only
+					gname = r.name
+				}
+			}
 			if gname == "" {
 				gname = "privileged group"
 			}
 			affected = append(affected, model.AffectedObject{
 				ID:          gmsa.DN,
 				Type:        "gmsa",
-				DisplayName: gmsa.SAMAccountName + " -> " + gname,
+				DisplayName: gmsa.SAMAccountName + " -> " + gname + note,
 				DN:          gmsa.DN,
 			})
 		}
@@ -603,7 +644,9 @@ func registerPAMChecks() {
 			return notEvaluable("host registry AutoLogon probe not run (use --sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnSweptHosts(data, "AutoLogon registry values",
+				func(dc model.DomainController) bool { return dc.AutoLogonPassword != nil },
+				func(c model.Computer) bool { return c.AutoLogonPassword != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -663,13 +706,31 @@ func registerPAMChecks() {
 		}
 		closure := acl.PrivilegedGroupDNs(data)
 		var affected []model.AffectedObject
+		scope := acl.NewDomainScope(data)
+		// An import gives a member it has no object for as a bare SID.
+		foreignSID := func(m string) bool {
+			i := strings.Index(m, "S-1-")
+			if i < 0 || strings.Contains(m, "=") {
+				return false
+			}
+			sid := m[i:]
+			if sid == "S-1-1-0" || sid == "S-1-5-7" || sid == "S-1-5-11" {
+				return true
+			}
+			j := strings.LastIndex(sid, "-")
+			if !strings.HasPrefix(sid, "S-1-5-21-") || j < 0 {
+				return false
+			}
+			in := scope.Membership(sid[:j])
+			return in == acl.DomainForeign || in == acl.DomainUnknown
+		}
 		for _, g := range data.Groups {
 			if !closure[strings.ToLower(g.DN)] {
 				continue
 			}
 			var fsps []string
 			for _, m := range g.Members {
-				if strings.Contains(strings.ToLower(m), "cn=foreignsecurityprincipals") {
+				if strings.Contains(strings.ToLower(m), "cn=foreignsecurityprincipals") || foreignSID(m) {
 					fsps = append(fsps, r1MemberName(data, m))
 				}
 			}
@@ -901,6 +962,63 @@ func effectivePrivilegedPrincipals(data *model.ScanData) ([]nestedGroupLink, map
 	return nested, r1Members(data, allPrivGroupDNs)
 }
 
+// protectedReach is one protected group with the DNs (lower case) of every group and member in it,
+// directly, nested or by primary group.
+type protectedReach struct {
+	name string
+	in   map[string]bool
+}
+
+func protectedReaches(data *model.ScanData) []protectedReach {
+	var out []protectedReach
+	for _, root := range data.Groups {
+		if root.DN == "" || !acl.IsProtectedGroupSID(root.SID) {
+			continue
+		}
+		in := r1GroupClosure(data, func(g model.Group) bool { return g.DN == root.DN })
+		maps.Copy(in, r1Members(data, in))
+		out = append(out, protectedReach{root.SAMAccountName, in})
+	}
+	return out
+}
+
+// gainsFrom reports whether acting as the member with memberDN (lower case) puts the principal sid
+// in a protected group it is not in itself. When no group is known for the member it does.
+func gainsFrom(data *model.ScanData, reaches []protectedReach, sid, memberDN string) bool {
+	dn := strings.ToLower(r1PrincipalDN(data, sid))
+	shared := false
+	for _, r := range reaches {
+		if !r.in[memberDN] {
+			continue
+		}
+		if dn == "" || !r.in[dn] {
+			return true
+		}
+		shared = true
+	}
+	return !shared
+}
+
+// r1PrincipalDN returns the DN of the collected account, computer or group with this SID, or "".
+func r1PrincipalDN(data *model.ScanData, sid string) string {
+	for _, a := range data.Accounts {
+		if a.SID == sid {
+			return a.DN
+		}
+	}
+	for _, c := range data.Computers {
+		if c.SID == sid {
+			return c.DN
+		}
+	}
+	for _, g := range data.Groups {
+		if g.SID == sid {
+			return g.DN
+		}
+	}
+	return ""
+}
+
 // r1MemberObj builds an AffectedObject for a member DN (account, computer or FSP).
 func r1MemberObj(data *model.ScanData, dn string) model.AffectedObject {
 	for _, a := range data.Accounts {
@@ -973,25 +1091,69 @@ func (r *r1RepRights) merge(o *r1RepRights) {
 	r.full = r.full || o.full
 }
 
-// r1DCSyncExcluded: principals that replicate by design.
-func r1DCSyncExcluded(sid string) bool {
-	if r1BuiltinSID(sid, "S-1-5-9") || r1BuiltinSID(sid, "S-1-5-32-544") || r1BuiltinSID(sid, "S-1-5-18") {
+// r1DCSyncExcluded: principals that replicate by design. Domain Controllers and Domain Admins
+// count only in a domain of this forest, Enterprise Admins unless their domain is known to be
+// outside it (acl.IsPrivilegedSIDIn): another forest's Domain Admins holding replication rights
+// here can read every hash of this domain.
+func r1DCSyncExcluded(sid string, member func(string) acl.DomainMembership) bool {
+	if r1BuiltinSID(sid, "S-1-5-9") || r1BuiltinSID(sid, "S-1-5-18") || r1DCSyncAdmins(sid, member) {
 		return true
 	}
-	if !strings.Contains(sid, "-21-") {
-		return false
-	}
-	for _, rid := range []string{"-516", "-512", "-519", "-498"} { // DCs, DA, EA, Enterprise RODCs
-		if strings.HasSuffix(sid, rid) {
-			return true
+	for _, rid := range []string{"-516", "-500"} { // Domain Controllers, built-in Administrator
+		if strings.Contains(sid, "-21-") && strings.HasSuffix(sid, rid) {
+			return acl.IsPrivilegedSIDIn(sid, member)
 		}
 	}
-	return false
+	// CREATOR OWNER and SELF are placeholders in an ACL, never somebody who can log on.
+	return r1BuiltinSID(sid, "S-1-3-0") || r1BuiltinSID(sid, "S-1-5-10")
+}
+
+// r1DCSyncAdmins: the admin groups that hold replication rights by default, and whose members
+// therefore gain nothing from a grant of their own: Administrators, Domain Admins and Enterprise
+// Admins.
+func r1DCSyncAdmins(sid string, member func(string) acl.DomainMembership) bool {
+	if r1BuiltinSID(sid, "S-1-5-32-544") {
+		return true
+	}
+	return strings.Contains(sid, "-21-") && (strings.HasSuffix(sid, "-512") || strings.HasSuffix(sid, "-519")) &&
+		acl.IsPrivilegedSIDIn(sid, member)
+}
+
+// r1DCSyncTrusted returns the test for principals whose replication rights are not a finding:
+// those of r1DCSyncExcluded, the writable DCs, and every group and member (nested, or by primary
+// group) of the groups in r1DCSyncAdmins.
+func r1DCSyncTrusted(data *model.ScanData) func(sid string) bool {
+	member := acl.NewDomainScope(data).Membership
+	sids := map[string]bool{}
+	admins := r1GroupClosure(data, func(g model.Group) bool { return r1DCSyncAdmins(g.SID, member) })
+	for _, g := range data.Groups {
+		if admins[strings.ToLower(g.DN)] {
+			sids[g.SID] = true
+		}
+	}
+	members := r1Members(data, admins)
+	for _, a := range data.Accounts {
+		if members[strings.ToLower(a.DN)] {
+			sids[a.SID] = true
+		}
+	}
+	for _, c := range data.Computers {
+		if members[strings.ToLower(c.DN)] {
+			sids[c.SID] = true
+		}
+	}
+	for _, dc := range data.DCs {
+		if !dc.IsRODC {
+			sids[dc.SID] = true
+		}
+	}
+	return func(sid string) bool { return sid != "" && (sids[sid] || r1DCSyncExcluded(sid, member)) }
 }
 
 func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	grants := map[string]*r1RepRights{}
 	names := map[string]string{}
+	trusted := r1DCSyncTrusted(data)
 	for _, ace := range root.ACEs {
 		if !ace.IsAllow || ace.InheritOnly || ace.PrincipalSID == "" {
 			continue
@@ -1027,7 +1189,7 @@ func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	}
 
 	msol := func(sam string) bool {
-		return strings.HasPrefix(strings.ToUpper(sam), "MSOL_") ||
+		return model.IsEntraConnectorAccount(sam) ||
 			(sam != "" && data.Domain != nil && strings.EqualFold(sam, data.Domain.MSOnlineAccount))
 	}
 	accBySID := map[string]model.Account{}
@@ -1057,7 +1219,7 @@ func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	sort.Strings(sids)
 	for _, sid := range sids {
 		r := grants[sid]
-		if r1DCSyncExcluded(sid) {
+		if trusted(sid) {
 			continue
 		}
 		var grp *model.Group
@@ -1108,7 +1270,7 @@ func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	dcDNs := r1DCDNs(data)
 	for _, a := range data.Accounts {
 		mr := memberRights[strings.ToLower(a.DN)]
-		if mr == nil || reported[a.SID] || r1DCSyncExcluded(a.SID) {
+		if mr == nil || reported[a.SID] || trusted(a.SID) {
 			continue
 		}
 		combined := *mr
@@ -1129,7 +1291,7 @@ func r1DCSync(data *model.ScanData, root *model.ObjectACL) model.CheckResult {
 	}
 	for _, c := range data.Computers {
 		mr := memberRights[strings.ToLower(c.DN)]
-		if mr == nil || reported[c.SID] || r1IsDCComputer(dcDNs, c) {
+		if mr == nil || reported[c.SID] || r1IsDCComputer(dcDNs, c) || trusted(c.SID) {
 			continue
 		}
 		combined := *mr

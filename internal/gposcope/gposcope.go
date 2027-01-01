@@ -98,42 +98,7 @@ func EffectiveAt(data *model.ScanData, objectDN, siteDN string) (gpos []model.GP
 	if data == nil || !data.GPLinkScopeCollected || objectDN == "" {
 		return nil, false
 	}
-	type level struct {
-		depth  int
-		blocks bool
-		links  []model.GPLink
-	}
-	levels := []level{{depth: 0, links: data.DomainGPLinks}}
-	if siteDN != "" {
-		for _, sl := range data.SiteGPLinks {
-			if strings.EqualFold(sl.SiteDN, siteDN) {
-				levels = append(levels, level{depth: -1, links: sl.Links})
-			}
-		}
-	}
-	lowerObj := strings.ToLower(objectDN)
-	for _, ou := range data.OUs {
-		ouDN := strings.ToLower(ou.DN)
-		if ouDN == "" || !strings.HasSuffix(lowerObj, ","+ouDN) {
-			continue
-		}
-		links := ou.GPLinks
-		if links == nil {
-			for i, g := range ou.LinkedGPOs {
-				links = append(links, model.GPLink{GUID: g, Order: len(ou.LinkedGPOs) - i})
-			}
-		}
-		levels = append(levels, level{depth: strings.Count(ouDN, ",") + 1, blocks: ou.BlocksInheritance, links: links})
-	}
-	sort.SliceStable(levels, func(i, j int) bool { return levels[i].depth < levels[j].depth })
-
-	// The deepest OU that blocks inheritance cuts off non-enforced links above it.
-	blockAt := -1
-	for i, l := range levels {
-		if l.blocks {
-			blockAt = i
-		}
-	}
+	levels, blockAt := linkLevels(data, objectDN, siteDN)
 
 	byGUID := map[string]model.GPO{}
 	for _, g := range data.GPOs {
@@ -174,6 +139,89 @@ func EffectiveAt(data *model.ScanData, objectDN, siteDN string) (gpos []model.GP
 		}
 	}
 	return gpos, true
+}
+
+// Where a GPO link sits.
+const (
+	LinkDomain = "domain"
+	LinkSite   = "site"
+	LinkOU     = "ou"
+)
+
+// LinkSource is one container whose link brings a GPO to an object.
+type LinkSource struct {
+	Kind     string // LinkDomain, LinkSite or LinkOU
+	DN       string // the OU or site DN; empty for the domain root
+	Enforced bool
+}
+
+type linkLevel struct {
+	depth  int
+	blocks bool
+	kind   string
+	dn     string
+	links  []model.GPLink
+}
+
+// linkLevels returns the containers whose links can reach objectDN (the site, the domain root
+// and every parent OU), shallowest first, and the index of the deepest OU that blocks
+// inheritance (-1 for none): non-enforced links above it do not apply.
+func linkLevels(data *model.ScanData, objectDN, siteDN string) ([]linkLevel, int) {
+	levels := []linkLevel{{depth: 0, kind: LinkDomain, links: data.DomainGPLinks}}
+	if siteDN != "" {
+		for _, sl := range data.SiteGPLinks {
+			if strings.EqualFold(sl.SiteDN, siteDN) {
+				levels = append(levels, linkLevel{depth: -1, kind: LinkSite, dn: sl.SiteDN, links: sl.Links})
+			}
+		}
+	}
+	lowerObj := strings.ToLower(objectDN)
+	for _, ou := range data.OUs {
+		ouDN := strings.ToLower(ou.DN)
+		if ouDN == "" || !strings.HasSuffix(lowerObj, ","+ouDN) {
+			continue
+		}
+		links := ou.GPLinks
+		if links == nil {
+			for i, g := range ou.LinkedGPOs {
+				links = append(links, model.GPLink{GUID: g, Order: len(ou.LinkedGPOs) - i})
+			}
+		}
+		levels = append(levels, linkLevel{depth: strings.Count(ouDN, ",") + 1, blocks: ou.BlocksInheritance, kind: LinkOU, dn: ou.DN, links: links})
+	}
+	sort.SliceStable(levels, func(i, j int) bool { return levels[i].depth < levels[j].depth })
+
+	// The deepest OU that blocks inheritance cuts off non-enforced links above it.
+	blockAt := -1
+	for i, l := range levels {
+		if l.blocks {
+			blockAt = i
+		}
+	}
+	return levels, blockAt
+}
+
+// LinksAt returns every enabled link of the GPO gpoGUID that reaches the object at objectDN (in
+// the AD site siteDN, if known), after Block Inheritance. Nil when link scope was not collected.
+func LinksAt(data *model.ScanData, objectDN, siteDN, gpoGUID string) []LinkSource {
+	if data == nil || !data.GPLinkScopeCollected || objectDN == "" {
+		return nil
+	}
+	levels, blockAt := linkLevels(data, objectDN, siteDN)
+	key := NormGUID(gpoGUID)
+	var out []LinkSource
+	for i, l := range levels {
+		for _, link := range l.links {
+			if link.Disabled || NormGUID(link.GUID) != key {
+				continue
+			}
+			if !link.Enforced && blockAt >= 0 && i < blockAt {
+				continue
+			}
+			out = append(out, LinkSource{Kind: l.kind, DN: l.dn, Enforced: link.Enforced})
+		}
+	}
+	return out
 }
 
 // SiteOfDC returns the DN of the AD site whose server objects hold the DC at

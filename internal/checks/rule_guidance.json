@@ -120,9 +120,9 @@
     "description": "Enabled user accounts whose password was last set more than 365 days ago, including accounts whose password never expires (those keep old passwords the longest). Old passwords are more likely to appear in breach corpora and to have been cracked or reused.",
     "hacker_insight": "Attackers use password spraying against accounts with old passwords, as these are more likely to be reused or weak.",
     "verification_cmd": "Get-ADUser -Filter 'Enabled -eq $true' -Properties PasswordLastSet,PasswordNeverExpires | Where-Object { $_.PasswordLastSet -lt (Get-Date).AddDays(-365) }",
-    "remediation_summary": "Enforce a password change for accounts with passwords older than the organization's policy.",
-    "remediation_cli": "Set-ADUser -Identity <User> -ChangePasswordAtLogon $true",
-    "remediation_gui": "1. Open ADUC. 2. Right-click user. 3. Select 'User must change password at next logon'.",
+    "remediation_summary": "Treat people and service accounts differently. For a person, turn off 'password never expires' and require a change at next logon. For a service account (an SPN, a scheduled task, an application pool), never require a change at logon: that stops the service's logons at once. Reset its password and update every place it is stored in the same change window, or better, move the service to a group managed service account (gMSA).",
+    "remediation_cli": "Set-ADUser -Identity <User> -PasswordNeverExpires $false ; Set-ADUser -Identity <User> -ChangePasswordAtLogon $true   # people only; for a service account instead: Set-ADAccountPassword -Identity <ServiceAccount> -Reset -NewPassword (Read-Host -AsSecureString 'New password'), then update the service, task or app pool that uses it",
+    "remediation_gui": "1. Open ADUC. 2. For a person: on the Account tab clear 'Password never expires' and tick 'User must change password at next logon'. 3. For a service account: right-click > Reset Password (leave 'User must change password at next logon' unticked), then enter the new password everywhere the service uses it, or replace the account with a gMSA.",
     "validation_cmd": "Get-ADUser -Identity <User> -Properties PasswordLastSet | Select-Object PasswordLastSet",
     "references": [
       "Microsoft Learn: Password Policy"
@@ -147,11 +147,11 @@
     "name": "Missing Account Lockout Threshold",
     "description": "The domain's account lockout threshold (lockoutThreshold on the domain root, the policy for every account without a PSO) is 0, so there is no lockout. Fine-grained password policies only cover their msDS-PSOAppliesTo targets and cannot make the domain safe; PSOs that themselves set a threshold of 0 are listed as well.",
     "hacker_insight": "Attackers use slow-and-low password spraying to avoid detection while eventually guessing the correct password for an account.",
-    "verification_cmd": "Get-ADDefaultDomainPasswordPolicy",
-    "remediation_summary": "Configure a domain-wide account lockout policy to mitigate brute-force attacks.",
-    "remediation_cli": "Set-ADDefaultDomainPasswordPolicy -LockoutThreshold 10 -LockoutDuration '00:30:00'",
-    "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Policy. 3. Navigate to Computer Configuration > Policies > Windows Settings > Security Settings > Account Policies > Account Lockout Policy.",
-    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy",
+    "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object LockoutThreshold,LockoutDuration,LockoutObservationWindow ; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,LockoutThreshold ; Get-GPOReport -Name 'Default Domain Policy' -ReportType Html -Path .\\ddp.html   # the report shows the lockout values the GPO sets",
+    "remediation_summary": "Set an account lockout threshold in the GPO that sets the domain's account policy, and in every PSO that sets 0. Set-ADDefaultDomainPasswordPolicy alone does not last: the domain's account policy is applied by the DCs from the domain-linked GPO with the highest link precedence that defines it (usually the Default Domain Policy, which defines it by default), so the next Group Policy refresh on the DCs writes the old value back.",
+    "remediation_cli": "gpupdate /target:computer /force ; Set-ADFineGrainedPasswordPolicy -Identity '<PSO>' -LockoutThreshold 10   # first set the threshold in the GPO (GUI steps), then run gpupdate on the PDC emulator so it applies now; the PSO command is only for a listed PSO that sets 0",
+    "remediation_gui": "1. In GPMC, edit the GPO linked at the domain root that sets account policy (usually Default Domain Policy). 2. Computer Configuration > Policies > Windows Settings > Security Settings > Account Policies > Account Lockout Policy. 3. Set 'Account lockout threshold' (for example 10 invalid attempts), and 'Account lockout duration' and 'Reset account lockout counter after' (for example 15 minutes). 4. Run gpupdate /target:computer /force on the PDC emulator. Account policy in a GPO linked to an OU does not change domain accounts.",
+    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object LockoutThreshold   # check again a day later: a value set outside the GPO is reverted by the next policy refresh",
     "references": [
       "Microsoft Learn: Account Lockout Policy"
     ]
@@ -161,11 +161,11 @@
     "name": "LDAP Signing Not Required on Domain Controllers",
     "description": "Without LDAP signing, LDAP traffic is vulnerable to man-in-the-middle attacks. Attackers can intercept and modify requests between clients and domain controllers.",
     "hacker_insight": "Attackers use tools like Responder to intercept LDAP traffic and perform relay attacks if signing is not enforced.",
-    "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity'",
-    "remediation_summary": "Enable LDAP server signing on all domain controllers via GPO.",
-    "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity' -Value 2",
-    "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Controllers Policy. 3. Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options > Domain controller: LDAP server signing requirements.",
-    "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity'",
+    "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity' ; Get-GPOReport -Name 'Default Domain Controllers Policy' -ReportType Html -Path .\\ddcp.html   # 1 = None, 2 = Require signing; the report shows what the DC GPO sets",
+    "remediation_summary": "Set 'Domain controller: LDAP server signing requirements' to 'Require signing' in the GPO that wins for the DCs (usually the Default Domain Controllers Policy, which sets it to None by default). Editing LDAPServerIntegrity in the registry does not last, because that GPO writes its own value back at the next refresh. Before you require signing, find the clients that still bind without it (Directory Service events 2887 and 2889), since their LDAP binds will fail afterwards.",
+    "remediation_cli": "Get-WinEvent -LogName 'Directory Service' -FilterXPath '*[System[(EventID=2887 or EventID=2889)]]' -MaxEvents 50 ; gpupdate /target:computer /force   # on each DC: first look for unsigned binds (2889 lists clients once '16 LDAP Interface Events' logging is set to 2), then set the option in the GPO (GUI steps) and refresh",
+    "remediation_gui": "1. Open GPMC. 2. Edit the Default Domain Controllers Policy (or the GPO with higher precedence that sets this option for the DCs). 3. Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options > 'Domain controller: LDAP server signing requirements' = Require signing. 4. Run gpupdate /target:computer /force on each DC.",
+    "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LDAPServerIntegrity'   # 2 on every DC, and still 2 after the next policy refresh",
     "references": [
       "Microsoft Learn: LDAP Signing Requirements"
     ]
@@ -173,15 +173,17 @@
   {
     "id": "kad-auth-013",
     "name": "LDAP Channel Binding Not Enforced",
-    "description": "LDAPS channel binding prevents man-in-the-middle attacks by binding the authentication to the TLS channel. Without it, LDAPS is still vulnerable to relaying.",
+    "description": "LDAPS channel binding prevents man-in-the-middle attacks by binding the authentication to the TLS channel. Without it, a relayed NTLM logon to LDAPS works although the connection is encrypted. Each DC is judged by its answer to an NTLM bind over LDAPS without a token (--profile full), else by the policy that wins on it: only Always (LdapEnforceChannelBinding 2) counts as enforced. Where neither is known the rule is NotEvaluable; the Windows default is Never up to Windows Server 2022 and When supported from Windows Server 2025, and neither of them enforces it.",
     "hacker_insight": "Attackers can relay authentication requests to LDAPS if channel binding is not enforced, even over encrypted connections.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LdapEnforceChannelBinding'",
-    "remediation_summary": "Enforce LDAP channel binding on all domain controllers.",
+    "remediation_summary": "Enforce LDAP channel binding on all domain controllers. Set the policy to When supported first, watch the Directory Service log for events 3039, 3040 and 3041, then set it to Always.",
     "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LdapEnforceChannelBinding' -Value 2",
-    "remediation_gui": "1. Open Registry Editor. 2. Navigate to HKLM\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters. 3. Set LdapEnforceChannelBinding to 2.",
+    "remediation_gui": "1. Open GPMC and edit the policy linked to the Domain Controllers OU. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options. 3. Set 'Domain controller: LDAP server channel binding token requirements' to Always.",
     "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters' -Name 'LdapEnforceChannelBinding'",
     "references": [
-      "Microsoft Learn: LDAP Channel Binding"
+      "Microsoft Learn: Domain controller: LDAP server channel binding token requirements",
+      "Microsoft KB4520412",
+      "CIS Microsoft Windows Server Benchmark: 2.3.5.3"
     ]
   },
   {
@@ -201,7 +203,7 @@
   {
     "id": "kad-auth-015",
     "name": "NTLMv1 Accepted by Domain Controllers",
-    "description": "NTLMv1 is cryptographically broken and easily cracked. Allowing it in the domain exposes credentials to rapid offline recovery.",
+    "description": "NTLMv1 is cryptographically broken and easily cracked. Allowing it in the domain exposes credentials to rapid offline recovery. A domain controller is listed when its registry or the GPO that wins on it sets LmCompatibilityLevel below 5, or when its registry was read and sets nothing, because the documented Windows default (level 3) accepts NTLMv1. When neither could be read, the rule is not evaluated instead of assuming the default.",
     "hacker_insight": "Attackers force NTLMv1 authentication to capture and crack hashes in seconds, bypassing modern password complexity.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name 'LmCompatibilityLevel'",
     "remediation_summary": "Set the LmCompatibilityLevel to 5 to enforce NTLMv2 only.",
@@ -288,10 +290,10 @@
     "description": "Entra ID (Azure AD) Connect accounts exist in the domain: the MSOL_ AD DS connector account, which holds directory replication (DCSync) rights, the AZUREADSSOACC$ Seamless SSO computer account, whose key can forge Kerberos tickets to Entra ID, and Cloud Sync agent gMSAs. They are Tier-0 assets and are listed so they get Tier-0 protection; Secure means none were found.",
     "hacker_insight": "Attackers target the MSOL_ account to perform DCSync attacks or manipulate cloud-synced attributes. The blast radius includes full control over the hybrid identity bridge.",
     "verification_cmd": "Get-ADUser -LDAPFilter '(sAMAccountName=MSOL_*)' -Properties Description; Get-ADComputer -LDAPFilter '(sAMAccountName=AZUREADSSOACC$)' -Properties PasswordLastSet",
-    "remediation_summary": "Treat the sync server and these accounts as Tier 0: restrict who can log on to the Entra Connect server, rotate the AZUREADSSOACC$ key regularly (Update-AzureADSSOForest) and monitor the MSOL_ account's logons.",
-    "remediation_cli": "Import-Module \"$env:ProgramFiles\\Microsoft Azure Active Directory Connect\\AzureADSSO.psd1\"; New-AzureADSSOAuthenticationContext; Update-AzureADSSOForest -OnPremCredentials (Get-Credential)   # on the Entra Connect server",
-    "remediation_gui": "1. Open ADUC. 2. Locate the MSOL_ account. 3. Restrict permissions to the AD Connect server computer object only.",
-    "validation_cmd": "(Get-Acl 'AD:\\<MSOL account DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights",
+    "remediation_summary": "Nothing to delete: these accounts are needed while Entra Connect runs. Protect them as Tier 0: only Tier-0 admins may administer or log on to the Entra Connect server, nothing else uses the MSOL_ account, and the AZUREADSSOACC$ key is rolled over regularly (see kad-auth-022).",
+    "remediation_cli": "Get-LocalGroupMember -Group Administrators   # on the Entra Connect server named in the MSOL_ account's description: every member must be a Tier-0 admin",
+    "remediation_gui": "1. Read the MSOL_ account's Description to find its Entra Connect server. 2. Manage that server as Tier 0: Tier-0 OU and GPOs, local Administrators and logon rights limited to Tier-0 admins. 3. Use the MSOL_ account for nothing else, and roll over the AZUREADSSOACC$ key (Update-AzureADSSOForest on the Entra Connect server).",
+    "validation_cmd": "Get-ADUser -LDAPFilter '(sAMAccountName=MSOL_*)' -Properties LastLogonDate,Description | Select-Object Name,LastLogonDate,Description",
     "references": [
       "Microsoft Learn: AD Connect Security Best Practices"
     ]
@@ -453,16 +455,18 @@
   },
   {
     "id": "kad-dir-008",
-    "name": "Computer Account Passwords Not Rotated",
-    "description": "Computer accounts that have not changed their password in over 30-90 days are considered stale. These accounts are prime targets for credential harvesting.",
-    "hacker_insight": "Attackers use stale computer accounts to perform Kerberoasting or to impersonate machines. The blast radius is lateral movement.",
-    "verification_cmd": "Search-ADAccount -ComputersOnly -AccountInactive -TimeSpan 90.00:00:00",
-    "remediation_summary": "Identify and disable or remove stale computer accounts.",
-    "remediation_cli": "Disable-ADAccount -Identity 'StaleComputer'",
-    "remediation_gui": "1. Open ADUC. 2. Find the computer. 3. Right-click and select 'Disable Account'.",
-    "validation_cmd": "Get-ADComputer -Identity 'StaleComputer' -Properties Enabled",
+    "name": "Inactive Computers and Machine Passwords Not Rotated",
+    "description": "Enabled computer accounts that have not logged on for 90 days, or whose password is older than 90 days. Windows changes a machine password every 30 days, so servers are also listed when they logged on with a password that is by now older than 45 days: the server is alive but has stopped changing it (DisablePasswordChange, a long MaximumPasswordAge, or a broken secure channel). A server that was only switched off is not listed before 90 days. Domain controllers are in kad-dir-012.",
+    "hacker_insight": "A stolen machine password or hash stays valid until the password changes. For a server it is enough to forge service tickets as any user to that server (Silver Ticket), and an account nobody uses any more can be taken over without anyone noticing.",
+    "verification_cmd": "Get-ADComputer -Filter 'Enabled -eq $true' -Properties OperatingSystem,PasswordLastSet,LastLogonDate | Where-Object { $_.PasswordLastSet -lt (Get-Date).AddDays(-45) -or $_.LastLogonDate -lt (Get-Date).AddDays(-90) } | Select-Object Name,OperatingSystem,PasswordLastSet,LastLogonDate",
+    "remediation_summary": "Disable, then remove, the computers that no longer exist. On those that still log on, let Windows change the password again: remove DisablePasswordChange, set the maximum machine password age back to 30 days, and repair the secure channel.",
+    "remediation_cli": "Disable-ADAccount -Identity '<computer>$'   # gone for good. On a computer still in use: Set-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters DisablePasswordChange 0; Test-ComputerSecureChannel -Repair; nltest /sc_change_pwd:<domain>",
+    "remediation_gui": "1. Find out whether the computer still exists. 2. If not, right-click it in Active Directory Users and Computers and select 'Disable Account', and delete it later. 3. If it does, check in the applied policy that 'Domain member: Disable machine account password changes' is off and 'Domain member: Maximum machine account password age' is 30 days.",
+    "validation_cmd": "Get-ADComputer -Identity '<computer>' -Properties Enabled,PasswordLastSet,LastLogonDate",
     "references": [
-      "Microsoft Learn: AD DS Security Best Practices"
+      "ANSSI AD security checklist: vuln3_password_change_inactive_servers, vuln3_password_change_server_no_change_45",
+      "Microsoft Learn: Domain member: Maximum machine account password age",
+      "ASD: Detecting and mitigating Active Directory compromises (Silver Ticket)"
     ]
   },
   {
@@ -510,15 +514,17 @@
   },
   {
     "id": "kad-dir-012",
-    "name": "Inactive Domain Controller Accounts",
-    "description": "Stale DC objects in the configuration partition can lead to replication errors and security inconsistencies. They should be cleaned up after a DC is decommissioned.",
-    "hacker_insight": "Attackers may use stale DC objects to inject malicious replication data. Cleaning them up reduces the attack surface.",
-    "verification_cmd": "Get-ADDomainController -Filter *",
-    "remediation_summary": "Remove stale DC objects using ntdsutil.",
-    "remediation_cli": "ntdsutil \"metadata cleanup\" \"remove selected server CN=<dc>,CN=Servers,CN=<site>,CN=Sites,CN=Configuration,DC=<domain>,DC=<tld>\" quit quit",
-    "remediation_gui": "1. Open AD Sites and Services. 2. Navigate to the server. 3. Delete the server object.",
-    "validation_cmd": "Get-ADDomainController -Filter *",
+    "name": "Inactive Domain Controllers and DC Passwords Not Rotated",
+    "description": "Domain controllers that have not logged on for 90 days, or whose machine account password is older than 45 days. A DC changes its password every 30 days, so an older one means that the change is switched off or failing, or that the DC is gone and its account was left behind.",
+    "hacker_insight": "Whoever holds a DC's machine password can replicate every secret of the domain (DCSync) or forge tickets for the DC. While the password does not change, a hash from an old backup, disk image or decommissioned DC keeps working.",
+    "verification_cmd": "Get-ADComputer -LDAPFilter '(userAccountControl:1.2.840.113556.1.4.803:=8192)' -Properties PasswordLastSet,LastLogonDate | Select-Object Name,PasswordLastSet,LastLogonDate; Get-ADDomainController -Filter 'IsReadOnly -eq $true'",
+    "remediation_summary": "On a DC that is in use, let the password change again: DisablePasswordChange must be 0 or absent and MaximumPasswordAge 30. Remove a DC's metadata only after confirming it is gone for good (decommissioned, never coming back). Metadata cleanup of a DC that is only offline or unreachable breaks that DC for good; it then has to be rebuilt.",
+    "remediation_cli": "reg query HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters   # on the DC: check DisablePasswordChange and MaximumPasswordAge. For a DC that is gone for good, never for one that is just offline: ntdsutil \"metadata cleanup\" \"remove selected server CN=<dc>,CN=Servers,CN=<site>,CN=Sites,CN=Configuration,DC=<domain>,DC=<tld>\" quit quit",
+    "remediation_gui": "1. If the DC is in use, check 'Domain member: Disable machine account password changes' (off) and 'Domain member: Maximum machine account password age' (30 days) in the policy that applies to it, and the DC's replication health. 2. If the DC is permanently gone, delete its computer object from the Domain Controllers OU in AD Users and Computers and confirm that it is permanently offline, which also removes its metadata. 3. In AD Sites and Services, delete the server object if it is still there.",
+    "validation_cmd": "Get-ADComputer -Identity '<dc>' -Properties PasswordLastSet,LastLogonDate",
     "references": [
+      "Microsoft Defender for Identity: Change Domain Controller computer account old password",
+      "ANSSI AD security checklist: vuln1_password_change_dc_no_change",
       "Microsoft Learn: Cleaning up Server Metadata"
     ]
   },
@@ -582,15 +588,17 @@
   {
     "id": "kad-dir-017",
     "name": "Insecure RODC Configuration",
-    "description": "Read-Only Domain Controllers (RODCs) must have restricted Password Replication Policies (PRP) to prevent credential caching for unauthorized users. kad flags an RODC with no msDS-NeverRevealGroup deny list, no ManagedBy delegation, or an Allowed list that names a broad principal (Everyone, Authenticated Users, BUILTIN\\Users, Domain Users or Domain Computers, by SID or exact DN). The default Allowed RODC Password Replication Group is not broad.",
+    "description": "Read-Only Domain Controllers (RODCs) must have restricted Password Replication Policies (PRP) to prevent credential caching for unauthorized users. kad flags an RODC with no msDS-NeverRevealGroup deny list, no ManagedBy delegation, or an Allowed list that names a broad principal (Everyone, Authenticated Users, BUILTIN\\Users, Domain Users or Domain Computers, by SID or exact DN). It also flags a Tier-0 group or account named on the Allowed list that only the denied list keeps from being cached: deny wins, so nothing is cached while that holds, but one change to the denied list exposes it (without the denial kad-pam-024 reports it). The default Allowed RODC Password Replication Group (RID 571) on that list is no finding, but members in it are: Windows creates it empty, and it applies to every RODC of the domain, also to one installed later. Use a group of its own for each RODC.",
     "hacker_insight": "Attackers compromise the RODC host to extract cached credentials from the NTDS.dit file. This provides lateral movement paths into the production environment.",
     "verification_cmd": "Get-ADDomainController -Filter 'IsReadOnly -eq $true' | ForEach-Object { Get-ADDomainControllerPasswordReplicationPolicy -Identity $_ -Allowed }",
-    "remediation_summary": "Configure the Password Replication Policy to only allow necessary accounts to cache credentials.",
+    "remediation_summary": "Configure the Password Replication Policy to only allow necessary accounts to cache credentials. Move the members of the Allowed RODC Password Replication Group to a group that only the RODC of their site has on its allowed list.",
     "remediation_cli": "Remove-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -AllowedList '<broad group>'; Add-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -DeniedList 'Denied RODC Password Replication Group'",
     "remediation_gui": "1. Open AD Users and Computers. 2. Navigate to the Domain Controllers OU. 3. Right-click the RODC and select Properties. 4. Configure the Password Replication Policy tab.",
     "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Allowed",
     "references": [
-      "Microsoft Learn: RODC Password Replication Policy"
+      "Microsoft Learn: RODC Password Replication Policy",
+      "Microsoft Learn: Active Directory security groups (Allowed RODC Password Replication)",
+      "ANSSI AD security checklist: vuln3_rodc_allowed_group"
     ]
   },
   {
@@ -609,8 +617,8 @@
   },
   {
     "id": "kad-dir-019",
-    "name": "Directory Service Auditing Not Enabled",
-    "description": "Inadequate AD DS auditing prevents detection of malicious activities like DCSync, credential dumping, or group policy tampering. kad checks, for each domain controller, the audit settings that win among the GPOs that actually apply to it (enabled links, link order, enforcement, block inheritance and security filtering): Directory Service Changes or Directory Service Access auditing must be on. An advanced audit setting for the subcategory wins over the legacy category; once advanced audit policy applies, legacy categories are ignored.",
+    "name": "Directory Service Auditing Not Enabled by Policy",
+    "description": "Without auditing of directory service changes or access, DCSync, permission changes and Group Policy tampering leave no trace in the Security log. kad reads Group Policy, not the audit settings in use: for each domain controller it takes the audit settings that win among the GPOs that apply to it, and Directory Service Changes or Directory Service Access must be on for success. The finding says which policy turns it off, or that no policy sets it. Windows audits some of this by default, but a default that no policy holds can be changed on one DC without anybody noticing; auditpol shows what a DC does now. An advanced audit setting wins over the legacy category, and once advanced audit policy applies, legacy categories are ignored.",
     "hacker_insight": "Attackers rely on disabled logging to perform reconnaissance and persistence without triggering security alerts. Lack of logs prevents incident response.",
     "verification_cmd": "auditpol /get /category:*",
     "remediation_summary": "Enable Advanced Audit Policy settings via GPO to log critical AD events.",
@@ -722,7 +730,7 @@
   {
     "id": "kad-dir-027",
     "name": "Non-Default Permissions on AdminSDHolder",
-    "description": "The AdminSDHolder object defines the permissions for all protected groups and users in AD. Unauthorized modifications to this ACL allow attackers to maintain persistent access to all high-privileged accounts. Secure state requires strict, default-only ACLs.",
+    "description": "The AdminSDHolder object defines the permissions for all protected groups and users in AD. Unauthorized modifications to this ACL allow attackers to maintain persistent access to all high-privileged accounts. Entries for accounts and groups that are privileged already are listed too when Windows, the domain preparation or Exchange does not add them: they give no more rights today, but they survive removal from the privileged group. Secure state requires strict, default-only ACLs.",
     "hacker_insight": "Attackers add their own accounts to the AdminSDHolder ACL to ensure they retain Domain Admin rights even if their group membership is removed.",
     "verification_cmd": "(Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "remediation_summary": "Remove the entries that are not part of the default AdminSDHolder permissions. Do not use dsacls /resetDefaultDACL here: it applies the generic container defaults, not the AdminSDHolder ones.",
@@ -781,8 +789,8 @@
     "description": "A published template lets the enrollee supply the subject (CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT), issues a logon-capable certificate (Client Authentication, Smart Card Logon, PKINIT, Any Purpose or no EKU; for schema v2+ templates the application policies decide), needs no manager approval or authorized signature, and a non-Tier-0 principal can enroll in it at an NTAuth-trusted CA that publishes it. A CA whose policy module pends every request (RequestDisposition) is not counted.",
     "hacker_insight": "Attackers use certipy to request a certificate for a high-privileged user, then use it for Kerberos authentication (PKINIT).",
     "verification_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
-    "remediation_summary": "Disable Enrollee-Supplied Subject or require Manager Approval for the template.",
-    "remediation_cli": "Set-ADObject -Identity \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Replace @{'msPKI-Certificate-Name-Flag'=0x02000000}",
+    "remediation_summary": "Turn off 'Supply in the request' on the template (or require CA manager approval), then pick what the subject is built from on the Subject Name tab. Change only that flag: the other subject bits decide whether computers and web servers can still enroll.",
+    "remediation_cli": "$t = Get-ADObject \"CN=<Template>,CN=Certificate Templates,CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties msPKI-Certificate-Name-Flag; Set-ADObject $t -Replace @{'msPKI-Certificate-Name-Flag' = ($t.'msPKI-Certificate-Name-Flag' -band (-bnot 0x1))}   # clears only ENROLLEE_SUPPLIES_SUBJECT; then choose what to build the subject from on the template's Subject Name tab",
     "remediation_gui": "1. Open Certificate Templates Console. 2. Right-click template > Properties. 3. Subject Name tab > Uncheck 'Supply in the request'.",
     "validation_cmd": "certipy find -u <user>@<domain> -p '<pass>' -dc-ip <dc-ip> -vulnerable -stdout",
     "references": [
@@ -908,7 +916,7 @@
   {
     "id": "kad-adcs-esc10",
     "name": "AD CS ESC10: Weak Certificate Mapping on Domain Controllers",
-    "description": "A domain controller maps certificates weakly: StrongCertificateBindingEnforcement=0 (case 1, strong binding disabled) or Schannel CertificateMappingMethods includes the UPN bit 0x4 (case 2). Value 1 (compatibility mode) is not ESC10 by itself. When a key is absent the default of the DC's build applies: weak (0x1F) before the May 10, 2022 update, 0x18 since, and Full Enforcement on builds patched since February 2025.",
+    "description": "A domain controller maps certificates weakly: StrongCertificateBindingEnforcement=0 (case 1, strong binding disabled) or Schannel CertificateMappingMethods includes the UPN bit 0x4 (case 2). Value 1 (compatibility mode) is not ESC10 by itself, and from the April 11, 2023 update a DC ignores the value 0 and acts as with 1, so case 1 needs an older build. When a key is absent the default of the DC's build applies: weak (0x1F) before the May 10, 2022 update, 0x18 since, and Full Enforcement on builds patched since February 2025. A domain controller that is not Windows is not judged.",
     "hacker_insight": "Attackers use certificates with spoofed identities to authenticate to the DC. If the DC accepts weak mappings, the attacker gains the privileges of the mapped user.",
     "verification_cmd": "reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Kdc /v StrongCertificateBindingEnforcement ; reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\Schannel /v CertificateMappingMethods",
     "remediation_summary": "Configure Domain Controllers to require strong certificate mapping (e.g., via SID or X.509 Subject Key Identifier).",
@@ -1039,10 +1047,10 @@
     "description": "The domain's minimum password length (minPwdLength on the domain root, which every account without a PSO uses) is below 14 characters, or a fine-grained password policy applied to users sets a shorter minimum. Short passwords fall quickly to spraying and offline cracking.",
     "hacker_insight": "Attackers use tools like Hashcat or John the Ripper to crack captured hashes. Shorter passwords significantly reduce the time required for successful recovery.",
     "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object MinPasswordLength; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,MinPasswordLength",
-    "remediation_summary": "Update the Default Domain Policy to enforce a minimum password length of 14 characters.",
-    "remediation_cli": "Set-ADDefaultDomainPasswordPolicy -Identity <domain> -MinPasswordLength 14",
-    "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Policy. 3. Navigate to Computer Configuration -> Policies -> Windows Settings -> Security Settings -> Account Policies -> Password Policy.",
-    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object MinPasswordLength",
+    "remediation_summary": "Set a minimum password length of 14 in the GPO that sets the domain's account policy, and in every PSO applied to users that sets less. Existing passwords stay as they are until each user changes it. Set-ADDefaultDomainPasswordPolicy alone does not last: the domain's account policy is applied by the DCs from the domain-linked GPO with the highest link precedence that defines it (usually the Default Domain Policy, which defines it by default), so the next Group Policy refresh on the DCs writes the old value back.",
+    "remediation_cli": "gpupdate /target:computer /force ; Set-ADFineGrainedPasswordPolicy -Identity '<PSO>' -MinPasswordLength 14   # first set the length in the GPO (GUI steps), then run gpupdate on the PDC emulator so it applies now; the PSO command is only for a listed PSO",
+    "remediation_gui": "1. In GPMC, edit the GPO linked at the domain root that sets account policy (usually Default Domain Policy). 2. Computer Configuration > Policies > Windows Settings > Security Settings > Account Policies > Password Policy. 3. Set 'Minimum password length' to 14. 4. Run gpupdate /target:computer /force on the PDC emulator. Account policy in a GPO linked to an OU does not change domain accounts.",
+    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object MinPasswordLength   # check again a day later: a value set outside the GPO is reverted by the next policy refresh",
     "references": [
       "Microsoft Learn: Password Policy Best Practices"
     ]
@@ -1079,11 +1087,11 @@
   {
     "id": "kad-cfg-006",
     "name": "Dangerous User Rights Assigned via Group Policy",
-    "description": "Assigning sensitive user rights (e.g., SeDebugPrivilege, SeBackupPrivilege) to non-administrative users allows them to bypass security controls and access sensitive data.",
+    "description": "Assigning sensitive user rights to non-administrative users allows them to bypass security controls and access sensitive data. On domain controllers, where a user right is close to domain control, kad judges the policy that wins on each DC and names every holder outside Tier 0 of SeDebug, SeTcb, SeLoadDriver, SeBackup, SeRestore, SeTakeOwnership, SeImpersonate, SeEnableDelegation, SeSyncAgent, SeCreateToken, SeAssignPrimaryToken, SeSecurity and SeCreateSymbolicLink. The Windows default holders (Administrators, the operator groups, the built-in service accounts) are not reported, nor is the Exchange Servers group for SeSecurity, which Exchange setup adds. In policies for other computers the same rights, except the last two, are reported when everybody holds them (Everyone, Authenticated Users, Users, Domain Users, Domain Computers).",
     "hacker_insight": "Attackers with SeBackupPrivilege can read the NTDS.dit file, enabling offline password cracking. SeDebugPrivilege allows process injection into high-privileged services.",
     "verification_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf",
-    "remediation_summary": "Audit and remove dangerous user rights from non-privileged accounts via GPO.",
-    "remediation_cli": "secedit /configure /db C:\\rights.sdb /cfg C:\\rights.inf /areas USER_RIGHTS   # for one host; fix the listed GPO for all",
+    "remediation_summary": "Remove the dangerous rights from non-administrative principals in the GPO that assigns them. A local change (secedit on the host) is overwritten by that GPO at the next refresh.",
+    "remediation_cli": "Get-GPO -All | Where-Object { (Get-GPOReport -Guid $_.Id -ReportType Xml) -match '<SeRightName>' } | Select-Object DisplayName   # finds the GPOs that assign the right (for example SeDebugPrivilege); remove the non-admin principals there (GUI steps), then run gpupdate /force",
     "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration -> Windows Settings -> Security Settings -> Local Policies -> User Rights Assignment. 3. Restrict sensitive rights to Administrators.",
     "validation_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf",
     "references": [
@@ -1167,11 +1175,11 @@
     "name": "Reversible Encryption Enabled in Password Policy",
     "description": "Passwords are stored with reversible encryption: the domain policy (pwdProperties 0x10 on the domain root), a fine-grained password policy applied to users, or a domain-linked GPO (ClearTextPassword = 1). Anyone who can read the directory database or replicate secrets then gets plaintext passwords.",
     "hacker_insight": "Attackers who gain access to the NTDS.dit file or memory can easily recover passwords stored with reversible encryption, bypassing the need for complex offline cracking.",
-    "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object ReversibleEncryptionEnabled; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,ReversibleEncryptionEnabled",
-    "remediation_summary": "Disable the 'Store passwords using reversible encryption' setting in the Default Domain Policy.",
-    "remediation_cli": "Set-ADDefaultDomainPasswordPolicy -Identity 'domain.com' -ReversibleEncryptionEnabled $false",
-    "remediation_gui": "1. Open GPMC. 2. Edit Default Domain Policy. 3. Navigate to Computer Configuration > Policies > Windows Settings > Security Settings > Account Policies > Password Policy. 4. Set 'Store passwords using reversible encryption' to Disabled.",
-    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object ReversibleEncryptionEnabled",
+    "verification_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object ReversibleEncryptionEnabled; Get-ADFineGrainedPasswordPolicy -Filter * | Select-Object Name,ReversibleEncryptionEnabled ; Get-GPO -All | Where-Object { (Get-GPOReport -Guid $_.Id -ReportType Xml) -match 'ClearTextPassword' } | Select-Object DisplayName   # GPOs that define the option",
+    "remediation_summary": "Disable 'Store passwords using reversible encryption' in the GPO that sets the domain's account policy (and in any other domain-linked GPO that enables it), and in every PSO that enables it. Passwords already stored reversibly stay readable until each user changes the password, so have the affected users change theirs. Set-ADDefaultDomainPasswordPolicy alone does not last: the domain's account policy is applied by the DCs from the domain-linked GPO with the highest link precedence that defines it (usually the Default Domain Policy, which defines it by default), so the next Group Policy refresh on the DCs writes the old value back.",
+    "remediation_cli": "gpupdate /target:computer /force ; Set-ADFineGrainedPasswordPolicy -Identity '<PSO>' -ReversibleEncryptionEnabled $false   # first disable the setting in the GPO (GUI steps), then run gpupdate on the PDC emulator so it applies now; the PSO command is only for a listed PSO",
+    "remediation_gui": "1. In GPMC, edit the GPO linked at the domain root that sets account policy (usually Default Domain Policy), and any other domain-linked GPO that enables the option. 2. Computer Configuration > Policies > Windows Settings > Security Settings > Account Policies > Password Policy. 3. Set 'Store passwords using reversible encryption' to Disabled. 4. Run gpupdate /target:computer /force on the PDC emulator.",
+    "validation_cmd": "Get-ADDefaultDomainPasswordPolicy | Select-Object ReversibleEncryptionEnabled   # check again a day later: a value set outside the GPO is reverted by the next policy refresh",
     "references": [
       "Microsoft Learn: Password Policy Best Practices"
     ]
@@ -1303,20 +1311,6 @@
     ]
   },
   {
-    "id": "kad-cfg-022",
-    "name": "Unrecognized Display Specifier Entries",
-    "description": "Custom AD display specifiers can be used to hide objects or modify the UI in ways that facilitate malicious activity.",
-    "hacker_insight": "Attackers modify display specifiers to hide backdoors or malicious objects from administrators.",
-    "verification_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
-    "remediation_summary": "Find out who added each listed menu or property page entry and what it runs. Remove the ones that no product you use needs.",
-    "remediation_cli": "Set-ADObject '<listed DN>' -Remove @{adminContextMenu='<listed value>'}   # or adminPropertyPages, whichever holds the value",
-    "remediation_gui": "1. Open ADSI Edit. 2. Navigate to Configuration > CN=DisplaySpecifiers. 3. Review and remove unauthorized objects.",
-    "validation_cmd": "Get-ADObject -SearchBase \"CN=DisplaySpecifiers,$((Get-ADRootDSE).configurationNamingContext)\" -LDAPFilter '(|(adminContextMenu=*)(adminPropertyPages=*))' -Properties adminContextMenu,adminPropertyPages | Select-Object DistinguishedName,adminContextMenu,adminPropertyPages",
-    "references": [
-      "Microsoft Learn: AD Display Specifiers"
-    ]
-  },
-  {
     "id": "kad-cfg-023",
     "name": "Fine-Grained Password Policy Without Assigned Targets",
     "description": "Fine-Grained Password Policies (FGPP) allow for different password requirements for different groups. Not using them limits the ability to enforce stronger policies for privileged accounts.",
@@ -1332,13 +1326,13 @@
   },
   {
     "id": "kad-cfg-024",
-    "name": "Insufficient Audit Logging on Domain Controllers",
-    "description": "Insufficient logging makes it difficult to detect and investigate security incidents on Domain Controllers. kad requires success and failure auditing of Logon and Credential Validation (or the legacy Logon Events and Account Logon Events categories) in the GPO settings that win on each domain controller; a higher-precedence GPO that turns auditing off wins over one that turns it on.",
+    "name": "Logon Auditing on Domain Controllers Not Fully Enabled by Policy",
+    "description": "Without a record of failed and successful logons on domain controllers, password spraying and the use of stolen accounts are hard to see. kad reads Group Policy, not the audit settings in use: the settings that win on each domain controller must audit both success and failure of Logon and of Credential Validation (or the legacy categories Logon Events and Account Logon Events). The finding says what is missing: turned off, for success only, or set by no policy. Windows audits some of this by default, but a default that no policy holds can be changed on one DC without anybody noticing; auditpol shows what a DC does now.",
     "hacker_insight": "Attackers rely on poor logging to perform malicious activities without being detected by security teams.",
     "verification_cmd": "auditpol /get /category:*",
-    "remediation_summary": "Enable comprehensive auditing for all critical AD events.",
-    "remediation_cli": "auditpol /set /subcategory:'Directory Service Access' /success:enable /failure:enable",
-    "remediation_gui": "1. Open GPMC. 2. Navigate to Computer Configuration > Windows Settings > Security Settings > Advanced Audit Policy Configuration. 3. Enable required audit categories.",
+    "remediation_summary": "Audit Logon and Credential Validation for success and failure in a GPO linked to the Domain Controllers OU.",
+    "remediation_cli": "# set it in the GPO; to try it on one DC: auditpol /set /subcategory:\"{0CCE9215-69AE-11D9-BED3-505054503030}\",\"{0CCE923F-69AE-11D9-BED3-505054503030}\" /success:enable /failure:enable",
+    "remediation_gui": "1. Open GPMC and edit the policy linked to the Domain Controllers OU. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Advanced Audit Policy Configuration > Audit Policies. 3. Under Logon/Logoff set 'Audit Logon' and under Account Logon set 'Audit Credential Validation' to Success and Failure.",
     "validation_cmd": "auditpol /get /category:*",
     "references": [
       "Microsoft Learn: AD Auditing"
@@ -1347,7 +1341,7 @@
   {
     "id": "kad-cfg-025",
     "name": "SMB Session Enumeration (NetSessionEnum) Not Restricted",
-    "description": "Allowing net session enumeration enables attackers to map active sessions on servers, facilitating lateral movement.",
+    "description": "Allowing net session enumeration enables attackers to map active sessions on servers, facilitating lateral movement. A domain controller is listed when its SrvsvcSessionInfo permissions let every user list its sessions, or when it listed them to an anonymous caller or to an ordinary scan account (--sweep-hosts). The Windows default differs between releases, so it is not assumed.",
     "hacker_insight": "Attackers use 'net session' to identify which servers have active administrative sessions, allowing them to target those machines for credential theft.",
     "verification_cmd": "$b = (Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\DefaultSecurity').SrvsvcSessionInfo; (New-Object System.Security.AccessControl.CommonSecurityDescriptor $true,$false,$b,0).DiscretionaryAcl | Select-Object SecurityIdentifier,AccessMask",
     "remediation_summary": "Remove Authenticated Users (S-1-5-11) from the permissions in the SrvsvcSessionInfo registry value on each DC, then restart the Server service.",
@@ -1403,15 +1397,17 @@
   {
     "id": "kad-cfg-029",
     "name": "LM Hash Storage or LM Authentication Enabled",
-    "description": "Domain controllers that keep LM hashes (NoLmHash=0) or accept LM/NTLMv1 authentication (LmCompatibilityLevel 0-2) expose credentials to cheap offline cracking and downgrade attacks. kad reads the DC registry when probed; otherwise it judges the NoLmHash and LmCompatibilityLevel values that win among the GPOs applying to each DC.",
-    "hacker_insight": "Attackers exploit hash collisions to replace legitimate files or data with malicious versions that produce the same hash.",
+    "description": "Domain controllers that keep LM hashes (NoLMHash=0) or use LM and NTLMv1 authentication (LmCompatibilityLevel 0-2) expose credentials to cheap offline cracking and downgrade attacks. Each DC is judged by the value in its registry when kad could read it, else by the GPO that wins on it. The Windows defaults are safe, but a DC of which neither is known is NotEvaluable, and so is a DC that is not Windows.",
+    "hacker_insight": "An LM hash is computed from the password in upper case, cut into two halves of seven characters that are cracked apart, so any password it exists for falls in minutes on one GPU. LM and NTLMv1 responses captured from the network are weak in the same way.",
     "verification_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' | Select-Object NoLMHash,LmCompatibilityLevel",
     "remediation_summary": "Set NoLMHash to 1 and LmCompatibilityLevel to 5 on every DC through the DC policy. Accounts that still have an LM hash lose it at their next password change.",
     "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name NoLMHash -Value 1 -Type DWord; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name LmCompatibilityLevel -Value 5 -Type DWord",
     "remediation_gui": "1. Open GPMC and edit the policy linked to the Domain Controllers OU. 2. Go to Security Settings > Local Policies > Security Options. 3. Enable 'Network security: Do not store LAN Manager hash value on next password change'. 4. Set 'Network security: LAN Manager authentication level' to 'Send NTLMv2 response only. Refuse LM & NTLM'.",
     "validation_cmd": "Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' | Select-Object NoLMHash,LmCompatibilityLevel",
     "references": [
-      "NIST: Hash Function Security"
+      "Microsoft: Network security: Do not store LAN Manager hash value on next password change",
+      "CIS Microsoft Windows Server Benchmark: 2.3.11.5 and 2.3.11.7",
+      "ASD: Detecting and mitigating Active Directory compromises (DCSync)"
     ]
   },
   {
@@ -1432,10 +1428,10 @@
   {
     "id": "kad-cfg-031",
     "name": "Unprivileged Control over OUs and GPO Links",
-    "description": "A non-Tier-0 principal holds explicit full control, generic write, WriteDacl, WriteOwner, or a write to all properties, gPLink or gPOptions on an OU (or the same rights flowing to its child OUs), so it can link a malicious GPO, block inheritance or take over everything beneath it. Delegations that flow to computer objects under an OU holding domain controllers are reported too, since they give control of the DCs. Ordinary delegations scoped to users or computers elsewhere are not flagged.",
+    "description": "A non-Tier-0 principal holds explicit full control, generic write, WriteDacl, WriteOwner, or a write to all properties, gPLink or gPOptions on an OU (or the same rights flowing to its child OUs), so it can link a malicious GPO, block inheritance or take over everything beneath it. When the right covers every kind of object below the OU but not the OU itself, and no child OU inherits it, no GPO can be linked with it: the line then names the users, computers and groups it reaches. Delegations that flow to computer objects under an OU holding domain controllers are reported too, since they give control of the DCs. Ordinary delegations scoped to users or computers elsewhere are not flagged. The default Users and Computers containers are judged the same way (no GPO can be linked to them).",
     "hacker_insight": "Check for WriteProperty on gPLink or GenericAll/WriteDacl on OUs, then link an attacker-controlled GPO or take over child objects. This provides a direct path to domain-wide configuration control.",
     "verification_cmd": "(Get-Acl 'AD:\\<OU DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
-    "remediation_summary": "Remove direct ACEs for non-admin principals on OUs; use scoped delegation groups limited to the intended object classes.",
+    "remediation_summary": "Remove direct ACEs for non-admin principals on OUs and on the Users and Computers containers; use scoped delegation groups limited to the intended object classes.",
     "remediation_cli": "dsacls \"<OU DN>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Right-click OU > Properties > Security. 3. Remove unnecessary principals or restrict permissions to specific object types.",
     "validation_cmd": "(Get-Acl 'AD:\\<OU DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
@@ -1568,16 +1564,17 @@
   {
     "id": "kad-pam-005",
     "name": "Machine Account Quota Allows Domain Join by Any User",
-    "description": "ms-DS-MachineAccountQuota > 0 lets standard authenticated users join up to 10 arbitrary machine accounts for RBCD, Kerberos relay, or SPN-based attacks. This is a common vector for privilege escalation. Secure state requires setting this quota to 0.",
+    "description": "Standard users can join computers to the domain, which gives them machine accounts for RBCD, Kerberos relay and SPN-based attacks. Two settings must allow it: ms-DS-MachineAccountQuota above 0 (10 by default) and the user right 'Add workstations to domain' (SeMachineAccountPrivilege) on the domain controllers, which Windows gives to Authenticated Users. kad reports the domain when the quota is above 0 and the policy that wins on the domain controllers gives the right to everybody, or no policy sets it. Setting the quota to 0 or giving the right only to administrators closes it.",
     "hacker_insight": "bloodyAD -u <user> -p '<pass>' -d <domain> --host <dc> add computer 'FAKEPC$' 'Pass123!'. Attackers use these accounts to perform Kerberos-based attacks.",
     "verification_cmd": "Get-ADObject (Get-ADDomain).DistinguishedName -Properties ms-DS-MachineAccountQuota | Select-Object ms-DS-MachineAccountQuota",
-    "remediation_summary": "Set ms-DS-MachineAccountQuota to 0 and give the right to join computers only to the accounts that need it.",
+    "remediation_summary": "Set ms-DS-MachineAccountQuota to 0, and set 'Add workstations to domain' to Administrators in the policy for domain controllers. Delegate computer creation in an OU to the accounts that need it.",
     "remediation_cli": "Set-ADDomain -Identity (Get-ADDomain) -Replace @{'ms-DS-MachineAccountQuota'='0'}",
-    "remediation_gui": "1. Use ADSI Edit. 2. Connect to Default Naming Context. 3. Right-click Domain object > Properties. 4. Set ms-DS-MachineAccountQuota to 0.",
+    "remediation_gui": "1. Use ADSI Edit, connect to the Default Naming Context, open the properties of the domain object and set ms-DS-MachineAccountQuota to 0. 2. In GPMC edit the policy linked to the Domain Controllers OU: Security Settings > Local Policies > User Rights Assignment > 'Add workstations to domain' > Administrators only.",
     "validation_cmd": "Get-ADObject (Get-ADDomain).DistinguishedName -Properties ms-DS-MachineAccountQuota | Select-Object ms-DS-MachineAccountQuota",
     "references": [
       "MITRE ATT&CK T1098",
-      "Microsoft Learn: Machine Account Quota"
+      "Microsoft Learn: Machine Account Quota",
+      "CIS Microsoft Windows Server Benchmark: 2.2.5 (Add workstations to domain)"
     ]
   },
   {
@@ -1613,7 +1610,7 @@
   {
     "id": "kad-pam-008",
     "name": "Privileged SID in SID History",
-    "description": "Accounts carry a Tier-0 SID in sIDHistory: Domain/Enterprise/Schema Admins, Administrators, the RID-500 account, Domain Controllers, Enterprise or read-only DC groups, Key Admins or the operator groups, from this or another domain. SID history grants that SID's access at logon.",
+    "description": "Accounts carry a privileged or domain controller SID in sIDHistory: Domain/Enterprise/Schema Admins, Administrators, the RID-500 account, Domain Controllers, Enterprise or read-only DC groups, Key Admins or the operator groups, from this or another domain. SID history grants that SID's access at logon.",
     "hacker_insight": "Attackers use sIDHistory to maintain persistence or escalate privileges by injecting the SID of a Domain Admin into a compromised account's history.",
     "verification_cmd": "Get-ADObject -LDAPFilter '(sIDHistory=*)' -Properties sIDHistory | Select-Object Name,ObjectClass,sIDHistory",
     "remediation_summary": "Clear unauthorized sIDHistory entries from all accounts.",
@@ -1643,7 +1640,7 @@
   {
     "id": "kad-pam-010",
     "name": "Privileged Credentials Cached on RODC",
-    "description": "Read-Only Domain Controllers (RODCs) may cache credentials for users who are not authorized to be on the RODC. If the RODC is compromised, these credentials can be extracted. Secure state requires strict control over the Password Replication Policy (PRP).",
+    "description": "Read-Only Domain Controllers (RODCs) may cache credentials for users who are not authorized to be on the RODC. If the RODC is compromised, these credentials can be extracted. Secure state requires strict control over the Password Replication Policy (PRP). kad reads msDS-RevealedList, the accounts whose current secrets the RODC holds. Where the server has no such list it falls back to msDS-RevealedUsers, which also keeps accounts whose password has changed since, and the finding says so. An empty list is not evaluated, because an RODC always caches at least its own account.",
     "hacker_insight": "Attackers compromise an RODC and extract cached credentials of users who have authenticated against it, leading to further lateral movement.",
     "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicyUsage -Identity <RODC> -RevealedAccounts",
     "remediation_summary": "Deny caching for privileged accounts on the RODC, then reset the password of each listed account, because the RODC already holds the current one.",
@@ -1688,7 +1685,7 @@
   {
     "id": "kad-pam-013",
     "name": "Shadow Credentials Attack Possible on Tier-0 Objects",
-    "description": "Users with write access to the msDS-KeyCredentialLink attribute can add their own public keys to an account, allowing them to authenticate as that account. This is a powerful privilege escalation vector. Secure state requires removing write access to this attribute for all non-privileged users.",
+    "description": "Users with write access to the msDS-KeyCredentialLink attribute can add their own public keys to an account, allowing them to authenticate as that account. This is a powerful privilege escalation vector. Only user and computer accounts (managed service accounts included) can hold such a key, so rights on groups are not listed here. A right on AdminSDHolder is listed because SDProp copies it to every protected account within the hour. Secure state requires removing write access to this attribute for all non-privileged users.",
     "hacker_insight": "Attackers use this to perform 'Shadow Credentials' attacks, gaining persistent access to high-value accounts without needing the original password.",
     "verification_cmd": "(Get-Acl 'AD:\\<object DN>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
     "remediation_summary": "Remove write access to msDS-KeyCredentialLink for non-privileged users.",
@@ -1819,15 +1816,17 @@
   {
     "id": "kad-pam-022",
     "name": "Incomplete RODC Password Replication Deny List",
-    "description": "Tier-0 groups (Domain/Enterprise/Schema Admins, Administrators, Account/Server/Backup Operators) must be kept off RODCs, either through the Denied RODC Password Replication Group (directly or nested) or through every RODC's msDS-NeverRevealGroup list, where Administrators and the operator groups sit by default. Domain Controllers, Read-only Domain Controllers, Key Admins, Enterprise Key Admins, Print Operators and Replicator are not required here (privileged members of any group are still covered by kad-pam-024).",
+    "description": "Tier-0 groups (Domain/Enterprise/Schema Admins, Administrators, Account/Server/Backup Operators) must be kept off RODCs, either through the Denied RODC Password Replication Group (directly or nested) or through every RODC's msDS-NeverRevealGroup list, where Administrators and the operator groups sit by default. The other default members of the Denied group must still be there as well: Domain Controllers, Read-only Domain Controllers, Cert Publishers, Group Policy Creator Owners and krbtgt. Missing default members are reported even without an RODC, because the group applies to the next one. Key Admins, Enterprise Key Admins, Print Operators and Replicator are not required here (privileged members of any group are still covered by kad-pam-024).",
     "hacker_insight": "If a RODC is compromised, credentials of users in privileged groups cached on it can be extracted.",
     "verification_cmd": "Get-ADGroupMember -Identity 'Denied RODC Password Replication Group'",
-    "remediation_summary": "Add the listed privileged groups to the Denied RODC Password Replication Group, or to the denied list of every RODC.",
+    "remediation_summary": "Add the listed groups and accounts back to the Denied RODC Password Replication Group, or for a Tier-0 group to the denied list of every RODC.",
     "remediation_cli": "Add-ADGroupMember -Identity 'Denied RODC Password Replication Group' -Members '<PrivilegedGroup>'",
     "remediation_gui": "Open ADUC, go to the RODC computer object, Password Replication Policy tab, and add groups to Denied.",
     "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Denied",
     "references": [
-      "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/rodc-guidance"
+      "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/rodc-guidance",
+      "Microsoft Learn: Active Directory security groups (Denied RODC Password Replication)",
+      "ANSSI AD security checklist: vuln3_rodc_denied_group"
     ]
   },
   {
@@ -1847,7 +1846,7 @@
   {
     "id": "kad-pam-024",
     "name": "RODC Password Replication Policy Allows Privileged Accounts",
-    "description": "An RODC may cache the password of a privileged account or group: the account is (transitively) in the RODC's Allowed list (msDS-RevealOnDemandGroup) and not (transitively) in its Denied list (msDS-NeverRevealGroup) or the Denied RODC Password Replication Group. Deny wins on an RODC, so allowed-but-denied accounts are not reported.",
+    "description": "An RODC may cache the password of a privileged account or group: the account is (transitively) in the RODC's Allowed list (msDS-RevealOnDemandGroup) and not (transitively) in its Denied list (msDS-NeverRevealGroup) or the Denied RODC Password Replication Group. Deny wins on an RODC, so allowed-but-denied accounts are not reported here; a Tier-0 group named on the Allowed list is still in kad-dir-017.",
     "hacker_insight": "Exposure of privileged credentials on RODCs allows attackers to bypass domain security.",
     "verification_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Allowed",
     "remediation_summary": "Remove privileged groups from the RODC Allowed list.",
@@ -1856,20 +1855,6 @@
     "validation_cmd": "Get-ADDomainControllerPasswordReplicationPolicy -Identity <RODC> -Allowed",
     "references": [
       "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/rodc-guidance"
-    ]
-  },
-  {
-    "id": "kad-pam-025",
-    "name": "AdminSDHolder Writable by Non-Privileged Principals",
-    "description": "The AdminSDHolder object controls permissions for protected groups; unauthorized changes are critical.",
-    "hacker_insight": "Modifying AdminSDHolder allows attackers to maintain persistence by injecting backdoors into all protected objects.",
-    "verification_cmd": "(Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
-    "remediation_summary": "Remove the listed entries from AdminSDHolder. SDProp copies its permissions to every protected account and group about once an hour.",
-    "remediation_cli": "dsacls \"CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>\" /R \"<DOMAIN>\\<principal>\"",
-    "remediation_gui": "Use ADSI Edit to inspect and reset ACLs on the AdminSDHolder container.",
-    "validation_cmd": "(Get-Acl 'AD:\\CN=AdminSDHolder,CN=System,DC=<domain>,DC=<tld>').Access | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType,IsInherited",
-    "references": [
-      "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-accounts-manager-accounts"
     ]
   },
   {
@@ -1990,8 +1975,8 @@
     "description": "Accounts keep adminCount=1 after leaving every AdminSDHolder-protected group (including Key Admins and Enterprise Key Admins, nested groups and primary-group membership). Operator groups excluded through dSHeuristics dwAdminSDExMask no longer protect their members. These accounts are often overlooked by security audits and may retain excessive permissions or stale credentials.",
     "hacker_insight": "Attackers target these accounts because they often have legacy permissions or weak passwords while appearing as high-value targets in enumeration tools. They serve as persistent backdoors that bypass standard group-based security monitoring.",
     "verification_cmd": "Get-ADObject -LDAPFilter '(adminCount=1)' -Properties adminCount,memberOf | Select-Object Name,ObjectClass,memberOf",
-    "remediation_summary": "Check that the account is really no longer privileged, then clear adminCount, reset its permissions and turn ACL inheritance back on.",
-    "remediation_cli": "Set-ADUser -Identity <Identity> -Clear adminCount; dsacls \"<object DN>\" /resetDefaultDACL; dsacls \"<object DN>\" /P:N   # /P:N turns ACL inheritance back on",
+    "remediation_summary": "Check that the account is really no longer privileged, then clear adminCount and turn ACL inheritance back on. Review the explicit permissions on the object afterwards rather than resetting the whole DACL, which also removes legitimate delegations.",
+    "remediation_cli": "Set-ADUser -Identity <Identity> -Clear adminCount; dsacls \"<object DN>\" /P:N   # /P:N turns ACL inheritance back on; /resetDefaultDACL is not needed and would also wipe delegations made on the object",
     "remediation_gui": "1. Open ADUC. 2. Enable Advanced Features. 3. Locate the user. 4. Clear the adminCount attribute via Attribute Editor. 5. Go to Security tab, click Advanced, and click Enable Inheritance.",
     "validation_cmd": "Get-ADUser -Identity <Identity> -Properties adminCount",
     "references": [
@@ -2004,11 +1989,11 @@
     "name": "Kerberoastable Privileged Accounts",
     "description": "Privileged accounts with a ServicePrincipalName (SPN) allow any authenticated user to request a service ticket for offline cracking. This creates a direct path from a standard user to domain compromise.",
     "hacker_insight": "Attackers use tools like Rubeus or GetUserSPNs.py to request TGS tickets for these accounts and crack them offline. The blast radius is total domain compromise if the account is a Domain Admin or equivalent.",
-    "verification_cmd": "Get-ADUser -LDAPFilter '(&(adminCount=1)(servicePrincipalName=*)(!(sAMAccountName=krbtgt)))' -Properties servicePrincipalName,memberOf",
-    "remediation_summary": "Remove unnecessary SPNs or migrate the service to a gMSA to eliminate the risk of offline password cracking.",
-    "remediation_cli": "Set-ADUser -Identity <Identity> -Clear ServicePrincipalName",
-    "remediation_gui": "1. Open ADUC. 2. Enable Advanced Features. 3. Open the user properties. 4. Navigate to Attribute Editor. 5. Clear the servicePrincipalName attribute.",
-    "validation_cmd": "Get-ADUser -Identity <Identity> -Properties ServicePrincipalName",
+    "verification_cmd": "'Domain Admins','Enterprise Admins','Schema Admins','Administrators','Account Operators','Backup Operators','Server Operators','Print Operators' | ForEach-Object { try { Get-ADGroupMember -Identity $_ -Recursive } catch {} } | Where-Object objectClass -eq 'user' | Get-ADUser -Properties servicePrincipalName | Where-Object servicePrincipalName | Sort-Object SamAccountName -Unique | Select-Object SamAccountName,servicePrincipalName   # by membership: adminCount alone is no proof of privilege (see kad-pam-034)",
+    "remediation_summary": "Do not just clear the SPN: the service that uses it stops getting Kerberos tickets. Find the service, then take the account out of the Tier-0 groups if the service does not need them (it rarely does), or move the service to a gMSA. Remove an SPN only once no service uses it.",
+    "remediation_cli": "Remove-ADGroupMember -Identity '<Tier-0 group>' -Members <Identity>   # when the service needs no Tier-0 rights; otherwise move it to a gMSA (New-ADServiceAccount). Remove an SPN only once nothing uses it: Set-ADUser -Identity <Identity> -ServicePrincipalName @{Remove='<SPN>'}",
+    "remediation_gui": "1. Find the service behind each SPN (the SPN names its host and service type). 2. In ADUC, on the account's Member Of tab, remove the Tier-0 groups the service does not need, or move the service to a gMSA. 3. Only when no service uses an SPN, remove it in Attribute Editor > servicePrincipalName.",
+    "validation_cmd": "Get-ADUser -Identity <Identity> -Properties ServicePrincipalName,MemberOf",
     "references": [
       "MITRE ATT&CK T1558.003",
       "Microsoft Learn: Kerberoasting"
@@ -2016,8 +2001,8 @@
   },
   {
     "id": "kad-pam-036",
-    "name": "RBCD Configured on Domain Controllers or Privileged Accounts",
-    "description": "The msDS-AllowedToActOnBehalfOfOtherIdentity attribute allows a specified principal to impersonate any user to the target object. When set on a Domain Controller or privileged account, it allows full domain compromise.",
+    "name": "RBCD Configured on Domain Controllers, Privileged Accounts or the Seamless SSO Account",
+    "description": "The msDS-AllowedToActOnBehalfOfOtherIdentity attribute allows a specified principal to impersonate any user to the target object. When set on a Domain Controller or privileged account, it allows full domain compromise. On AZUREADSSOACC, the computer account of Microsoft Entra seamless single sign-on, it gives tickets that Entra ID accepts for any synchronized user; Microsoft says that no other account should have delegation permissions on it.",
     "hacker_insight": "Attackers who control a computer account with this attribute set can impersonate Domain Admins to the target DC. This is a common technique for privilege escalation and lateral movement.",
     "verification_cmd": "Get-ADComputer -Filter 'msDS-AllowedToActOnBehalfOfOtherIdentity -like \"*\"' -Properties msDS-AllowedToActOnBehalfOfOtherIdentity",
     "remediation_summary": "Clear the msDS-AllowedToActOnBehalfOfOtherIdentity attribute and mark privileged accounts as sensitive and cannot be delegated.",
@@ -2026,6 +2011,7 @@
     "validation_cmd": "Get-ADComputer -Identity <DCName> -Properties msDS-AllowedToActOnBehalfOfOtherIdentity",
     "references": [
       "Microsoft Learn: Resource-Based Constrained Delegation",
+      "Microsoft Defender for Identity: Remove resource-based constrained delegation for Microsoft Entra seamless SSO account",
       "MITRE ATT&CK T1558.003"
     ]
   },
@@ -2035,9 +2021,9 @@
     "description": "A non-Tier-0 principal, often the default Authenticated Users group, holds CreateChild on an AD-integrated DNS zone object. Anyone in that group can add or hijack DNS records in the zone, including wildcard names and service-discovery entries used by clients to find servers.",
     "hacker_insight": "bloodyAD -u <user> -p '<pass>' -d <domain> --host <dc> add dnsRecord <zone> <name> <ip>; a rogue A record lets an attacker stand up a fake host for relay or coercion, or shadow a real service name for credential capture.",
     "verification_cmd": "dsacls 'DC=<zone>,CN=MicrosoftDNS,DC=DomainDnsZones,DC=<domain>' | findstr /i 'Authenticated Users'",
-    "remediation_summary": "Remove CreateChild from non-Tier-0 principals on the DNS zone container and restrict record creation to Domain Admins / DnsAdmins.",
-    "remediation_cli": "dsacls 'DC=<zone>,CN=MicrosoftDNS,DC=DomainDnsZones,DC=<domain>' /R 'Authenticated Users'",
-    "remediation_gui": "1. Open ADSI Edit. 2. Locate the DNS zone object under the DomainDnsZones/ForestDnsZones partition. 3. Open Security. 4. Remove CreateChild from Authenticated Users / non-admin principals.",
+    "remediation_summary": "Removing the right is not a one-step fix: with secure dynamic update, 'Create all child objects' for Authenticated Users is how domain computers register their own DNS names. Without it, new, re-imaged or renamed machines can no longer register (existing records keep updating, because each machine owns its record). Choose one: (a) have the DHCP servers register records for their clients with a dedicated DNS update account, pre-create records for static-IP hosts, grant that account the right, and only then remove Authenticated Users; or (b) keep the right, and instead pre-create the names an attacker would want (for example wpad and isatap) as records owned by Tier-0 admins, keep wpad and isatap in the DNS server's global query block list, and alert on new dnsNode objects in the zone.",
+    "remediation_cli": "Set-DhcpServerDnsCredential -ComputerName <dhcp-server> -Credential (Get-Credential) ; dsacls 'DC=<zone>,CN=MicrosoftDNS,DC=DomainDnsZones,DC=<domain>' /G '<DOMAIN>\\<dns-update-account>:CC;dnsNode' ; dsacls 'DC=<zone>,CN=MicrosoftDNS,DC=DomainDnsZones,DC=<domain>' /R 'Authenticated Users'   # option (a): run the last command only after DHCP registration and static records are in place; /R removes every explicit right Authenticated Users holds on the zone object, so read the verification output first",
+    "remediation_gui": "1. Decide between DHCP registration (a) and keeping the right with pre-created names (b), see the summary. 2. For (a): in the DHCP console, IPv4 > Properties > Advanced > Credentials, set the DNS update account, and on the DNS tab enable 'Always dynamically update DNS records'. 3. Open ADSI Edit on the DomainDnsZones (or ForestDnsZones) partition, open the zone object's Security tab, give the DNS update account 'Create dnsNode objects', and only then remove 'Create all child objects' from Authenticated Users. 4. For (b): create the wpad and isatap records yourself and check Get-DnsServerGlobalQueryBlockList on every DNS server.",
     "validation_cmd": "dsacls 'DC=<zone>,CN=MicrosoftDNS,DC=DomainDnsZones,DC=<domain>'",
     "references": [
       "MITRE ATT&CK T1557",
@@ -2062,7 +2048,7 @@
   {
     "id": "kad-pam-037",
     "name": "Group-Managed Service Account in an Operator Group With a Readable Password",
-    "description": "A gMSA is a member of Backup, Server, Account, or Print Operators (or another privileged group), and a non-Tier-0 principal is listed in msDS-GroupMSAMembership and can retrieve its current password. Reading that password is equivalent to joining the operator group directly, with none of the friction of local admin access.",
+    "description": "A gMSA is a member of Backup, Server, Account, or Print Operators (or another privileged group), and a principal that is not an administrator is listed in msDS-GroupMSAMembership and can retrieve its current password; each line names the readers. For a reader outside that group, reading the password is equivalent to joining it, with none of the friction of local admin access. When the readers are already in the same privileged groups (Domain Computers nested in one, for example) the password gives them nothing new, and the membership itself is what to remove.",
     "hacker_insight": "nxc ldap <dc> -u <reader> -p '<pass>' --gmsa, then nxc smb <dc> -u '<gmsa>$' -H <nt_hash> -M backup_operator to dump SAM/SECURITY/NTDS without ever touching local admin on the box.",
     "remediation_summary": "Remove the gMSA from the operator group, or restrict PrincipalsAllowedToRetrievePassword to Tier-0-only principals.",
     "verification_cmd": "Get-ADServiceAccount -Identity <gmsa> -Properties PrincipalsAllowedToRetrieveManagedPassword, MemberOf",
@@ -2107,17 +2093,17 @@
   {
     "id": "kad-cfg-036",
     "name": "Netlogon Secure Channel Not Fully Enforced (Zerologon)",
-    "description": "A domain controller has HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters\\FullSecureChannelProtection set to 0 (or unset), the legacy opt-in flag for CVE-2020-1472 (Zerologon) secure RPC enforcement. Since the February 2021 patch (KB4598838), Windows enforces secure RPC unconditionally regardless of this value, so this is a completeness/legacy-hardening signal rather than a live RCE indicator on a fully patched, supported DC - it mainly catches DCs that were never brought current.",
-    "hacker_insight": "On an unpatched DC (pre-August 2020) this registry value being 0 is directly exploitable via CVE-2020-1472 (e.g. Impacket's zerologon_tester.py / cve-2020-1472-exploit.py) to reset the DC's machine account password to an empty hash and DCSync. On any DC patched since Feb 2021, Windows enforces secure RPC regardless of this flag, so treat a finding here as 'never fully hardened/patched' housekeeping, not an active RCE path, unless you've independently confirmed the DC's patch level predates August 2020.",
-    "verification_cmd": "kad scan -d <domain> -s <dc> -u <user> -p <pass> --profile full",
-    "remediation_summary": "Set FullSecureChannelProtection=1 and confirm the DC has the August 2020 and February 2021 cumulative updates installed; on a fully patched DC this registry value is no longer load-bearing but should still be set for defense-in-depth and consistency.",
+    "description": "Two things leave the Netlogon secure channel open to Zerologon (CVE-2020-1472). A domain controller that does not enforce secure RPC: HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters\\FullSecureChannelProtection is 0 or not set and the February 2021 update, which enforces it whatever that value says, is not installed. Or a policy that wins on the DC exempts accounts: 'Domain controller: Allow vulnerable Netlogon secure channel connections' (VulnerableChannelAllowList) stays in force on fully patched DCs. The finding names the policy and the accounts.",
+    "hacker_insight": "On an unpatched DC (before August 2020) CVE-2020-1472 resets the DC's machine account password to an empty value, and DCSync follows. On a patched DC the accounts on the allow list may still connect without secure RPC, so the protection is missing exactly for them. Microsoft calls the policy a temporary measure for third party devices, warns that it exposes domain-joined devices and the forest, and that allowing trust accounts makes the forest vulnerable to attack.",
+    "verification_cmd": "kad scan -d <domain> -s <dc> -u <user> -p <pass> --profile full; reg query \\\\<dc>\\HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters /v VulnerableChannelAllowList",
+    "remediation_summary": "Install the February 2021 or a later cumulative update on every DC. Remove the allow list: set 'Domain controller: Allow vulnerable Netlogon secure channel connections' back to Not Defined after updating or replacing the devices that still need it (System events 5827 to 5831 on the DCs name them).",
     "remediation_cli": "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters' -Name FullSecureChannelProtection -Value 1 -Type DWord",
-    "remediation_gui": "1. Registry Editor > HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters. 2. Set FullSecureChannelProtection (DWORD) to 1. 3. Verify the DC's Windows Update history includes KB4598838 or later.",
+    "remediation_gui": "1. Verify in Windows Update history that every DC has the February 2021 or a later cumulative update. 2. In GPMC edit the policy named in the finding. 3. Go to Security Settings > Local Policies > Security Options. 4. Clear 'Define this policy setting' for 'Domain controller: Allow vulnerable Netlogon secure channel connections'.",
     "validation_cmd": "impacket-reg '<domain>/<user>:<pass>@<dc>' query -keyName 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters' -s",
     "references": [
       "CVE-2020-1472",
-      "MITRE ATT&CK T1649",
-      "Microsoft KB4598838"
+      "Microsoft KB4557222",
+      "CIS Microsoft Windows Server Benchmark: 2.3.5.2"
     ]
   },
   {
@@ -2154,7 +2140,7 @@
   {
     "id": "kad-auth-028",
     "name": "Kerberos Armoring (FAST) Not Enabled on Domain Controllers",
-    "description": "The 'KDC support for claims, compound authentication and Kerberos armoring' policy is not enabled for these DCs (EnableCbacAndArmor under HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters). Its default is 'Not supported', so no client can wrap its AS and TGS exchanges in a FAST armor tunnel. kad reads the value from each DC's registry in --profile full, or from the winning GPO for each DC in SYSVOL. With the policy on but the domain functional level below Windows Server 2012, DCs do not advertise armoring to clients, which kad also reports.",
+    "description": "The 'KDC support for claims, compound authentication and Kerberos armoring' policy is not enabled for these DCs (EnableCbacAndArmor under HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters). Its default is 'Not supported', so no client can wrap its AS and TGS exchanges in a FAST armor tunnel. kad reads the value from each DC's registry in --profile full, or from the winning GPO for each DC in SYSVOL. With the policy on but the domain functional level below Windows Server 2012, DCs do not advertise armoring to clients, which kad also reports. A domain controller that is not Windows is not judged.",
     "hacker_insight": "Without armoring, AS-REQ pre-authentication is not protected: anyone on the wire can capture the encrypted timestamp and crack the user's password offline (AS-REQ roasting), and AS-REP and TGS replies are open to downgrade and spoofing. Armoring also lets the KDC reject unarmored requests from roast and brute-force tools once all clients support it.",
     "verification_cmd": "reg query \\\\<dc>\\HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\KDC\\Parameters ; Get-GPResultantSetOfPolicy -Computer <dc> -ReportType Html -Path rsop.html",
     "remediation_summary": "In a GPO linked to the Domain Controllers OU enable 'KDC support for claims, compound authentication and Kerberos armoring' (Supported), enable 'Kerberos client support for claims, compound authentication and Kerberos armoring' for clients, raise the domain functional level to Windows Server 2012 or later, and move to 'Fail unarmored authentication requests' only after every client supports armoring.",
@@ -2249,17 +2235,19 @@
   {
     "id": "kad-pam-043",
     "name": "Non-Tier-0 Principals Can Read KDS Root Keys (Golden gMSA / Golden dMSA)",
-    "description": "A KDS root key object (msKds-ProvRootKey under CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services in the configuration partition) grants a non-Tier-0 principal read access to its attributes, full control, WriteDacl, WriteOwner or ownership. The default DACL gives access only to Domain Admins and Enterprise Admins of the forest root and SYSTEM. kad reads only the object's DACL, never the key data. Non-admin scans usually cannot see these objects at all, so the rule is Not evaluable unless a key is visible.",
+    "description": "A KDS root key object (msKds-ProvRootKey under CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services in the configuration partition) grants a non-Tier-0 principal read access to its attributes, full control, WriteDacl, WriteOwner or ownership. The default DACL gives access only to Domain Admins and Enterprise Admins of the forest root and SYSTEM. The containers of the keys count too: whoever can change their permissions can give themselves read access to every key, and whoever can create a key there can have the DCs use one they know. By default only Enterprise Admins and SYSTEM can change them, and every user can read their permissions. kad reads only DACLs, never the key data. Non-admin scans usually cannot see the keys, so without a finding on the containers the rule is then Not evaluable.",
     "hacker_insight": "With msKds-RootKeyData an attacker computes the password of every gMSA and dMSA in the forest offline (Golden gMSA, Golden dMSA; the dMSA password ID has only 1,024 possible values), at any time and without touching the accounts. Microsoft does not treat it as a vulnerability, so the only control is who can read the key.",
     "verification_cmd": "Get-ADObject -SearchBase \"CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Filter * | % { (Get-Acl \"AD:$($_.DistinguishedName)\").Access }",
-    "remediation_summary": "Restore the default DACL on every KDS root key (Domain Admins and Enterprise Admins of the forest root and SYSTEM only) and add a SACL auditing reads so access raises event 4662.",
+    "remediation_summary": "Restore the default DACL on every KDS root key (Domain Admins and Enterprise Admins of the forest root and SYSTEM only) and on its containers (Enterprise Admins and SYSTEM), and add a SACL auditing reads so access raises event 4662.",
     "remediation_cli": "dsacls \"CN=<key-guid>,CN=Master Root Keys,CN=Group Key Distribution Service,CN=Services,CN=Configuration,DC=<forest>\" /R \"<DOMAIN>\\<principal>\"",
     "remediation_gui": "1. Open ADSI Edit, connect to the Configuration naming context. 2. Go to CN=Services > CN=Group Key Distribution Service > CN=Master Root Keys. 3. For each key, Properties > Security > Advanced: remove non-Tier-0 entries and fix the owner. 4. Add an auditing entry for read access.",
     "validation_cmd": "Rescan as a forest-root Domain Admin and confirm kad-pam-043 is Secure",
     "references": [
       "Semperis: Golden dMSA, authentication bypass for delegated managed service accounts",
       "Semperis: Golden gMSA attack",
-      "Microsoft [MS-ADSC] msKds-ProvRootKey class (default security descriptor)"
+      "Microsoft [MS-ADSC] msKds-ProvRootKey class (default security descriptor)",
+      "ANSSI AD security checklist: vuln1_permissions_gmsa_keys, vuln2_permissions_gmsa_keys",
+      "Microsoft Learn: Forest-Wide Updates (operations 95 and 96, default permissions of the containers)"
     ]
   },
   {
@@ -2537,7 +2525,7 @@
     "remediation_summary": "Set the computer owners to Domain Admins, set MachineAccountQuota to 0, and plan enforcing BlockOwnerImplicitRights by setting the 29th character of dSHeuristics to 1 after testing.",
     "remediation_cli": "Set-ADDomain -Identity <domain> -Replace @{'ms-DS-MachineAccountQuota'=0} ; $c = Get-ADComputer <name> -Properties nTSecurityDescriptor; $c.nTSecurityDescriptor.SetOwner([System.Security.Principal.NTAccount]'<DOMAIN>\\Domain Admins'); Set-ADComputer <name> -Replace @{nTSecurityDescriptor=$c.nTSecurityDescriptor}",
     "remediation_gui": "1. In ADSI Edit, open CN=Directory Service,CN=Windows NT,CN=Services in the Configuration partition. 2. Edit dSHeuristics so that character 29 is 1, keeping the existing characters (pad unused positions with 0; positions 10 and 20 must hold the check digits 1 and 2). 3. Change the owner of user-created computer accounts to Domain Admins on the Security > Advanced tab.",
-    "validation_cmd": "(Get-ADObject \"CN=Directory Service,CN=Windows NT,CN=Services,$((Get-ADRootDSE).configurationNamingContext)\" -Properties dSHeuristics).dSHeuristics.Substring(28,1)",
+    "validation_cmd": "(Get-ADObject (Get-ADDomain).DistinguishedName -Properties ms-DS-MachineAccountQuota).'ms-DS-MachineAccountQuota' ; (Get-ADComputer <name> -Properties nTSecurityDescriptor).nTSecurityDescriptor.Owner   # 0, and Domain Admins; once BlockOwnerImplicitRights is enforced, character 29 of dSHeuristics is 1",
     "references": [
       "Microsoft KB5008383: Active Directory permissions updates (CVE-2021-42291)",
       "BloodHound CE documentation: Owns and WriteOwner edges, BlockOwnerImplicitRights"
@@ -2614,7 +2602,7 @@
   },
   {
     "id": "kad-cfg-051",
-    "name": "Domain Controllers or CA Servers on End-of-Support Windows Server",
+    "name": "Domain Controllers or CA Servers on Windows Server at or Near End of Support",
     "description": "These DCs or CA servers run a Windows Server release that is out of support, or whose support ends within 180 days. Windows Server 2012 and 2012 R2 left extended support on 2023-10-10 and their paid Extended Security Updates ended on 2026-10-13; Windows Server 2016 extended support ends on 2027-01-12; Windows Server 2008 R2 and older ended on 2020-01-14. kad takes the build from the registry or operatingSystemVersion, or the release from operatingSystem. Support dates last reviewed 2026-12-19 (Microsoft Lifecycle).",
     "hacker_insight": "An unsupported DC stops receiving fixes, so every AD vulnerability published after its end date stays open for good. Attackers check the operatingSystem attribute first: one Windows Server 2012 R2 DC is enough, whatever the other DCs run.",
     "verification_cmd": "Get-ADDomainController -Filter * | Select HostName, OperatingSystem, OperatingSystemVersion",
@@ -2802,12 +2790,12 @@
   {
     "id": "kad-cfg-070",
     "name": "GPOs Linked for Domain Controllers but Excluded by a WMI Filter",
-    "description": "KeylineAD works out which GPOs are linked where each domain controller would receive them (the domain root, the OUs above the DC, and the DC's AD site) and evaluates WMI filters that only test Win32_OperatingSystem.ProductType. It lists GPOs whose filter can never match a domain controller (ProductType 2). Filters that test anything else are not evaluated and never listed.",
+    "description": "KeylineAD works out which GPOs reach each domain controller (the domain root, the OUs above the DC, and the DC's AD site) and evaluates WMI filters that test Win32_OperatingSystem.ProductType, with AND, OR, NOT and parentheses. It lists GPOs aimed at DCs, meaning every link that brings them to a DC is on an OU that holds DCs and no other computer, whose filter can never match a domain controller (ProductType 2). A workstation or server baseline linked at the domain root or a site and narrowed by ProductType is normal and not listed. Filters that test anything else are not evaluated and never listed.",
     "hacker_insight": "A DC security baseline with a workstation or member-server filter copied onto it does nothing on the DCs: the settings administrators believe are enforced (LDAP signing, NTLM restrictions, auditing) are not there.",
     "verification_cmd": "Get-GPO -All | Where-Object WmiFilter | Select DisplayName,@{n='Filter';e={$_.WmiFilter.Name}} ; gpresult /h dc.html   # on a DC, look for 'Denied (WMI Filter)'",
-    "remediation_summary": "Remove the WMI filter from GPOs meant for DCs, or change it to match ProductType 2, and confirm with gpresult on a DC.",
-    "remediation_cli": "(Get-GPO -Name '<GPO>').WmiFilter = $null   # or edit the filter query in GPMC",
-    "remediation_gui": "1. In GPMC select the GPO. 2. Under Scope > WMI Filtering choose <none> or a filter that matches DCs. 3. Run gpupdate /force and gpresult on a DC.",
+    "remediation_summary": "First check whether the GPO is really meant for DCs. If it is, fix the WMI filter query so it matches ProductType 2 (or link the GPO without that filter), and confirm with gpresult on a DC. If it is not, move its link off the DC OU. Do not simply remove the filter from a workstation or server baseline: that applies it to the DCs.",
+    "remediation_cli": "Get-ADObject -SearchBase \"CN=SOM,CN=WMIPolicy,CN=System,$((Get-ADDomain).DistinguishedName)\" -LDAPFilter '(msWMI-Name=<filter name>)' -Properties msWMI-Name,msWMI-Parm2 | Select-Object msWMI-Name,msWMI-Parm2   # shows the filter's queries; edit the query in GPMC > WMI Filters only if the GPO is meant for DCs",
+    "remediation_gui": "1. In GPMC select the GPO and look at its links and its WMI filter (Scope tab). 2. If the GPO is meant for DCs, open the filter under WMI Filters and change the query so it matches ProductType 2, or choose a filter that does. 3. If it is not meant for DCs, remove its link from the DC OU. 4. Run gpupdate /force and gpresult /r on a DC.",
     "validation_cmd": "gpresult /r on a DC lists the GPO as applied ; rescan",
     "references": [
       "Microsoft Learn: Win32_OperatingSystem ProductType",
@@ -2863,7 +2851,7 @@
   },
   {
     "id": "kad-cfg-071",
-    "name": "Member Computers on End-of-Support Windows",
+    "name": "Member Computers on Windows at or Near End of Support",
     "description": "These enabled member computers (domain controllers are kad-cfg-051's) run a Windows release whose support has ended, or ends within 180 days, going by operatingSystem and the build in operatingSystemVersion. Windows XP, Vista, 7, 8 and 8.1, Windows Server 2003, 2008 and 2008 R2 ended long ago; Windows Server 2012 and 2012 R2 left extended support on 2023-10-10 and their paid ESU ended on 2026-10-13; Windows 10 (except LTSC/IoT editions) ended on 2025-10-14, with paid ESU sold until 2028-10-10; Windows Server 2016 ends on 2027-01-12. Windows 11 versions are judged by build with Enterprise/Education dates. Linux, macOS and appliance accounts are not judged. Dates last reviewed 2026-12-22 (Microsoft Lifecycle).",
     "hacker_insight": "Out-of-support hosts keep every vulnerability published after their end date, including wormable SMB and RDP bugs and local privilege escalations. One such member server with a Tier-0 session or a cached admin credential is a short path to the domain; attackers list them with a single LDAP query on operatingSystem.",
     "verification_cmd": "Get-ADComputer -Filter 'Enabled -eq $true' -Properties OperatingSystem,OperatingSystemVersion,LastLogonDate | Sort OperatingSystem | Select Name,OperatingSystem,OperatingSystemVersion,LastLogonDate",
@@ -2953,6 +2941,304 @@
     "references": [
       "MITRE ATT&CK T1552.001: Credentials In Files",
       "MITRE ATT&CK T1135: Network Share Discovery"
+    ]
+  },
+  {
+    "id": "kad-dir-041",
+    "name": "Accounts with a Changed Primary Group (Hidden Group Membership)",
+    "description": "Users, computers and domain controllers whose primary group (primaryGroupID) is not the one Windows gives their type: Domain Users or Domain Guests for users, Domain Computers for computers and managed service accounts, Domain Controllers for DCs, Read-only Domain Controllers for RODCs. The account is a full member of its primary group, but neither the group's member list nor the account's memberOf shows it. Each line names the group the account gains; Tier-0 groups come first. Groups are recognized by RID, whatever their name or language.",
+    "hacker_insight": "Setting the primary group to Domain Admins or Domain Controllers keeps an attacker's account in the group while tools that read the member attribute show nothing. A computer with primary group Domain Controllers can replicate every password (DCSync).",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(&(primaryGroupID=*)(!(primaryGroupID=513))(!(primaryGroupID=514))(!(primaryGroupID=515))(!(primaryGroupID=516))(!(primaryGroupID=521)))' -Properties primaryGroupID,objectSid   # RIDs 512, 518 and 519 are Domain, Schema and Enterprise Admins; also check users with 515 or 516 and computers with 513 or 516",
+    "remediation_summary": "For each account find out who changed the primary group and why. If the account should be in the group, add it as an ordinary member so that it shows; then set the primary group back to the default and remove the memberships it does not need.",
+    "remediation_cli": "$u = Get-ADUser <account> -Properties primaryGroupID; Add-ADGroupMember -Identity 'Domain Users' -Members $u; Set-ADUser $u -Replace @{primaryGroupID=513}   # 515 for a computer (Set-ADComputer, group Domain Computers), 516 for a DC, 521 for an RODC. The old primary group then becomes an ordinary membership: remove it with Remove-ADGroupMember if it is not needed",
+    "remediation_gui": "1. In Active Directory Users and Computers open the account's 'Member Of' tab. 2. Select Domain Users (Domain Computers for a computer) and click 'Set Primary Group'. 3. Remove the former primary group from the list if the account does not need it.",
+    "validation_cmd": "Rescan and confirm kad-dir-041 no longer lists the account",
+    "references": [
+      "Microsoft Defender for Identity: Accounts with non-default Primary Group ID",
+      "ANSSI AD security checklist: vuln1_primary_group_id_1000, vuln3_primary_group_id_nochange",
+      "MITRE ATT&CK T1098: Account Manipulation"
+    ]
+  },
+  {
+    "id": "kad-auth-035",
+    "name": "Built-in Administrator (RID 500) Not Restricted to Smart Card Logon",
+    "description": "The built-in Administrator of the domain is enabled and does not have 'Smart card is required for interactive logon' (userAccountControl 0x40000), so its password alone is enough to log on. Microsoft recommends the flag for this account, together with 'Account is sensitive and cannot be delegated' (kad-pam-009). It is not set by default. The account is found by its RID, also when it was renamed.",
+    "hacker_insight": "The built-in Administrator is never locked out for good and exists in every domain, which makes it the best target for password guessing and for reused passwords.",
+    "verification_cmd": "Get-ADUser -Identity \"$((Get-ADDomain).DomainSID)-500\" -Properties SmartcardLogonRequired,Enabled",
+    "remediation_summary": "Plan this together with your recovery procedure: the account is the last way in, so first make sure that a smart card or certificate logon for it works, or that forest recovery does not depend on its password. Then set the flag. Setting it replaces the account's password with a random one.",
+    "remediation_cli": "Set-ADUser -Identity \"$((Get-ADDomain).DomainSID)-500\" -SmartcardLogonRequired $true   # replaces the password with a random one: test the smart card logon first",
+    "remediation_gui": "1. In Active Directory Users and Computers open the built-in Administrator's Properties > Account. 2. Under Account options select 'Smart card is required for interactive logon' and 'Account is sensitive and cannot be delegated'. 3. Check that a password logon now asks for a smart card.",
+    "validation_cmd": "Get-ADUser -Identity \"$((Get-ADDomain).DomainSID)-500\" -Properties SmartcardLogonRequired",
+    "references": [
+      "Microsoft Learn: Appendix D: Securing Built-In Administrator Accounts in Active Directory"
+    ]
+  },
+  {
+    "id": "kad-pam-050",
+    "name": "Constrained Delegation to Domain Controller Services",
+    "description": "Enabled users, computers and managed service accounts that may delegate to a service on a domain controller (msDS-AllowedToDelegateTo). Which service is listed makes no difference: the ticket is encrypted for the DC's account and the service name in it can be changed, so a time/ or cifs/ entry also gives ldap/ and with it DCSync. With protocol transition (TRUSTED_TO_AUTH_FOR_DELEGATION) the account can name any user itself; without it, it needs that user's ticket. kad resolves each target by the account that registered the SPN, then by host name, short names, ports and DC GUID names included, and knows the DCs of the forest's other domains from the site objects. The krbtgt service counts as well.",
+    "hacker_insight": "Take over the delegating account (Kerberoasting, a local administrator on its host), ask for a ticket to the DC as an administrator who is not marked as sensitive, rename the service to ldap and replicate the krbtgt key.",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(msDS-AllowedToDelegateTo=*)' -Properties msDS-AllowedToDelegateTo,userAccountControl | Select-Object Name,userAccountControl,msDS-AllowedToDelegateTo",
+    "remediation_summary": "Remove the entries for domain controllers. If an application really needs one, treat its account and its servers as Tier 0. Mark administrators as 'Account is sensitive and cannot be delegated' or put them in Protected Users.",
+    "remediation_cli": "Set-ADObject -Identity '<account DN>' -Remove @{'msDS-AllowedToDelegateTo'='<SPN>'}; Set-ADAccountControl -Identity <account> -TrustedToAuthForDelegation $false   # the second one only if no other listed service needs protocol transition",
+    "remediation_gui": "1. In Active Directory Users and Computers open the account's Delegation tab. 2. Remove the services on domain controllers from the list. 3. Where delegation must stay, prefer 'Use Kerberos only'.",
+    "validation_cmd": "Get-ADObject -Identity '<account DN>' -Properties msDS-AllowedToDelegateTo",
+    "references": [
+      "ANSSI AD security checklist: vuln1_delegation_a2d2, vuln1_delegation_t2a4d",
+      "Microsoft Defender for Identity: Unsecure Kerberos delegation",
+      "MITRE ATT&CK T1558.003"
+    ]
+  },
+  {
+    "id": "kad-pam-053",
+    "name": "Constrained Delegation to Hosts That Do Not Exist",
+    "description": "Enabled accounts that may delegate (msDS-AllowedToDelegateTo) to a service whose host name matches no computer, no domain controller and no registered SPN that kad could see in the domain, usually a server that was removed. Targets in domains that were not read are not judged.",
+    "hacker_insight": "SPN-jacking: whoever controls the delegating account and may write the servicePrincipalName of some other computer registers the missing name there. The delegation then works against that computer, as any user who can be delegated.",
+    "verification_cmd": "Get-ADObject -LDAPFilter '(msDS-AllowedToDelegateTo=*)' -Properties msDS-AllowedToDelegateTo | Select-Object Name,msDS-AllowedToDelegateTo; setspn -Q <listed SPN>",
+    "remediation_summary": "Check that the host is really gone, then remove the listed targets from the account. If that was the last one, turn delegation off for it.",
+    "remediation_cli": "Set-ADObject -Identity '<account DN>' -Remove @{'msDS-AllowedToDelegateTo'='<SPN>'}",
+    "remediation_gui": "1. In Active Directory Users and Computers open the account's Delegation tab. 2. Remove the services of hosts that no longer exist.",
+    "validation_cmd": "Rescan and confirm kad-pam-053 no longer lists the account",
+    "references": [
+      "Semperis: SPN-jacking: An Edge Case in WriteSPN Abuse",
+      "Microsoft Learn: Kerberos constrained delegation overview"
+    ]
+  },
+  {
+    "id": "kad-auth-036",
+    "name": "Entra Connect Account Is a Member of a Privileged Group",
+    "description": "An account that Microsoft Entra Connect or Cloud Sync uses (the MSOL_ connector account, the older Sync_ and AAD_ accounts, the sync service gMSAs) is a member of a Tier-0 group such as Domain Admins, directly, through a nested group or by its primary group. Synchronization needs a few rights on the directory, no such membership, and since version 1.4 Entra Connect refuses Domain and Enterprise Admins as the connector account. A connector account with a name of its own cannot be recognized from AD.",
+    "hacker_insight": "The connector account's password can be read by any administrator of the Entra Connect server. When the account is a Domain Admin, that server is a domain controller in all but name, usually with far less protection.",
+    "verification_cmd": "Get-ADUser -LDAPFilter '(|(sAMAccountName=MSOL_*)(sAMAccountName=Sync_*)(sAMAccountName=AAD_*))' -Properties MemberOf,primaryGroupID | Select-Object SamAccountName,primaryGroupID,MemberOf",
+    "remediation_summary": "Give the account only the rights synchronization needs (the ADSyncConfig PowerShell module sets them), then take it out of the privileged groups and check that a sync cycle still runs.",
+    "remediation_cli": "Import-Module 'C:\\Program Files\\Microsoft Azure Active Directory Connect\\AdSyncConfig\\AdSyncConfig.psm1'; Set-ADSyncBasicReadPermissions -ADConnectorAccountName <account> -ADConnectorAccountDomain <domain>; Set-ADSyncPasswordHashSyncPermissions -ADConnectorAccountName <account> -ADConnectorAccountDomain <domain>   # only the features in use; then: Remove-ADGroupMember -Identity '<group>' -Members <account>",
+    "remediation_gui": "1. On the Entra Connect server open Synchronization Service Manager > Connectors and note the account of the AD DS connector. 2. Give it the permissions of the features in use. 3. In Active Directory Users and Computers remove the account from the privileged groups. 4. Run Start-ADSyncSyncCycle and check it for errors.",
+    "validation_cmd": "Get-ADPrincipalGroupMembership -Identity <account> | Select-Object Name",
+    "references": [
+      "Microsoft Defender for Identity: Replace Enterprise or Domain Admin account for Microsoft Entra Connect AD DS Connector account",
+      "Microsoft Learn: Microsoft Entra Connect: Accounts and permissions"
+    ]
+  },
+  {
+    "id": "kad-pam-051",
+    "name": "Privileged Accounts Whose Password Never Expires",
+    "description": "Enabled members of Tier-0 groups (nested groups and the primary group included) and the built-in Administrator that have 'Password never expires' (userAccountControl 0x10000), whatever the domain password policy says. Managed service accounts are left out: they change their password by themselves. kad-auth-010 lists the same setting on every enabled account.",
+    "hacker_insight": "An administrator's hash from an old backup, memory dump or breach keeps working for years, and offline cracking has all the time it needs.",
+    "verification_cmd": "Get-ADGroupMember 'Domain Admins' -Recursive | Where-Object objectClass -eq 'user' | Get-ADUser -Properties PasswordNeverExpires,PasswordLastSet | Where-Object PasswordNeverExpires   # repeat for the other privileged groups",
+    "remediation_summary": "Change the password of each listed account, then clear the option. A service that runs as an administrator needs a gMSA, or an account without these rights, rather than a password that never changes.",
+    "remediation_cli": "Set-ADUser -Identity <account> -PasswordNeverExpires $false   # after changing the password; an old password expires at once",
+    "remediation_gui": "1. In Active Directory Users and Computers open the account's Properties > Account. 2. Reset its password. 3. Under Account options clear 'Password never expires'.",
+    "validation_cmd": "Get-ADUser -Identity <account> -Properties PasswordNeverExpires,PasswordLastSet",
+    "references": [
+      "ANSSI AD security checklist: vuln1_dont_expire_priv",
+      "Microsoft Learn: Password Policy"
+    ]
+  },
+  {
+    "id": "kad-dir-042",
+    "name": "Domain Controller Accounts in an Inconsistent State",
+    "description": "Computer accounts that have the rights of a domain controller but not what belongs to one: no server object in any AD site, a server object without NTDS Settings, or account flags that no DC has (a writable DC that is disabled or not trusted for delegation, an RODC without its workstation flag, both kinds at once). It is either what is left of a DC that was not removed cleanly, or an ordinary account that was given the flags of a DC. An RODC account that was created in advance and the Entra Kerberos object are no findings.",
+    "hacker_insight": "An account flagged as a DC can replicate every password hash of the domain (DCSync), and nobody watches or patches a DC that does not exist. A leftover DC account still accepts the password from its old disk.",
+    "verification_cmd": "Get-ADComputer -LDAPFilter '(|(userAccountControl:1.2.840.113556.1.4.803:=8192)(userAccountControl:1.2.840.113556.1.4.803:=67108864))' -Properties userAccountControl,serverReferenceBL,whenCreated,PasswordLastSet | Select-Object Name,userAccountControl,serverReferenceBL,whenCreated,PasswordLastSet",
+    "remediation_summary": "First find out whether the machine is or ever was a DC. If it never was, treat the account as a possible intrusion: disable it, find out who set the flags, and assume that the domain's secrets were copied. If it was removed for good, finish the metadata cleanup and delete the account. If it is a running DC, repair its flags or its site objects.",
+    "remediation_cli": "Get-ADReplicationAttributeMetadata -Object '<listed DN>' -Server <dc> -Properties userAccountControl | Select-Object LastOriginatingChangeTime,LastOriginatingChangeDirectoryServerIdentity   # who and when, before you change anything. For a DC that is gone for good: Remove-ADComputer -Identity '<name>'",
+    "remediation_gui": "1. In Active Directory Sites and Services look for the DC under its site's Servers, with NTDS Settings below it. 2. If the DC no longer exists, delete its account from the Domain Controllers OU and confirm that it is permanently offline. 3. If the account never was a DC, disable it and start an investigation.",
+    "validation_cmd": "Rescan and confirm kad-dir-042 no longer lists the account",
+    "references": [
+      "ANSSI AD security checklist: vuln1_dc_inconsistent_uac",
+      "[MS-ADTS]: Domain Controller Object; Read-Only Domain Controller Object",
+      "MITRE ATT&CK T1207: Rogue Domain Controller"
+    ]
+  },
+  {
+    "id": "kad-pam-052",
+    "name": "Ordinary Accounts in Group Policy Creator Owners",
+    "description": "Enabled accounts outside Tier 0 that are members of Group Policy Creator Owners (RID 520), directly, through a nested group or by their primary group. By default only the built-in Administrator is a member. A member can create GPOs and keeps full control of the ones it created, also after an administrator links them. Microsoft does not consider the group safe to delegate.",
+    "hacker_insight": "Create a harmless GPO, wait until an administrator links it to servers or to the domain, then add a scheduled task or a startup script to it: it runs as SYSTEM on every computer the GPO applies to.",
+    "verification_cmd": "Get-ADGroupMember -Identity \"$((Get-ADDomain).DomainSID)-520\" -Recursive",
+    "remediation_summary": "Remove the listed accounts from the group and let Tier-0 administrators create GPOs. Check who owns the existing GPOs and give those that are linked an administrator as owner (kad reports owners and rights on GPOs in its Group Policy rules).",
+    "remediation_cli": "Remove-ADGroupMember -Identity \"$((Get-ADDomain).DomainSID)-520\" -Members <account>",
+    "remediation_gui": "1. In Active Directory Users and Computers open Users > Group Policy Creator Owners > Members. 2. Remove everyone but the administrators who create GPOs. 3. In Group Policy Management check the owner on the Details tab of the GPOs these accounts created.",
+    "validation_cmd": "Get-ADGroupMember -Identity \"$((Get-ADDomain).DomainSID)-520\" -Recursive",
+    "references": [
+      "Microsoft Learn: Active Directory security groups (Group Policy Creator Owners)",
+      "MITRE ATT&CK T1078.002: Domain Accounts",
+      "MITRE ATT&CK T1484.001: Group Policy Modification"
+    ]
+  },
+  {
+    "id": "kad-pam-055",
+    "name": "Schema Can Be Changed by Non-Tier-0 Principals",
+    "description": "A principal outside Tier 0 can change the schema: full control, generic write, WriteDacl, WriteOwner, a property write, object creation or ownership on the schema container, or on one of the schema objects kad reads (the classes user, inetOrgPerson, computer, group, organizationalUnit, container, groupPolicyContainer, managed service accounts, certificate templates and enrollment services, and the LAPS password and KDS key attributes). By default only Schema Admins change the schema. Accounts that no longer exist are not listed. Schema objects other than these are not read.",
+    "hacker_insight": "The defaultSecurityDescriptor of a class is stamped on every new object of that class. Whoever can edit it for users, groups or GPOs gets control of everything created from then on, and existing objects take it over when an administrator restores the default permissions. Clearing the confidential bit in searchFlags makes a LAPS password readable to anyone with ordinary read access. Schema changes replicate to the whole forest and additions cannot be deleted.",
+    "verification_cmd": "$s = (Get-ADRootDSE).schemaNamingContext; (Get-Acl \"AD:$s\").Access; Get-ADObject -SearchBase $s -LDAPFilter '(|(lDAPDisplayName=user)(lDAPDisplayName=group)(lDAPDisplayName=computer)(lDAPDisplayName=groupPolicyContainer))' | % { (Get-Acl \"AD:$($_.DistinguishedName)\").Access | ? { -not $_.IsInherited } }",
+    "remediation_summary": "Remove the entry and set the owner back to Schema Admins. Then compare defaultSecurityDescriptor of the listed classes with the values in Microsoft's AD schema reference, because an earlier change stays after the permission is gone.",
+    "remediation_cli": "dsacls \"CN=Schema,CN=Configuration,DC=<forest root>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. Open ADSI Edit and connect to the Schema naming context. 2. Open Properties > Security > Advanced on the schema container, or on the class that is named. 3. Remove the entry and check the owner. 4. Check defaultSecurityDescriptor of the class.",
+    "validation_cmd": "Rescan and confirm kad-pam-055 is Secure",
+    "references": [
+      "ANSSI AD security checklist: vuln1_permissions_schema, vuln2_permissions_schema",
+      "Microsoft Learn: Default Security Descriptor",
+      "Microsoft Learn: Active Directory Security Groups (Schema Admins)"
+    ]
+  },
+  {
+    "id": "kad-pam-056",
+    "name": "DFSR Settings of SYSVOL Can Be Changed by Non-Tier-0 Principals",
+    "description": "A principal outside Tier 0 can change the DFSR settings that replicate SYSVOL: full control, generic write, WriteDacl, WriteOwner, a property write, object creation or ownership on CN=DFSR-GlobalSettings,CN=System, on its Domain System Volume replication group, or on the DFSR-LocalSettings of a DC. By default these objects give full control to Domain Admins, SYSTEM and the DC or administrator that created them, and read to Authenticated Users. Replication groups of file servers are not judged, and accounts that no longer exist are not listed. The rule is Not evaluable when SYSVOL is not replicated by DFSR.",
+    "hacker_insight": "SYSVOL holds the GPO files and logon scripts that every domain member runs. Whoever controls its replication group can add a member of their own or point a DC at another folder, and so replicate changed GPO files to every DC.",
+    "verification_cmd": "Get-ADObject -SearchBase \"CN=DFSR-GlobalSettings,CN=System,$((Get-ADDomain).DistinguishedName)\" -Filter * | % { (Get-Acl \"AD:$($_.DistinguishedName)\").Access }",
+    "remediation_summary": "Remove the entry, set the owner to Domain Admins, and check the members of the Domain System Volume group: only DCs belong there.",
+    "remediation_cli": "dsacls \"CN=DFSR-GlobalSettings,CN=System,<domain DN>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. Open ADSI Edit > Default naming context > CN=System > CN=DFSR-GlobalSettings. 2. Open Properties > Security > Advanced on the object that is named. 3. Remove the entry and check the owner. 4. Compare CN=Topology below CN=Domain System Volume with the list of DCs.",
+    "validation_cmd": "Rescan and confirm kad-pam-056 is Secure",
+    "references": [
+      "ANSSI AD security checklist: vuln1_permissions_dfsr_sysvol, vuln2_permissions_dfsr_sysvol",
+      "Microsoft AD schema: ms-DFSR-GlobalSettings and ms-DFSR-LocalSettings classes (default security descriptor)"
+    ]
+  },
+  {
+    "id": "kad-pam-057",
+    "name": "Everyone Can Take Over Users, Computers or Groups",
+    "description": "A group that every user or every computer is in (Everyone, Authenticated Users, Domain Users, Domain Computers, Domain Guests, Pre-Windows 2000 Compatible Access, or an ordinary group with one of these as a member) holds a right that takes over users, computers or groups outside Tier 0: full control, generic write, WriteDacl, WriteOwner, a password reset, all extended rights, or a write to the group members, key credentials, servicePrincipalName, altSecurityIdentities, scriptPath or RBCD attribute. There is one line per holder and right with the number of objects and the place they are in, for grants on the domain root, OUs and the Users and Computers containers as well as on the objects themselves. Windows gives none of these rights by default.",
+    "hacker_insight": "Any stolen account will do, and any user can usually create a computer account that is in Domain Computers. Write access to a computer gives administrator access to it through resource-based constrained delegation or a key credential; write access to a user gives a password reset, a key credential or a targeted Kerberoast.",
+    "verification_cmd": "(Get-Acl 'AD:\\<DN>').Access | ? { $_.IdentityReference -match 'Everyone|Authenticated Users|Domain Users|Domain Computers' -and $_.ActiveDirectoryRights -match 'GenericAll|Write|ExtendedRight' }",
+    "remediation_summary": "Remove the write permission from the broad group. Where a process needs it, give it to a group made for that process, on the OU it works in and for one object class only.",
+    "remediation_cli": "dsacls \"<DN>\" /R \"<DOMAIN>\\<group>\"",
+    "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Open Properties > Security > Advanced on the OU or object that is named. 3. Remove the entry of the broad group. An inherited entry names the parent it comes from.",
+    "validation_cmd": "Rescan with --all-acls and confirm kad-pam-057 is Secure",
+    "references": [
+      "ASD: Detecting and mitigating Active Directory compromises (remove write permissions on objects from Domain Computers)",
+      "BloodHound: GenericWrite, WriteSPN and AddKeyCredentialLink edges",
+      "SpecterOps: An ACE Up the Sleeve"
+    ]
+  },
+  {
+    "id": "kad-pam-058",
+    "name": "Groups That Hold Rights Can Be Taken Over by Non-Tier-0 Principals",
+    "description": "A principal outside Tier 0 can add members to, own, or rewrite the permissions of a group that is sensitive or holds rights itself, and so gets what the group has. Sensitive groups are those that Microsoft Defender for Identity treats as sensitive and that are not Tier 0 already (Group Policy Creator Owners, the read-only DC groups, Network Configuration Operators, Incoming Forest Trust Builders, Exchange's own groups) and DnsAdmins. The other groups are those that kad finds with control of a Tier-0 object, OU, GPO, account or group, a gMSA password, a LAPS password or local administrator access. Each line says what the group can do. Not listed: an ordinary group that inherits its right over an ordinary group from an OU (delegated group administration), the manager in managedBy who may edit the member list, and the group's own members. Certificate template rights are not counted among what a group holds.",
+    "hacker_insight": "Adding an account to the group is quiet and gives every right the group has at the next logon. A group that is not in the usual list of admin groups is rarely watched.",
+    "verification_cmd": "$g = Get-ADGroup '<group>' -Properties managedBy; (Get-Acl \"AD:$($g.DistinguishedName)\") | Select-Object Owner -ExpandProperty Access",
+    "remediation_summary": "Decide who runs the group, give that right to administrators of the same tier as what the group controls, remove the other entries and set the owner to Domain Admins.",
+    "remediation_cli": "dsacls \"<group DN>\" /R \"<DOMAIN>\\<principal>\"",
+    "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Open the group > Properties > Security > Advanced. 3. Remove the entry of the principal that is named and check the owner. 4. Check Managed By.",
+    "validation_cmd": "Rescan and confirm kad-pam-058 is Secure",
+    "references": [
+      "Microsoft Defender for Identity: Ensure non-admin identities cannot have WriteDACL permissions on sensitive groups",
+      "Microsoft Defender for Identity: entity tags (groups sensitive by default)",
+      "SpecterOps: An ACE Up the Sleeve"
+    ]
+  },
+  {
+    "id": "kad-pam-059",
+    "name": "Single Accounts Hold Takeover Rights over Other Accounts",
+    "description": "One ordinary user, computer or service account, not a group, holds a right that takes over other users or computers outside Tier 0: full control, generic write, WriteDacl, WriteOwner, a password reset on users, or a write to key credentials, servicePrincipalName, altSecurityIdentities, scriptPath or the RBCD attribute. There is one line per holder and right with the number of objects. Not listed because Windows or Microsoft's own setup steps give them: what the creator of a computer account gets, a password reset and account restriction writes on computers (domain join accounts), full control of failover cluster computer objects, and Entra Connect accounts. A single account's control of a whole OU is kad-cfg-031, and over groups kad-pam-058. Rights that ordinary groups hold are in the attack graph only.",
+    "hacker_insight": "A right given to one account is easy to forget: it stays when the person changes jobs and shows up in no group review. A write to servicePrincipalName allows a targeted Kerberoast of a user, or SPN-jacking of a computer when another host has constrained delegation to one of its services.",
+    "verification_cmd": "(Get-Acl 'AD:\\<DN>').Access | ? { -not $_.IsInherited } | Select-Object IdentityReference,ActiveDirectoryRights,ObjectType",
+    "remediation_summary": "Remove rights that nobody can explain. Where the account needs the right (a provisioning service, say), give it through a group, on one OU and one object class, and protect the account like the accounts it controls.",
+    "remediation_cli": "dsacls \"<DN>\" /R \"<DOMAIN>\\<account>\"",
+    "remediation_gui": "1. Open ADUC with Advanced Features enabled. 2. Open Properties > Security > Advanced on the object or OU that is named. 3. Remove the entry of the account, or replace it with a group.",
+    "validation_cmd": "Rescan with --all-acls and confirm kad-pam-059 is Secure",
+    "references": [
+      "SpecterOps: An ACE Up the Sleeve",
+      "Semperis: SPN-jacking, an edge case in WriteSPN abuse",
+      "Microsoft Learn: Active Directory domain join permissions",
+      "Microsoft Learn: Prestage cluster computer objects in AD DS"
+    ]
+  },
+  {
+    "id": "kad-cfg-074",
+    "name": "Group Policy Turns Off Safe Windows Defaults for Passwords",
+    "description": "Three security options are safe on every supported Windows version unless a policy changes them, and here a policy does. LimitBlankPasswordUse=0 lets local accounts with a blank password log on over the network and not only at the console (on a domain controller that is the DSRM administrator only). EnablePlainTextPassword=1 makes the SMB client send the user's password in clear text to a server that asks for it. RefusePasswordChange=1 makes domain controllers refuse new passwords for computer accounts, so these never change. A policy is reported when it wins on at least one domain controller or enabled computer. Values changed by hand in a computer's registry are not seen.",
+    "hacker_insight": "Attackers try blank passwords on local accounts first because it costs nothing, and a rogue or taken over SMB server that asks for plain-text authentication collects passwords without cracking. A computer account password that never changes keeps a stolen machine hash or a forged silver ticket valid for years.",
+    "verification_cmd": "Get-GPO -All | ForEach-Object { [xml]$x = Get-GPOReport -Guid $_.Id -ReportType Xml; $x.OuterXml | Select-String 'LimitBlankPasswordUse|EnablePlainTextPassword|RefusePasswordChange' }",
+    "remediation_summary": "In the policy named in the finding set the option back to its default: 'Accounts: Limit local account use of blank passwords to console logon only' Enabled, 'Microsoft network client: Send unencrypted password to third-party SMB servers' Disabled, 'Domain controller: Refuse machine account password changes' Disabled.",
+    "remediation_cli": "# security options are edited in GPMC; afterwards on the computers: gpupdate /force",
+    "remediation_gui": "1. Open GPMC and edit the policy named in the finding. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options. 3. Set the option named in the finding to its default. Do not only clear the setting: the last value can stay in the registry of the computers.",
+    "validation_cmd": "reg query HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa /v LimitBlankPasswordUse & reg query HKLM\\SYSTEM\\CurrentControlSet\\Services\\LanmanWorkstation\\Parameters /v EnablePlainTextPassword & reg query HKLM\\SYSTEM\\CurrentControlSet\\Services\\Netlogon\\Parameters /v RefusePasswordChange",
+    "references": [
+      "CIS Microsoft Windows Server Benchmark: 2.3.1.2, 2.3.5.5 and 2.3.8.3",
+      "Microsoft Learn: Security Options",
+      "MITRE ATT&CK T1078.003: Local Accounts"
+    ]
+  },
+  {
+    "id": "kad-cfg-075",
+    "name": "Everyone or Guests May Access Domain Controllers over the Network",
+    "description": "The policy that wins on a domain controller gives 'Access this computer from the network' (SeNetworkLogonRight) to Everyone, to a guest group or account, or to the anonymous logon. Everyone is there by default: Windows puts it in the Default Domain Controllers Policy for compatibility with old programs. Microsoft tells administrators to remove it and to grant the right on domain controllers only to Authenticated Users, Enterprise Domain Controllers and Administrators, and the CIS benchmark asks for the same. Because it is a default, and Everyone holds guests but no anonymous users unless another setting adds them, the finding is Low.",
+    "hacker_insight": "Everyone holds the Guest account, and the anonymous logon where EveryoneIncludesAnonymous is on. Such a session reaches the network services of the DC without a domain account. By itself it gives little; together with a readable share or a permissive Pre-Windows 2000 Compatible Access group it lets an outsider list the domain.",
+    "verification_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf   # on the DC: SeNetworkLogonRight must not hold *S-1-1-0",
+    "remediation_summary": "In the policy named in the finding set 'Access this computer from the network' to Administrators, Authenticated Users and ENTERPRISE DOMAIN CONTROLLERS. Never remove Authenticated Users or Enterprise Domain Controllers: logons, Group Policy and replication need them. Test with old systems and devices first.",
+    "remediation_cli": "# user rights are edited in GPMC; afterwards on each DC: gpupdate /force",
+    "remediation_gui": "1. Open GPMC and edit the policy named in the finding (usually Default Domain Controllers Policy). 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > User Rights Assignment. 3. Open 'Access this computer from the network' and remove Everyone. 4. Keep Administrators, Authenticated Users and ENTERPRISE DOMAIN CONTROLLERS.",
+    "validation_cmd": "Rescan with SYSVOL access and confirm kad-cfg-075 is Secure",
+    "references": [
+      "Microsoft Learn: Access this computer from the network (security policy setting)",
+      "CIS Microsoft Windows Server Benchmark: 2.2.2"
+    ]
+  },
+  {
+    "id": "kad-cfg-076",
+    "name": "SYSVOL Still Replicated with FRS",
+    "description": "SYSVOL, the share with the domain's policies and logon scripts, is replicated by the File Replication Service (FRS), or its migration to DFS Replication was begun and not finished, so FRS still runs. Microsoft deprecated FRS with Windows Server 2008 R2, and Windows Server 2019 and later domain controllers cannot join a domain that uses it. kad reads the migration state (msDFSR-Flags of CN=DFSR-GlobalSettings: 0 start, 16 prepared, 32 redirected, 48 eliminated) and the replica sets of the SYSVOL type under CN=System. Whether replication works right now is another question (kad-dir-026). Domains without a Windows domain controller are not judged.",
+    "hacker_insight": "FRS loses files and stops on journal errors without telling anybody, so a hardening policy can be missing on some domain controllers while the console shows it. It also keeps the domain on old Windows Server versions, whose known holes an attacker looks for first.",
+    "verification_cmd": "dfsrmig /getglobalstate & dfsrmig /getmigrationstate",
+    "remediation_summary": "Raise the domain functional level to Windows Server 2008 or later, check that replication is healthy and that there is a backup, then migrate SYSVOL to DFS Replication state by state: Prepared, Redirected, Eliminated. Wait until every domain controller has reached a state before going to the next; Eliminated cannot be undone.",
+    "remediation_cli": "dfsrmig /setglobalstate 1 ; dfsrmig /getmigrationstate   # repeat until all DCs are consistent, then /setglobalstate 2, then 3",
+    "remediation_gui": "There is no GUI; run dfsrmig on the domain controller that holds the PDC emulator role.",
+    "validation_cmd": "dfsrmig /getglobalstate   # expect: Eliminated",
+    "references": [
+      "ANSSI: Active Directory checklist, vuln2_sysvol_ntfrs",
+      "Microsoft Learn: Migrate SYSVOL replication to DFS Replication",
+      "MS-FRS1 and MS-FRS2: replica set and replication group objects"
+    ]
+  },
+  {
+    "id": "kad-cfg-077",
+    "name": "TGT Delegation Allowed Across an Inbound Trust",
+    "description": "Another domain trusts this one, and this side of the trust allows ticket-granting tickets to be delegated across it (TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION, 0x800 in trustAttributes). When an account of this domain signs in to a server with unconstrained delegation in the other domain, that server receives the account's TGT and can act as the account here. The flag is off by default since the July 2019 updates, so somebody turned it on. Trusts inside the forest, quarantined trusts and trusts that also carry the flag that forbids delegation (0x200) are not reported.",
+    "hacker_insight": "Whoever controls a server with unconstrained delegation in the other forest makes a domain controller of this one sign in to it (printer or file service coercion), keeps the TGT of the DC and replicates every password hash. The forest is then no boundary: a takeover of the partner is a takeover here.",
+    "verification_cmd": "Get-ADTrust -Filter * | Where-Object { $_.Direction -ne 'Outbound' } | Select-Object Name,Direction,TGTDelegation,@{n='Attributes';e={'0x{0:x}' -f $_.TrustAttributes}}",
+    "remediation_summary": "Turn TGT delegation off for the trust. First find the services in the other domain that depend on it (Security events 4768 and 4769 whose service is there) and move them to constrained or resource-based delegation.",
+    "remediation_cli": "netdom trust <this domain> /domain:<domain that trusts it> /EnableTGTDelegation:No",
+    "remediation_gui": "There is no GUI switch; run netdom on a domain controller of this, the trusted, domain.",
+    "validation_cmd": "netdom trust <this domain> /domain:<domain that trusts it> /EnableTGTDelegation",
+    "references": [
+      "ANSSI: Active Directory checklist, vuln3_trusts_tgt_deleg",
+      "Microsoft KB4490425: Updates to TGT delegation across incoming trusts in Windows Server",
+      "MS-KILE 3.3.5.7.5: Cross-Domain Trust and Referrals",
+      "MITRE ATT&CK T1558: Steal or Forge Kerberos Tickets"
+    ]
+  },
+  {
+    "id": "kad-cfg-078",
+    "name": "Sessions Outlast Logon Hours (Force Logoff Not Enabled)",
+    "description": "Some enabled accounts may log on only at certain hours (logonHours), but the domain does not end their sessions when the hours are over: 'Network security: Force logoff when logon hours expire' is disabled (forceLogoff on the domain object is never). SMB sessions that are open then go on. The setting is disabled in every new domain and changes nothing while no account has logon hours, so kad reports it only when at least one enabled account has them. Microsoft recommends enabling it.",
+    "hacker_insight": "Logon hours are often set on accounts that should be watched, such as contractors or shift workers. An attacker with such an account opens a session during the day and keeps reading files through the night, when nobody expects the account to be active.",
+    "verification_cmd": "net accounts /domain   # 'Force user logoff how long after time expires?: Never' ; Get-ADObject (Get-ADDomain).DistinguishedName -Properties forceLogoff",
+    "remediation_summary": "Enable 'Network security: Force logoff when logon hours expire' in the Default Domain Policy. Like the password policy it takes effect only from a GPO linked to the domain.",
+    "remediation_cli": "net accounts /forcelogoff:0 /domain",
+    "remediation_gui": "1. Open GPMC and edit the Default Domain Policy. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > Security Options. 3. Enable 'Network security: Force logoff when logon hours expire'.",
+    "validation_cmd": "net accounts /domain   # 'Force user logoff how long after time expires?' is 0",
+    "references": [
+      "Microsoft Learn: Network security: Force logoff when logon hours expire",
+      "CIS Microsoft Windows Server Benchmark: 2.3.11.6"
+    ]
+  },
+  {
+    "id": "kad-cfg-079",
+    "name": "Remote Desktop Logon Right on Domain Controllers Given to Non-Administrators",
+    "description": "The policy that wins on a writable domain controller gives 'Allow log on through Remote Desktop Services' (SeRemoteInteractiveLogonRight) to a user or group outside Tier 0. The right alone opens no session: Windows also asks for membership of Remote Desktop Users, which the principals listed here do not have. Those that have both are reported by kad-pam-049 instead. Holding the right leaves one group membership between them and a session on a domain controller. The Remote Desktop Users group itself, administrators and principals that a deny right covers are not reported. By default only administrators hold the right on domain controllers.",
+    "hacker_insight": "Whoever can edit the members of Remote Desktop Users, an account operator for example, turns this right into a session on a DC without touching any policy, and a change to that group draws less attention than one to Domain Admins. On a DC any local privilege escalation is the domain.",
+    "verification_cmd": "secedit /export /areas USER_RIGHTS /cfg C:\\rights.inf   # on the DC: SeRemoteInteractiveLogonRight",
+    "remediation_summary": "In the policy named in the finding allow only Administrators to log on through Remote Desktop Services. Give support teams delegated rights in the directory and remote tools instead of sessions on domain controllers.",
+    "remediation_cli": "# user rights are edited in GPMC; afterwards on each DC: gpupdate /force",
+    "remediation_gui": "1. Open GPMC and edit the policy named in the finding. 2. Go to Computer Configuration > Policies > Windows Settings > Security Settings > Local Policies > User Rights Assignment. 3. Set 'Allow log on through Remote Desktop Services' to Administrators only.",
+    "validation_cmd": "Rescan with SYSVOL access and confirm kad-cfg-079 is Secure",
+    "references": [
+      "CIS Microsoft Windows Server Benchmark: 2.2.9",
+      "Microsoft Learn: Best practices for securing Active Directory (securing domain controllers)",
+      "ASD: Detecting and mitigating Active Directory compromises (limit access to domain controllers)"
     ]
   }
 ]

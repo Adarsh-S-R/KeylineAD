@@ -57,3 +57,27 @@ func TestCertMappingReadOnlyWhenTheDCAnswered(t *testing.T) {
 		}
 	}
 }
+
+// "Not set" and "not allowed to read" are different answers for LmCompatibilityLevel.
+func TestLMCompatibilityReadOnlyWhenTheDCAnswered(t *testing.T) {
+	const denied = 5
+	for name, c := range map[string]struct {
+		reg   certMapReg
+		read  bool
+		level int // -1 = nil
+	}{
+		"set":    {certMapReg{values: map[string]uint32{"LmCompatibilityLevel": 2}}, true, 2},
+		"absent": {certMapReg{rc: errFileFound}, true, -1},
+		"denied": {certMapReg{rc: denied}, false, -1},
+	} {
+		var dc model.DomainController
+		readLMCompatibility(c.reg, [20]byte{}, &dc)
+		got := -1
+		if dc.LMCompatibilityLevel != nil {
+			got = *dc.LMCompatibilityLevel
+		}
+		if dc.LMCompatibilityRead != c.read || got != c.level {
+			t.Errorf("%s: read=%v level=%d", name, dc.LMCompatibilityRead, got)
+		}
+	}
+}

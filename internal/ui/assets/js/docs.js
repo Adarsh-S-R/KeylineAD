@@ -1,4 +1,4 @@
-import { state, hooks, qs, el, api, appendWords, showToast, outcomeLabel } from "./state.js";
+import { state, hooks, qs, el, makeActivatable, api, appendWords, showToast, outcomeLabel } from "./state.js";
 import { syncSelectUI } from "./ui-controls.js";
 
 let catalogLoaded = false;
@@ -102,9 +102,10 @@ function renderCypherDocs(queries) {
     const tr = el("tr");
     tr.appendChild(el("td", "", q.category));
     tr.appendChild(el("td", "", q.name));
-    const tdCode = el("td", "mono docs-cypher-cell", q.cypher);
-    tdCode.title = "Click to copy Cypher query";
-    tdCode.addEventListener("click", async () => {
+    const tdCode = el("td", "mono");
+    const code = tdCode.appendChild(el("div", "docs-cypher-cell", q.cypher));
+    code.title = "Click to copy Cypher query";
+    makeActivatable(code, async () => {
       try {
         await navigator.clipboard.writeText(q.cypher);
         showToast("Copied Cypher query");
@@ -269,7 +270,7 @@ function openRuleInFindings(result) {
   qs("findCustom").checked = false;
   ["findOutcome", "findSeverity", "findCategory"].forEach((id) => syncSelectUI(id));
   document.querySelector('.nav-item[data-tab="findings"]').click();
-  Promise.resolve(hooks.loadFindings?.()).then(() => hooks.openInspector(result));
+  hooks.openInspector(result);
 }
 
 function bindDocsInteractions() {

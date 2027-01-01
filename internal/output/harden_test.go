@@ -132,8 +132,9 @@ func TestHardenBHExportShapes(t *testing.T) {
 		t.Fatalf("primary group: %s", user.PrimaryGroupSID)
 	}
 	comp := files["computers.json"].Data.([]bhComputer)[0]
-	if len(comp.LocalAdmins.Results) != 1 || comp.LocalAdmins.Results[0].ObjectIdentifier != "CORP.LOCAL-S-1-5-32-544" {
-		t.Fatalf("local admins: %+v", comp.LocalAdmins)
+	if len(comp.LocalGroups) != 1 || comp.LocalGroups[0].ObjectIdentifier != sid+"-1201-544" ||
+		comp.LocalGroups[0].Results[0].ObjectIdentifier != "CORP.LOCAL-S-1-5-32-544" {
+		t.Fatalf("local groups: %+v", comp.LocalGroups)
 	}
 	if len(comp.Sessions.Results) != 1 || comp.Sessions.Results[0].UserSID != sid+"-1101" {
 		t.Fatalf("sessions: %+v", comp.Sessions)
@@ -258,5 +259,34 @@ func TestExampleFixEverything(t *testing.T) {
 	}
 	if res.Before.Tier0Paths == 0 || res.After.Tier0Paths != 0 || res.After.Score != 100 {
 		t.Fatalf("%+v -> %+v", res.Before, res.After)
+	}
+}
+
+// A kad export re-imported keeps whether the CA security descriptor was read.
+func TestBloodHoundExportKeepsCASecurityRead(t *testing.T) {
+	sid := "S-1-5-21-1-2-3"
+	d := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "corp.local", SID: sid},
+		CAs: []model.CertificateAuthority{
+			{Name: "CA1", DN: "CN=CA1,CN=Enrollment Services,CN=Public Key Services,CN=Services,CN=Configuration,DC=corp,DC=local",
+				CASecurityCollected: true, CASecurityACEs: []model.ACE{{PrincipalSID: sid + "-512", IsAllow: true, AccessMask: 0x1}}},
+			{Name: "CA2", DN: "CN=CA2,CN=Enrollment Services,CN=Public Key Services,CN=Services,CN=Configuration,DC=corp,DC=local",
+				ACEs: []model.ACE{{PrincipalSID: "S-1-5-11", IsAllow: true, AccessMask: 0x100, ObjectType: "0e10c968-78fb-11d2-90d4-00c04f79dc55"}}},
+		},
+	}
+	var buf bytes.Buffer
+	if err := WriteBloodHoundZipToWriter(d, &buf); err != nil {
+		t.Fatal(err)
+	}
+	back, err := input.ImportBloodHoundZip(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, ca := range back.CAs {
+		got[ca.Name] = ca.CASecurityCollected
+	}
+	if !got["CA1"] || got["CA2"] {
+		t.Fatalf("CA security read after re-import: %v", got)
 	}
 }

@@ -21,7 +21,8 @@ import (
 //   - DCSync only for principals that hold both GetChanges and GetChangesAll (through groups);
 //   - Tier-0 tagging from BloodHound's Tier Zero selectors plus its expansion: members of
 //     Tier-0 groups, OU ancestors of Tier-0 objects, container ancestors of Tier-0 objects that
-//     inherit ACEs, and GPOs linked to Tier-0 OUs or domains.
+//     inherit ACEs, GPOs linked to Tier-0 OUs or domains, and GPOs that apply to protected
+//     Tier-0 accounts (GPOAppliesTo).
 
 // nonTraversableKinds are informational edges: they are drawn and queryable but an attack path
 // never follows them (BloodHound treats them the same way). GetChanges / GetChangesAll alone
@@ -228,7 +229,7 @@ func (c *postCtx) standaloneMSAEdges() {
 			}
 			c.addEdge(src, tgt, "DumpSMSAPassword", false, false,
 				"Standalone MSA "+a.SAMAccountName+" is installed on "+c.nodeMap[src].Name+", which stores its password in LSA secrets",
-				cmdf("As a local administrator on the host: secretsdump.py <domain>/<user>@%s (LSA secret _SC_{262E99C9-6160-4871-ACEC-4E61736B6F21}_%s)", strings.ToLower(c.nodeMap[src].Name), a.SAMAccountName),
+				cmdf("# As a local administrator on the host; the password is the LSA secret _SC_{262E99C9-6160-4871-ACEC-4E61736B6F21}_%s\nimpacket-secretsdump '<domain>/<admin>:<pass>@%s'", a.SAMAccountName, strings.ToLower(c.nodeMap[src].Name)),
 				"Replace the standalone MSA with a gMSA, or remove its rights beyond this host")
 		}
 	}
@@ -246,7 +247,7 @@ func (c *postCtx) coerceToTGTEdges() {
 		name := c.nodeMap[src].Name
 		c.addEdge(src, dsid, "CoerceToTGT", false, false,
 			name+" is trusted for unconstrained delegation: a coerced DC authentication leaves the DC's TGT in its memory",
-			cmdf("Rubeus monitor /interval:5 on %s, then coerce a DC: coercer coerce -t <dc> -l %s, then Rubeus ptt + secretsdump", name, name),
+			coerceDCPoC(name, strings.ToLower(name), strings.ToLower(dom)),
 			"Remove unconstrained delegation from "+name+" (use constrained or resource-based delegation); add Tier-0 accounts to Protected Users")
 	}
 	for _, cp := range c.data.Computers {
@@ -455,6 +456,7 @@ func (c *postCtx) tierZero() {
 	containsDown := map[string][]string{}
 	containsUp := map[string][]string{}
 	gplinkUp := map[string][]string{}
+	appliesUp := map[string][]string{} // protected object -> GPOs that apply to it
 	for _, e := range c.g.Edges {
 		switch e.Kind {
 		case "MemberOf":
@@ -469,9 +471,13 @@ func (c *postCtx) tierZero() {
 			containsUp[e.Target] = append(containsUp[e.Target], e.Source)
 		case "GPLink":
 			gplinkUp[e.Target] = append(gplinkUp[e.Target], e.Source)
+		case "GPOAppliesTo":
+			appliesUp[e.Target] = append(appliesUp[e.Target], e.Source)
 		}
 	}
-	// Children: members of Tier-0 groups (transitively) and objects inside Tier-0 OUs/containers.
+	// Children: members of Tier-0 groups (transitively) and what a Tier-0 container holds. An OU is
+	// Tier-0 because of what it holds, so it passes nothing on: a group or a server that somebody
+	// put in the Domain Controllers OU is not Tier-0 for it. It keeps its routes instead.
 	queue := make([]string, 0, len(t0))
 	for id := range t0 {
 		queue = append(queue, id)
@@ -487,7 +493,7 @@ func (c *postCtx) tierZero() {
 		switch n.Kind {
 		case "Group":
 			kids = down[cur]
-		case "OU", "Container":
+		case "Container":
 			kids = containsDown[cur]
 		}
 		for _, k := range kids {
@@ -502,9 +508,7 @@ func (c *postCtx) tierZero() {
 	parents := map[string]bool{}
 	for _, id := range queue {
 		n := c.nodeMap[id]
-		if n == nil || strings.HasSuffix(id, "-498") {
-			// Enterprise Read-only DCs is Tier-0 in KeylineAD only; it does not pull its
-			// parents into Tier-0 the way BloodHound's own Tier Zero set would.
+		if n == nil {
 			continue
 		}
 		linked := func(x string) {
@@ -514,6 +518,11 @@ func (c *postCtx) tierZero() {
 		}
 		if n.Kind == "Domain" || n.Kind == "OU" {
 			linked(id)
+		}
+		// A GPO that applies to a protected Tier-0 account is Tier-0, as BloodHound tags the
+		// GPOs linked above it; the account's missing Contains edge must not hide it.
+		for _, gpo := range appliesUp[id] {
+			parents[gpo] = true
 		}
 		seen := map[string]bool{id: true}
 		frontier := []string{id}

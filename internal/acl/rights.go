@@ -34,8 +34,8 @@ var ExtendedRightNames = map[string]string{
 	"91e647de-d96f-4b70-9557-d63ff4f3ccd8": "Private-Information",
 	"ffa6f046-ca4b-4feb-b40d-04dfee722543": "MS-TS-GatewayAccess",
 	"9b026da6-0d3c-465c-8bee-5199d7165cba": "DS-Validated-Write-Computer",
-	"80863791-dbe9-4eb8-837e-7f0ab55d9ac7": "Validated-MS-DS-Behavior-Version",
-	"d31a8757-2447-4545-8081-3bb610cacbf2": "Validated-MS-DS-Additional-DNS-Host-Name",
+	"80863791-dbe9-4eb8-837e-7f0ab55d9ac7": "Validated-MS-DS-Additional-DNS-Host-Name",
+	"d31a8757-2447-4545-8081-3bb610cacbf2": "Validated-MS-DS-Behavior-Version",
 	"e362ed86-b728-0842-b27d-2dea7a9df218": "msDS-ManagedPassword",
 	"00fbf30c-91fe-11d1-aebc-0000f80367c1": "altSecurityIdentities",
 }

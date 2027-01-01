@@ -2,6 +2,7 @@ package checks
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/config"
@@ -79,13 +80,13 @@ func TestLockoutCheck(t *testing.T) {
 	}{
 		{"nothing collected", &model.ScanData{Domain: &model.DomainInfo{}}, model.OutcomeNotEvaluable},
 		{"domain threshold 0", &model.ScanData{Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{}}}, model.OutcomeVulnerable},
-		{"domain threshold 5", &model.ScanData{Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{Threshold: 5}}}, model.OutcomeSecure},
+		{"domain threshold 5", scannedAs(&model.ScanData{Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{Threshold: 5}}, FGPPsCollected: true}, srDom+"-512"), model.OutcomeSecure},
 		// A PSO only covers its targets; the domain policy (threshold 0) still applies to everyone else.
 		{"fgpp threshold only", &model.ScanData{
 			Domain: &model.DomainInfo{LockoutPolicy: &model.LockoutPolicy{}},
 			FGPPs:  []model.FineGrainedPasswordPolicy{{LockoutPolicy: model.LockoutPolicy{Threshold: 3}}},
 		}, model.OutcomeVulnerable},
-		{"gpo fallback secure", &model.ScanData{GPOs: []model.GPO{{LockoutPolicy: &model.LockoutPolicy{Threshold: 10}}}}, model.OutcomeSecure},
+		{"gpo fallback secure", scannedAs(&model.ScanData{GPOs: []model.GPO{{LockoutPolicy: &model.LockoutPolicy{Threshold: 10}}}, FGPPsCollected: true}, srDom+"-512"), model.OutcomeSecure},
 	}
 	for _, c := range cases {
 		if got := fn(c.data).Outcome; got != c.want {
@@ -383,6 +384,43 @@ func TestGMSAInOperatorGroupViaAccountMemberOf(t *testing.T) {
 	}
 }
 
+// Domain Computers nested in Print Operators puts every host and gMSA of the domain in that group. A
+// host that reads a gMSA's password is in it already; a user or a host outside it is not.
+func TestGMSAReaderInTheSameOperatorGroupGainsNothing(t *testing.T) {
+	const dom = "S-1-5-21-1-2-3"
+	dn := func(s string) string { return "CN=" + s + ",DC=corp,DC=local" }
+	mk := func(readers ...string) *model.ScanData {
+		return &model.ScanData{
+			GMSAs:     []model.ManagedServiceAccount{{DN: dn("svc"), SAMAccountName: "svc$", PrincipalsAllowedToRetrieve: readers}},
+			Accounts:  []model.Account{{DN: dn("svc"), SID: dom + "-1300", SAMAccountName: "svc$", PrimaryGroupID: 515}, {DN: dn("amy"), SID: dom + "-1301", SAMAccountName: "amy", PrimaryGroupID: 513}},
+			Computers: []model.Computer{{DN: dn("APP1"), SID: dom + "-1200", Name: "APP1", PrimaryGroupID: 515}},
+			Groups: []model.Group{
+				{SAMAccountName: "Print Operators", SID: "S-1-5-32-550", DN: dn("Print Operators"), IsPrivileged: true, Members: []string{dn("Domain Computers")}},
+				{SAMAccountName: "Backup Operators", SID: "S-1-5-32-551", DN: dn("Backup Operators"), IsPrivileged: true},
+				{SAMAccountName: "Domain Computers", SID: dom + "-515", DN: dn("Domain Computers")},
+			},
+		}
+	}
+	line := func(d *model.ScanData) string {
+		r := Registry["kad-pam-037"](d)
+		if r.Outcome != model.OutcomeVulnerable || len(r.AffectedObjects) != 1 {
+			t.Fatalf("a gMSA in an operator group stays a finding: %s %+v", r.Outcome, r.AffectedObjects)
+		}
+		return r.AffectedObjects[0].DisplayName
+	}
+	if got, want := line(mk(dom+"-1200")), "svc$ -> Print Operators (password readable only by APP1, already in the same privileged groups)"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got, want := line(mk(dom+"-1200", dom+"-1301")), "svc$ -> Print Operators (password readable by amy)"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	d := mk(dom + "-1200")
+	d.Groups[1].Members = []string{dn("svc")}
+	if got := line(d); !strings.Contains(got, "readable by APP1") {
+		t.Errorf("the gMSA is in Backup Operators too, the host is not: %q", got)
+	}
+}
+
 func TestIdentityHardeningChecks(t *testing.T) {
 	// Nested group chain: Bob -> Engineering -> CAD Tools -> Service Installers -> Domain Admins
 	daDN := "CN=Domain Admins,CN=Users,DC=corp,DC=local"
@@ -454,5 +492,30 @@ func TestIdentityHardeningChecks(t *testing.T) {
 	resAttr := Registry["kad-auth-026"](attrData)
 	if resAttr.Outcome != model.OutcomeVulnerable || resAttr.AffectedCount != 2 {
 		t.Fatalf("expected 2 accounts flagged by kad-auth-026, got %s (%d)", resAttr.Outcome, resAttr.AffectedCount)
+	}
+}
+
+// A domain object alone (an anonymous logon that may read nothing else) passed 34 rules because
+// there was nothing to find. What the domain object itself shows stays a finding.
+func TestNothingIsSecureWithoutUsersGroupsOrComputers(t *testing.T) {
+	data := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3",
+		PasswordPolicy: &model.PasswordPolicy{MinLength: 4}, LockoutPolicy: &model.LockoutPolicy{}}}
+	count := func() (secure, vulnerable int) {
+		for _, r := range RunAll(data) {
+			switch r.Outcome {
+			case model.OutcomeSecure:
+				secure++
+			case model.OutcomeVulnerable:
+				vulnerable++
+			}
+		}
+		return
+	}
+	if s, v := count(); s != 0 || v == 0 {
+		t.Errorf("domain object only: %d Secure, %d Vulnerable; want none Secure and the policy findings", s, v)
+	}
+	data.Computers = []model.Computer{{Name: "WS01", SID: "S-1-5-21-1-2-3-1105", DN: "CN=WS01,DC=corp,DC=local", IsEnabled: true}}
+	if s, _ := count(); s == 0 {
+		t.Error("one computer: no rule is Secure any more")
 	}
 }

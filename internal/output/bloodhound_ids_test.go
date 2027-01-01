@@ -53,3 +53,24 @@ func TestExportDropsRightsThatDoNotApply(t *testing.T) {
 		t.Errorf("ForceChangePassword missing on a user: %+v", got)
 	}
 }
+
+// "Last, First" names put an escaped comma in the DN; the account still belongs to its OU.
+func TestExportKeepsNamesWithCommasInTheirOU(t *testing.T) {
+	data := &model.ScanData{
+		Domain: &model.DomainInfo{FQDN: "corp.local", SID: "S-1-5-21-1-2-3"},
+		OUs:    []model.OU{{DN: `OU=Staff\, EU,DC=corp,DC=local`, Name: "Staff, EU"}},
+		Accounts: []model.Account{
+			{SAMAccountName: "jdoe", SID: "S-1-5-21-1-2-3-1101", DN: `CN=Doe\, John,OU=Staff\, EU,DC=corp,DC=local`},
+			{SAMAccountName: "amy", SID: "S-1-5-21-1-2-3-1102", DN: `CN=amy,OU=Staff\, EU,DC=corp,DC=local`},
+		},
+	}
+	files := buildBloodHoundFiles(data)
+	ou := files["ous.json"].Data.([]bhOU)[0]
+	if len(ou.ChildObjects) != 2 {
+		t.Errorf("OU holds %+v, want both accounts", ou.ChildObjects)
+	}
+	top := files["domains.json"].Data.([]bhDomain)[0].ChildObjects
+	if len(top) != 1 || top[0].ObjectIdentifier != ou.ObjectIdentifier {
+		t.Errorf("domain holds %+v, want the OU only", top)
+	}
+}

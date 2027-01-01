@@ -219,9 +219,10 @@ func IsPrivilegedSID(sid string) bool {
 		}
 	}
 	// Administrator (500), Domain Admins (512), Enterprise Admins (519), Schema Admins (518), Domain Controllers (516),
-	// Enterprise Read-only DCs (498), Key Admins (526) and Enterprise Key Admins (527), which hold
-	// these rights by default on a healthy domain.
-	for _, rid := range []string{"-500", "-512", "-519", "-518", "-516", "-498", "-526", "-527"} {
+	// Key Admins (526) and Enterprise Key Admins (527), which hold these rights by default on a
+	// healthy domain. The read-only DC groups (498, 521) are not here: all they hold by default is
+	// DS-Replication-Get-Changes, which gives control of nothing.
+	for _, rid := range []string{"-500", "-512", "-519", "-518", "-516", "-526", "-527"} {
 		if strings.HasSuffix(sid, rid) {
 			return true
 		}

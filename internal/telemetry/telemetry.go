@@ -3,7 +3,9 @@
 package telemetry
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,15 +16,107 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
+// maxGroups is how many groups of each list the summary keeps (the most frequent first).
 const maxGroups = 500
+
+// maxGroupsPerList bounds the distinct groups each list collects while reading. Each list has
+// its own cap, so a flood of one kind of event (thousands of NTLMv1 sources) cannot crowd out
+// another (Kerberos RC4 events read later from the System log).
+const maxGroupsPerList = maxGroups * 5
+
+// listNames maps the internal list keys to their JSON names, used in EventTelemetry.Truncated.
+var listNames = map[string]string{"legacy": "legacyAuth", "ntlm": "ntlmAudit", "ldap": "insecureLdapBinds", "rc4": "kerberosRc4"}
 
 // maxEvtxFiles bounds a directory walk, so pointing --evtx at the wrong folder cannot run away.
 const maxEvtxFiles = 100000
 
+// maxSkippedListed bounds how many unreadable files are named one by one.
+const maxSkippedListed = 20
+
 // Load reads .evtx files. A directory is searched recursively for *.evtx (any case), the way
 // log archives are usually laid out (one folder per host or per day); symbolic links to
-// directories are not followed.
+// directories are not followed. A file that cannot be read (not EVTX, empty, no permission) is
+// skipped and named, by its base name, in SkippedFiles; Load fails only when no file at all
+// could be read.
 func Load(paths []string) (*model.EventTelemetry, error) {
+	files, err := listFiles(paths)
+	if err != nil {
+		return nil, err
+	}
+	a := NewAggregator()
+	var skipped []string
+	for _, f := range files {
+		n, err := evtx.ReadFile(f, a.Add)
+		if err != nil {
+			// The list goes into the report's coverage notes: name the file, not the
+			// analyst's folders (the error text may hold the full path too).
+			name := filepath.Base(f)
+			skipped = append(skipped, fmt.Sprintf("%s: %s", name, strings.ReplaceAll(err.Error(), f, name)))
+			continue
+		}
+		a.t.Files++
+		a.t.SkippedRecords += n
+	}
+	if a.t.Files == 0 {
+		return nil, fmt.Errorf("no readable .evtx file: %s", joinSkipped(skipped))
+	}
+	t := a.Result()
+	if len(skipped) > maxSkippedListed {
+		extra := len(skipped) - maxSkippedListed
+		skipped = append(skipped[:maxSkippedListed:maxSkippedListed], fmt.Sprintf("... and %d more", extra))
+	}
+	t.SkippedFiles = skipped
+	return t, nil
+}
+
+// Check is a quick look at the --evtx paths before a scan connects: every path exists, some
+// .evtx file is found, and at least one of them starts with the EVTX signature. It reads 8 bytes
+// per file, so a typo or a folder of junk fails at once instead of after the live collection.
+// Files that fail the signature here are skipped (and named) later by Load.
+func Check(paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	files, err := listFiles(paths)
+	if err != nil {
+		return err
+	}
+	var bad []string
+	for _, f := range files {
+		if err := checkSignature(f); err != nil {
+			bad = append(bad, fmt.Sprintf("%s: %v", f, err))
+			continue
+		}
+		return nil
+	}
+	return fmt.Errorf("no readable .evtx file: %s", joinSkipped(bad))
+}
+
+func checkSignature(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	hdr := make([]byte, 8)
+	if _, err := io.ReadFull(f, hdr); err != nil {
+		return errors.New("not an EVTX file (too short)")
+	}
+	if string(hdr) != "ElfFile\x00" {
+		return errors.New("not an EVTX file (bad signature)")
+	}
+	return nil
+}
+
+func joinSkipped(s []string) string {
+	if len(s) > maxSkippedListed {
+		return strings.Join(s[:maxSkippedListed], "; ") + fmt.Sprintf("; ... and %d more", len(s)-maxSkippedListed)
+	}
+	return strings.Join(s, "; ")
+}
+
+// listFiles expands the --evtx paths into the sorted list of .evtx files to read.
+func listFiles(paths []string) ([]string, error) {
 	var files []string
 	for _, p := range paths {
 		fi, err := os.Stat(p)
@@ -55,25 +149,23 @@ func Load(paths []string) (*model.EventTelemetry, error) {
 	if len(files) == 0 {
 		return nil, fmt.Errorf("no .evtx files found in %s", strings.Join(paths, ", "))
 	}
-	a := NewAggregator()
-	for _, f := range files {
-		if _, err := evtx.ReadFile(f, a.Add); err != nil {
-			return nil, fmt.Errorf("%s: %w", f, err)
-		}
-		a.t.Files++
-	}
-	return a.Result(), nil
+	return files, nil
 }
 
 // Aggregator groups events as they are read.
 type Aggregator struct {
 	t      *model.EventTelemetry
 	groups map[string]*model.AuthUse
+	// perList counts the distinct groups of each list; dropped counts the events of a list that
+	// arrived after its cap and so belong to no group.
+	perList map[string]int
+	dropped map[string]int
 }
 
 // NewAggregator starts an empty summary.
 func NewAggregator() *Aggregator {
-	return &Aggregator{t: &model.EventTelemetry{Channels: map[string]int{}}, groups: map[string]*model.AuthUse{}}
+	return &Aggregator{t: &model.EventTelemetry{Channels: map[string]int{}}, groups: map[string]*model.AuthUse{},
+		perList: map[string]int{}, dropped: map[string]int{}}
 }
 
 func channelName(ev evtx.Event) string {
@@ -90,7 +182,7 @@ func channelName(ev evtx.Event) string {
 func (a *Aggregator) Add(ev evtx.Event) {
 	t := a.t
 	t.Events++
-	t.Channels[channelName(ev)]++
+	t.Channels[clip(channelName(ev))]++
 	if !ev.Time.IsZero() {
 		tm := ev.Time
 		if t.From == nil || tm.Before(*t.From) {
@@ -139,15 +231,29 @@ func (a *Aggregator) Add(ev evtx.Event) {
 	}
 }
 
+// maxName bounds the names a group keeps. AD names and SPNs are shorter; a crafted record can hold
+// a megabyte.
+const maxName = 1024
+
+func clip(s string) string {
+	if len(s) > maxName {
+		return strings.ToValidUTF8(s[:maxName], "")
+	}
+	return s
+}
+
 func (a *Aggregator) group(list string, ev evtx.Event, user, source, detail string) {
+	user, source, detail = clip(user), clip(source), clip(detail)
 	key := fmt.Sprintf("%s|%d|%s|%s|%s", list, ev.EventID, strings.ToLower(user), strings.ToLower(source), detail)
 	g, ok := a.groups[key]
 	if !ok {
-		if len(a.groups) >= maxGroups*5 {
+		if a.perList[list] >= maxGroupsPerList {
+			a.dropped[list]++
 			return
 		}
-		g = &model.AuthUse{EventID: ev.EventID, User: user, Source: source, Detail: detail, Computer: ev.Computer}
+		g = &model.AuthUse{EventID: ev.EventID, User: user, Source: source, Detail: detail, Computer: clip(ev.Computer)}
 		a.groups[key] = g
+		a.perList[list]++
 	}
 	g.Count++
 	if !ev.Time.IsZero() && (g.LastSeen == nil || ev.Time.After(*g.LastSeen)) {
@@ -156,28 +262,42 @@ func (a *Aggregator) group(list string, ev evtx.Event, user, source, detail stri
 	}
 }
 
-// Result returns the summary with each list sorted by count.
+// Result returns the summary with each list sorted by count. A list cut to maxGroups, or one
+// that hit its collection cap, is named in Truncated with the number of events not listed.
 func (a *Aggregator) Result() *model.EventTelemetry {
 	lists := map[string][]model.AuthUse{}
 	for k, g := range a.groups {
 		lists[strings.SplitN(k, "|", 2)[0]] = append(lists[strings.SplitN(k, "|", 2)[0]], *g)
 	}
-	sorted := func(l []model.AuthUse) []model.AuthUse {
+	truncated := map[string]int{}
+	sorted := func(name string) []model.AuthUse {
+		l := lists[name]
 		sort.Slice(l, func(i, j int) bool {
 			if l[i].Count != l[j].Count {
 				return l[i].Count > l[j].Count
 			}
 			return l[i].User+l[i].Source < l[j].User+l[j].Source
 		})
+		omitted := a.dropped[name]
 		if len(l) > maxGroups {
+			for _, g := range l[maxGroups:] {
+				omitted += g.Count
+			}
 			l = l[:maxGroups]
+		}
+		if omitted > 0 {
+			truncated[listNames[name]] = omitted
 		}
 		return l
 	}
-	a.t.LegacyAuth = sorted(lists["legacy"])
-	a.t.NTLMAudit = sorted(lists["ntlm"])
-	a.t.InsecureLDAPBinds = sorted(lists["ldap"])
-	a.t.KerberosRC4 = sorted(lists["rc4"])
+	a.t.LegacyAuth = sorted("legacy")
+	a.t.NTLMAudit = sorted("ntlm")
+	a.t.InsecureLDAPBinds = sorted("ldap")
+	a.t.KerberosRC4 = sorted("rc4")
+	a.t.Truncated = nil
+	if len(truncated) > 0 {
+		a.t.Truncated = truncated
+	}
 	return a.t
 }
 

@@ -123,6 +123,8 @@ type Graph struct {
 	// SafePoC is set when every command in the graph was built by cmdf; graphs stored by older
 	// versions lack it (see RefreshPoCs).
 	SafePoC bool `json:"safePoC,omitempty"`
+	// PoCVersion is the pocVersion the commands were built by.
+	PoCVersion int `json:"pocVersion,omitempty"`
 }
 
 // PathRoute is one start's most likely route to Tier-0, stored compactly (short JSON keys:
@@ -164,6 +166,8 @@ type CypherResult struct {
 	Columns   []string         `json:"columns"`
 	Rows      []map[string]any `json:"rows"`
 	View      GraphView        `json:"view"`
+	// Note says why the result is only partial (View.Truncated is then set).
+	Note string `json:"note,omitempty"`
 }
 
 // RelatedEdge pairs an attack/membership edge with the remote endpoint metadata.
@@ -174,6 +178,8 @@ type RelatedEdge struct {
 	PeerName  string `json:"peerName"`
 	PeerTier0 bool   `json:"peerTier0"`
 	PeerOwned bool   `json:"peerOwned"`
+	// PeerDomain is the lower-case domain the peer belongs to.
+	PeerDomain string `json:"peerDomain,omitempty"`
 }
 
 // NodeMetrics summarizes BloodHound-style direct and transitive control reachability.

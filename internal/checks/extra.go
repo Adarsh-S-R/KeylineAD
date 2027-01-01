@@ -2,9 +2,10 @@ package checks
 
 import (
 	"fmt"
+	"maps"
+	"math"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/gposcope"
@@ -22,42 +23,76 @@ const (
 	aceReadProp    = 0x10
 	aceExtRight    = 0x100
 	kclGUID        = "5b47d60f-6090-40b2-9f37-2a4de88f3063" // msDS-KeyCredentialLink
-	bitlockerGUID  = "ea715d30-8f53-40d0-bd1e-6109186d782c" // msFVE-RecoveryPassword
+	bitlockerGUID  = "43061ac1-c8ad-4ccc-b785-2bfac20fc60a" // msFVE-RecoveryPassword (attribute schemaIDGUID)
 )
 
 func init() {
 	registerExtraChecks()
 }
 
-// privilegedSIDs returns the Tier-0 principals found in the data: privileged groups and every
-// group nested inside one, privileged accounts (acl.MarkPrivileged: transitive or primary-group
-// membership of a protected group) and domain controllers.
+// privilegedSIDs returns the Tier-0 principals of the scanned forest that are in the data
+// (acl.PrimaryForest): privileged groups and every group nested inside one, their members, and
+// domain controllers. The admins of a partner forest in a merged import are not among them; an
+// object of that forest is judged with privilegedSIDsOn.
 func privilegedSIDs(data *model.ScanData) map[string]bool {
-	m := map[string]bool{}
-	nested := acl.PrivilegedGroupDNs(data)
-	for _, g := range data.Groups {
-		if g.SID != "" && (g.IsPrivileged || nested[strings.ToLower(g.DN)]) {
-			m[g.SID] = true
-		}
-	}
-	for _, a := range data.Accounts {
-		if a.IsPrivileged && a.SID != "" {
-			m[a.SID] = true
-		}
-	}
-	for _, dc := range data.DCs {
-		if dc.SID != "" {
-			m[dc.SID] = true
-		}
-	}
+	return privilegedMap(acl.PrimaryForest(data))
+}
+
+func privilegedMap(f *acl.Forest) map[string]bool {
+	m := maps.Clone(f.SIDs)
+	markDomainScope(m, f.Scope)
 	return m
+}
+
+// The privileged-SID map also carries which domains are this forest's, so that every rule that
+// asks untrustedPrincipal(sid, priv) judges a well-known RID by its domain without a second
+// argument. The keys start with a NUL byte and can never be a SID.
+const (
+	scopeKnownKey   = "\x00scope"
+	scopeForestKey  = "\x00forest:"
+	scopeForeignKey = "\x00foreign:"
+)
+
+func markDomainScope(m map[string]bool, s acl.DomainScope) {
+	if len(s.Forest) == 0 {
+		return
+	}
+	m[scopeKnownKey] = true
+	for d := range s.Forest {
+		m[scopeForestKey+d] = true
+	}
+	for d := range s.Foreign {
+		m[scopeForeignKey+d] = true
+	}
+}
+
+// privMembership reads the domain scope stored by markDomainScope. A map built by hand (as some
+// callers and tests do) has none, which keeps the RID-only answer.
+func privMembership(priv map[string]bool) func(string) acl.DomainMembership {
+	return func(dom string) acl.DomainMembership {
+		switch {
+		case !priv[scopeKnownKey]:
+			return acl.DomainNoInfo
+		case priv[scopeForestKey+dom]:
+			return acl.DomainSameForest
+		case priv[scopeForeignKey+dom]:
+			return acl.DomainForeign
+		}
+		return acl.DomainUnknown
+	}
 }
 
 // untrustedPrincipal reports whether sid is a non-privileged principal that
 // should not hold control over privileged objects. AdminSDHolder-protected groups (including
-// the operator groups, which hold some rights by default) count as trusted.
+// the operator groups, which hold some rights by default) count as trusted. A well-known admin
+// RID counts only in a domain of this forest (acl.IsPrivilegedSIDIn), so another forest's
+// Domain Admins holding rights here are reported.
 func untrustedPrincipal(sid string, priv map[string]bool) bool {
-	if sid == "" || priv[sid] || acl.IsPrivilegedSID(sid) || acl.IsProtectedGroupSID(sid) {
+	if sid == "" || priv[sid] {
+		return false
+	}
+	member := privMembership(priv)
+	if acl.IsPrivilegedSIDIn(sid, member) || acl.IsProtectedGroupSIDIn(sid, member) {
 		return false
 	}
 	switch sid {
@@ -67,20 +102,46 @@ func untrustedPrincipal(sid string, priv map[string]bool) bool {
 	if strings.HasPrefix(sid, "S-1-5-21-") && strings.HasSuffix(sid, "-502") {
 		return false // krbtgt: whoever has its key already owns the domain
 	}
-	return !(strings.HasSuffix(sid, "-526") || strings.HasSuffix(sid, "-527")) // Key Admins
+	return true // Key Admins (526/527) are judged by IsPrivilegedSIDIn above
 }
 
-// privilegedTargetDNs returns the DNs of groups/accounts that are actually privileged (default
-// admin-tier group, AdminCount>0, or a well-known privileged SID), plus every DC.
-func privilegedTargetDNs(data *model.ScanData) map[string]bool {
-	set := map[string]bool{}
-	for _, g := range data.Groups {
-		if g.IsPrivileged || g.AdminCount > 0 || acl.IsPrivilegedSID(g.SID) {
-			set[strings.ToLower(g.DN)] = true
+// tier0Accounts returns the test the Tier-0 account rules share: a well-known privileged SID of
+// this forest (acl.IsPrivilegedSIDIn) or the IsPrivileged flag first, so a real admin is never
+// lost, then effective membership of a protected group (nested, member/memberOf, primary group),
+// the same membership kad-pam-034 counts as protected, except Read-only Domain Controllers (521):
+// SDProp protects it, but it holds no right that leads to Tier-0. adminCount alone does not count:
+// SDProp never clears it, and kad-pam-034 reports exactly those accounts as orphaned. Only when no
+// group was collected at all is adminCount the best sign left.
+func tier0Accounts(data *model.ScanData) func(model.Account) bool {
+	scope := acl.NewDomainScope(data)
+	if len(data.Groups) == 0 {
+		return func(a model.Account) bool {
+			return a.IsPrivileged || scope.IsPrivilegedSID(a.SID) || a.AdminCount > 0
 		}
 	}
+	member := r1PrivAccounts(data)
+	protected := r2ProtectedBy(data, func(sid string) bool { return protectedGroup(sid) && !strings.HasSuffix(sid, "-521") })
+	return func(a model.Account) bool {
+		return a.IsPrivileged || scope.IsPrivilegedSID(a.SID) || member(a) || protected(a)
+	}
+}
+
+// privilegedTargetDNs returns the DNs of groups/accounts that are actually privileged (a
+// well-known privileged SID of this forest, a protected group or one nested in it, or an account
+// tier0Accounts accepts), plus every DC. adminCount alone is not used: see tier0Accounts.
+func privilegedTargetDNs(data *model.ScanData) map[string]bool {
+	set := map[string]bool{}
+	scope := acl.NewDomainScope(data)
+	nested := acl.PrivilegedGroupDNs(data)
+	for _, g := range data.Groups {
+		dn := strings.ToLower(g.DN)
+		if g.IsPrivileged || nested[dn] || scope.IsPrivilegedSID(g.SID) {
+			set[dn] = true
+		}
+	}
+	tier0 := tier0Accounts(data)
 	for _, a := range data.Accounts {
-		if a.IsPrivileged || a.AdminCount > 0 || acl.IsPrivilegedSID(a.SID) {
+		if tier0(a) {
 			set[strings.ToLower(a.DN)] = true
 		}
 	}
@@ -90,13 +151,96 @@ func privilegedTargetDNs(data *model.ScanData) map[string]bool {
 	return set
 }
 
+// dcObjectACLs returns the permissions of the DC computer objects that data.ACLs does not hold.
+// A live scan without --all-acls keeps them only on the DomainController; a BloodHound import and
+// --all-acls also put them in data.ACLs, and then nothing is returned for that DC.
+func dcObjectACLs(data *model.ScanData) []model.ObjectACL {
+	missing := map[string]bool{}
+	for _, dc := range data.DCs {
+		if dc.DN != "" && (len(dc.ACEs) > 0 || dc.OwnerSID != "") {
+			missing[strings.ToLower(dc.DN)] = true
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	for _, o := range data.ACLs {
+		delete(missing, strings.ToLower(o.ObjectDN))
+	}
+	var out []model.ObjectACL
+	for _, dc := range data.DCs {
+		if k := strings.ToLower(dc.DN); missing[k] {
+			delete(missing, k) // a DC listed twice counts once
+			o := model.ObjectACL{ObjectDN: dc.DN, ObjectType: "computer", OwnerSID: dc.OwnerSID, ACEs: dc.ACEs}
+			if dc.OwnerSID != "" {
+				o.OwnerName = r1MemberName(data, dc.OwnerSID)
+			}
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// rodcAdminFilter returns a filter that drops, from the permissions of an RODC's computer object,
+// what its delegated administrator (managedBy) holds and already has by that role. The managedBy
+// principal is an implicit member of the RODC's own Administrators group (MS-ADTS 6.1.1.3.2), so
+// a right that gives only the RODC's identity (password reset, key credential, RBCD, certificate
+// mapping) adds nothing. Rights that reach past the host stay: full control, generic write, DACL
+// or owner change and SPN writes can change what the RODC may cache or impersonate.
+func rodcAdminFilter(data *model.ScanData) func(model.ObjectACL) model.ObjectACL {
+	admin := map[string]string{} // RODC DN -> SID of its managedBy principal
+	for _, dc := range data.DCs {
+		if dc.IsRODC && dc.DN != "" && dc.ManagedBy != "" {
+			if sid := r1MemberSID(data, dc.ManagedBy); sid != "" {
+				admin[strings.ToLower(dc.DN)] = sid
+			}
+		}
+	}
+	return func(o model.ObjectACL) model.ObjectACL {
+		if len(admin) == 0 {
+			return o
+		}
+		sid := admin[strings.ToLower(o.ObjectDN)]
+		if sid == "" {
+			return o
+		}
+		var kept []model.ACE
+		for _, a := range o.ACEs {
+			if a.PrincipalSID != sid || !rodcHostOnlyRight(a) {
+				kept = append(kept, a)
+			}
+		}
+		o.ACEs = kept
+		return o
+	}
+}
+
+// rodcHostOnlyRight reports whether an ACE on an RODC's computer object gives no more than the
+// RODC's own identity.
+func rodcHostOnlyRight(a model.ACE) bool {
+	const (
+		spnGUID          = "f3a64788-5306-11d1-a9c5-0000f80367c1"
+		allowedToActGUID = "3f78c3e5-f79a-46bd-a0b8-9d18116ddc79"
+		altSecGUID       = "00fbf30c-91fe-11d1-aebc-0000f80367c1"
+	)
+	if a.AccessMask&(aceGenericAll|aceGenericWrit|aceWriteDacl|aceWriteOwner) != 0 {
+		return false
+	}
+	if a.AccessMask&aceWriteProp == 0 {
+		return true
+	}
+	return !acl.CoversAttr(a.ObjectType, spnGUID) && (acl.CoversAttr(a.ObjectType, kclGUID) ||
+		acl.CoversAttr(a.ObjectType, allowedToActGUID) || acl.CoversAttr(a.ObjectType, altSecGUID))
+}
+
 // privilegedObjectACLs returns ACLs on genuinely privileged targets only - AdminSDHolder, the
 // domain root, DCs, and groups/accounts that are themselves privileged. Returning every
 // "group"/"user" ACL regardless of privilege (the previous behavior) flagged every ordinary,
 // unprivileged account as a "Privileged Object", producing one false finding per object.
-func privilegedObjectACLs(data *model.ScanData) []model.ObjectACL {
+// collected is false when data.ACLs holds none of them: the DCs' own permissions alone can show a
+// finding, but never that every privileged object is fine.
+func privilegedObjectACLs(data *model.ScanData) (out []model.ObjectACL, collected bool) {
 	targets := privilegedTargetDNs(data)
-	var out []model.ObjectACL
 	for _, o := range data.ACLs {
 		switch o.ObjectType {
 		case "adminsdholder", "domain":
@@ -108,7 +252,13 @@ func privilegedObjectACLs(data *model.ScanData) []model.ObjectACL {
 			}
 		}
 	}
-	return out
+	collected = len(out) > 0
+	out = append(out, dcObjectACLs(data)...)
+	rodcAdmin := rodcAdminFilter(data)
+	for i := range out {
+		out[i] = rodcAdmin(out[i])
+	}
+	return out, collected
 }
 
 func aclObj(o model.ObjectACL, a model.ACE) model.AffectedObject {
@@ -143,26 +293,55 @@ func gpoRegistry(data *model.ScanData) (collected bool) {
 	return false
 }
 
+// gpoRegDWORD reads a DWORD a GPO sets through Registry.pol. In data read back from JSON (kad
+// analyze) the number is a float64.
 func gpoRegDWORD(g model.GPO, key string) (uint32, bool) {
-	v, ok := g.RegistrySettings[key].(uint32)
-	return v, ok
+	switch v := g.RegistrySettings[key].(type) {
+	case uint32:
+		return v, true
+	case float64:
+		if v >= 0 && v <= math.MaxUint32 && v == math.Trunc(v) {
+			return uint32(v), true
+		}
+	}
+	return 0, false
 }
 
 func registerExtraChecks() {
 
 	// Privileged Accounts Not in Protected Users Group: enabled privileged accounts (acl.MarkPrivileged) that are
 	// not in Protected Users, directly, through a nested group or by primary group.
+	// In a merged multi-domain import each account is judged by its own domain's functional
+	// level, and a domain below 2012 R2 is named as not evaluable instead of deciding for all.
 	Registry["kad-pam-023"] = func(data *model.ScanData) model.CheckResult {
-		if data.Domain != nil && data.Domain.DomainFunctionalLevel < 6 {
-			return notEvaluable("Protected Users requires domain functional level 2012 R2 or later")
+		const tooLowMsg = "Protected Users requires domain functional level 2012 R2 or later"
+		tooLow := func(info *model.DomainInfo) bool { return info != nil && info.DomainFunctionalLevel < 6 }
+		var lowDomains []string
+		if len(data.ExtraDomains) == 0 {
+			if tooLow(data.Domain) {
+				return notEvaluable(tooLowMsg)
+			}
+		} else {
+			for _, info := range collectedDomains(data) {
+				if tooLow(info) {
+					lowDomains = append(lowDomains, info.FQDN+": "+tooLowMsg)
+				}
+			}
+			if len(lowDomains) == 1+len(data.ExtraDomains) {
+				return notEvaluable(tooLowMsg)
+			}
 		}
 		inPU, found := r2ProtectedUsersMembers(data)
 		if !found {
 			return notEvaluable("Protected Users group not found")
 		}
 		var affected []model.AffectedObject
+		isPriv := r1PrivAccounts(data)
 		for _, a := range data.Accounts {
-			if !a.IsEnabled || !a.IsPrivileged || strings.EqualFold(a.SAMAccountName, "krbtgt") {
+			if !a.IsEnabled || !isPriv(a) || strings.EqualFold(a.SAMAccountName, "krbtgt") {
+				continue
+			}
+			if len(lowDomains) > 0 && tooLow(domainOfDN(data, a.DN)) {
 				continue
 			}
 			// Microsoft: never add service or computer accounts to Protected Users.
@@ -171,19 +350,32 @@ func registerExtraChecks() {
 			}
 			affected = append(affected, accountObj(a))
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		return vulnerable(len(affected), affected...)
+		if len(lowDomains) > 0 { // a domain that could not be checked is never reported as fine
+			return notEvaluable(strings.Join(lowDomains, "; "))
+		}
+		return secure()
 	}
 
-	// Forest Has a Single Domain Controller
+	// Forest Has a Single Domain Controller. RODCs cannot take over writes and the Entra Kerberos
+	// object is not a DC, so only writable DCs count (as in kad-dir-004).
 	Registry["kad-dir-013"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.DCs) == 0 {
 			return notEvaluable("domain controllers not collected")
 		}
-		if len(data.DCs) == 1 {
-			return vulnerable(1, model.AffectedObject{Type: "dc", DisplayName: data.DCs[0].Hostname, DN: data.DCs[0].DN})
+		var writable []model.DomainController
+		for _, dc := range model.RealDCs(data.DCs) {
+			if !dc.IsRODC {
+				writable = append(writable, dc)
+			}
+		}
+		switch len(writable) {
+		case 0:
+			return vulnerable(1, model.AffectedObject{Type: "dc", DisplayName: "no writable DC"})
+		case 1:
+			return vulnerable(1, model.AffectedObject{Type: "dc", DisplayName: writable[0].Hostname, DN: writable[0].DN})
 		}
 		return secure()
 	}
@@ -199,26 +391,49 @@ func registerExtraChecks() {
 		return secure()
 	}
 
-	// Inactive Domain Controller Accounts (no logon for 90+ days)
+	// Inactive Domain Controllers and DC Passwords Not Rotated: no logon for 90 days, or a machine
+	// password older than 45 days (Microsoft Defender for Identity and ANSSI
+	// vuln1_password_change_dc_no_change use the same limit; Windows changes it every 30 days).
 	Registry["kad-dir-012"] = func(data *model.ScanData) model.CheckResult {
-		known := false
+		dcs := model.RealDCs(data.DCs)
+		if len(dcs) == 0 {
+			return notEvaluable("domain controllers not collected")
+		}
+		var noLogon, noPassword []string
 		var affected []model.AffectedObject
-		for _, dc := range data.DCs {
-			if dc.LastLogon == nil {
+		for _, dc := range dcs {
+			var notes []string
+			if r1Older(data, dc.LastLogon, 90, 0) || (dc.IsStale && dc.LastLogon != nil) {
+				notes = append(notes, "no logon since "+r1Date(dc.LastLogon))
+			}
+			disabled := dc.UAC&0x2 != 0 // among others, an RODC account created in advance
+			if !disabled && r1Older(data, dc.PasswordLastSet, 45, 0) {
+				notes = append(notes, "machine password set "+r1Date(dc.PasswordLastSet))
+			}
+			if len(notes) > 0 {
+				affected = append(affected, fpDCObj(dc, strings.Join(notes, ", ")))
 				continue
 			}
-			known = true
-			if dc.IsStale || rmRefTime(data).Sub(*dc.LastLogon) > 90*24*time.Hour {
-				affected = append(affected, model.AffectedObject{Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+			if disabled {
+				continue
+			}
+			if dc.LastLogon == nil {
+				noLogon = append(noLogon, dc.Hostname)
+			}
+			if dc.PasswordLastSet == nil {
+				noPassword = append(noPassword, dc.Hostname)
 			}
 		}
-		if !known {
-			return notEvaluable("DC last logon not collected")
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(noLogon) > 0 {
+			return notEvaluable("DC last logon not collected for " + r1Join(noLogon, 5))
 		}
-		return vulnerable(len(affected), affected...)
+		if len(noPassword) > 0 {
+			return notEvaluable("DC machine password date (pwdLastSet) not collected for " + r1Join(noPassword, 5))
+		}
+		return secure()
 	}
 
 	// Duplicate Service Principal Names: one affected object per account/computer, listing its duplicate SPNs.
@@ -241,6 +456,9 @@ func registerExtraChecks() {
 				}
 				owners[k][key] = true
 			}
+		}
+		for _, dc := range data.DCs { // a live scan keeps DC accounts out of Computers
+			add(dc.SPNs, fpDCObj(dc, ""))
 		}
 		for _, a := range data.Accounts {
 			if r1DomainRID(data, a.SID, 502) { // every domain's krbtgt has kadmin/changepw
@@ -280,6 +498,9 @@ func registerExtraChecks() {
 
 	// Two-Way Domain Trust Requires Review (two-way, not intra-forest, no selective authentication)
 	Registry["kad-dir-014"] = func(data *model.ScanData) model.CheckResult {
+		if !hasTrusts(data) {
+			return notEvaluable("trusts not collected")
+		}
 		var affected []model.AffectedObject
 		for _, t := range data.Trusts {
 			if t.TrustDirection == 3 && t.TrustAttributes&0x20 == 0 && t.TrustAttributes&0x10 == 0 {
@@ -294,6 +515,9 @@ func registerExtraChecks() {
 
 	// Fine-Grained Password Policy Without Assigned Targets
 	Registry["kad-cfg-023"] = func(data *model.ScanData) model.CheckResult {
+		if why := psosUnread(data); why != "" {
+			return notEvaluable(why)
+		}
 		if len(data.FGPPs) == 0 {
 			return notEvaluable("no fine-grained password policies defined")
 		}
@@ -329,50 +553,13 @@ func registerExtraChecks() {
 			return notEvaluable("msDS-SupportedEncryptionTypes not set on any DC")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "msDS-SupportedEncryptionTypes", func(dc model.DomainController) bool { return len(dc.SupportedEncTypes) > 0 })
 		}
 		return vulnerable(len(affected), affected...)
 	}
 
 	// Dangerous User Rights Assigned via Group Policy
-	Registry["kad-cfg-006"] = func(data *model.ScanData) model.CheckResult {
-		dangerous := map[string]bool{
-			"sedebugprivilege": true, "setcbprivilege": true, "seloaddriverprivilege": true,
-			"sebackupprivilege": true, "serestoreprivilege": true, "setakeownershipprivilege": true,
-			"seimpersonateprivilege": true, "seenabledelegationprivilege": true, "sesyncagentprivilege": true,
-			"secreatetokenprivilege": true, "seassignprimarytokenprivilege": true,
-		}
-		collected := false
-		var affected []model.AffectedObject
-		applies := gpoAppliesFn(data)
-		for _, g := range data.GPOs {
-			if g.PrivilegeRights == nil {
-				continue
-			}
-			collected = true
-			if !applies(g) {
-				continue
-			}
-			for right, members := range g.PrivilegeRights {
-				if !dangerous[strings.ToLower(right)] {
-					continue
-				}
-				for _, m := range policyPrincipals(data, members) {
-					if m == "S-1-1-0" || m == "S-1-5-11" || m == "S-1-5-32-545" || m == "S-1-5-7" ||
-						strings.HasSuffix(m, "-513") || strings.HasSuffix(m, "-515") {
-						affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + right + " -> " + r1MemberName(data, m), DN: g.DN})
-					}
-				}
-			}
-		}
-		if !collected {
-			return notEvaluable(sysvolReason)
-		}
-		if len(affected) == 0 {
-			return secure()
-		}
-		return vulnerable(len(affected), affected...)
-	}
+	Registry["kad-cfg-006"] = checkDangerousRights
 
 	// LLMNR Not Disabled: the winning GPO for every computer must set EnableMulticast=0.
 	Registry["kad-cfg-010"] = func(data *model.ScanData) model.CheckResult {
@@ -404,18 +591,15 @@ func registerExtraChecks() {
 	Registry["kad-cfg-019"] = func(data *model.ScanData) model.CheckResult {
 		collected := false
 		var affected []model.AffectedObject
-		applies := gpoAppliesFn(data)
 		for _, g := range data.GPOs {
-			if g.SecurityOptions == nil {
-				continue
-			}
-			collected = true
-			if !applies(g) {
-				continue
-			}
-			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Services\LDAP\LDAPClientIntegrity`]; ok && strings.HasSuffix(strings.TrimSpace(v), ",0") {
-				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name, DN: g.DN})
-			}
+			collected = collected || g.SecurityOptions != nil
+		}
+		integrity := r2SecOpt(`MACHINE\System\CurrentControlSet\Services\LDAP\LDAPClientIntegrity`)
+		for _, g := range gposInEffect(data, func(gpos []model.GPO) (model.GPO, bool) {
+			v, from, ok := gposcope.Winning(gpos, integrity)
+			return from, ok && v == "0"
+		}) {
+			affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name, DN: g.DN})
 		}
 		if !collected {
 			return notEvaluable(sysvolReason)
@@ -432,16 +616,19 @@ func registerExtraChecks() {
 	// RBCD / altSecurityIdentities / scriptPath writes on privileged groups, accounts, DCs,
 	// AdminSDHolder or the domain root. Replication rights are left to the DCSync rule.
 	Registry["kad-pam-001"] = func(data *model.ScanData) model.CheckResult {
-		objs := privilegedObjectACLs(data)
-		if len(objs) == 0 {
-			return notEvaluable("privileged object ACLs not collected")
-		}
-		priv := privilegedSIDs(data)
+		objs, collected := privilegedObjectACLs(data)
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		for _, o := range objs {
-			affected = append(affected, aclHolders(o, priv, r2DangerousControl)...)
+			affected = append(affected, aclHolders(o, privOn(o.ObjectDN), r2DangerousControl)...)
 		}
 		if len(affected) == 0 {
+			if !collected {
+				return notEvaluable("privileged object ACLs not collected")
+			}
+			if why := unreadAdminACLs(data); why != "" {
+				return notEvaluable(why)
+			}
 			return secure()
 		}
 		return vulnerable(len(affected), affected...)
@@ -449,15 +636,12 @@ func registerExtraChecks() {
 
 	// Non-Privileged Owners on Tier-0 Objects
 	Registry["kad-pam-007"] = func(data *model.ScanData) model.CheckResult {
-		objs := privilegedObjectACLs(data)
-		if len(objs) == 0 {
-			return notEvaluable("privileged object ACLs not collected")
-		}
-		priv := privilegedSIDs(data)
+		objs, collected := privilegedObjectACLs(data)
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		blockOwner := acl.BlockOwnerImplicitRights(data.DSHeuristics)
 		for _, o := range objs {
-			if o.OwnerSID == "" || !untrustedPrincipal(o.OwnerSID, priv) || o.OwnerSID == acl.OwnerRightsSID {
+			if o.OwnerSID == "" || !untrustedPrincipal(o.OwnerSID, privOn(o.ObjectDN)) || o.OwnerSID == acl.OwnerRightsSID {
 				continue
 			}
 			// An owner whose implicit rights are blocked (BlockOwnerImplicitRights
@@ -470,37 +654,55 @@ func registerExtraChecks() {
 			affected = append(affected, model.AffectedObject{ID: o.OwnerSID, Type: o.ObjectType, DisplayName: ownerDisplayName(o) + " owns " + o.ObjectDN, DN: o.ObjectDN})
 		}
 		if len(affected) == 0 {
+			if !collected {
+				return notEvaluable("privileged object ACLs not collected")
+			}
+			if why := unreadAdminACLs(data); why != "" {
+				return notEvaluable(why)
+			}
 			return secure()
 		}
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Shadow Credentials Attack Possible on Tier-0 Objects
+	// Shadow Credentials Attack Possible on Tier-0 Objects. In the schema only the user class (with
+	// computer, gMSA and dMSA below it) and msDS-Device hold msDS-KeyCredentialLink, so a right on a
+	// group or on the domain root is no way in here. AdminSDHolder cannot hold a key either, but
+	// SDProp copies its permissions to every protected account.
 	Registry["kad-pam-013"] = func(data *model.ScanData) model.CheckResult {
-		objs := privilegedObjectACLs(data)
-		if len(objs) == 0 {
-			return notEvaluable("privileged object ACLs not collected")
-		}
-		priv := privilegedSIDs(data)
+		objs, _ := privilegedObjectACLs(data)
+		listed := len(objs) - len(dcObjectACLs(data)) // the DCs' own copies come after the ACL list
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
-		for _, o := range objs {
-			affected = append(affected, aclHolders(o, priv, func(a model.ACE) bool {
+		collected := false
+		for i, o := range objs {
+			note := ""
+			switch o.ObjectType {
+			case "user", "computer", "dc":
+			case "adminsdholder":
+				note = " (SDProp copies this right to every protected account)"
+			default:
+				continue
+			}
+			collected = collected || i < listed
+			for _, h := range aclHolders(o, privOn(o.ObjectDN), func(a model.ACE) bool {
 				canWriteKCL := a.AccessMask&aceWriteProp != 0 && (a.ObjectType == "" || strings.Contains(a.ObjectType, kclGUID))
 				return a.AccessMask&(aceGenericAll|aceGenericWrit) != 0 || canWriteKCL
-			})...)
+			}) {
+				h.DisplayName += note
+				affected = append(affected, h)
+			}
 		}
 		if len(affected) == 0 {
+			if !collected {
+				return notEvaluable("privileged object ACLs not collected")
+			}
+			if why := unreadAdminACLs(data); why != "" {
+				return notEvaluable(why)
+			}
 			return secure()
 		}
 		return vulnerable(len(affected), affected...)
-	}
-
-	// AdminSDHolder Writable by Non-Privileged Principals: kad-dir-027 already evaluates the exact same
-	// AdminSDHolder ACEs. Returning its result here too (the previous behavior) double-counted
-	// one real issue as two findings and scored its weight twice; this is tracked under
-	// kad-dir-027 alone.
-	Registry["kad-pam-025"] = func(data *model.ScanData) model.CheckResult {
-		return notEvaluable("tracked under kad-dir-027 (Non-Default Permissions on AdminSDHolder) to avoid double-counting")
 	}
 
 	// gMSA Password Readable by Non-Privileged Principals: a non-Tier-0 user, a broad group, or a
@@ -513,10 +715,11 @@ func registerExtraChecks() {
 			}
 			return notEvaluable("no gMSAs found")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		kind := r2PrincipalKinds(data)
 		var affected []model.AffectedObject
 		for _, g := range data.GMSAs {
+			priv := privOn(g.DN)
 			for _, sid := range g.PrincipalsAllowedToRetrieve {
 				bad := false
 				switch {
@@ -561,10 +764,11 @@ const r2HardenedPathsKey = `software\policies\microsoft\windows\networkprovider\
 // netlogon) requires mutual authentication and integrity.
 func r2HardenedPath(gpos []model.GPO, share string) bool {
 	v, _, set := gposcope.Winning(gpos, func(g model.GPO) (string, bool) {
-		for k, val := range g.RegistrySettings {
+		// In name order, so that the entry for every server (\\*\SYSVOL) comes before one for a single server.
+		for _, k := range sortedKeys(g.RegistrySettings) {
 			lk := strings.ToLower(k)
 			if strings.HasPrefix(lk, r2HardenedPathsKey) && strings.Contains(lk[len(r2HardenedPathsKey):], share) {
-				return fmt.Sprint(val), true
+				return fmt.Sprint(g.RegistrySettings[k]), true
 			}
 		}
 		return "", false

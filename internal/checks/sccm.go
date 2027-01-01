@@ -56,16 +56,23 @@ func scCheckContainerWrite(data *model.ScanData) model.CheckResult {
 		return notEvaluable("the System Management container's permissions could not be read")
 	}
 	priv := privilegedSIDs(data)
+	// A site server's computer account is the one given full control, as SCCM's setup asks.
 	computers := map[string]bool{}
 	for _, c := range data.Computers {
 		if c.SID != "" {
 			computers[c.SID] = true
 		}
 	}
+	siteServers := map[string]bool{}
+	for _, a := range acl.ACEs {
+		if a.IsAllow && computers[a.PrincipalSID] && (a.AccessMask&aceGenericAll != 0 || a.AccessMask&0xF01FF == 0xF01FF) {
+			siteServers[a.PrincipalSID] = true
+		}
+	}
 	var out []model.AffectedObject
 	seen := map[string]bool{}
 	for _, a := range acl.ACEs {
-		if !a.IsAllow || computers[a.PrincipalSID] || !untrustedPrincipal(a.PrincipalSID, priv) {
+		if !a.IsAllow || siteServers[a.PrincipalSID] || !untrustedPrincipal(a.PrincipalSID, priv) {
 			continue
 		}
 		m := a.AccessMask
@@ -180,7 +187,7 @@ func scCheckPXE(data *model.ScanData) model.CheckResult {
 	if fromBloodHound(data) {
 		return notEvaluable("PXE servers are not in BloodHound data")
 	}
-	if data.SCCM == nil {
+	if data.SCCM == nil || data.SCCM.PXENotRead && len(data.SCCM.PXEHosts) == 0 {
 		return notEvaluable("PXE service connection points not collected")
 	}
 	if len(data.SCCM.PXEHosts) == 0 {

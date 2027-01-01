@@ -153,6 +153,25 @@ function renderEntry(entry) {
   }
 }
 
+// bindDialogs moves the focus into a dialog when it opens and back to where it was when it closes.
+// While one is open the page behind it cannot be reached. shell is that page.
+export function bindDialogs(dialogs, shell) {
+  let opener = null;
+  let shown = null;
+  const sync = () => {
+    const open = dialogs.find((d) => !d.classList.contains("hidden")) || null;
+    if (open === shown) return;
+    if (!shown) opener = document.activeElement;
+    const inDialog = shown && (shown.contains(document.activeElement) || document.activeElement === document.body);
+    shown = open;
+    shell.toggleAttribute("inert", Boolean(open));
+    if (open) (open.querySelector("input, textarea") || open.querySelector("button")).focus();
+    else if (inDialog) opener?.focus();
+  };
+  const mo = new MutationObserver(sync);
+  dialogs.forEach((d) => mo.observe(d, { attributes: true, attributeFilter: ["class"] }));
+}
+
 export function syncSelectUI(target) {
   if (!target) {
     for (const entry of registry.values()) renderEntry(entry);

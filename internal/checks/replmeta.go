@@ -43,6 +43,13 @@ func rmNotCollected(data *model.ScanData) (model.CheckResult, bool) {
 	return model.CheckResult{}, false
 }
 
+const rmPartialReason = "the DC stopped answering before the replication metadata of every sensitive object was read; nothing was found in the rest"
+
+// rmPartial reports whether the metadata was read for some of the wanted objects only.
+func rmPartial(data *model.ScanData) bool {
+	return covKnown(data) && data.ReplMetadataCollected && !data.Coverage.ReplMetadata
+}
+
 func rmDays(d time.Duration) int { return int(d.Hours() / 24) }
 
 // rmCheckBackupAge: dSASignature on the domain NC head is updated by every AD-aware backup, so
@@ -82,10 +89,13 @@ func rmCheckBackupAge(data *model.ScanData) model.CheckResult {
 // rmCheckFakePasswordChange: pwdLastSet is written together with unicodePwd when a password is
 // really set. A pwdLastSet newer than unicodePwd means someone refreshed the date (set it to 0,
 // then -1) without changing the password, which hides an old password from age-based rules.
+// An account whose pwdLastSet is 0 right now ("must change password at next logon", a routine
+// helpdesk step after a reset or an incident) hides nothing: it is left out.
 func rmCheckFakePasswordChange(data *model.ScanData) model.CheckResult {
 	if r, stop := rmNotCollected(data); stop {
 		return r
 	}
+	mustChange := rmMustChangePassword(data)
 	var out []model.AffectedObject
 	evaluated := 0
 	for _, o := range data.ReplMetadata {
@@ -97,6 +107,9 @@ func rmCheckFakePasswordChange(data *model.ScanData) model.CheckResult {
 			continue
 		}
 		evaluated++
+		if mustChange(o) {
+			continue
+		}
 		gap := pls.LastOriginatingChange.Sub(*pwd.LastOriginatingChange)
 		if gap <= rmFakeChangeSlop {
 			continue
@@ -111,7 +124,41 @@ func rmCheckFakePasswordChange(data *model.ScanData) model.CheckResult {
 	if evaluated == 0 {
 		return notEvaluable("no account returned pwdLastSet and unicodePwd replication metadata")
 	}
+	if rmPartial(data) {
+		return notEvaluable(rmPartialReason)
+	}
 	return secure()
+}
+
+// rmMustChangePassword reports whether the object's current pwdLastSet is 0. The collector
+// stores 0 as a nil PasswordLastSet, so nil counts only when pwdLastSet was read for that kind
+// of object (some account or computer has a value); otherwise nothing is skipped.
+func rmMustChangePassword(data *model.ScanData) func(model.ReplObjectMeta) bool {
+	zero := map[string]bool{} // SIDs and lower-case DNs whose pwdLastSet is 0
+	add := func(sid, dn string, set *time.Time) {
+		if set != nil && !set.IsZero() {
+			return
+		}
+		if sid != "" {
+			zero[sid] = true
+		}
+		if dn != "" {
+			zero[strings.ToLower(dn)] = true
+		}
+	}
+	if r1HasPwdLastSet(data, false) {
+		for _, a := range data.Accounts {
+			add(a.SID, a.DN, a.PasswordLastSet)
+		}
+	}
+	if r1HasPwdLastSet(data, true) {
+		for _, c := range data.Computers {
+			add(c.SID, c.DN, c.PasswordLastSet)
+		}
+	}
+	return func(o model.ReplObjectMeta) bool {
+		return (o.SID != "" && zero[o.SID]) || (o.DN != "" && zero[strings.ToLower(o.DN)])
+	}
 }
 
 // rmSensitiveAttrs lists, per object kind, attributes whose change on a Tier-0 object is worth a
@@ -173,6 +220,9 @@ func rmCheckRecentSensitiveChanges(data *model.ScanData) model.CheckResult {
 	}
 	if !evaluated {
 		return notEvaluable("no Tier-0 object returned replication metadata")
+	}
+	if rmPartial(data) {
+		return notEvaluable(rmPartialReason)
 	}
 	return secure()
 }

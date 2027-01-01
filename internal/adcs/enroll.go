@@ -202,7 +202,16 @@ func ridOf(sid string) string {
 	return ""
 }
 
-func tier0(sid string) bool { return acl.IsPrivilegedSID(sid) || acl.IsProtectedGroupSID(sid) }
+// ReadOnlyDCGroup reports whether sid is Enterprise Read-only Domain Controllers (RID 498). It is not
+// a Tier-0 group, but it may enroll in the domain controller templates by default, for the read-only
+// DCs in it, so its enrollment right is no finding.
+func ReadOnlyDCGroup(sid string) bool {
+	return strings.HasPrefix(sid, "S-1-5-21-") && ridOf(sid) == "-498"
+}
+
+func tier0(sid string) bool {
+	return acl.IsPrivilegedSID(sid) || acl.IsProtectedGroupSID(sid) || ReadOnlyDCGroup(sid)
+}
 
 // grantCovers reports whether a CA enrollment grant to caSID lets some
 // principal that the template grants (templSID) enroll at that CA: the two
@@ -393,16 +402,43 @@ func WeakMappingMethods(dc model.DomainController) string {
 	return ""
 }
 
+// EffectiveStrongCertBinding returns the StrongCertificateBindingEnforcement level the DC
+// actually applies (0 disabled, 1 Compatibility, 2 Full Enforcement) and whether it is known.
+// It is known only when the DC's registry was read. From the September 2025 update the value is
+// ignored and the DC is always in Full Enforcement; from the February 2025 update an absent value
+// means Full Enforcement; from the April 2023 update a value of 0 (Disabled mode) is ignored and
+// acts as 1. On older or unknown builds the value read is used, and an absent value stays unknown
+// (not taken as enforced).
+func EffectiveStrongCertBinding(dc model.DomainController) (level int, known bool) {
+	if !dc.CertMappingRead && dc.StrongCertBinding == nil {
+		return 0, false
+	}
+	if patchlevel.CertBindingForced(dc.OSBuild) {
+		return 2, true
+	}
+	if dc.StrongCertBinding != nil {
+		if *dc.StrongCertBinding == 0 && patchlevel.CertBindingDisabledModeRemoved(dc.OSBuild) {
+			return 1, true
+		}
+		return *dc.StrongCertBinding, true
+	}
+	if patchlevel.CertBindingFullByDefault(dc.OSBuild) {
+		return 2, true
+	}
+	return 0, false
+}
+
 // DCsFullyEnforced reports whether every DC was probed and is in Full Enforcement
-// (StrongCertificateBindingEnforcement = 2) with no Schannel UPN mapping
+// (EffectiveStrongCertBinding = 2) with no Schannel UPN mapping
 // (CertificateMappingMethods bit 0x4). Such DCs refuse certificates that map only implicitly
-// (UPN/DNS in the SAN).
+// (UPN/DNS in the SAN). The Entra Kerberos object is not a DC and is skipped.
 func DCsFullyEnforced(data *model.ScanData) bool {
-	if len(data.DCs) == 0 {
+	dcs := model.RealDCs(data.DCs)
+	if len(dcs) == 0 {
 		return false
 	}
-	for _, dc := range data.DCs {
-		if dc.StrongCertBinding == nil || *dc.StrongCertBinding != 2 {
+	for _, dc := range dcs {
+		if lvl, ok := EffectiveStrongCertBinding(dc); !ok || lvl != 2 {
 			return false
 		}
 		if WeakMappingMethods(dc) != "" {

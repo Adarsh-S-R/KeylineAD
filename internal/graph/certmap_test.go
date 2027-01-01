@@ -100,6 +100,7 @@ func TestGoldenCertAndTrustTGTDelegation(t *testing.T) {
 		// inbound without the flag
 		{TrustPartner: "noflag.local", PartnerSID: "S-1-5-21-6-6-6", TrustType: 2, TrustDirection: 1, TrustAttributes: 0x8},
 		// inside the forest: SameForestTrust covers it
+		{TrustPartner: "quarantined.local", PartnerSID: "S-1-5-21-4-4-4", TrustType: 2, TrustDirection: 1, TrustAttributes: 0x4 | 0x800},
 		{TrustPartner: "child.corp.local", PartnerSID: "S-1-5-21-5-5-5", TrustType: 2, TrustDirection: 3, TrustAttributes: 0x20 | 0x800},
 	}
 	g = Build(d)

@@ -130,15 +130,22 @@ func TestTableSanity(t *testing.T) {
 
 func TestBuildFromOSName(t *testing.T) {
 	cases := map[string]int{
-		"Windows Server 2012 R2 Standard":   Build2012R2,
-		"Windows Server 2012 Datacenter":    Build2012,
-		"Windows Server 2016 Standard":      Build2016,
-		"Windows Server 2019 Datacenter":    Build2019,
-		"Windows Server 2022 Standard":      Build2022,
-		"Windows Server 2025 Datacenter":    Build2025,
-		"Windows Server 2008 R2 Enterprise": 7601,
-		"Windows 10 Enterprise":             0,
-		"":                                  0,
+		"Windows Server 2012 R2 Standard":             Build2012R2,
+		"Windows Server 2012 Datacenter":              Build2012,
+		"Windows Server 2016 Standard":                Build2016,
+		"Windows Server 2019 Datacenter":              Build2019,
+		"Windows Server 2022 Standard":                Build2022,
+		"Windows Server 2025 Datacenter":              Build2025,
+		"Windows Server 2008 R2 Enterprise":           7601,
+		"Windows Storage Server 2012 R2 Standard":     Build2012R2,
+		"Windows Web Server 2008 R2":                  7601,
+		"Windows Small Business Server 2011 Standard": 7601,
+		"Windows 2000 Server":                         2195,
+		"Hyper-V Server 2016":                         Build2016,
+		"Windows Server® 2008 Standard":               6003,
+		"Windows 10 Enterprise":                       0,
+		"SQL Server 2019 on Linux":                    0,
+		"":                                            0,
 	}
 	for in, want := range cases {
 		if got := BuildFromOSName(in); got != want {
@@ -160,6 +167,8 @@ func TestSupportState(t *testing.T) {
 		{Build2016, false, true, true},
 		{Build2019, false, false, false},
 		{Build2025, false, false, false},
+		{19042, true, false, true},     // version 20H2
+		{Build23H2, true, false, true}, // support ended 2026-05-12
 		{0, false, false, false},
 	}
 	for _, c := range cases {
@@ -168,12 +177,62 @@ func TestSupportState(t *testing.T) {
 			t.Errorf("build %d: ended=%v soon=%v known=%v", c.build, ended, soon, known)
 		}
 	}
-	// After 2027-01-12 Server 2016 is out of support.
-	if _, _, ended, _, _ := SupportState(Build2016, time.Date(2027, time.January, 12, 0, 0, 0, 0, time.UTC), win); !ended {
-		t.Error("2016 should be out of support on 2027-01-12")
+	// 2027-01-12 is the last day of support for Server 2016.
+	if _, _, ended, soon, _ := SupportState(Build2016, time.Date(2027, time.January, 12, 18, 0, 0, 0, time.UTC), win); ended || !soon {
+		t.Error("2016 should still be supported on 2027-01-12")
+	}
+	if _, _, ended, _, _ := SupportState(Build2016, time.Date(2027, time.January, 13, 0, 0, 0, 0, time.UTC), win); !ended {
+		t.Error("2016 should be out of support on 2027-01-13")
+	}
+	if s, ended, soon, _ := MemberSupport("Windows 10 Pro", "10.0 (19045)", time.Date(2025, time.October, 14, 12, 0, 0, 0, time.UTC), win); ended || !soon {
+		t.Errorf("Windows 10 on its last day of support: ended=%v soon=%v %+v", ended, soon, s)
 	}
 	// Far from the end date it is neither ended nor ending soon.
 	if _, _, ended, soon, _ := SupportState(Build2016, time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC), win); ended || soon {
 		t.Error("2016 in 2025 should be supported")
+	}
+}
+
+func TestCertBindingCutoffs(t *testing.T) {
+	cases := []struct {
+		build           string
+		fullDef, forced bool
+	}{
+		{"14393.7784", false, false}, {"14393.7785", true, false}, {"14393.8421", true, false}, {"14393.8422", true, true},
+		{"17763.6892", false, false}, {"17763.6893", true, false}, {"17763.7791", true, false}, {"17763.7792", true, true},
+		{"20348.3206", false, false}, {"20348.3207", true, false}, {"20348.4170", true, false}, {"20348.4171", true, true},
+		{"25398.1424", false, false}, {"25398.1425", true, false}, {"25398.1848", true, false}, {"25398.1849", true, true},
+		{"26100.3193", false, false}, {"26100.3194", true, false}, {"26100.6583", true, false}, {"26100.6584", true, true},
+		// 2012 R2 has no February 2025 row: only September 2025 counts.
+		{"9600.22773", false, false}, {"9600.22774", true, true},
+		// No revision, unknown build or no build: never assumed patched.
+		{"20348", false, false}, {"22000.9999", false, false}, {"", false, false},
+	}
+	for _, c := range cases {
+		if got := CertBindingFullByDefault(c.build); got != c.fullDef {
+			t.Errorf("%s full by default: got %v", c.build, got)
+		}
+		if got := CertBindingForced(c.build); got != c.forced {
+			t.Errorf("%s forced: got %v", c.build, got)
+		}
+	}
+}
+
+func TestFixedIn(t *testing.T) {
+	cases := []struct {
+		build, id    string
+		fixed, known bool
+	}{
+		{"17763.6532", "CVE-2024-49019", true, true},
+		{"17763.6531", "CVE-2024-49019", false, true},
+		{"17763", "CVE-2024-49019", false, false},
+		{"", "CVE-2024-49019", false, false},
+		{"22000.100", "CVE-2024-49019", false, false},
+		{"17763.9999", "CVE-0000-0000", false, false},
+	}
+	for _, c := range cases {
+		if f, k := FixedIn(c.build, c.id); f != c.fixed || k != c.known {
+			t.Errorf("%s %s: got %v %v", c.build, c.id, f, k)
+		}
 	}
 }

@@ -3,6 +3,7 @@ package graph
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,8 +26,10 @@ func goStartKind(kind string) bool {
 	return false
 }
 
-// goTraversable reports whether a path may pass through n. Disabled accounts cannot log on, so
-// they are neither starts nor intermediate hops; a disabled Tier-0 object is still a target.
+// goTraversable reports whether a path may start at or pass through n as it stands. Disabled
+// accounts cannot log on, so they are no start, and a hop only when the edge into them lets the
+// attacker turn them back on (see goEntersAsHop). A Tier-0 object is a target as it stands; how a
+// disabled one can be reached is goEndsRoute's to say.
 func goTraversable(n Node) bool {
 	if n.IsTier0 {
 		return true
@@ -34,6 +37,39 @@ func goTraversable(n Node) bool {
 	switch n.Kind {
 	case "User", "Computer", "GMSA":
 		return n.Enabled
+	}
+	return true
+}
+
+// reenableKinds are the edges that let an attacker rewrite an account's userAccountControl, so
+// a disabled account reached through one of them can be enabled again and then used (its
+// password reset, or a key credential added). BloodHound does not filter on enabled at all.
+var reenableKinds = map[string]bool{
+	"GenericAll":   true,
+	"GenericWrite": true,
+	"Owns":         true,
+	"WriteDacl":    true,
+	"WriteOwner":   true,
+}
+
+// goEntersAsHop reports whether an attack path may follow e into to and go on from there: e must
+// be a kind an attack path follows, and to must be a node a path may pass through, or a disabled
+// account that e lets the attacker enable again. A disabled account reached any other way (a
+// group membership, a session, a password reset alone) stays a dead end.
+func goEntersAsHop(e Edge, to Node) bool {
+	return goEndsRoute(e, to) && (goTraversable(to) || reenableKinds[e.Kind])
+}
+
+// goEndsRoute reports whether an attack path may end on to by following e. A disabled Tier-0 user
+// gives nothing until it is enabled again, so a password reset or a session is no route to Tier-0;
+// control of the OU it inherits its permissions from is, like the rights in reenableKinds. A
+// computer is a target either way, because the host holds secrets of its own.
+func goEndsRoute(e Edge, to Node) bool {
+	if !Traversable(e.Kind) {
+		return false
+	}
+	if to.IsTier0 && !to.Enabled && (to.Kind == "User" || to.Kind == "GMSA") {
+		return reenableKinds[e.Kind] || e.Kind == "Contains"
 	}
 	return true
 }
@@ -59,8 +95,7 @@ func goNewSolver(g *Graph) *goSolver {
 }
 
 // tier0Dist runs one reverse BFS from every Tier-0 node and returns each node's hop distance to
-// the nearest one (no hop limit), ignoring removed and non-traversable edges and never passing
-// through a node a path may not use.
+// the nearest one (no hop limit), ignoring removed edges and every edge goEntersAsHop rejects.
 func (s *goSolver) tier0Dist(removed map[string]bool) map[string]int {
 	dist := map[string]int{}
 	queue := make([]string, 0, 64)
@@ -73,17 +108,19 @@ func (s *goSolver) tier0Dist(removed map[string]bool) map[string]int {
 	for head := 0; head < len(queue); head++ {
 		cur := queue[head]
 		d := dist[cur]
+		curNode := s.nodes[cur]
 		for _, e := range s.rev[cur] {
-			if removed[e.ID] || !Traversable(e.Kind) {
+			if removed[e.ID] || !goEntersAsHop(e, curNode) {
 				continue
 			}
 			if _, seen := dist[e.Source]; seen {
 				continue
 			}
-			pn, ok := s.nodes[e.Source]
-			if !ok || !goTraversable(pn) {
+			if _, ok := s.nodes[e.Source]; !ok {
 				continue
 			}
+			// A disabled account gets a distance too, so a path may pass through it when an
+			// edge above lets the attacker enable it again; starts leaves it out as a start.
 			dist[e.Source] = d + 1
 			queue = append(queue, e.Source)
 		}
@@ -491,15 +528,35 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 
 	keepNodes := map[string]bool{}
 	keepEdges := map[string]bool{}
+	keepPath := func(p AttackPath) {
+		view.Paths = append(view.Paths, p)
+		for _, nid := range p.NodeIDs {
+			keepNodes[nid] = true
+		}
+		for _, eid := range p.EdgeIDs {
+			keepEdges[eid] = true
+		}
+	}
 
 	switch mode {
 	case "adcs":
 		for _, e := range g.Edges {
-			if strings.HasPrefix(e.Kind, "ESC") || e.Kind == "Enroll" ||
+			// isADCSEdgeKind also takes the relay-to-AD CS edges, which carry ESC8 and ESC11.
+			if isADCSEdgeKind(e.Kind) ||
 				nodeMap[e.Target].Kind == "CertTemplate" || nodeMap[e.Target].Kind == "EnterpriseCA" {
 				keepEdges[e.ID] = true
 				keepNodes[e.Source] = true
 				keepNodes[e.Target] = true
+			}
+		}
+		// The paths that Stats.ADCSPaths counts, as far as they are among the paths kept.
+		edgeKind := make(map[string]string, len(g.Edges))
+		for _, e := range g.Edges {
+			edgeKind[e.ID] = e.Kind
+		}
+		for _, p := range g.Paths {
+			if slices.ContainsFunc(p.EdgeIDs, func(id string) bool { return isADCSEdgeKind(edgeKind[id]) }) {
+				keepPath(p)
 			}
 		}
 	case "chokepoints":
@@ -519,13 +576,7 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 		}
 		for _, p := range g.Paths {
 			if ownedIDs[p.StartID] {
-				view.Paths = append(view.Paths, p)
-				for _, nid := range p.NodeIDs {
-					keepNodes[nid] = true
-				}
-				for _, eid := range p.EdgeIDs {
-					keepEdges[eid] = true
-				}
+				keepPath(p)
 			}
 		}
 	case "inbound":
@@ -573,6 +624,7 @@ func QueryView(g *Graph, mode, focusNode string) GraphView {
 		if len(keepNodes) == 0 {
 			for i, n := range g.Nodes {
 				if i >= 100 {
+					view.Truncated = true
 					break
 				}
 				keepNodes[n.ID] = true
@@ -684,6 +736,19 @@ func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView
 		return view
 	}
 
+	nodeByID := make(map[string]Node, len(g.Nodes))
+	for _, n := range g.Nodes {
+		nodeByID[n.ID] = n
+	}
+	// usable reports whether a path may follow e, by the solver's rules: only kinds an attack
+	// follows, and no disabled account as a hop. The two ends are the user's choice, so the
+	// target only needs a followable edge.
+	usable := func(e Edge) bool {
+		if e.Target == tgtNode.ID {
+			return Traversable(e.Kind)
+		}
+		return goEntersAsHop(e, nodeByID[e.Target])
+	}
 	adj := map[string][]Edge{}
 	rev := map[string][]Edge{}
 	for _, e := range g.Edges {
@@ -691,21 +756,28 @@ func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView
 		rev[e.Target] = append(rev[e.Target], e)
 	}
 	// Hops from every node to the target, so the search never walks a branch that cannot
-	// arrive within maxDepth.
-	toTarget := map[string]int{tgtNode.ID: 0}
-	queue := []string{tgtNode.ID}
-	for head := 0; head < len(queue); head++ {
-		cur := queue[head]
-		if toTarget[cur] >= maxDepth {
-			continue
-		}
-		for _, e := range rev[cur] {
-			if _, ok := toTarget[e.Source]; !ok {
-				toTarget[e.Source] = toTarget[cur] + 1
-				queue = append(queue, e.Source)
+	// arrive within maxDepth. With raw set, every edge counts.
+	distTo := func(raw bool) map[string]int {
+		dist := map[string]int{tgtNode.ID: 0}
+		queue := []string{tgtNode.ID}
+		for head := 0; head < len(queue); head++ {
+			cur := queue[head]
+			if dist[cur] >= maxDepth {
+				continue
+			}
+			for _, e := range rev[cur] {
+				if !raw && !usable(e) {
+					continue
+				}
+				if _, ok := dist[e.Source]; !ok {
+					dist[e.Source] = dist[cur] + 1
+					queue = append(queue, e.Source)
+				}
 			}
 		}
+		return dist
 	}
+	toTarget := distTo(false)
 
 	keepNodes := map[string]bool{srcNode.ID: true, tgtNode.ID: true}
 	keepEdges := map[string]bool{}
@@ -736,7 +808,13 @@ func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView
 	states := 0
 	switch {
 	case !reachable || srcNode.ID == tgtNode.ID:
-		// no path within maxDepth
+		// no path within maxDepth. Say so when the two are joined only by edges an attack
+		// does not follow, so an empty result is not read as "not connected at all".
+		if srcNode.ID != tgtNode.ID {
+			if _, raw := distTo(true)[srcNode.ID]; raw {
+				view.Error = fmt.Sprintf("No attack path from %s to %s: they are connected only through edges an attack path does not follow (such as GetChanges or CreateChild alone) or through disabled accounts", srcNode.Name, tgtNode.Name)
+			}
+		}
 	case mode == "all":
 		deadline := time.Now().Add(goFindBudget)
 		onPath := map[string]bool{srcNode.ID: true}
@@ -753,7 +831,7 @@ func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView
 					view.Truncated = true
 					return false
 				}
-				if onPath[e.Target] {
+				if onPath[e.Target] || !usable(e) {
 					continue
 				}
 				d, ok := toTarget[e.Target]
@@ -788,7 +866,7 @@ func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView
 		var walk func(cur string) bool
 		walk = func(cur string) bool {
 			for _, e := range adj[cur] {
-				if d, ok := toTarget[e.Target]; !ok || d != toTarget[cur]-1 {
+				if d, ok := toTarget[e.Target]; !ok || d != toTarget[cur]-1 || !usable(e) {
 					continue
 				}
 				states++
@@ -831,9 +909,9 @@ func FindPath(g *Graph, fromQuery, toQuery, mode string, maxDepth int) GraphView
 	return view
 }
 
-// ResolveNode resolves a node by exact ID or name, then by unique account name (the part before
-// "@"), then by a unique name prefix or substring (case-insensitive). An ambiguous query
-// resolves to nothing; ResolveNodeQuery says why.
+// ResolveNode resolves a node by exact ID, then by exact name, then by unique account name (the
+// part before "@"), then by a unique name prefix or substring (case-insensitive). An ambiguous
+// query resolves to nothing; ResolveNodeQuery says why.
 func ResolveNode(g *Graph, query string) (Node, bool) {
 	n, err := ResolveNodeQuery(g, query)
 	return n, err == nil
@@ -845,10 +923,19 @@ func ResolveNodeQuery(g *Graph, query string) (Node, error) {
 	if q == "" || g == nil {
 		return Node{}, fmt.Errorf("empty node query")
 	}
-	for _, n := range g.Nodes {
-		if strings.ToLower(n.ID) == q || strings.ToLower(n.Name) == q {
+	// An ID is exact. A name can belong to two nodes: an Enterprise CA, for one, shares its name with
+	// the CA's container in the directory, and the CA is the one that has the attack edges.
+	named := -1
+	for i, n := range g.Nodes {
+		if strings.ToLower(n.ID) == q {
 			return n, nil
 		}
+		if strings.ToLower(n.Name) == q && (named < 0 || (g.Nodes[named].Kind == "Container" && n.Kind != "Container")) {
+			named = i
+		}
+	}
+	if named >= 0 {
+		return g.Nodes[named], nil
 	}
 	tiers := []func(name string) bool{
 		func(name string) bool { return strings.SplitN(name, "@", 2)[0] == q },
@@ -950,6 +1037,7 @@ func collectAttackNeighborhood(g *Graph, focus string, depth, nodeCap int, keepN
 }
 
 // SearchNodes searches graph entities by Name, ID, or DN and sorts owned/Tier-0/exact matches first.
+// kind keeps one node kind; "dc" keeps the domain controllers.
 func SearchNodes(g *Graph, query, kind string, limit int) []Node {
 	if g == nil {
 		return nil
@@ -958,7 +1046,11 @@ func SearchNodes(g *Graph, query, kind string, limit int) []Node {
 	k := strings.ToLower(strings.TrimSpace(kind))
 	var out []Node
 	for _, n := range g.Nodes {
-		if k != "" && strings.ToLower(n.Kind) != k {
+		if k == "dc" {
+			if n.Props["isDC"] != true {
+				continue
+			}
+		} else if k != "" && strings.ToLower(n.Kind) != k {
 			continue
 		}
 		if q != "" {
@@ -1044,12 +1136,13 @@ func GetNodeDetails(g *Graph, nodeQuery string) (NodeDetails, bool) {
 	for _, e := range revAdj[target.ID] {
 		peer := nodeMap[e.Source]
 		details.Inbound = append(details.Inbound, RelatedEdge{
-			Edge:      e,
-			PeerID:    peer.ID,
-			PeerKind:  peer.Kind,
-			PeerName:  peer.Name,
-			PeerTier0: peer.IsTier0,
-			PeerOwned: peer.IsOwned,
+			Edge:       e,
+			PeerID:     peer.ID,
+			PeerKind:   peer.Kind,
+			PeerName:   peer.Name,
+			PeerTier0:  peer.IsTier0,
+			PeerOwned:  peer.IsOwned,
+			PeerDomain: nodeDomain(&peer),
 		})
 		details.InboundCounts[e.Kind]++
 	}
@@ -1065,12 +1158,13 @@ func GetNodeDetails(g *Graph, nodeQuery string) (NodeDetails, bool) {
 	for _, e := range adj[target.ID] {
 		peer := nodeMap[e.Target]
 		details.Outbound = append(details.Outbound, RelatedEdge{
-			Edge:      e,
-			PeerID:    peer.ID,
-			PeerKind:  peer.Kind,
-			PeerName:  peer.Name,
-			PeerTier0: peer.IsTier0,
-			PeerOwned: peer.IsOwned,
+			Edge:       e,
+			PeerID:     peer.ID,
+			PeerKind:   peer.Kind,
+			PeerName:   peer.Name,
+			PeerTier0:  peer.IsTier0,
+			PeerOwned:  peer.IsOwned,
+			PeerDomain: nodeDomain(&peer),
 		})
 		details.OutboundCounts[e.Kind]++
 	}
@@ -1124,12 +1218,15 @@ func GetNodeDetails(g *Graph, nodeQuery string) (NodeDetails, bool) {
 				if containsStr(cur.nodes, e.Target) {
 					continue
 				}
+				peer := nodeMap[e.Target]
+				// Follow the same edges and hops as the solver, so the panel never lists a
+				// route the path count leaves out (GetChanges alone, CreateChild, a disabled
+				// account as a hop).
+				if !goEntersAsHop(e, peer) {
+					continue
+				}
 				nextEdges := append(append([]Edge(nil), cur.edges...), e)
 				nextNodes := append(append([]string(nil), cur.nodes...), e.Target)
-				peer := nodeMap[e.Target]
-				if !goTraversable(peer) {
-					continue // a disabled account is not a usable hop
-				}
 				if peer.IsTier0 {
 					tier0Targets[peer.ID] = true
 					if minHops == 0 || len(nextEdges) < minHops {

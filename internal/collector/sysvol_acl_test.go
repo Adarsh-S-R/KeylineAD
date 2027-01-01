@@ -58,7 +58,7 @@ func TestCollectSysvolACLs(t *testing.T) {
 	}}, sds: map[string][]byte{
 		"corp.local/scripts/logon.bat": fdTestSD(512, svtAllowACE(0x2, 1105)),
 	}}
-	acls, ok := collectSysvolACLs(fs, "corp.local", []model.GPO{{GUID: g}})
+	acls, _, ok := collectSysvolACLs(fs, "corp.local", []model.GPO{{GUID: g}})
 	if !ok {
 		t.Fatal("not ok")
 	}
@@ -80,7 +80,7 @@ func TestCollectSysvolACLs(t *testing.T) {
 		t.Fatalf("logon.bat ACL: %+v", logon)
 	}
 	// A share that cannot read security descriptors yields nothing.
-	if _, ok := collectSysvolACLs(fs.fakeFS, "corp.local", nil); ok {
+	if _, _, ok := collectSysvolACLs(fs.fakeFS, "corp.local", nil); ok {
 		t.Fatal("plain fakeFS should not read ACLs")
 	}
 }

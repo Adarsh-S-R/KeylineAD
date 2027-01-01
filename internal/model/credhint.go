@@ -78,7 +78,7 @@ func DescriptionCredentialReason(desc string) (string, bool) {
 		w := strings.ToLower(strings.Trim(t, credTrim))
 		if !credKeywords[w] {
 			// "Password:Heartsbane" and "pwd=X" arrive as one token.
-			if k, v, ok := splitKeyValue(w, t); ok && credKeywords[k] {
+			if k, v, ok := splitKeyValue(t); ok && credKeywords[k] {
 				hasKeyword = true
 				if v != "" && !credBenign[strings.ToLower(v)] {
 					return "credential value after \"" + k + "\"", true
@@ -147,11 +147,15 @@ func credTokens(s string) []string {
 	return out
 }
 
-// splitKeyValue splits "pwd=Secret1" or "password:Secret1" into its two halves.
-func splitKeyValue(lower, orig string) (string, string, bool) {
+// splitKeyValue splits "pwd=Secret1" or "password:Secret1" into its two halves, the key in lower
+// case. The separator is looked up in the token itself: an index taken from the lower-cased or
+// trimmed copy is off when lower-casing changes the byte length (invalid UTF-8 becomes a 3-byte
+// U+FFFD) or quotes were trimmed, and slicing the token with it panicked.
+func splitKeyValue(tok string) (string, string, bool) {
+	t := strings.Trim(tok, credTrim)
 	for _, sep := range []string{"=", ":"} {
-		if i := strings.Index(lower, sep); i > 0 {
-			return lower[:i], strings.Trim(orig[i+1:], credTrim), true
+		if i := strings.Index(t, sep); i > 0 {
+			return strings.ToLower(t[:i]), strings.Trim(t[i+1:], credTrim), true
 		}
 	}
 	return "", "", false

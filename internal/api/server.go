@@ -97,23 +97,41 @@ func (s *Server) Handler() http.Handler {
 		fileServer := http.FileServer(http.FS(sub))
 		mux.Handle("GET /", fileServer)
 	}
-	return requireAllowedHost(s.hosts, rejectCrossOriginMutations(mux))
+	return securityHeaders(requireAllowedHost(s.hosts, rejectCrossOriginMutations(s.hosts, mux)))
+}
+
+// securityHeaders stops other sites from framing the UI (a framed page can be made to click
+// "Clear all scans" for the user) and stops browsers from guessing content types. Nothing embeds
+// the UI, so every response refuses framing.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // rejectCrossOriginMutations blocks a classic browser CSRF: json.Decode reads the request body
 // regardless of Content-Type, so a cross-site <form> posting a JSON-shaped text/plain body (which
 // never triggers a CORS preflight) could otherwise reach a mutating endpoint - like deleting scans
 // or pushing scan data to an attacker-chosen BloodHound CE URL - just by getting the victim's
-// browser to load the form while kad ui happens to be running. A browser always sends Origin on a
-// cross-origin state-changing request; reject one that disagrees with the request's own Host.
-// There is no Origin on same-origin requests from the embedded UI's own fetch calls, so those pass.
+// browser to load the form while kad ui happens to be running. Browsers send Origin on every
+// cross-origin state-changing request (and on same-origin POSTs too), so a write passes only when
+// its Origin names the request's own Host, or an origin the operator put on the allowed-hosts
+// list: a reverse proxy that rewrites Host to 127.0.0.1:8080 leaves the public name in Origin.
+// Scheme, name and port must all match an entry (a bare name means its default http or https
+// port), and loopback names are never matched from the list, so another web app on the same
+// machine or on another port cannot post here.
+// A request with no Origin (curl, scripts) passes.
 // This check alone does not stop DNS rebinding (Origin and Host both carry the attacker's name);
 // requireAllowedHost, which wraps this handler, covers that.
-func rejectCrossOriginMutations(next http.Handler) http.Handler {
+func rejectCrossOriginMutations(al hostAllowlist, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if origin := r.Header.Get("Origin"); origin != "" {
-				if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
+				if u, err := url.Parse(origin); err != nil || (u.Host != r.Host && !al.allowsOrigin(u)) {
 					writeErr(w, http.StatusForbidden, "cross-origin request rejected")
 					return
 				}
@@ -221,7 +239,13 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
-	_ = json.Unmarshal(raw, &payload)
+	// A wrapper whose scanData does not parse is refused with the parse error. Ignoring the error
+	// used to leave a half-filled ScanData that was saved as an empty "unknown.local" scan.
+	payloadErr := json.Unmarshal(raw, &payload)
+	if payloadErr != nil && hasScanDataKey(raw) {
+		writeErr(w, http.StatusBadRequest, "invalid scanData: "+payloadErr.Error())
+		return
+	}
 
 	data := payload.ScanData
 	if data == nil {
@@ -230,11 +254,11 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "missing or invalid scanData: "+err.Error())
 			return
 		}
-		if direct.Domain == nil && len(direct.Accounts) == 0 && len(direct.Computers) == 0 && len(direct.Groups) == 0 && len(direct.DCs) == 0 {
-			writeErr(w, http.StatusBadRequest, "JSON contains no recognizable ScanData fields (Domain, Accounts, Computers, Groups, DCs)")
-			return
-		}
 		data = &direct
+	}
+	if !hasScanFields(data) {
+		writeErr(w, http.StatusBadRequest, "JSON contains no recognizable ScanData fields (Domain, Accounts, Computers, Groups, DCs)")
+		return
 	}
 
 	acl.ResolveScanPrincipals(data)
@@ -288,11 +312,32 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// hasScanDataKey reports whether raw is a JSON object with a non-null scanData member (matched
+// without regard to case, as encoding/json does, so a ScanResult's "ScanData" counts).
+func hasScanDataKey(raw []byte) bool {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return false
+	}
+	for k, v := range obj {
+		if strings.EqualFold(k, "scanData") && strings.TrimSpace(string(v)) != "null" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasScanFields reports whether d holds any of the fields every collector writes, so a JSON file
+// of some other kind is not analyzed as an empty domain.
+func hasScanFields(d *model.ScanData) bool {
+	return d.Domain != nil || len(d.Accounts) > 0 || len(d.Computers) > 0 || len(d.Groups) > 0 || len(d.DCs) > 0
+}
+
 func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sr, g, meta, err := s.store.GetScan(id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	edgeBreakdown := map[string]int{}
@@ -359,11 +404,8 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteScan(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.store.DeleteScan(id); errors.Is(err, store.ErrScanNotFound) {
-		writeErr(w, http.StatusNotFound, "scan not found")
-		return
-	} else if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	if err := s.store.DeleteScan(id); err != nil {
+		writeStoreErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
@@ -380,9 +422,9 @@ func (s *Server) handleClearScans(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDiffScans(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	otherID := r.PathValue("otherId")
-	diff, err := s.store.DiffScans(otherID, id)
+	diff, err := DiffScans(s.store, otherID, id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
+		writeStoreErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, diff)
@@ -402,7 +444,7 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request) {
 	}
 	sr, g, _, err := s.store.GetScan(r.PathValue("id"))
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	res, err := simulate.Run(sr, g, req)
@@ -417,7 +459,7 @@ func (s *Server) handleGetFindings(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sr, _, _, err := s.store.GetScan(id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	q := r.URL.Query()
@@ -522,8 +564,21 @@ func (s *Server) handleCraftFinding(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// maxWeight is the top of the rule weight scale (model.CheckResult.Weight).
-const maxWeight = 10
+// maxWeight is the top of the rule weight scale (model.CheckResult.Weight): Critical weighs 12.
+const maxWeight = 12
+
+// severityWeight is the catalog weight for a severity (config.go: 12, 6, 3, 1).
+func severityWeight(sev model.Severity) int {
+	switch sev {
+	case model.SeverityCritical:
+		return 12
+	case model.SeverityHigh:
+		return 6
+	case model.SeverityModerate:
+		return 3
+	}
+	return 1
+}
 
 func (s *Server) handleUpdateFinding(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -531,22 +586,11 @@ func (s *Server) handleUpdateFinding(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	defer r.Body.Close()
 
-	sr, _, _, err := s.store.GetScan(id)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
-		return
-	}
-
-	var existing *model.CheckResult
-	for i := range sr.Checks {
-		if sr.Checks[i].TestID == testID {
-			copyItem := sr.Checks[i]
-			existing = &copyItem
-			break
+	if ok, err := s.store.ScanExists(id); err != nil || !ok {
+		if err == nil {
+			err = store.ErrScanNotFound
 		}
-	}
-	if existing == nil {
-		writeErr(w, http.StatusNotFound, "finding not found")
+		writeStoreErr(w, err)
 		return
 	}
 
@@ -576,69 +620,69 @@ func (s *Server) handleUpdateFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("weight must be 1-%d", maxWeight))
 		return
 	}
-	if patch.Name != nil {
-		existing.Name = *patch.Name
+	if patch.Severity != nil && !scoring.IsSeverity(*patch.Severity) {
+		writeErr(w, http.StatusBadRequest, "severity must be critical, high, moderate or low")
+		return
 	}
-	if patch.Category != nil {
-		existing.Category = *patch.Category
+	if patch.Outcome != nil && !scoring.IsOutcome(*patch.Outcome) {
+		writeErr(w, http.StatusBadRequest, "outcome must be Vulnerable, Secure or NotEvaluable")
+		return
 	}
-	if patch.Severity != nil {
-		if !scoring.IsSeverity(*patch.Severity) {
-			writeErr(w, http.StatusBadRequest, "severity must be critical, high, moderate or low")
-			return
+	updated, err := s.store.EditFinding(id, testID, func(c *model.CheckResult) {
+		// A new severity without a weight takes that severity's weight (12/6/3/1); keeping the old
+		// one would go on scoring a downgraded rule as Critical.
+		if patch.Severity != nil && *patch.Severity != c.Severity {
+			c.Weight = severityWeight(*patch.Severity)
 		}
-		existing.Severity = *patch.Severity
-	}
-	if patch.Outcome != nil {
-		if !scoring.IsOutcome(*patch.Outcome) {
-			writeErr(w, http.StatusBadRequest, "outcome must be Vulnerable, Secure or NotEvaluable")
-			return
+		set(&c.Name, patch.Name)
+		set(&c.Category, patch.Category)
+		set(&c.Severity, patch.Severity)
+		set(&c.Outcome, patch.Outcome)
+		set(&c.NotEvaluableReason, patch.NotEvaluableReason)
+		set(&c.Weight, patch.Weight)
+		set(&c.IsEasyWin, patch.IsEasyWin)
+		set(&c.Description, patch.Description)
+		set(&c.HackerInsight, patch.HackerInsight)
+		set(&c.Remediation, patch.Remediation)
+		set(&c.AnalystNotes, patch.AnalystNotes)
+		if patch.AffectedObjects != nil {
+			c.AffectedObjects = patch.AffectedObjects
+			c.AffectedCount = len(patch.AffectedObjects)
 		}
-		existing.Outcome = *patch.Outcome
-	}
-	if patch.NotEvaluableReason != nil {
-		existing.NotEvaluableReason = *patch.NotEvaluableReason
-	}
-	if patch.Weight != nil {
-		existing.Weight = *patch.Weight
-	}
-	if patch.IsEasyWin != nil {
-		existing.IsEasyWin = *patch.IsEasyWin
-	}
-	if patch.Description != nil {
-		existing.Description = *patch.Description
-	}
-	if patch.HackerInsight != nil {
-		existing.HackerInsight = *patch.HackerInsight
-	}
-	if patch.Remediation != nil {
-		existing.Remediation = *patch.Remediation
-	}
-	if patch.AnalystNotes != nil {
-		existing.AnalystNotes = *patch.AnalystNotes
-	}
-	if patch.AffectedObjects != nil {
-		existing.AffectedObjects = patch.AffectedObjects
-		existing.AffectedCount = len(patch.AffectedObjects)
-	}
-
-	updated, err := s.store.UpsertFinding(id, *existing)
+	})
 	if err != nil {
 		writeFindingErr(w, err)
 		return
 	}
+	var finding model.CheckResult
+	for _, c := range updated.Checks {
+		if c.TestID == testID {
+			finding = c
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"finding":        existing,
+		"finding":        finding,
 		"score":          updated.Score,
 		"scoreAvailable": updated.ScoreAvailable,
 		"summary":        updated.Summary,
 	})
 }
 
+// set copies the patched value, if there is one.
+func set[T any](to, from *T) {
+	if from != nil {
+		*to = *from
+	}
+}
+
 func (s *Server) handleDeleteFinding(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	testID := r.PathValue("testId")
 	updated, err := s.store.DeleteFinding(id, testID)
+	if errors.Is(err, store.ErrScanNotFound) {
+		writeStoreErr(w, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -659,7 +703,7 @@ func (s *Server) handleGetGraph(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	_, g, _, err := s.store.GetScan(id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	mode := r.URL.Query().Get("mode")
@@ -675,7 +719,7 @@ func (s *Server) handleCypher(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	_, g, _, err := s.store.GetScan(id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -702,7 +746,7 @@ func (s *Server) handleCypher(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "query is required")
 		return
 	}
-	res, err := graph.ExecuteCypher(g, q)
+	res, err := graph.ExecuteCypherContext(r.Context(), g, q)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -714,7 +758,7 @@ func (s *Server) handlePathfind(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	_, g, _, err := s.store.GetScan(id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	q := r.URL.Query()
@@ -734,7 +778,7 @@ func (s *Server) handlePathfind(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListPaths(w http.ResponseWriter, r *http.Request) {
 	_, g, _, err := s.store.GetScan(r.PathValue("id"))
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	q := r.URL.Query()
@@ -751,7 +795,7 @@ func (s *Server) handleExportPathsCSV(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	_, g, _, err := s.store.GetScan(id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	list := graph.ListRoutes(g, "", 0, 0)
@@ -782,7 +826,7 @@ func (s *Server) handleSearchNodes(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	_, g, _, err := s.store.GetScan(id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	q := r.URL.Query().Get("q")
@@ -806,7 +850,7 @@ func (s *Server) handleNodeDetails(w http.ResponseWriter, r *http.Request) {
 	nodeID := r.PathValue("nodeId")
 	_, g, _, err := s.store.GetScan(id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	details, ok := graph.GetNodeDetails(g, nodeID)
@@ -832,6 +876,10 @@ func (s *Server) handleNodeTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g, err := s.store.SetNodeTag(id, nodeID, body.IsOwned, body.IsTier0)
+	if errors.Is(err, store.ErrScanNotFound) {
+		writeStoreErr(w, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -851,16 +899,32 @@ func (s *Server) handleNodeTag(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// maxImportUpload caps a BloodHound upload from the UI or the API. A 100,000-user SharpHound
+// zip is a few tens of MB, and each MB accepted can cost far more memory once decoded, so the
+// cap stays well under the 256 MB that other endpoints allow. Bigger exports import from the
+// command line (kad import).
+const maxImportUpload = 128 << 20
+
+// uploadError is the message for a failed import upload. An upload over the cap says what the cap
+// is and how to import the file anyway; any other error keeps its own text after prefix.
+func uploadError(prefix string, err error) string {
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		return fmt.Sprintf("the upload is too large: the web UI and the API take up to %d MB. Import bigger files on the command line: kad import <file>", maxImportUpload>>20)
+	}
+	return prefix + err.Error()
+}
+
 func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 256<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, maxImportUpload)
 	defer r.Body.Close()
 
 	var raw []byte
 	var err error
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.Contains(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(256 << 20); err != nil {
-			writeErr(w, http.StatusBadRequest, "multipart parse failed: "+err.Error())
+		if err := r.ParseMultipartForm(maxImportUpload); err != nil {
+			writeErr(w, http.StatusBadRequest, uploadError("multipart parse failed: ", err))
 			return
 		}
 		f, _, err := r.FormFile("file")
@@ -869,7 +933,7 @@ func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		defer f.Close()
-		raw, err = io.ReadAll(io.LimitReader(f, 256<<20))
+		raw, err = io.ReadAll(io.LimitReader(f, maxImportUpload))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -877,7 +941,7 @@ func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) 
 	} else {
 		raw, err = io.ReadAll(r.Body)
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
+			writeErr(w, http.StatusBadRequest, uploadError("", err))
 			return
 		}
 	}
@@ -922,8 +986,12 @@ func (s *Server) handleImportBloodHound(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sr, _, _, err := s.store.GetScan(id)
-	if err != nil || sr.ScanData == nil {
-		writeErr(w, http.StatusNotFound, "scan or scanData not found")
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if sr.ScanData == nil {
+		writeErr(w, http.StatusNotFound, "the scan has no scan data")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -951,9 +1019,15 @@ func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	// Never follow a redirect: Go would re-post the whole zip, with the signature headers, to
+	// wherever Location points (another host, or http). The user is told the new URL instead.
+	client := &http.Client{
+		Timeout:       30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	base := parsed.Scheme + "://" + parsed.Host + bhceBasePath(parsed.Path)
 	doBHReq := func(method, apiPath string, contentType string, body []byte) (*http.Response, error) {
-		target := parsed.Scheme + "://" + parsed.Host + apiPath
+		target := base + apiPath
 		httpReq, err := http.NewRequest(method, target, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
@@ -975,6 +1049,10 @@ func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer startResp.Body.Close()
+	if msg := bhceRedirect(startResp); msg != "" {
+		writeErr(w, http.StatusBadGateway, msg)
+		return
+	}
 	if startResp.StatusCode < 200 || startResp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(startResp.Body, 1024))
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("BHCE start returned %d: %s", startResp.StatusCode, string(msg)))
@@ -997,6 +1075,10 @@ func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	upResp.Body.Close()
+	if msg := bhceRedirect(upResp); msg != "" {
+		writeErr(w, http.StatusBadGateway, msg)
+		return
+	}
 	if upResp.StatusCode < 200 || upResp.StatusCode >= 300 {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("BHCE upload returned %d", upResp.StatusCode))
 		return
@@ -1008,6 +1090,10 @@ func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	endResp.Body.Close()
+	if msg := bhceRedirect(endResp); msg != "" {
+		writeErr(w, http.StatusBadGateway, msg)
+		return
+	}
 	if endResp.StatusCode < 200 || endResp.StatusCode >= 300 {
 		writeErr(w, http.StatusBadGateway, fmt.Sprintf("BHCE end upload returned %d", endResp.StatusCode))
 		return
@@ -1018,6 +1104,37 @@ func (s *Server) handlePushBloodHound(w http.ResponseWriter, r *http.Request) {
 		"jobId":  startOut.Data.ID,
 		"bytes":  zipBuf.Len(),
 	})
+}
+
+// bhceBasePath is the path prefix a BloodHound CE served under a sub-path needs before /api/v2.
+// A pasted browser address (".../ui/explore") or API address (".../api/v2/...") is cut back to
+// the part before /ui or /api.
+func bhceBasePath(p string) string {
+	p = strings.TrimRight(p, "/")
+	for _, seg := range []string{"/ui", "/api"} {
+		if p == seg || strings.HasSuffix(p, seg) {
+			p = strings.TrimSuffix(p, seg)
+		} else if i := strings.Index(p, seg+"/"); i >= 0 {
+			p = p[:i]
+		}
+	}
+	return strings.TrimRight(p, "/")
+}
+
+// bhceRedirect returns an error message when BloodHound CE answered with a redirect, which the
+// push does not follow.
+func bhceRedirect(resp *http.Response) string {
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return ""
+	}
+	loc := resp.Header.Get("Location")
+	if u, err := resp.Request.URL.Parse(loc); err == nil && loc != "" {
+		loc = u.String()
+	}
+	if loc == "" {
+		return fmt.Sprintf("BHCE answered with redirect %d and no Location; enter the server's final URL", resp.StatusCode)
+	}
+	return fmt.Sprintf("BHCE redirected to %s; the upload was not sent there. Enter that URL if it is your BloodHound CE", loc)
 }
 
 func signBHCE(req *http.Request, tokenID, tokenKey string, body []byte) {
@@ -1039,8 +1156,12 @@ func signBHCE(req *http.Request, tokenID, tokenKey string, body []byte) {
 func (s *Server) handleGetInventory(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sr, _, _, err := s.store.GetScan(id)
-	if err != nil || sr.ScanData == nil {
-		writeErr(w, http.StatusNotFound, "scan or scanData not found")
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if sr.ScanData == nil {
+		writeErr(w, http.StatusNotFound, "the scan has no scan data")
 		return
 	}
 	d := sr.ScanData
@@ -1162,7 +1283,7 @@ func (s *Server) handleExportHTML(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sr, g, _, err := s.store.GetScan(id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	// Render into a buffer first: an error half-way must give an error status, not a
@@ -1181,7 +1302,7 @@ func (s *Server) handleExportPDF(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sr, g, _, err := s.store.GetScan(id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	var buf bytes.Buffer
@@ -1197,8 +1318,12 @@ func (s *Server) handleExportPDF(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleExportBloodHound(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sr, _, _, err := s.store.GetScan(id)
-	if err != nil || sr.ScanData == nil {
-		writeErr(w, http.StatusNotFound, "scan or scanData not found")
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if sr.ScanData == nil {
+		writeErr(w, http.StatusNotFound, "the scan has no scan data")
 		return
 	}
 	var buf bytes.Buffer
@@ -1215,7 +1340,7 @@ func (s *Server) handleExportJSON(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sr, _, _, err := s.store.GetScan(id)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, "scan not found")
+		writeStoreErr(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -1245,14 +1370,24 @@ var fileTokenRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 var scanIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
-// writeFindingErr maps a store refusal (bad enum, built-in ID clash, unknown scan) to 400 and
-// anything else to 500.
+// writeStoreErr answers 404 for a scan that is not stored, and 500 for one that is but cannot be
+// read, with the reason: "not found" would send the user looking for a scan that is there.
+func writeStoreErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrScanNotFound) {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeErr(w, http.StatusInternalServerError, "the scan could not be read from the database: "+err.Error())
+}
+
+// writeFindingErr maps a store refusal (bad enum, built-in ID clash) to 400, an unknown scan or
+// finding to 404 and anything else to 500.
 func writeFindingErr(w http.ResponseWriter, err error) {
 	if errors.Is(err, store.ErrInvalidFinding) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if strings.Contains(err.Error(), "not found") {
+	if errors.Is(err, store.ErrScanNotFound) || errors.Is(err, store.ErrFindingNotFound) {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
 	}

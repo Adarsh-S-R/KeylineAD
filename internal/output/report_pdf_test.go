@@ -2,6 +2,12 @@ package output
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,13 +81,13 @@ func TestReportEscapesDirectoryNames(t *testing.T) {
 func TestBranding(t *testing.T) {
 	t.Cleanup(func() { brand = Branding{} })
 	dir := t.TempDir()
-	png, bad := filepath.Join(dir, "l.png"), filepath.Join(dir, "l.svg")
-	_ = os.WriteFile(png, []byte("\x89PNG\r\n\x1a\n0000"), 0o600)
+	logo, bad := filepath.Join(dir, "l.png"), filepath.Join(dir, "l.svg")
+	_ = os.WriteFile(logo, pictures(t)["PNG"], 0o600)
 	_ = os.WriteFile(bad, []byte("<svg onload=alert(1)>"), 0o600)
 	if err := SetBranding("Mantrix <b>", "Acme", bad); err == nil {
 		t.Fatal("an SVG logo was accepted")
 	}
-	if err := SetBranding("Mantrix <b>", "Acme", png); err != nil {
+	if err := SetBranding("Mantrix <b>", "Acme", logo); err != nil {
 		t.Fatal(err)
 	}
 	sr, d, g := exampleScan(t)
@@ -93,6 +99,48 @@ func TestBranding(t *testing.T) {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+}
+
+// pictures returns a small picture as PNG and as JPEG.
+func pictures(t *testing.T) map[string][]byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * i)
+	}
+	var p, j bytes.Buffer
+	if err := errors.Join(png.Encode(&p, img), jpeg.Encode(&j, img, nil)); err != nil {
+		t.Fatal(err)
+	}
+	return map[string][]byte{"PNG": p.Bytes(), "JPEG": j.Bytes()}
+}
+
+// Only the first bytes of a logo were looked at, so a file that is cut off went into the report,
+// where a browser shows a part of it or nothing.
+func TestBrokenLogoIsRefused(t *testing.T) {
+	t.Cleanup(func() { brand = Branding{} })
+	path := filepath.Join(t.TempDir(), "logo")
+	for kind, whole := range pictures(t) {
+		for _, n := range []int{len(whole), len(whole) / 2, 40} {
+			if err := os.WriteFile(path, whole[:n], 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := SetBranding("", "", path); (err == nil) != (n == len(whole)) {
+				t.Errorf("%s, %d of %d bytes: %v", kind, n, len(whole), err)
+			}
+		}
+	}
+	// 100,000 x 100,000 pixels in a few bytes.
+	huge := append([]byte{}, pictures(t)["PNG"]...)
+	binary.BigEndian.PutUint32(huge[16:], 100000)
+	binary.BigEndian.PutUint32(huge[20:], 100000)
+	binary.BigEndian.PutUint32(huge[29:], crc32.ChecksumIEEE(huge[12:29]))
+	if err := os.WriteFile(path, huge, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetBranding("", "", path); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Errorf("huge picture: %v", err)
 	}
 }
 

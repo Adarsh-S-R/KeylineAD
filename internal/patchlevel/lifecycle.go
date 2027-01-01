@@ -66,7 +66,8 @@ func OSBuildFromVersion(v string) int {
 // "Samba-4.x" (and a fake Windows 6.1/7600 version over SMB and remote registry), Linux and macOS
 // hosts joined with sssd or Centrify report their own names; none of them follow Windows dates.
 func IsWindowsOS(os string) bool {
-	return strings.Contains(strings.ToLower(os), "windows")
+	n := strings.ToLower(os)
+	return strings.Contains(n, "windows") || strings.Contains(n, "hyper-v server")
 }
 
 // MemberSupport says where a computer's operating system stands at time now. known=false when the
@@ -77,7 +78,7 @@ func MemberSupport(osName, osVersion string, now time.Time, window time.Duration
 		return OSSupport{}, false, false, false
 	}
 	judge := func(s OSSupport) (OSSupport, bool, bool, bool) {
-		if !now.Before(s.End) {
+		if supportOver(s.End, now) {
 			return s, true, false, true
 		}
 		return s, false, s.End.Sub(now) <= window, true
@@ -99,7 +100,7 @@ func MemberSupport(osName, osVersion string, now time.Time, window time.Duration
 			name = strings.TrimSpace(osName)
 		}
 		s := OSSupport{Name: name, End: end}
-		if es, ok := SupportByBuild[b]; ok && !es.ESUEnd.IsZero() && now.Before(es.ESUEnd) {
+		if es, ok := SupportByBuild[b]; ok && !es.ESUEnd.IsZero() && !supportOver(es.ESUEnd, now) {
 			s.Note = "paid Extended Security Updates run to " + es.ESUEnd.Format("2006-01-02")
 		}
 		return s, e, soon, true

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf16"
 
@@ -38,6 +39,8 @@ type SysvolResult struct {
 	NetlogonListed      bool
 	NetlogonScripts     int
 	NetlogonCredentials []ScriptPasswordFinding
+	// Gaps is what exists but could not be read. Errors holds files that were read but not parsed.
+	Gaps SysvolGaps
 }
 
 type GPOSettings struct {
@@ -87,6 +90,45 @@ type RegistryPolEntry struct {
 // It fails when sysvolRoot has no Policies folder, so a wrong --sysvol path is never read as
 // "SYSVOL collected, nothing configured".
 func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
+	return WalkSYSVOLAs(sysvolRoot, "", gpos)
+}
+
+// WalkSYSVOLAs is WalkSYSVOL for a local copy of SYSVOL: when displayRoot is set (for example
+// \\corp.local\SYSVOL\corp.local), file names in findings and errors name the file under
+// displayRoot instead of the local copy, which is deleted after the scan.
+func WalkSYSVOLAs(sysvolRoot, displayRoot string, gpos []model.GPO) (*SysvolResult, error) {
+	result, err := walkSYSVOL(sysvolRoot, gpos)
+	if err != nil || displayRoot == "" {
+		return result, err
+	}
+	for i := range result.Cpasswords {
+		result.Cpasswords[i].File = sysvolDisplayPath(sysvolRoot, displayRoot, result.Cpasswords[i].File)
+	}
+	for i := range result.ScriptPasswords {
+		result.ScriptPasswords[i].File = sysvolDisplayPath(sysvolRoot, displayRoot, result.ScriptPasswords[i].File)
+	}
+	for i, e := range result.Errors {
+		result.Errors[i] = strings.ReplaceAll(e, sysvolRoot, displayRoot)
+	}
+	for _, s := range result.GPOSettings {
+		if s.RegistryPolErr != "" {
+			s.RegistryPolErr = strings.ReplaceAll(s.RegistryPolErr, sysvolRoot, displayRoot)
+		}
+	}
+	return result, nil
+}
+
+// sysvolDisplayPath turns a path under the local root into the same path under displayRoot,
+// with Windows separators. A path outside root is returned unchanged.
+func sysvolDisplayPath(root, displayRoot, p string) string {
+	rel, err := filepath.Rel(root, p)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return p
+	}
+	return strings.TrimRight(displayRoot, `\`) + `\` + strings.ReplaceAll(filepath.ToSlash(rel), "/", `\`)
+}
+
+func walkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 	result := &SysvolResult{
 		GPOSettings: map[string]*GPOSettings{},
 	}
@@ -96,18 +138,39 @@ func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 	}
 	result.PoliciesFound = true
 
-	walkNetlogon(sysvolRoot, result)
+	gaps := &result.Gaps
+	unread := func(kind sysvolKind, guid, p string, err error) {
+		if rel, relErr := filepath.Rel(sysvolRoot, p); relErr == nil {
+			p = filepath.ToSlash(rel)
+		}
+		gaps.miss(kind, guid)
+		gaps.unread(p, err)
+	}
+	walkNetlogon(sysvolRoot, result, unread)
 
-	if entries, err := os.ReadDir(policiesDir); err == nil {
+	if entries, err := os.ReadDir(policiesDir); err != nil {
+		gaps.Listing = true
+		unread(sysvolFolders, "", policiesDir, err)
+	} else {
 		known := map[string]bool{}
 		for _, g := range gpos {
 			known[strings.ToLower(strings.Trim(g.GUID, "{}"))] = true
 		}
 		var names []string
 		for _, e := range entries {
-			if e.IsDir() {
-				names = append(names, e.Name())
+			if !e.IsDir() {
+				continue
 			}
+			// A folder of no GPO in AD that the account may not open is no orphan: it is more
+			// likely the folder of a GPO that AD hides from the account too.
+			if dir := filepath.Join(policiesDir, e.Name()); guidDirRe.MatchString(e.Name()) && !known[strings.ToLower(strings.Trim(e.Name(), "{}"))] {
+				if _, err := os.ReadDir(dir); err != nil && !sysvolMissing(err) {
+					gaps.Listing = true
+					unread(sysvolPolicy, e.Name(), dir, err)
+					continue
+				}
+			}
+			names = append(names, e.Name())
 		}
 		result.OrphanFolders = fgListOrphanFolders(names, known)
 		result.Listed = true
@@ -125,41 +188,60 @@ func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 			AdvancedAudit:    map[string]int{},
 		}
 		result.GPOSettings["{"+guid+"}"] = settings
-		gpoDir, found := colResolveCI(policiesDir, "{"+guid+"}")
-		if !found {
-			continue // GPO folder missing from SYSVOL: leave its file-based settings uncollected
+		folder := "{" + guid + "}"
+		// find looks a file of the GPO up; one that is there but cannot be reached is a gap.
+		find := func(kind sysvolKind, dir string, parts ...string) (string, bool) {
+			p, err := colFindCI(dir, parts...)
+			if err != nil && !sysvolMissing(err) {
+				unread(kind, folder, filepath.Join(append([]string{dir}, parts...)...), err)
+			}
+			return p, err == nil
+		}
+		gpoDir, err := colFindCI(policiesDir, folder)
+		if err == nil {
+			_, err = os.ReadDir(gpoDir)
+		}
+		if err != nil {
+			// A folder missing from SYSVOL leaves the GPO's file-based settings uncollected, and
+			// so does one that cannot be opened, but that one exists.
+			if !sysvolMissing(err) {
+				unread(sysvolPolicy, folder, filepath.Join(policiesDir, folder), err)
+				gaps.folder(folder, gpoDir != "")
+			}
+			continue
 		}
 		settings.Found = true
 		result.GPOsFound++
 
 		// Machine GPT template: GptTmpl.inf
-		if p, ok := colResolveCI(gpoDir, "Machine", "Microsoft", "Windows NT", "SecEdit", "GptTmpl.inf"); ok {
-			if data, err := readFileUTF16(p); err == nil {
-				parseGptTmpl(data, settings)
+		if p, ok := find(sysvolPolicy, gpoDir, "Machine", "Microsoft", "Windows NT", "SecEdit", "GptTmpl.inf"); ok {
+			if data, err := readFileUTF16(p); err != nil {
+				unread(sysvolPolicy, folder, p, err)
+			} else if err := parseGptTmpl(data, settings); err != nil {
+				result.Errors = append(result.Errors, p+": "+err.Error())
+			} else {
 				settings.GptTmplRead = true
 				result.FilesParsed++
-			} else {
-				result.Errors = append(result.Errors, err.Error())
 			}
 		}
 
 		// Advanced audit policy
-		if p, ok := colResolveCI(gpoDir, "Machine", "Microsoft", "Windows NT", "Audit", "audit.csv"); ok {
+		if p, ok := find(sysvolPolicy, gpoDir, "Machine", "Microsoft", "Windows NT", "Audit", "audit.csv"); ok {
 			if data, err := readFilePath(p); err == nil {
 				parseAuditCSV(data, settings)
 				result.FilesParsed++
 			} else {
-				result.Errors = append(result.Errors, err.Error())
+				unread(sysvolPolicy, folder, p, err)
 			}
 		}
 
 		// Machine Registry.pol
-		if p, ok := colResolveCI(gpoDir, "Machine", "Registry.pol"); ok {
+		if p, ok := find(sysvolPolicy, gpoDir, "Machine", "Registry.pol"); ok {
 			data, err := readFilePath(p)
-			if err == nil {
-				err = parseRegistryPol(data, settings)
-			}
 			if err != nil {
+				unread(sysvolPolicy, folder, p, err)
+				settings.RegistryPolErr = fmt.Sprintf("%s: %s", p, sysvolErrText(err))
+			} else if err = parseRegistryPol(data, settings); err != nil {
 				settings.RegistryPolErr = fmt.Sprintf("%s: %v", p, err)
 				settings.RegistryPol = map[string]RegistryPolEntry{}
 				result.Errors = append(result.Errors, settings.RegistryPolErr)
@@ -169,46 +251,50 @@ func WalkSYSVOL(sysvolRoot string, gpos []model.GPO) (*SysvolResult, error) {
 			}
 		}
 
-		// GPP XML files for cpassword, in both the computer and the user half of the GPO.
+		// GPP XML files for cpassword, in both the computer and the user half of the GPO. The
+		// computer half's Groups.xml also holds local groups (Local Users and Groups items in the
+		// user half apply where the user logs on and are not modelled).
 		for _, half := range []string{"Machine", "User"} {
 			for _, f := range gppPasswordFiles {
-				p, ok := colResolveCI(gpoDir, half, "Preferences", f[0], f[1])
+				p, ok := find(sysvolPolicy, gpoDir, half, "Preferences", f[0], f[1])
 				if !ok {
 					continue
 				}
-				if data, err := readFilePath(p); err == nil {
-					result.Cpasswords = append(result.Cpasswords, scanCpassword(p, data)...)
-					result.FilesParsed++
+				data, err := readFilePath(p)
+				if err != nil {
+					unread(sysvolPolicy, folder, p, err)
+					continue
 				}
-			}
-		}
-
-		// GPP local groups (computer side only: Local Users and Groups items in the user half
-		// apply where the user logs on and are not modelled).
-		if p, ok := colResolveCI(gpoDir, "Machine", "Preferences", "Groups", "Groups.xml"); ok {
-			data, err := readFilePath(p)
-			if err == nil {
-				settings.GPPLocalGroups, err = fgParseGroupsXML(data)
-			}
-			if err != nil {
-				result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", p, err))
+				result.Cpasswords = append(result.Cpasswords, scanCpassword(p, data)...)
+				result.FilesParsed++
+				if half == "Machine" && f[1] == "Groups.xml" {
+					if settings.GPPLocalGroups, err = fgParseGroupsXML(data); err != nil {
+						result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", p, err))
+					}
+				}
 			}
 		}
 
 		// Scripts for embedded passwords
 		for _, half := range []string{"Machine", "User"} {
-			dir, ok := colResolveCI(gpoDir, half, "Scripts")
+			dir, ok := find(sysvolScript, gpoDir, half, "Scripts")
 			if !ok {
 				continue
 			}
 			_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
+				if err != nil {
+					if !sysvolMissing(err) {
+						unread(sysvolScript, folder, path, err)
+					}
 					return nil
 				}
-				if isScriptFile(path) {
-					if data, readErr := readFilePath(path); readErr == nil {
-						result.ScriptPasswords = append(result.ScriptPasswords, scanScriptPasswords(path, decodeScript(data))...)
-					}
+				if d.IsDir() || !isScriptFile(path) {
+					return nil
+				}
+				if data, readErr := readFilePath(path); readErr == nil {
+					result.ScriptPasswords = append(result.ScriptPasswords, scanScriptPasswords(path, decodeScript(data))...)
+				} else if !sysvolMissing(readErr) {
+					unread(sysvolScript, folder, path, readErr)
 				}
 				return nil
 			})
@@ -229,12 +315,19 @@ var gppPasswordFiles = [][2]string{
 	{"Printers", "Printers.xml"},
 }
 
-// colResolveCI joins parts under root, matching each component case-insensitively when the
-// exact name does not exist. It returns false when any component is missing.
+// colResolveCI is colFindCI for callers that need not know why a path is not there.
 func colResolveCI(root string, parts ...string) (string, bool) {
+	p, err := colFindCI(root, parts...)
+	return p, err == nil
+}
+
+// colFindCI joins parts under root, matching each component case-insensitively when the
+// exact name does not exist. The error is os.ErrNotExist when a component is missing, else why the
+// path could not be followed.
+func colFindCI(root string, parts ...string) (string, error) {
 	cur := root
 	if _, err := os.Stat(cur); err != nil {
-		return "", false
+		return "", err
 	}
 	for _, part := range parts {
 		exact := filepath.Join(cur, part)
@@ -244,7 +337,7 @@ func colResolveCI(root string, parts ...string) (string, bool) {
 		}
 		entries, err := os.ReadDir(cur)
 		if err != nil {
-			return "", false
+			return "", err
 		}
 		found := ""
 		for _, e := range entries {
@@ -254,11 +347,11 @@ func colResolveCI(root string, parts ...string) (string, bool) {
 			}
 		}
 		if found == "" {
-			return "", false
+			return "", os.ErrNotExist
 		}
 		cur = filepath.Join(cur, found)
 	}
-	return cur, true
+	return cur, nil
 }
 
 // ResolveSysvolRoot validates a --sysvol path. It accepts SYSVOL\<domain> (the folder that holds
@@ -294,7 +387,8 @@ func ResolveSysvolRoot(path, domain string) (string, error) {
 }
 
 // ApplyToGPOs updates GPO structs with parsed SYSVOL settings. A GPO whose folder was not
-// found in SYSVOL keeps nil file-based settings (not collected). RegistrySettings is a non-nil
+// found in SYSVOL keeps nil file-based settings (not collected), and so does one whose folder
+// could not be opened, which is not reported as missing. RegistrySettings is a non-nil
 // map (possibly empty: the GPO sets no registry policy) only when the GPO folder was read and
 // Registry.pol, if present, parsed cleanly; a malformed Registry.pol leaves it nil.
 func ApplyToGPOs(gpos []model.GPO, result *SysvolResult) []model.GPO {
@@ -303,6 +397,12 @@ func ApplyToGPOs(gpos []model.GPO, result *SysvolResult) []model.GPO {
 		if ok {
 			found := settings.Found
 			gpos[i].SysvolFolderFound = &found
+			if exists, unread := result.Gaps.Folders[strings.ToLower("{"+strings.Trim(gpo.GUID, "{}")+"}")]; unread {
+				gpos[i].SysvolFolderFound = nil
+				if exists {
+					gpos[i].SysvolFolderFound = &exists
+				}
+			}
 		}
 		if !ok || !settings.Found {
 			continue
@@ -410,9 +510,13 @@ func colRegValue(e RegistryPolEntry) (interface{}, bool) {
 	return nil, false
 }
 
-// GptTmpl.inf parser
-func parseGptTmpl(data []byte, s *GPOSettings) {
+// GptTmpl.inf parser. A [Privilege Rights] or [Group Membership] line lists every SID on one
+// line and can pass bufio's 64 KB default, which used to end the parse there silently; lines up
+// to the whole file are read now (the file itself is size-capped when read). It returns the
+// scanner's error, if any, so the caller does not count the file as read.
+func parseGptTmpl(data []byte, s *GPOSettings) error {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 64*1024), len(data)+1)
 	var section string
 	pp := &model.PasswordPolicy{}
 	lp := &model.LockoutPolicy{}
@@ -500,6 +604,7 @@ func parseGptTmpl(data []byte, s *GPOSettings) {
 	if hasLP {
 		s.LockoutPolicy = lp
 	}
+	return scanner.Err()
 }
 
 // Registry.pol parser (PReg format, see "Registry Policy File Format" in the Group Policy docs):
@@ -672,39 +777,57 @@ func decodeScript(b []byte) string {
 }
 
 // netlogonMaxDepth and netlogonMaxScripts bound the NETLOGON walk on shares that hold software
-// installers or user folders.
+// installers or user folders. What lies beyond is recorded as not read.
 const (
 	netlogonMaxDepth   = 6
 	netlogonMaxScripts = 5000
 )
 
+func folderLimit(levels int) string { return fmt.Sprintf("kad reads %d folder levels", levels) }
+
 // walkNetlogon reads the logon scripts in SYSVOL\<domain>\scripts (shared as NETLOGON).
-func walkNetlogon(sysvolRoot string, result *SysvolResult) {
-	dir, ok := colResolveCI(sysvolRoot, "scripts")
-	if !ok {
-		return
+func walkNetlogon(sysvolRoot string, result *SysvolResult, unread func(kind sysvolKind, guid, p string, err error)) {
+	dir, err := colFindCI(sysvolRoot, "scripts")
+	if err == nil {
+		_, err = os.ReadDir(dir)
 	}
-	if _, err := os.ReadDir(dir); err != nil {
+	if err != nil {
+		if !sysvolMissing(err) {
+			unread(sysvolNetlogon, "", filepath.Join(sysvolRoot, "scripts"), err)
+		}
 		return
 	}
 	result.NetlogonListed = true
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if !sysvolMissing(err) {
+				unread(sysvolNetlogon, "", p, err)
+			}
 			return nil
 		}
 		rel, _ := filepath.Rel(dir, p)
 		if d.IsDir() {
 			if rel != "." && strings.Count(filepath.ToSlash(rel), "/") >= netlogonMaxDepth {
+				entries, _ := os.ReadDir(p)
+				if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.IsDir() || isScriptFile(e.Name()) }) {
+					result.Gaps.beyond(sysvolNetlogon, "scripts/"+filepath.ToSlash(rel), folderLimit(netlogonMaxDepth))
+				}
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !isScriptFile(p) || result.NetlogonScripts >= netlogonMaxScripts {
+		if !isScriptFile(p) {
 			return nil
+		}
+		if result.NetlogonScripts >= netlogonMaxScripts {
+			result.Gaps.beyond(sysvolNetlogon, "scripts/"+filepath.ToSlash(rel), fmt.Sprintf("kad reads %d scripts", netlogonMaxScripts))
+			return filepath.SkipAll
 		}
 		data, readErr := readFilePath(p)
 		if readErr != nil {
-			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", p, readErr))
+			if !sysvolMissing(readErr) {
+				unread(sysvolNetlogon, "", p, readErr)
+			}
 			return nil
 		}
 		result.NetlogonScripts++
@@ -730,7 +853,7 @@ func readFilePath(path string) ([]byte, error) {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	if len(data) > maxSysvolFile {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxSysvolFile)
+		return nil, errSysvolFileSize
 	}
 	return data, nil
 }
@@ -782,6 +905,15 @@ func parseInt(s string) int {
 	return n
 }
 
+// auditSubcategories names, by GUID, the subcategories that rules read: audit.csv holds the name in
+// the language of the computer it was edited on, the GUID is the same everywhere.
+var auditSubcategories = map[string]string{
+	"0cce9215-69ae-11d9-bed3-505054503030": "Audit Logon",
+	"0cce923b-69ae-11d9-bed3-505054503030": "Audit Directory Service Access",
+	"0cce923c-69ae-11d9-bed3-505054503030": "Audit Directory Service Changes",
+	"0cce923f-69ae-11d9-bed3-505054503030": "Audit Credential Validation",
+}
+
 // parseAuditCSV reads Advanced Audit Policy rows: Machine Name,Policy Target,Subcategory,GUID,Inclusion,Exclusion,Setting Value.
 func parseAuditCSV(data []byte, s *GPOSettings) {
 	text := strings.ReplaceAll(string(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))), "\r", "")
@@ -790,7 +922,11 @@ func parseAuditCSV(data []byte, s *GPOSettings) {
 		if i == 0 || len(f) < 7 {
 			continue
 		}
-		s.AdvancedAudit[strings.TrimSpace(f[2])] = parseInt(strings.TrimSpace(f[6]))
+		name := strings.TrimSpace(f[2])
+		if n := auditSubcategories[strings.ToLower(strings.Trim(strings.TrimSpace(f[3]), "{}"))]; n != "" {
+			name = n
+		}
+		s.AdvancedAudit[name] = parseInt(strings.TrimSpace(f[6]))
 	}
 }
 

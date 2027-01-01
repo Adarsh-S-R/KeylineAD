@@ -2,6 +2,7 @@ package checks
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/config"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
@@ -46,9 +47,10 @@ func TestOrphanedAdminCountAndPrivKerberoast(t *testing.T) {
 }
 
 func TestRBCDPreCreatedAndOUControl(t *testing.T) {
+	seen := time.Now().Add(-time.Hour) // logon times were collected (kad-auth-025 needs them)
 	d := &model.ScanData{
 		DCs:       []model.DomainController{{DN: "CN=DC1,OU=Domain Controllers,DC=x"}},
-		Computers: []model.Computer{{Name: "DC1", DN: "CN=DC1,OU=Domain Controllers,DC=x", AllowedToActPrincipals: []string{"S-1-5-21-1-1500"}}, {Name: "PC", DN: "CN=PC,DC=x", IsEnabled: true, UAC: 0x1020}},
+		Computers: []model.Computer{{Name: "DC1", DN: "CN=DC1,OU=Domain Controllers,DC=x", AllowedToActPrincipals: []string{"S-1-5-21-1-1500"}, LastLogon: &seen}, {Name: "PC", DN: "CN=PC,DC=x", IsEnabled: true, UAC: 0x1020}},
 		OUs: []model.OU{{Name: "Servers", DN: "OU=Servers,DC=x", ACEs: []model.ACE{
 			{PrincipalSID: "S-1-5-21-1-1300", IsAllow: true, AccessMask: aceWriteProp, ObjectType: "gPLink (" + gpLinkGUID + ")"},
 			{PrincipalSID: "S-1-5-21-1-1301", IsAllow: true, AccessMask: aceGenericAll, IsInherited: true},

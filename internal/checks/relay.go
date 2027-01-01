@@ -30,7 +30,7 @@ func init() {
 			return notEvaluable("coercion RPC probe not run (use --profile full)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "coercion RPC interfaces", func(dc model.DomainController) bool { return dc.Coercion != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -71,7 +71,10 @@ func init() {
 			if (a.Type == "dc") != (b.Type == "dc") {
 				return a.Type == "dc" // DCs first: those paths reach Tier 0
 			}
-			return a.DisplayName < b.DisplayName
+			if a.DisplayName != b.DisplayName {
+				return a.DisplayName < b.DisplayName
+			}
+			return keys[i] < keys[j]
 		})
 		var affected []model.AffectedObject
 		for _, k := range keys {

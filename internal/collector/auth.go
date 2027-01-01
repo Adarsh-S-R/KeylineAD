@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/krb"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 	"github.com/go-ldap/ldap/v3"
 	"github.com/go-ldap/ldap/v3/gssapi"
@@ -57,6 +59,25 @@ func hasPasswordCred(cfg *model.ScanConfig) bool {
 	return cfg.PasswordSet || cfg.Password != ""
 }
 
+// ScannedDomain returns cfg for the domain the DC serves (fqdn). A --domain that is short or wrong
+// can still log on, with DOMAIN\user, and everything after the logon, such as the SYSVOL folder,
+// belongs to the domain of the DC. The account and the host stay the ones that logged on. cfg itself
+// is returned when it already names the domain.
+func ScannedDomain(cfg *model.ScanConfig, fqdn string) *model.ScanConfig {
+	if fqdn == "" || strings.EqualFold(cfg.Domain, fqdn) {
+		return cfg
+	}
+	out := *cfg
+	if out.Server == "" {
+		out.Server = cfg.Domain
+	}
+	if out.Username != "" {
+		out.Username = netbiosDomain(cfg) + `\` + splitUser(cfg.Username)
+	}
+	out.Domain = fqdn
+	return &out
+}
+
 // ntlmBindUser preserves DOMAIN\user (or derives <NETBIOS>\user) so Type 3 NTLMv2 computes with DomainName.
 func ntlmBindUser(cfg *model.ScanConfig) string {
 	u := strings.TrimSpace(cfg.Username)
@@ -86,21 +107,111 @@ func simpleBindUser(cfg *model.ScanConfig) string {
 	return u
 }
 
-// upnBindUser returns the UPN form (user@domain.fqdn) of a bare username, or "" if the
-// caller already supplied an explicit DOMAIN\user or user@domain form (no fallback needed)
-// or there is no domain to qualify it with. Some hardened DCs reject the down-level
-// NETBIOS\user Simple Bind name but accept UPN - this gives bind() a second form to try.
-func upnBindUser(cfg *model.ScanConfig) string {
+// bindNames returns the name to log on with, and another form of it for a DC that does not know the
+// first one ("" for none). An explicit DOMAIN\user or user@domain is used as given.
+//
+// A bare name becomes user@<DNS domain>: every AD account can log on by that name, set as its
+// userPrincipalName or not, so one refusal settles it. DOMAIN\user needs the NetBIOS name, which kad
+// can only guess from the DNS name before it is logged on; with a wrong guess the DC refuses a right
+// password with the same code as a wrong one. dcDomain is the domain the DC serves (from its
+// rootDSE, "" when not read): it replaces a --domain that is short or has a wrong suffix.
+func bindNames(cfg *model.ScanConfig, dcDomain string) (first, other string) {
 	u := strings.TrimSpace(cfg.Username)
-	if strings.Contains(u, "@") || strings.Contains(u, "\\") || cfg.Domain == "" {
-		return ""
+	if strings.Contains(u, "@") || strings.Contains(u, "\\") {
+		return u, ""
 	}
-	return u + "@" + cfg.Domain
+	label := func(d string) string { l, _, _ := strings.Cut(d, "."); return l }
+	down, domain := simpleBindUser(cfg), strings.TrimSuffix(cfg.Domain, ".")
+	if dcDomain != "" && (domain == "" || strings.EqualFold(label(domain), label(dcDomain))) {
+		domain = dcDomain
+	}
+	if !strings.Contains(domain, ".") {
+		return down, "" // the NetBIOS name of another domain
+	}
+	return u + "@" + domain, down
 }
 
-func isInvalidCredentials(err error) bool {
+// servedDomain reads the DNS name of the DC's domain from its rootDSE, which every DC shows
+// before a logon.
+func servedDomain(conn *ldap.Conn) string {
+	sr, err := conn.Search(&ldap.SearchRequest{Scope: ldap.ScopeBaseObject, Filter: "(objectClass=*)", Attributes: []string{"defaultNamingContext"}})
+	if err != nil || len(sr.Entries) == 0 {
+		return ""
+	}
+	return dnToFQDN(sr.Entries[0].GetAttributeValue("defaultNamingContext"))
+}
+
+// logonErrors says what the data code of a refused AD logon means.
+var logonErrors = map[string]string{
+	"525": "the DC does not know this user name",
+	"52e": "the user name or the password is wrong",
+	"530": "the account may not log on at this time",
+	"531": "the account may not log on from this computer",
+	"532": "the password has expired",
+	"533": "the account is disabled",
+	"701": "the account has expired",
+	"773": "the password must be changed first",
+	"775": "the account is locked out",
+}
+
+var logonCodeRe = regexp.MustCompile(`(?i)\bdata ([0-9a-f]{2,4})\b`)
+
+// logonCode returns the data code of a refused logon ("52e"), "" for any other error.
+func logonCode(err error) string {
 	var le *ldap.Error
-	return errors.As(err, &le) && le.ResultCode == ldap.LDAPResultInvalidCredentials
+	if !errors.As(err, &le) || le.ResultCode != ldap.LDAPResultInvalidCredentials {
+		return ""
+	}
+	if m := logonCodeRe.FindStringSubmatch(err.Error()); m != nil {
+		return strings.ToLower(m[1])
+	}
+	return ""
+}
+
+// passwordBind logs on with a password. The other form of the name is tried only when the DC says
+// it does not know the first: that counts against no account. Any other refusal has already cost
+// the account one failed logon, and a second would only bring it closer to a lockout.
+func passwordBind(conn *ldap.Conn, cfg *model.ScanConfig) error {
+	name, other := bindNames(cfg, servedDomain(conn))
+	err := conn.Bind(name, cfg.Password)
+	tried := fmt.Sprintf("%q", name)
+	hint := `; if the password is right, try --username DOMAIN\user with the NetBIOS name of the domain`
+	if strings.Contains(name, `\`) {
+		hint = "; if the password is right, try --username user@domain.fqdn"
+	}
+	if logonCode(err) == "525" && other != "" {
+		err = conn.Bind(other, cfg.Password)
+		tried += fmt.Sprintf(" and %q", other)
+		hint = "; check --username and --domain"
+	}
+	if err == nil {
+		return nil
+	}
+	code := logonCode(err)
+	if code != "52e" && code != "525" {
+		hint = "" // the DC knows the account
+	}
+	why := ""
+	if m := logonErrors[code]; m != "" {
+		why = m + ": "
+	}
+	return fmt.Errorf("LDAP bind failed: %s%w (tried %s%s)", why, err, tried, hint)
+}
+
+// validateTarget rejects a --domain or --server that cannot be a name to connect to. Such a value
+// used to end in an error of the TLS handshake.
+func validateTarget(cfg *model.ScanConfig) error {
+	bad := func(s string) bool { return strings.ContainsAny(s, "/\\:@[] \t\r\n") }
+	if d := strings.TrimSpace(cfg.Domain); d == "" || bad(d) {
+		return fmt.Errorf("--domain needs the DNS name of the domain, such as corp.local, not %q", cfg.Domain)
+	}
+	if cfg.Server == "" || net.ParseIP(cfg.Server) != nil {
+		return nil
+	}
+	if _, err := netip.ParseAddr(cfg.Server); err != nil && bad(cfg.Server) { // an IPv6 address may name an interface
+		return fmt.Errorf("--server needs the name or the IP address of a DC alone, not %q: kad uses the standard ports", cfg.Server)
+	}
+	return nil
 }
 
 // validateAuth rejects ambiguous or unusable credential combinations up front so a flag is never silently ignored.
@@ -144,7 +255,7 @@ func validateAuth(cfg *model.ScanConfig) error {
 		}
 	}
 	if cfg.CCachePath != "" {
-		if _, err := os.Stat(cfg.CCachePath); err != nil {
+		if _, err := krb.LoadCCache(cfg.CCachePath, time.Now()); err != nil {
 			return fmt.Errorf("--ccache: %w", err)
 		}
 		if cfg.Domain == "" {
@@ -160,6 +271,9 @@ func validateAuth(cfg *model.ScanConfig) error {
 	}
 	if hasPasswordCred(cfg) && cfg.Username == "" {
 		return errors.New("--password requires --username")
+	}
+	if cfg.Username != "" && kinds == 0 {
+		return errors.New("--username needs a credential: --password (-p '' for an empty one), --nthash, --ccache or --cert/--pfx; leave --username out for an anonymous scan")
 	}
 	return nil
 }
@@ -210,7 +324,7 @@ func dialAndBind(cfg *model.ScanConfig, server string, useTLS bool) (*ldap.Conn,
 			return nil, fmt.Errorf("%w: %v", errDial, err)
 		}
 	}
-	conn.SetTimeout(30 * time.Second)
+	conn.SetTimeout(ldapTimeout)
 	if err := bind(conn, cfg, server); err != nil {
 		conn.Close()
 		return nil, err
@@ -232,12 +346,20 @@ func bind(conn *ldap.Conn, cfg *model.ScanConfig, server string) error {
 			return err
 		}
 		defer cleanup()
+		cc, err := krb.LoadCCache(cfg.CCachePath, time.Now())
+		if err != nil {
+			return fmt.Errorf("--ccache: %w", err)
+		}
+		realm := krb.RealmHint(cc, cfg.Domain)
 		client, err := gssapi.NewClientFromCCache(cfg.CCachePath, confPath)
 		if err != nil {
-			return fmt.Errorf("kerberos ccache: %w", err)
+			return fmt.Errorf("kerberos ccache: %w%s", err, realm)
 		}
 		defer client.Close()
 		if err := conn.GSSAPIBind(client, "ldap/"+server, ""); err != nil {
+			if realm != "" {
+				return fmt.Errorf("kerberos bind: %w%s", err, realm)
+			}
 			return fmt.Errorf("kerberos bind: %w (if this is \"data 57\"/AcceptSecurityContext, the DC may enforce an LDAP SASL security layer that this client's GSSAPI negotiation does not request; verify with 'ldapsearch -Y GSSAPI' - a nonzero SASL SSF confirms it, and there is no workaround via this client's Kerberos path)", err)
 		}
 	case cfg.NTHash != "":
@@ -250,18 +372,7 @@ func bind(conn *ldap.Conn, cfg *model.ScanConfig, server string) error {
 			return fmt.Errorf("NTLM blank-password bind failed: %w (if NTLM is disabled on this DC, use --password or --ccache instead)", err)
 		}
 	case cfg.Password != "":
-		user := simpleBindUser(cfg)
-		err := conn.Bind(user, cfg.Password)
-		if err != nil && isInvalidCredentials(err) {
-			if upn := upnBindUser(cfg); upn != "" && upn != user {
-				if err2 := conn.Bind(upn, cfg.Password); err2 == nil {
-					return nil
-				}
-			}
-		}
-		if err != nil {
-			return fmt.Errorf("LDAP bind failed: %w (tried %q; some hardened DCs reject the down-level DOMAIN\\user form - pass --username in UPN form, e.g. user@domain.fqdn, to rule that out)", err, user)
-		}
+		return passwordBind(conn, cfg)
 	}
 	return nil
 }

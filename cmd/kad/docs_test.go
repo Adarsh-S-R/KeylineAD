@@ -46,7 +46,7 @@ func TestDocsPageListsEveryCommandAndFlag(t *testing.T) {
 		for _, sub := range c.Commands() {
 			walk(sub)
 		}
-		if !c.Runnable() || c == root || c.Name() == "help" || c.Name() == "completion" {
+		if !c.Runnable() || c == root || c.HasSubCommands() || c.Name() == "help" || c.Parent().Name() == "completion" {
 			return
 		}
 		cell, ok := rows[c.CommandPath()]

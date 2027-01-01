@@ -89,7 +89,7 @@ cd KeylineAD
 go build ./cmd/kad
 ```
 
-Go 1.21 or newer works; it downloads the Go version this project needs by itself. `kad` lands in `$(go env GOPATH)/bin`, so add that folder to your `PATH` if the command is not found.
+Go 1.21 or newer works: with the default setting `GOTOOLCHAIN=auto`, the `go` command downloads the Go version this project's `go.mod` asks for by itself. Some repackaged Go builds, such as a Linux distribution's package, may set `GOTOOLCHAIN=local` in `$GOROOT/go.env`, and then only the installed version is used and an older one fails to build kad. Check with `go env GOTOOLCHAIN`; if it says `local`, run the command as `GOTOOLCHAIN=auto go install ...` or install Go from go.dev. `kad` lands in `$(go env GOPATH)/bin`, so add that folder to your `PATH` if the command is not found.
 
 ### 2. Scan a domain
 
@@ -168,7 +168,7 @@ ssh -L 8080:127.0.0.1:8080 user@jumpbox
 | :--- | :--- |
 | **Collection** | LDAP, SYSVOL and ADCS on every standard scan. `--profile full` adds DC and CA probes, `--all-acls` every object's permissions, `--sweep-hosts` sessions and local groups, `--search-shares` passwords in files on network shares |
 | **Offline input** | SharpHound / BloodHound CE, AD Explorer snapshots and DC event logs (`--evtx`) |
-| **Posture rules** | 202-rule catalog (197 implemented), scored 0-100. Missing data is reported as `NotEvaluable`, never as a pass |
+| **Posture rules** | 219-rule catalog (218 implemented), scored 0-100. Missing data is reported as `NotEvaluable`, never as a pass |
 | **Rule coverage** | Kerberos, ADCS (`ESC1`-`ESC11`, `ESC13`-`ESC17`), delegation, dMSA, GPO and SYSVOL, NTLM relay, missing patches, hybrid identity, SCCM |
 | **Attack graph** | Tier-0 paths with no hop limit, ranked by likelihood, plus choke points and Linux/Windows abuse commands per edge |
 | **Cypher** | Built-in query engine with 15 presets, no Neo4j |
@@ -206,7 +206,7 @@ Run `kad <command> --help` for every flag. Databases written by v0.3.0 or later 
 
 - **Validate on a lab domain first.** Rules are tested against fixtures and public samples; several newer collectors, certificate logon and `kad kerberoast` have not yet run against a live domain.
 - **Some checks need extra collection.** CA, DC and patch checks need `--profile full`; relay paths and host edges also need `--sweep-hosts`.
-- **Five rules are not implemented** and always report `NotEvaluable`.
+- **One rule is not implemented** (Entra Conditional Access) and always reports `NotEvaluable`.
 - **Likelihoods are estimates** for ranking paths, not measured probabilities.
 
 Details are in the [reference](docs/reference.md#known-limitations).
@@ -217,7 +217,7 @@ Details are in the [reference](docs/reference.md#known-limitations).
 
 Run KeylineAD only against environments you own or are explicitly authorized to assess. Scan output contains sensitive directory data: store `*.db` files, reports, and BloodHound archives securely and never share them unscrubbed.
 
-**REST API:** the `kad ui` API has no authentication and includes destructive operations (delete/clear scans, edit findings) and a BloodHound CE push endpoint that will POST scan data to any caller-supplied URL. It refuses to bind outside loopback by default (set `KEYLINEAD_ALLOW_REMOTE=1` only once you've put it behind your own auth/reverse proxy). To block DNS rebinding, it only answers requests whose `Host` header is `localhost` or a loopback address; on a remote bind it also accepts the listen host (or, for `0.0.0.0`/`::`, the machine's interface addresses and hostname), and `KEYLINEAD_ALLOWED_HOSTS=name1,name2` adds more, such as a reverse proxy's hostname.
+**REST API:** the `kad ui` API has no authentication and includes destructive operations (delete/clear scans, edit findings) and a BloodHound CE push endpoint that will POST scan data to any caller-supplied URL. It refuses to bind outside loopback by default (set `KEYLINEAD_ALLOW_REMOTE=1` only once you've put it behind your own auth/reverse proxy). To block DNS rebinding, it only answers requests whose `Host` header is `localhost` or a loopback address; on a remote bind it also accepts the listen host (or, for `0.0.0.0`/`::`, the machine's interface addresses and hostname), and `KEYLINEAD_ALLOWED_HOSTS=name1,name2` adds more, such as a reverse proxy's hostname. A browser write (analyze, edit, delete, push) must come from the page's own origin or from one of those names on its default port (`https://name` on 443 or `http://name` on 80); for another port or a fixed scheme write the entry as `https://name:8443`. Interface addresses that a wildcard bind adds never count as such an origin.
 
 **AI brief:** the executive brief is off unless you ask for it with `--ai-brief` (or `KEYLINEAD_AI_REPORT=1`). It then needs `GEMINI_API_KEY` (from the environment, or a `.env` file in the current working directory only) and sends the domain name, score, finding counts and built-in rule names and severities to Google's Gemini API; analyst-written custom findings and directory data are never sent. The brief is labelled as AI-generated in the report.
 

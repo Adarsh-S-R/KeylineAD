@@ -46,6 +46,17 @@ func tlObjects(list []model.AuthUse, label func(model.AuthUse) string) []model.A
 	return out
 }
 
+// tlTruncated adds a line for the events a truncated list does not show. The log reader keeps a
+// bounded number of sources per list, so a list can be cut short; such a list is never clean.
+func tlTruncated(t *model.EventTelemetry, list string, out []model.AffectedObject) []model.AffectedObject {
+	n := t.Truncated[list]
+	if n <= 0 {
+		return out
+	}
+	return append(out, model.AffectedObject{Type: "event", DisplayName: fmt.Sprintf(
+		"%d more event(s) from other sources not listed: the logs held more sources than kad keeps per list", n)})
+}
+
 // tlCheckLegacyAuth: NTLMv1 or LM logons in the Security log (4624 LmPackageName). NTLMv1
 // responses can be cracked or turned into the account's NT hash.
 func tlCheckLegacyAuth(data *model.ScanData) model.CheckResult {
@@ -56,12 +67,21 @@ func tlCheckLegacyAuth(data *model.ScanData) model.CheckResult {
 	if t.LogonEvents == 0 {
 		return notEvaluable("the event logs given hold no logon events (4624)")
 	}
-	if len(t.LegacyAuth) == 0 {
+	out := tlTruncated(t, "legacyAuth", tlObjects(t.LegacyAuth, func(u model.AuthUse) string {
+		return fmt.Sprintf("%s from %s used %s on %s", orDash(u.User), orDash(u.Source), u.Detail, orDash(u.Computer))
+	}))
+	if len(out) == 0 {
 		return secure()
 	}
-	return vulnerable(len(t.LegacyAuth), tlObjects(t.LegacyAuth, func(u model.AuthUse) string {
-		return fmt.Sprintf("%s from %s used %s on %s", orDash(u.User), orDash(u.Source), u.Detail, orDash(u.Computer))
-	})...)
+	return vulnerable(tlCount(t.LegacyAuth, out), out...)
+}
+
+// tlCount is the number of sources listed, or 1 when only the truncation line is there.
+func tlCount(list []model.AuthUse, out []model.AffectedObject) int {
+	if len(list) > 0 {
+		return len(list)
+	}
+	return len(out)
 }
 
 // tlCheckInsecureLDAPBinds: clients that bind to LDAP without signing, with cleartext simple
@@ -78,6 +98,7 @@ func tlCheckInsecureLDAPBinds(data *model.ScanData) model.CheckResult {
 	out := tlObjects(t.InsecureLDAPBinds, func(u model.AuthUse) string {
 		return fmt.Sprintf("%s from %s: %s on %s", orDash(u.User), orDash(u.Source), u.Detail, orDash(u.Computer))
 	})
+	out = tlTruncated(t, "insecureLdapBinds", out)
 	if len(out) == 0 && (t.UnsignedLDAPSimple > 0 || t.UnsignedLDAPSASL > 0) {
 		out = append(out, model.AffectedObject{Type: "event", DisplayName: fmt.Sprintf(
 			"event 2887: %d simple bind(s) without TLS and %d unsigned SASL bind(s)%s; raise LDAP Interface Events logging to 2 for client details (event 2889)",
@@ -96,10 +117,11 @@ func tlCheckKerberosRC4(data *model.ScanData) model.CheckResult {
 	if t == nil {
 		return notEvaluable("needs the DCs' System event logs (KDCSVC events 201-209); pass exported .evtx files with --evtx")
 	}
-	if len(t.KerberosRC4) > 0 {
-		return vulnerable(len(t.KerberosRC4), tlObjects(t.KerberosRC4, func(u model.AuthUse) string {
-			return fmt.Sprintf("%s: %s, service %s on %s", u.Detail, orDash(u.User), orDash(u.Source), orDash(u.Computer))
-		})...)
+	out := tlTruncated(t, "kerberosRc4", tlObjects(t.KerberosRC4, func(u model.AuthUse) string {
+		return fmt.Sprintf("%s: %s, service %s on %s", u.Detail, orDash(u.User), orDash(u.Source), orDash(u.Computer))
+	}))
+	if len(out) > 0 {
+		return vulnerable(tlCount(t.KerberosRC4, out), out...)
 	}
 	if t.KDCEvents == 0 {
 		return notEvaluable("no Kerberos Key Distribution Center events in the logs given (export the DCs' System log; events 201-209 need DCs with the 2026 RC4 audit updates)")

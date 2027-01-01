@@ -23,6 +23,24 @@ import (
 // ProbeConfig holds settings for network probes.
 type ProbeConfig struct {
 	Timeout time.Duration
+	// logonRefused is set once a DC has refused the scan's name or password on a probe bind.
+	// Every further bind would be another failed logon, so none is sent. Nil: not shared.
+	logonRefused *bool
+}
+
+func (p ProbeConfig) skipBind() bool { return p.logonRefused != nil && *p.logonRefused }
+
+// noteRefusedLogon reports whether err counted against the account as a bad name or password, and
+// remembers it. 80090302 (NTLM not supported) and 80090346 (channel binding) are not that.
+func (p ProbeConfig) noteRefusedLogon(err error) bool {
+	if !ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) ||
+		contains(err.Error(), "80090302") || contains(err.Error(), "80090346") {
+		return false
+	}
+	if p.logonRefused != nil {
+		*p.logonRefused = true
+	}
+	return true
 }
 
 func defaultProbeConfig() ProbeConfig {
@@ -40,6 +58,7 @@ func (c *Client) RunProbes(dcs []model.DomainController, cfg model.ScanConfig) [
 // otherwise its probe fields stay nil (not probed) rather than carrying another DC's results.
 func (c *Client) RunDCProbes(dcs []model.DomainController, cfg model.ScanConfig) ([]model.DomainController, int) {
 	pcfg := defaultProbeConfig()
+	pcfg.logonRefused = new(bool)
 	probed := 0
 	for i := range dcs {
 		if dcs[i].AzureADKerberos {
@@ -317,6 +336,18 @@ func readCertMapping(cli fpRegReader, hklm [20]byte, dc *model.DomainController)
 	dc.CertMappingRead = kdc && schannel
 }
 
+// readLDAPSigning reads LDAPServerIntegrity from the NTDS parameters key when the bind probe gave
+// no answer; the probe shows what the DC does, so its answer stays. A value that could not be read
+// leaves the setting unknown.
+func readLDAPSigning(cli fpRegReader, ntdsKey [20]byte, dc *model.DomainController) {
+	if dc.LDAPSigningEnforced != nil {
+		return
+	}
+	if v, collected := fpQueryOptDword(cli, ntdsKey, "LDAPServerIntegrity"); collected {
+		dc.LDAPSigningEnforced = colLDAPSigningFromRegistry(v, dc.OSBuild)
+	}
+}
+
 func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 	cli, err := openWinRegPipe(share)
 	if err != nil {
@@ -363,6 +394,7 @@ func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 				dc.SDPropInterval = &v
 			}
 		}
+		readLDAPSigning(cli, ntdsKey, dc)
 		cli.closeKey(ntdsKey)
 	}
 
@@ -377,10 +409,7 @@ func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 				dc.NoLMHash = &b
 			}
 		}
-		if val, rc, err := cli.queryDword(lsaKey, "LmCompatibilityLevel"); err == nil && rc == 0 {
-			v := int(val)
-			dc.LMCompatibilityLevel = &v
-		}
+		readLMCompatibility(cli, lsaKey, dc)
 		if val, rc, err := cli.queryDword(lsaKey, "RestrictAnonymous"); err == nil {
 			switch rc {
 			case 0:
@@ -413,6 +442,20 @@ func probeDCWinReg(share *smb2.Share, dc *model.DomainController) {
 			}
 		}
 		cli.closeKey(secKey)
+	}
+}
+
+// readLMCompatibility reads LmCompatibilityLevel. A value that is not there is an answer too: the
+// DC then uses the Windows default.
+func readLMCompatibility(cli fpRegReader, lsaKey [20]byte, dc *model.DomainController) {
+	val, rc, err := cli.queryDword(lsaKey, "LmCompatibilityLevel")
+	if err != nil || (rc != 0 && rc != errFileFound) {
+		return
+	}
+	dc.LMCompatibilityRead = true
+	if rc == 0 {
+		v := int(val)
+		dc.LMCompatibilityLevel = &v
 	}
 }
 
@@ -617,12 +660,22 @@ var defaultShares = map[string]bool{
 	"netlogon": true, "sysvol": true,
 }
 
+// errNoCredsRefused: the server answered and refused both the null session and Guest at logon,
+// so nothing can be reached without credentials. That is an answer, unlike a network error.
+var errNoCredsRefused = errors.New("server refused both a null session and the Guest account")
+
 // dialNoCredsSMB tries a true null session (empty username, the classic RestrictAnonymous=0
 // bypass used by `nxc smb -u ” -p ”`) first, then falls back to the Guest account (blank
 // password) if the server rejects it. These are two independently-configurable exposures -
 // a DC can block one while still allowing the other - so both must be tried, not just Guest.
+// When the server refuses both at logon the error is errNoCredsRefused.
 func dialNoCredsSMB(ctx context.Context, host string, timeout time.Duration) (*smb2.Session, error) {
-	addr := net.JoinHostPort(host, "445")
+	return dialNoCredsSMBAddr(ctx, net.JoinHostPort(host, "445"), timeout)
+}
+
+func dialNoCredsSMBAddr(ctx context.Context, addr string, timeout time.Duration) (*smb2.Session, error) {
+	refused := 0
+	var lastErr error
 	for _, user := range []string{"", "Guest"} {
 		conn, err := net.DialTimeout("tcp", addr, timeout)
 		if err != nil {
@@ -637,8 +690,51 @@ func dialNoCredsSMB(ctx context.Context, host string, timeout time.Duration) (*s
 			return sess, nil
 		}
 		conn.Close()
+		lastErr = err
+		if isSMBLogonRefused(err) {
+			refused++
+		}
 	}
-	return nil, errors.New("neither null session nor Guest account was accepted")
+	if refused == 2 {
+		return nil, errNoCredsRefused
+	}
+	return nil, fmt.Errorf("neither null session nor Guest account was accepted: %w", lastErr)
+}
+
+// isSMBLogonRefused reports whether a session setup failed because the server refused the
+// logon (bad or disabled account, access denied), not because of the network or the protocol.
+func isSMBLogonRefused(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrPermission) { // STATUS_ACCESS_DENIED
+		return true
+	}
+	// NTSTATUS codes of a refused logon, with the start of the text go-smb2 prints for each.
+	refusals := map[uint32]string{
+		0xC000006D: "The attempted logon is invalid",                      // STATUS_LOGON_FAILURE
+		0xC000006E: "Indicates a referenced user name and authentication", // STATUS_ACCOUNT_RESTRICTION
+		0xC0000072: "The referenced account is currently disabled",        // STATUS_ACCOUNT_DISABLED
+		0xC0000022: "{Access Denied}",                                     // STATUS_ACCESS_DENIED
+		0xC000015B: "A user has requested a type of logon",                // STATUS_LOGON_TYPE_NOT_GRANTED
+		0xC0000234: "The user account has been automatically locked",      // STATUS_ACCOUNT_LOCKED_OUT
+	}
+	var respErr *smb2.ResponseError
+	if errors.As(err, &respErr) {
+		_, ok := refusals[respErr.Code]
+		return ok
+	}
+	// A refusal of the first session setup message comes back as an InvalidResponseError
+	// ("expected status: ..., got <text>") that carries only the status text.
+	var invErr *smb2.InvalidResponseError
+	if errors.As(err, &invErr) && strings.HasPrefix(invErr.Message, "expected status:") {
+		for _, text := range refusals {
+			if strings.Contains(invErr.Message, "got "+text) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // probeGuestShares opens a no-credentials SMB session (true null session, or Guest as a
@@ -650,9 +746,18 @@ func dialNoCredsSMB(ctx context.Context, host string, timeout time.Duration) (*s
 func probeGuestShares(host string, cfg ProbeConfig) (*[]string, *[]string) {
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 	defer cancel()
-	sess, err := dialNoCredsSMB(ctx, host, cfg.Timeout)
+	return guestSharesAt(ctx, net.JoinHostPort(host, "445"), cfg)
+}
+
+func guestSharesAt(ctx context.Context, addr string, cfg ProbeConfig) (*[]string, *[]string) {
+	sess, err := dialNoCredsSMBAddr(ctx, addr, cfg.Timeout)
+	if errors.Is(err, errNoCredsRefused) {
+		// The DC answered and refused both: no share is open without credentials.
+		readable, writable := []string{}, []string{}
+		return &readable, &writable
+	}
 	if err != nil {
-		return nil, nil // no no-creds session available: nothing learned either way
+		return nil, nil // not reached, or no answer either way: nothing learned
 	}
 	defer sess.Logoff()
 
@@ -897,47 +1002,96 @@ func probeCertSrvNTLM(client *http.Client, url string) *bool {
 	return &f
 }
 
-// probeLDAPSigning tries an unsigned LDAP bind and checks if it's rejected.
+// probeLDAPSigning tries an unsigned LDAP bind on 389 and checks if it's rejected.
 // If the server accepts it, signing is not enforced.
 func probeLDAPSigning(host string, cfg model.ScanConfig, pcfg ProbeConfig) *bool {
+	return probeLDAPSigningAddr(net.JoinHostPort(host, "389"), cfg, pcfg)
+}
+
+// probeLDAPSigningAddr binds over plain LDAP at addr with NTLM and no signing or sealing, as the
+// channel-binding probe does over LDAPS: a DC that requires LDAP signing answers
+// strongerAuthRequired (00002028). The NTLM authentication of the scan account crosses the
+// network unencrypted and unsigned, so anyone on the path can relay it or crack it offline. It
+// is therefore sent only with --insecure-ldap, for password and NT-hash scans alike, the same
+// rule the main bind follows; without the flag nothing is sent and the DC's LDAPServerIntegrity
+// registry value or its GPOs decide. A DC that refuses the NTLM (Sicily) bind outright, such as
+// Samba or a DC with NTLM disabled, gives no answer, so a simple bind, which sends the password
+// in clear, is tried instead.
+func probeLDAPSigningAddr(addr string, cfg model.ScanConfig, pcfg ProbeConfig) *bool {
+	if !cfg.InsecureLDAP {
+		return nil
+	}
 	// An anonymous bind succeeds whether or not signing is required, so it proves nothing.
-	// Authenticated simple or NTLM-without-sealing binds on tcp/389 return strongerAuthRequired (00002028) when signing is enforced.
-	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") {
+	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") || pcfg.skipBind() {
 		return nil
 	}
-	// The simple-bind branch below sends the real password over plaintext LDAP:389 by design (it
-	// has to, to observe whether the DC rejects an unsigned bind); only run it with --insecure-ldap.
-	// The NTHash branch sends an NTLM challenge-response, not a reusable cleartext password, so it
-	// is not gated the same way.
-	if cfg.NTHash == "" && !cfg.InsecureLDAP {
-		return nil
+	verdict := func(err error) *bool {
+		switch {
+		case err == nil:
+			notRequired := false
+			return &notRequired
+		case isLDAPSigningError(err):
+			required := true
+			return &required
+		}
+		return nil // bad credentials, NTLM refused or another failure: do not guess
 	}
-	conn, err := ldap.DialURL(fmt.Sprintf("ldap://%s", net.JoinHostPort(host, "389")),
-		ldap.DialWithDialer(&net.Dialer{Timeout: pcfg.Timeout}))
+	dial := func() (*ldap.Conn, error) {
+		conn, err := ldap.DialURL("ldap://"+addr, ldap.DialWithDialer(&net.Dialer{Timeout: pcfg.Timeout}))
+		if err != nil {
+			return nil, err
+		}
+		conn.SetTimeout(pcfg.Timeout)
+		return conn, nil
+	}
+
+	conn, err := dial()
 	if err != nil {
 		return nil
 	}
-	defer conn.Close()
-	conn.SetTimeout(pcfg.Timeout)
-
 	if cfg.NTHash != "" {
 		h, herr := normalizeNTHash(cfg.NTHash)
 		if herr != nil {
+			conn.Close()
 			return nil
 		}
 		err = conn.NTLMBindWithHash(netbiosDomain(&cfg), ntlmBindUser(&cfg), h)
 	} else {
-		err = conn.Bind(simpleBindUser(&cfg), cfg.Password)
+		err = conn.NTLMBind(netbiosDomain(&cfg), ntlmBindUser(&cfg), cfg.Password)
 	}
-	switch {
-	case err == nil:
-		notRequired := false
-		return &notRequired
-	case isLDAPSigningError(err):
-		required := true
-		return &required
+	conn.Close()
+	if r := verdict(err); r != nil || pcfg.noteRefusedLogon(err) || cfg.NTHash != "" {
+		return r
 	}
-	return nil // bad credentials or another failure: do not guess
+
+	// The user accepted a cleartext password on 389 (--insecure-ldap), so a simple bind on a new
+	// connection still answers on DCs that do not take NTLM binds.
+	conn, err = dial()
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	name, _ := bindNames(&cfg, "") // the name the main logon tries first
+	err = conn.Bind(name, cfg.Password)
+	pcfg.noteRefusedLogon(err)
+	return verdict(err)
+}
+
+// colLDAPSigningFromRegistry reads the DC's LDAPServerIntegrity (NTDS\Parameters; nil when
+// the value is absent). 2 requires signing on any build. On a build before Windows Server 2025
+// (26100) anything else, the default 1 included, does not. Server 2025 has a separate
+// enforcement setting, and on an unknown build the default cannot be told, so there only 2
+// decides and the result is otherwise unknown (nil).
+func colLDAPSigningFromRegistry(v *uint32, osBuild string) *bool {
+	if v != nil && *v >= 2 {
+		t := true
+		return &t
+	}
+	if b, ok := patchlevel.ParseBuild(osBuild); ok && b.Build < 26100 {
+		f := false
+		return &f
+	}
+	return nil
 }
 
 func isLDAPSigningError(err error) bool {
@@ -953,7 +1107,7 @@ func isLDAPSigningError(err error) bool {
 // probeLDAPSChannelBinding probes LDAPS channel binding requirement.
 // Connects with TLS and tries NTLM bind (without channel binding token); 80090346 indicates CBT is enforced.
 func probeLDAPSChannelBinding(host string, cfg model.ScanConfig, pcfg ProbeConfig) *bool {
-	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") {
+	if cfg.Username == "" || (cfg.Password == "" && cfg.NTHash == "") || pcfg.skipBind() {
 		return nil
 	}
 	tlsCfg := &tls.Config{
@@ -988,51 +1142,72 @@ func probeLDAPSChannelBinding(host string, cfg model.ScanConfig, pcfg ProbeConfi
 		enforced := true
 		return &enforced
 	}
+	pcfg.noteRefusedLogon(err)
 	return nil
 }
 
-// probeSMBSigning connects to port 445 and reads the Negotiate Response flags.
+// probeSMBSigning connects to port 445 and reads the signing flag of the SMB2 NEGOTIATE response.
 func probeSMBSigning(host string, cfg ProbeConfig) *bool {
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:445", host), cfg.Timeout)
+	return probeSMBSigningAddr(net.JoinHostPort(host, "445"), cfg)
+}
+
+// maxSMB2NegotiateReply bounds the NEGOTIATE response read (it carries a security blob and, for
+// 3.1.1, negotiate contexts; a few KB in practice).
+const maxSMB2NegotiateReply = 64 << 10
+
+// probeSMBSigningAddr sends an SMB2 NEGOTIATE offering 2.0.2 to 3.0.2 and returns whether the
+// server requires signing. Only a successful NEGOTIATE response is read: an error reply (for
+// example STATUS_NOT_SUPPORTED with an SMB2 ERROR body) or anything else that is not a
+// well-formed NEGOTIATE response gives nil (unknown), never "signing not required".
+func probeSMBSigningAddr(addr string, cfg ProbeConfig) *bool {
+	conn, err := net.DialTimeout("tcp", addr, cfg.Timeout)
 	if err != nil {
 		return nil
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(cfg.Timeout))
+	_ = conn.SetDeadline(time.Now().Add(cfg.Timeout))
 
-	// SMB2 Negotiate Request
-	neg := buildSMB2NegotiateRequest()
-	if _, err := conn.Write(neg); err != nil {
+	if _, err := conn.Write(buildSMB2NegotiateRequest()); err != nil {
 		return nil
 	}
-
-	// Read response - at least 72 bytes for SMB2 header + negotiate body
-	buf := make([]byte, 512)
-	n, err := conn.Read(buf)
-	if err != nil || n < 72 {
+	nb := make([]byte, 4)
+	if _, err := io.ReadFull(conn, nb); err != nil {
 		return nil
 	}
-
-	// SMB2 header starts at byte 4 (after NetBIOS session header)
-	// SecurityMode is at offset 70 from start of NetBIOS layer (4 header + 64 SMB2 header + 2 StructureSize = 70)
-	// SMB2_NEGOTIATE_RESPONSE: StructureSize(2) + DialectRevision(2) + NegotiateContextCount(2) + ServerGuid(16)
-	// + Capabilities(4) + MaxTransactSize(4) + MaxReadSize(4) + MaxWriteSize(4) + ... SecurityMode at offset 70
-
-	// Find SMB2 header marker \xFE SMB
-	for i := 0; i < n-4; i++ {
-		if buf[i] == 0xFE && buf[i+1] == 'S' && buf[i+2] == 'M' && buf[i+3] == 'B' {
-			// SecurityMode is at SMB2 header offset 2 from end of header
-			// SMB2 Negotiate Response body starts at i+64
-			bodyStart := i + 64
-			if bodyStart+4 <= n {
-				secMode := binary.LittleEndian.Uint16(buf[bodyStart+2 : bodyStart+4])
-				// SMB2_NEGOTIATE_SIGNING_REQUIRED = 0x0002
-				required := secMode&0x0002 != 0
-				return &required
-			}
-		}
+	// NetBIOS session message: type 0, 24-bit length.
+	length := int(binary.BigEndian.Uint32(nb) & 0x00FFFFFF)
+	if nb[0] != 0 || length < 64 || length > maxSMB2NegotiateReply {
+		return nil
 	}
-	return nil
+	msg := make([]byte, length)
+	if _, err := io.ReadFull(conn, msg); err != nil {
+		return nil
+	}
+	return parseSMB2NegotiateSigning(msg)
+}
+
+// parseSMB2NegotiateSigning reads SecurityMode from an SMB2 NEGOTIATE response (the message after
+// the NetBIOS header). It checks the protocol id, a success status, the NEGOTIATE command, the
+// response flag and the body's StructureSize (65) first; nil when any of them is off.
+func parseSMB2NegotiateSigning(msg []byte) *bool {
+	const hdrLen = 64
+	if len(msg) < hdrLen || msg[0] != 0xFE || msg[1] != 'S' || msg[2] != 'M' || msg[3] != 'B' {
+		return nil
+	}
+	status := binary.LittleEndian.Uint32(msg[8:12])
+	command := binary.LittleEndian.Uint16(msg[12:14])
+	flags := binary.LittleEndian.Uint32(msg[16:20])
+	if status != 0 || command != 0 || flags&0x1 == 0 { // STATUS_SUCCESS, NEGOTIATE, SERVER_TO_REDIR
+		return nil
+	}
+	body := msg[hdrLen:]
+	// StructureSize 65 is the 64 fixed bytes plus a variable security buffer.
+	if len(body) < 64 || binary.LittleEndian.Uint16(body[0:2]) != 65 {
+		return nil
+	}
+	secMode := binary.LittleEndian.Uint16(body[2:4])
+	required := secMode&0x0002 != 0 // SMB2_NEGOTIATE_SIGNING_REQUIRED
+	return &required
 }
 
 // probeSMBv1 reports whether the server still speaks SMB1. It sends an SMB1 NEGOTIATE that
@@ -1106,10 +1281,12 @@ func colSMB1PickedNTLM(resp []byte) *bool {
 
 // SMB2 Negotiate request builder
 func buildSMB2NegotiateRequest() []byte {
-	// Minimal SMB2 NEGOTIATE (dialect 0x0300 = SMB 3.0)
+	// Minimal SMB2 NEGOTIATE offering SMB 2.0.2, 2.1, 3.0 and 3.0.2, so hosts that stop at 2.1
+	// (Windows 7, Server 2008 R2) answer with a real NEGOTIATE response too. 3.1.1 is left out:
+	// it needs negotiate contexts, and the signing flag is the same on any dialect.
 	smb2Body := []byte{
 		0x24, 0x00, // StructureSize = 36
-		0x01, 0x00, // DialectCount = 1
+		0x04, 0x00, // DialectCount = 4
 		0x01, 0x00, // SecurityMode = signing enabled (0x01)
 		0x00, 0x00, // Reserved
 		0x00, 0x00, 0x00, 0x00, // Capabilities
@@ -1117,7 +1294,10 @@ func buildSMB2NegotiateRequest() []byte {
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // ClientStartTime
-		0x00, 0x03, // Dialect = SMB 3.0.0
+		0x02, 0x02, // SMB 2.0.2
+		0x10, 0x02, // SMB 2.1
+		0x00, 0x03, // SMB 3.0
+		0x02, 0x03, // SMB 3.0.2
 	}
 
 	smb2Header := []byte{

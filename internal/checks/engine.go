@@ -2,6 +2,7 @@ package checks
 
 import (
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +32,10 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 		metaMap[m.TestID] = m
 	}
 
+	beginRunCache()
+	defer endRunCache()
 	var results []model.CheckResult
+	var gaps *gpoFileGaps
 	for _, meta := range config.AllChecks() {
 		fn, ok := Registry[meta.TestID]
 		if !ok {
@@ -57,7 +61,30 @@ func RunAll(data *model.ScanData) []model.CheckResult {
 			// and many would report a false "Secure" instead of "nothing was actually collected".
 			result = model.CheckResult{Outcome: model.OutcomeNotEvaluable, NotEvaluableReason: "no scan data collected (domain info missing)"}
 		} else {
-			result = evaluate(meta.TestID, fn, data)
+			result = evaluateVisible(meta.TestID, fn, data)
+			// An import can hold one kind of object on purpose (a CA, say), and rules about it stand.
+			if result.Outcome == model.OutcomeSecure && !data.HasDirectory() && !fromBloodHound(data) {
+				result = notEvaluable("the data holds no users, groups, computers or domain controllers")
+			}
+			if result.Outcome == model.OutcomeSecure {
+				if reason := missingObjects(meta.TestID, data); reason != "" {
+					result = notEvaluable(reason)
+				}
+			}
+			if result.Outcome == model.OutcomeSecure {
+				if reason := unreadACLs(meta.TestID, data); reason != "" {
+					result = notEvaluable(reason)
+				}
+			}
+			if result.Outcome != model.OutcomeNotEvaluable && covKnown(data) && data.Coverage.SysvolPolicyCut {
+				if gaps == nil {
+					gaps = newGPOFileGaps(data)
+				}
+				if result.Outcome == model.OutcomeSecure && gaps.matter(meta.TestID, fn) ||
+					result.Outcome == model.OutcomeVulnerable && gaps.couldFix(meta.TestID, fn) {
+					result = notEvaluable(sysvolCutReason(data))
+				}
+			}
 		}
 		// Fill metadata from catalog
 		result.TestID = meta.TestID
@@ -93,6 +120,17 @@ func notEvaluable(reason string) model.CheckResult {
 		Outcome:            model.OutcomeNotEvaluable,
 		NotEvaluableReason: reason,
 	}
+}
+
+// sortObjects orders objects that came out of a map. Two domains can hold the same name, so the DN
+// decides between equal ones.
+func sortObjects(objs []model.AffectedObject) {
+	sort.Slice(objs, func(i, j int) bool {
+		if objs[i].DisplayName != objs[j].DisplayName {
+			return objs[i].DisplayName < objs[j].DisplayName
+		}
+		return objs[i].DN < objs[j].DN
+	})
 }
 
 func accountObj(a model.Account) model.AffectedObject {
@@ -393,6 +431,18 @@ func r1MemberSID(data *model.ScanData, m string) string {
 		}
 	}
 	return ""
+}
+
+// aclPrincipalName names the principal of an ACE: the name the resolver gave it, or else the
+// name of the scanned object or well-known SID it is, and the SID only when nothing names it.
+func aclPrincipalName(data *model.ScanData, sid, resolved string) string {
+	if resolved != "" && resolved != sid {
+		return resolved
+	}
+	if n := r1MemberName(data, sid); n != "" {
+		return n
+	}
+	return sid
 }
 
 // r1MemberName gives a readable name for a member DN/SID.

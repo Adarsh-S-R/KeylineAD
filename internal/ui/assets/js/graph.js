@@ -1,4 +1,4 @@
-import { state, qs, el, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
+import { state, qs, setNodeField, nodeQuery, el, makeActivatable, themeVar, api, showToast, renderCopyCodeBlock, buildEmptyNotice, setContainerLoader, withBusy } from "./state.js";
 import { getEdgeIntel } from "./edge-intel.js";
 import { renderChecks, renderSteps, renderNotes } from "./edge-panel.js";
 import { EDGE_FAMILIES, EDGE_FAMILY_COLORS, NODE_COLORS, edgeFamily, isDangerEdge, shortEdgeLabel, nodeDisplayKind, propLabel, formatPropValue } from "./ad-meta.js";
@@ -19,6 +19,19 @@ let contextTargetNode = null;
 // so a keyboard-only user can tell which node is "current" without a mouse. Drawn as its own ring.
 let kbFocusNodeId = null;
 let lastA11yText = "";
+// Answers can arrive in any order. viewTurn counts the requests for the canvas (views, queries, path
+// searches) and panelTurn what the details panel was last told to show: an older answer is dropped.
+let viewTurn = 0;
+let panelTurn = 0;
+
+// newView starts a request for the canvas. It returns functions that tell whether another one was
+// started since (its loading notice stays) and whether the answer still fits what is on screen.
+function newView() {
+  const turn = ++viewTurn;
+  const scanId = state.activeScanId;
+  const last = () => turn === viewTurn;
+  return { last, wanted: () => last() && state.activeScanId === scanId };
+}
 
 function cancelCameraMotions() {
   if (camAnimFrame) {
@@ -138,7 +151,7 @@ export async function loadSavedQueries() {
         const item = el("div", "path-item");
         item.appendChild(el("div", "choke-title", q.name));
         item.appendChild(el("div", "choke-sub", `${q.category} · ${q.description}`));
-        item.addEventListener("click", () => {
+        makeActivatable(item, () => {
           qs("cypherInput").value = q.cypher;
           runCypher(q.cypher);
         });
@@ -171,10 +184,22 @@ export async function loadSavedQueries() {
   } catch (_) {}
 }
 
-export async function loadGraphSummary() {
-  if (!state.activeScanId) return;
+// loadDCs fetches the scan's domain controllers once. The view on screen may hold none of them.
+async function loadDCs() {
+  const scanId = state.activeScanId;
+  if (state.graphDCs.scanId === scanId) return;
   try {
-    const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes?limit=40`);
+    const res = await api(`/api/v1/scans/${encodeURIComponent(scanId)}/nodes?kind=dc&limit=250`);
+    if (state.activeScanId === scanId) state.graphDCs = { scanId, nodes: res.nodes || [] };
+  } catch (_) {}
+}
+
+export async function loadGraphSummary() {
+  const scanId = state.activeScanId;
+  if (!scanId) return;
+  try {
+    const res = await api(`/api/v1/scans/${encodeURIComponent(scanId)}/nodes?limit=40`);
+    if (state.activeScanId !== scanId) return;
     state.graphSummary = res;
     populateNodeDatalist(res.nodes || []);
     if (!state.selectedNodeId) renderExploreSummary();
@@ -182,6 +207,7 @@ export async function loadGraphSummary() {
 }
 
 export async function loadGraph() {
+  const req = newView();
   if (!state.activeScanId) {
     state.graphLayout = [];
     state.graphEdges = [];
@@ -190,21 +216,22 @@ export async function loadGraph() {
     return;
   }
   const wrap = qs("graphCanvasWrap");
-  const scanAtStart = state.activeScanId;
   graphLoadError = null;
   setContainerLoader(wrap, true, "Mapping attack graph...", GRAPH_MODE_LABELS[state.graphMode] || state.graphMode);
   try {
     const params = new URLSearchParams({ mode: state.graphMode });
-    if (qs("graphFocusInput").value) params.set("node", qs("graphFocusInput").value.trim());
+    const focus = nodeQuery(qs("graphFocusInput"));
+    if (focus && FOCUS_MODES.includes(state.graphMode)) params.set("node", focus);
     const [view] = await Promise.all([
       api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/graph?${params}`),
-      loadGraphSummary()
+      loadGraphSummary(),
+      loadDCs()
     ]);
-    if (state.activeScanId !== scanAtStart) return; // a newer scan was selected meanwhile
+    if (!req.wanted()) return; // another scan, view or query was picked meanwhile
     if (view.error) showToast(view.error, true);
     applyGraphView(view);
   } catch (err) {
-    if (state.activeScanId !== scanAtStart) return;
+    if (!req.wanted()) return;
     graphLoadError = err?.message || String(err);
     state.graphView = null;
     state.graphLayout = [];
@@ -212,7 +239,7 @@ export async function loadGraph() {
     renderPathList([]);
     drawGraph();
   } finally {
-    setContainerLoader(wrap, false);
+    if (req.last()) setContainerLoader(wrap, false);
   }
 }
 
@@ -227,10 +254,17 @@ const GRAPH_MODE_LABELS = {
   inbound: "Inbound control"
 };
 
+// The views that draw what is around one object. The others ignore it.
+const FOCUS_MODES = ["node", "outbound", "inbound", "all"];
+
 let graphLoadError = null;
 
-export async function runCypher(query) {
+const pathToTier0 = (n) => `MATCH p = shortestPath((s {id:${JSON.stringify(n.id)}})-[*1..]->(t {isTier0:true})) RETURN p`;
+
+// note tells what the query leaves out by itself; the server's own note goes first.
+export async function runCypher(query, note = "") {
   if (!state.activeScanId || !query || !query.trim()) return;
+  const req = newView();
   const wrap = qs("graphCanvasWrap");
   setContainerLoader(wrap, true, "Running Cypher query...", "Traversing AD graph");
   await withBusy(qs("runCypherBtn"), "Running...", async () => {
@@ -240,45 +274,58 @@ export async function runCypher(query) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query })
       });
+      if (!req.wanted()) return;
       const rows = res.rows || [];
       const nodes = res.view?.nodes || [];
-      applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `Cypher ${res.elapsedMs}ms, ${rows.length} rows`);
-      renderCypherTable(res.columns || [], rows);
+      const full = rows.length === Number(/\bLIMIT\s+(\d+)\s*;?\s*$/i.exec(query)?.[1]) ? " (its LIMIT)" : "";
+      const why = res.note || note;
+      applyGraphView(res.view || { nodes: [], edges: [], paths: [] }, `Cypher ${res.elapsedMs}ms, ${rows.length} rows${full}`);
+      renderCypherTable(res.columns || [], rows, why);
+      if (why) showToast(why);
       if (rows.length > 0 && nodes.length === 0) {
         switchGraphSideTab("rows");
-      } else if (rows.length === 0) {
+      } else if (rows.length === 0 && !res.note) {
         showToast("Cypher query matched 0 rows");
       }
     } catch (err) {
-      showToast("Cypher error: " + err.message, true);
+      if (req.wanted()) showToast("Cypher error: " + err.message, true);
     } finally {
-      setContainerLoader(wrap, false);
+      if (req.last()) setContainerLoader(wrap, false);
     }
   });
 }
 
+// runPathfind returns true when its answer is the view now shown.
 export async function runPathfind(mode) {
-  if (!state.activeScanId) return;
+  if (!state.activeScanId) return false;
   const from = qs("pfFrom").value.trim();
   const to = qs("pfTo").value.trim();
-  if (!from || !to) return showToast("Enter both Start and Target nodes", true);
+  if (!from || !to) {
+    showToast("Enter both Start and Target nodes", true);
+    return false;
+  }
+  const req = newView();
   const wrap = qs("graphCanvasWrap");
   const btn = qs(mode === "all" ? "pfAllBtn" : "pfShortestBtn");
   setContainerLoader(wrap, true, "Finding attack paths...", `${from} → ${to}`);
-  await withBusy(btn, "Searching...", async () => {
+  return withBusy(btn, "Searching...", async () => {
     try {
       // Shortest paths have no depth limit; enumerating every path stays bounded at 6 hops.
-      const params = new URLSearchParams(mode === "all" ? { from, to, mode, depth: "6" } : { from, to, mode });
+      const ends = { from: nodeQuery(qs("pfFrom")), to: nodeQuery(qs("pfTo")), mode };
+      const params = new URLSearchParams(mode === "all" ? { ...ends, depth: "6" } : ends);
       const view = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/pathfind?${params}`);
+      if (!req.wanted()) return false;
       if (view.error) showToast(view.error, true);
       const n = (view.paths || []).length;
       applyGraphView(view, view.truncated ? "path search stopped at its limit" : "pathfinder");
       if (n > 0) switchGraphSideTab("paths");
       else if (!view.error) showToast(mode === "all" ? `No path from ${from} to ${to} within 6 hops` : `No path from ${from} to ${to}`);
+      return true;
     } catch (err) {
-      showToast("Pathfinder error: " + err.message, true);
+      if (req.wanted()) showToast("Pathfinder error: " + err.message, true);
+      return false;
     } finally {
-      setContainerLoader(wrap, false);
+      if (req.last()) setContainerLoader(wrap, false);
     }
   });
 }
@@ -335,7 +382,7 @@ function updateHud() {
     ? "This view hit its size or work limit, so only part of the result is drawn. Narrow it with a node focus, a Cypher query or the Edges filter."
     : "";
   const chip = qs("graphFocusClearBtn");
-  const focused = (qs("graphFocusInput")?.value || "").trim();
+  const focused = FOCUS_MODES.includes(state.graphView?.mode) && (qs("graphFocusInput")?.value || "").trim();
   if (chip) {
     if (focused) {
       chip.textContent = `Focus: ${focused} x`;
@@ -364,14 +411,23 @@ function announceGraphStatus(nodeCount, edgeCount, allEdgeCount) {
   live.textContent = text;
 }
 
-// viewPathText says how many Tier-0 paths a view holds, and when the backend kept only part of
-// them ("250 of 1204 paths").
-function viewPathText(view) {
-  const listed = (view?.paths || []).length;
-  if (listed === 0 && !["tier0", "owned", "adcs", "chokepoints"].includes(state.graphMode)) return "no paths in this view";
+// viewPathTotal is how many paths belong in a view. The backend keeps the 250 riskiest only.
+function viewPathTotal(view) {
   const st = view?.stats || {};
-  if (st.pathsTruncated && st.totalPaths > listed) return `${listed} of ${st.totalPaths} paths`;
-  return `${listed} path${listed === 1 ? "" : "s"}`;
+  const all = st.pathsTruncated ? { tier0: st.totalPaths, adcs: st.adcsPaths }[view.mode] : 0;
+  return Math.max(all || 0, (view?.paths || []).length);
+}
+
+// viewPathText says how many Tier-0 paths a view holds, and when it lacks some ("250 of 1204 paths").
+function viewPathText(view) {
+  if (view?.mode === "chokepoints") {
+    const n = (view.chokePoints || []).length;
+    return `${n} choke point${n === 1 ? "" : "s"}`;
+  }
+  const listed = (view?.paths || []).length;
+  if (listed === 0 && !["tier0", "owned", "adcs"].includes(view?.mode)) return "no paths in this view";
+  const total = viewPathTotal(view);
+  return total > listed ? `${listed} of ${total} paths` : `${listed} path${listed === 1 ? "" : "s"}`;
 }
 
 let hudExtra = "";
@@ -510,12 +566,14 @@ function populateNodeDatalist(nodes) {
   });
 }
 
-function renderCypherTable(cols, rows) {
+// note is the server's reason why the query stopped early, if it did.
+function renderCypherTable(cols, rows, note) {
   qs("cypherRowCount").textContent = String(rows.length);
   const wrap = qs("cypherRowsWrap");
   wrap.innerHTML = "";
+  if (note) wrap.appendChild(el("p", "rows-empty", note));
   if (rows.length === 0) {
-    wrap.appendChild(el("p", "rows-empty", "No rows returned"));
+    if (!note) wrap.appendChild(el("p", "rows-empty", "No rows returned"));
     return;
   }
   const table = el("table");
@@ -525,13 +583,25 @@ function renderCypherTable(cols, rows) {
   thead.appendChild(hr);
   table.appendChild(thead);
   const tbody = el("tbody");
-  rows.slice(0, 150).forEach((row) => {
-    const tr = el("tr");
-    cols.forEach((c) => tr.appendChild(el("td", "mono", row[c] ?? "-")));
-    tbody.appendChild(tr);
-  });
   table.appendChild(tbody);
   wrap.appendChild(table);
+  const step = 150;
+  const more = el("button", "btn btn-sm path-more");
+  more.type = "button";
+  let shown = 0;
+  const showMore = () => {
+    rows.slice(shown, shown + step).forEach((row) => {
+      const tr = el("tr");
+      cols.forEach((c) => tr.appendChild(el("td", "mono", row[c] ?? "-")));
+      tbody.appendChild(tr);
+    });
+    shown = Math.min(rows.length, shown + step);
+    more.textContent = `Show ${Math.min(step, rows.length - shown)} more (${rows.length - shown} not listed)`;
+    if (shown === rows.length) more.remove();
+  };
+  more.addEventListener("click", showMore);
+  wrap.appendChild(more);
+  showMore();
 }
 
 const PATH_LIST_STEP = 60;
@@ -576,9 +646,9 @@ async function showAlternative(p, alt, item) {
     selectPathEdges(route, item);
     return;
   }
-  qs("pfFrom").value = p.startName;
-  qs("pfTo").value = alt.endName;
-  await runPathfind("all");
+  setNodeField(qs("pfFrom"), p.startName, p.startId);
+  setNodeField(qs("pfTo"), alt.endName, alt.endId);
+  if (!await runPathfind("all")) return;
   const want = (alt.edgeIds || []).join("|");
   const match = (state.graphView?.paths || []).find((x) => (x.edgeIds || []).join("|") === want);
   if (match) {
@@ -632,8 +702,8 @@ function pathItem(p) {
 }
 
 function renderPathList(paths, shown = PATH_LIST_STEP) {
-  const st = state.graphView?.stats || {};
-  const truncatedTotal = st.pathsTruncated && st.totalPaths > paths.length ? st.totalPaths : 0;
+  const total = viewPathTotal(state.graphView);
+  const truncatedTotal = total > paths.length ? total : 0;
   qs("pathListCount").textContent = String(paths.length);
   qs("pathListCount").parentElement.title = truncatedTotal ? `${paths.length} of ${truncatedTotal} paths kept` : "";
   const box = qs("pathList");
@@ -644,7 +714,9 @@ function renderPathList(paths, shown = PATH_LIST_STEP) {
   }
   const ranked = paths.some((p) => p.riskRank);
   const sorted = ranked ? [...paths].sort((a, b) => (a.riskRank || 1e9) - (b.riskRank || 1e9)) : paths;
-  if (truncatedTotal) {
+  if (truncatedTotal && state.graphView.mode === "adcs") {
+    box.appendChild(el("div", "path-note", `The most likely route of ${truncatedTotal} principals goes through certificate services. The ${paths.length} riskiest are drawn here; the Tier-0 view searches all routes.`));
+  } else if (truncatedTotal) {
     box.appendChild(el("div", "path-note", `${truncatedTotal} principals can reach Tier-0. The ${paths.length} riskiest (owned footholds first) are drawn here with their other routes; search below or download the CSV for every one of them.`));
     box.appendChild(routeFinder(truncatedTotal));
   } else if (ranked) {
@@ -679,13 +751,16 @@ function routeFinder(total) {
   wrap.appendChild(csv);
   const results = el("div", "route-finder-results");
   wrap.appendChild(results);
+  let turn = 0;
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    const mine = ++turn;
     const q = input.value.trim();
     results.innerHTML = "";
     if (!q) return;
     try {
       const out = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/paths?${new URLSearchParams({ q, limit: "25" })}`);
+      if (mine !== turn) return;
       if (!out.paths || out.paths.length === 0) {
         results.appendChild(el("div", "meta-sub", `No principal matching "${q}" has a Tier-0 path`));
         return;
@@ -713,19 +788,22 @@ async function openRoute(p, item) {
     selectPathEdges(p, item);
     return;
   }
-  qs("pfFrom").value = p.startName;
-  qs("pfTo").value = p.endName;
-  await runPathfind("shortest");
+  setNodeField(qs("pfFrom"), p.startName, p.startId);
+  setNodeField(qs("pfTo"), p.endName, p.endId);
   const want = (p.edgeIds || []).join("|");
-  const list = state.graphView?.paths || [];
-  const match = list.find((x) => (x.edgeIds || []).join("|") === want) || list[0];
+  const exact = () => (state.graphView?.paths || []).find((x) => (x.edgeIds || []).join("|") === want);
+  if (!await runPathfind("shortest")) return;
+  // The listed route is the most likely one, which can be longer than the shortest.
+  if (!exact() && p.length <= 6 && !await runPathfind("all")) return;
+  const match = exact() || state.graphView?.paths?.[0];
   if (match) {
     const btn = document.querySelector(`.path-item[data-path-id="${CSS.escape(match.id)}"]`);
-    selectPathEdges({ ...match, likelihood: match.likelihood || p.likelihood }, btn);
+    selectPathEdges({ ...match, likelihood: match.likelihood || (match === exact() ? p.likelihood : 0) }, btn);
   }
 }
 
 function renderPathDetails(p) {
+  panelTurn++;
   switchGraphSideTab("explore");
   const box = qs("graphSelectionInfo");
   box.innerHTML = "";
@@ -984,7 +1062,8 @@ function layoutGraph(view, animateMorph = false) {
       const d = pl.colIdx < 0 ? null : maxTier - pl.colIdx;
       const firstUnreached = pl.colIdx < 0 && (i === 0 || plans[i - 1].colIdx >= 0);
       const label = d === null ? (firstUnreached ? "No path to Tier-0" : "") : d === 0 ? "Tier-0" : d === 1 ? "1 hop to Tier-0" : `${d} hops to Tier-0`;
-      return { x0: pl.x0, x1: pl.x1, label, tier0: d === 0 };
+      const short = !label ? "" : d === null ? "No path" : d === 0 ? label : d === 1 ? "1 hop" : `${d} hops`;
+      return { x0: pl.x0, x1: pl.x1, label, short, tier0: d === 0 };
     });
   }
   if (mode !== "tier0") state.graphColumns = [];
@@ -1345,6 +1424,25 @@ function drawNodeGlyph(ctx, n, x, y, fg, scale = 1.18) {
   ctx.restore();
 }
 
+// emptyViewText says why a view has nothing to draw. It goes by what was asked, not by the button that
+// is still selected: an empty query result says nothing about the domain. "No path to Tier-0" is only
+// for the Tier-0 view of a scan that has objects, Tier-0 ones among them, and no path.
+function emptyViewText(view) {
+  const st = view.stats || {};
+  if (view.mode === "cypher") return ["The query matched nothing", "No object in this scan fits it. That says nothing about the attack paths in the other views."];
+  if (view.mode === "pathfind") return ["No route to draw", view.error || "The path finder found no route between these two objects."];
+  if (!st.totalNodes) return ["This scan has no objects", "No directory object was collected, so attack paths could not be worked out."];
+  if (view.mode === "tier0" && !st.tier0Nodes) return ["No Tier-0 object in this scan", "Attack paths end at Tier-0 objects such as Domain Admins. This scan holds none, so there was nothing to look for a path to."];
+  if (view.mode === "tier0" && !st.totalPaths && !st.pathCount) {
+    return ["No principal reaches Tier-0", "KeylineAD found no attack path to a Tier-0 object in this scan. Full graph shows every object and edge it collected."];
+  }
+  return {
+    owned: ["No owned footholds marked", "Switch to Full graph and right-click any principal to mark it as Owned."],
+    adcs: ["No ADCS escalation paths", "No certificate template or CA in this scan gives a non-Tier-0 principal a route to Tier-0."],
+    chokepoints: ["No choke points", "With no Tier-0 paths there is no single edge to cut."]
+  }[view.mode] || ["No nodes match this graph view", "Try Tier-0 paths or Full graph, or run a broader Cypher query."];
+}
+
 function syncGraphEmptyOverlay() {
   const overlay = qs("graphEmptyOverlay");
   if (!overlay) return;
@@ -1369,17 +1467,15 @@ function syncGraphEmptyOverlay() {
       actionLabel: "Load sample lab",
       onAction: () => qs("loadSampleBtn")?.click()
     }));
+  } else if (!state.graphView) {
+    overlay.classList.add("hidden"); // still loading
+    return;
   } else {
-    const msg = {
-      owned: ["No owned footholds marked", "Switch to Full graph and right-click any principal to mark it as Owned."],
-      tier0: ["No principal reaches Tier-0", "KeylineAD found no attack path to a Tier-0 object in this scan. Full graph shows every object and edge it collected."],
-      adcs: ["No ADCS escalation paths", "No certificate template or CA in this scan gives a non-Tier-0 principal a route to Tier-0."],
-      chokepoints: ["No choke points", "With no Tier-0 paths there is no single edge to cut."]
-    }[state.graphMode] || ["No nodes match this graph view", "Try Tier-0 paths or Full graph, or run a broader Cypher query."];
+    const msg = emptyViewText(state.graphView);
     overlay.appendChild(buildEmptyNotice({
       title: msg[0],
       copy: msg[1],
-      actionLabel: state.graphMode === "all" ? null : "Show full graph",
+      actionLabel: state.graphView.mode === "all" ? null : "Show full graph",
       onAction: () => qs("bhPresetTabs")?.querySelector('[data-gmode="all"]')?.click()
     }));
   }
@@ -1439,6 +1535,7 @@ export function drawGraph() {
   // direction explicit.
   if (state.graphLayoutMode === "tier0" && state.graphColumns.length > 1) {
     const top = (48 - (rect.height / 2 + state.cam.y)) / zoom + rect.height / 2; // just under the HUD
+    let labelEnd = -Infinity;
     state.graphColumns.forEach((col, i) => {
       if (i % 2 === 0) {
         ctx.fillStyle = light ? "rgba(17,24,39,0.022)" : "rgba(238,240,245,0.022)";
@@ -1449,7 +1546,15 @@ export function drawGraph() {
       ctx.textBaseline = "top";
       if (!col.label) return;
       ctx.fillStyle = col.tier0 ? cTier0Text : cMuted;
-      ctx.fillText(col.label, (col.x0 + col.x1) / 2, top);
+      // The text keeps its screen size while columns shrink with the zoom: use the short form in a
+      // narrow column, and leave out a label that would still run into the one before it.
+      const gap = px(8);
+      const text = ctx.measureText(col.label).width + gap <= col.x1 - col.x0 ? col.label : col.short;
+      const half = ctx.measureText(text).width / 2;
+      const mid = (col.x0 + col.x1) / 2;
+      if (mid - half < labelEnd + gap) return;
+      labelEnd = mid + half;
+      ctx.fillText(text, mid, top);
     });
   }
 
@@ -1804,6 +1909,11 @@ function showContextMenu(n, clientX, clientY) {
   menu.classList.remove("hidden");
 }
 
+const modalOpen = () => ["craftModal", "analyzeModal", "pushBHModal", "confirmModal", "settingsModal"].some((id) => {
+  const m = qs(id);
+  return m && !m.classList.contains("hidden");
+});
+
 export function setupCanvasEvents() {
   const c = qs("graphCanvas");
   c.addEventListener("contextmenu", (ev) => {
@@ -1824,25 +1934,25 @@ export function setupCanvasEvents() {
       hideContextMenu();
       if (!n) return;
       if (action === "set-from") {
-        qs("pfFrom").value = n.name;
+        setNodeField(qs("pfFrom"), n.name, n.id);
         showToast(`Pathfinder source: ${n.name}`);
       } else if (action === "set-to") {
-        qs("pfTo").value = n.name;
+        setNodeField(qs("pfTo"), n.name, n.id);
         showToast(`Pathfinder target: ${n.name}`);
       } else if (action === "path-tier0") {
-        runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..]->(t {isTier0:true})) RETURN p`);
+        runCypher(pathToTier0(n));
       } else if (action === "expand-node") {
-        qs("graphFocusInput").value = n.name;
+        setNodeField(qs("graphFocusInput"), n.name, n.id);
         state.graphMode = "node";
         syncGraphModeBtns();
         loadGraph();
       } else if (action === "outbound") {
-        qs("graphFocusInput").value = n.name;
+        setNodeField(qs("graphFocusInput"), n.name, n.id);
         state.graphMode = "outbound";
         syncGraphModeBtns();
         loadGraph();
       } else if (action === "inbound") {
-        qs("graphFocusInput").value = n.name;
+        setNodeField(qs("graphFocusInput"), n.name, n.id);
         state.graphMode = "inbound";
         syncGraphModeBtns();
         loadGraph();
@@ -1974,7 +2084,7 @@ export function setupCanvasEvents() {
     const pt = canvasToWorld(ev.clientX, ev.clientY);
     const hit = hitNode(pt);
     if (hit) {
-      qs("graphFocusInput").value = hit.name;
+      setNodeField(qs("graphFocusInput"), hit.name, hit.id);
       state.graphMode = "node";
       syncGraphModeBtns();
       loadGraph();
@@ -2042,22 +2152,18 @@ export function setupCanvasEvents() {
     const tag = (document.activeElement?.tagName || "").toLowerCase();
     const editing = tag === "input" || tag === "textarea" || tag === "select";
     if (ev.key === "Escape") {
-      if (!qs("bhSearchResults")?.classList.contains("hidden")) return; // the search list closes first
       const ctxMenu = qs("graphContextMenu");
       if (ctxMenu && !ctxMenu.classList.contains("hidden")) {
         hideContextMenu();
         return;
       }
-      const modalOpen = ["craftModal", "analyzeModal", "pushBHModal", "confirmModal", "settingsModal"].some((id) => {
-        const m = qs(id);
-        return m && !m.classList.contains("hidden");
-      });
-      if (!modalOpen && isGraphFullscreen()) {
+      if (!modalOpen() && isGraphFullscreen()) {
         setGraphFullscreen(false);
         return;
       }
     }
-    if (editing) return;
+    // With Ctrl, Cmd or Alt held the key belongs to the browser: find, zoom, bookmarks.
+    if (editing || ev.ctrlKey || ev.metaKey || ev.altKey || modalOpen()) return;
     // Arrow-key node navigation and Enter/Space activation only take over when the canvas itself
     // has focus, so they don't fight with arrow/Enter handling already wired up on other focusable
     // graph-tab widgets (the search results list, path list buttons, etc).
@@ -2107,26 +2213,34 @@ export function setupCanvasEvents() {
       drop.classList.toggle("hidden", !open);
       searchInput.setAttribute("aria-expanded", String(open));
     };
+    // A search still waiting or under way must not open the list again.
+    const closeList = () => {
+      clearTimeout(searchTimer);
+      searchSeq++;
+      setOpen(false);
+    };
     const runSearch = async () => {
       if (!state.activeScanId) return;
       const q = searchInput.value.trim();
       const seq = ++searchSeq;
+      const listed = 15;
       let res;
       try {
-        res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes?q=${encodeURIComponent(q)}&limit=15`);
+        res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes?q=${encodeURIComponent(q)}&limit=${listed + 1}`);
       } catch (err) {
+        if (seq !== searchSeq) return;
         drop.innerHTML = "";
         drop.appendChild(el("div", "choke-sub", "Search failed: " + err.message));
         setOpen(true);
         return;
       }
-      if (seq !== searchSeq) return; // a newer keystroke's results will replace these
+      if (seq !== searchSeq) return; // a newer keystroke's results will replace these, or the list was closed
       const items = res.nodes || [];
       drop.innerHTML = "";
       if (items.length === 0) {
         drop.appendChild(el("div", "choke-sub", q ? `No object matches "${q}"` : "No objects in this scan"));
       } else {
-        items.forEach((n) => {
+        items.slice(0, listed).forEach((n) => {
           const btn = el("button", "bh-search-item");
           btn.type = "button";
           btn.setAttribute("role", "option");
@@ -2139,10 +2253,10 @@ export function setupCanvasEvents() {
           if (n.isOwned) meta.appendChild(el("span", "tag sev-high", "Owned"));
           btn.appendChild(meta);
           btn.addEventListener("click", () => {
-            setOpen(false);
+            closeList();
             searchInput.value = n.name;
             state.selectedNodeId = n.id;
-            qs("graphFocusInput").value = n.name;
+            setNodeField(qs("graphFocusInput"), n.name, n.id);
             state.graphMode = "node";
             syncGraphModeBtns();
             loadGraph();
@@ -2150,6 +2264,7 @@ export function setupCanvasEvents() {
           });
           drop.appendChild(btn);
         });
+        if (items.length > listed) drop.appendChild(el("div", "choke-sub", `Only the first ${listed} are listed. Type more of the name.`));
       }
       setOpen(true);
     };
@@ -2157,7 +2272,18 @@ export function setupCanvasEvents() {
       clearTimeout(searchTimer);
       searchTimer = setTimeout(runSearch, 140);
     });
-    searchInput.addEventListener("focus", runSearch);
+    let returning = false; // Escape hands the focus back to the box, which is no reason to search
+    searchInput.addEventListener("focus", () => (returning ? null : runSearch()));
+    // Escape closes the list first; full screen and the text in the box wait for the next one.
+    const escapeList = (ev) => {
+      if (drop.classList.contains("hidden")) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeList();
+      returning = true;
+      searchInput.focus();
+      returning = false;
+    };
     // Arrow keys move through the results, Enter opens one, Escape closes the list.
     const moveFocus = (dir) => {
       const opts = Array.from(drop.querySelectorAll(".bh-search-item"));
@@ -2178,7 +2304,7 @@ export function setupCanvasEvents() {
           first.click();
         }
       } else if (ev.key === "Escape") {
-        setOpen(false);
+        escapeList(ev);
       }
     });
     drop.addEventListener("keydown", (ev) => {
@@ -2189,13 +2315,11 @@ export function setupCanvasEvents() {
         ev.preventDefault();
         moveFocus(-1);
       } else if (ev.key === "Escape") {
-        ev.preventDefault();
-        setOpen(false);
-        searchInput.focus();
+        escapeList(ev);
       }
     });
     document.addEventListener("click", (ev) => {
-      if (!ev.target.closest(".bh-search-wrap")) setOpen(false);
+      if (!ev.target.closest(".bh-search-wrap")) closeList();
       if (!ev.target.closest(".graph-canvas-wrap")) hideContextMenu();
     });
   }
@@ -2231,6 +2355,7 @@ function relRow(text, edge, onOpen) {
 export function renderExploreSummary() {
   const box = qs("graphSelectionInfo");
   if (!box) return;
+  panelTurn++;
   box.innerHTML = "";
   const gs = state.graphSummary?.stats || state.graphView?.stats || {};
   const kinds = state.graphSummary?.kindCounts || {};
@@ -2282,8 +2407,9 @@ export function renderExploreSummary() {
       row.appendChild(el("span", "tnum", `${v} edge${v === 1 ? "" : "s"}`));
       row.tabIndex = 0;
       row.setAttribute("role", "button");
-      row.title = `Show every ${k} edge`;
-      const open = () => runCypher(`MATCH p = (s)-[r:${k}]->(t) RETURN p LIMIT 100`);
+      const part = v > 100 ? `100 of the ${v} ${k} edges` : "";
+      row.title = `Show ${part || `every ${k} edge`}`;
+      const open = () => runCypher(`MATCH p = (s)-[r:${k}]->(t) RETURN p LIMIT 100`, part && `These are ${part}.`);
       row.addEventListener("click", open);
       row.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
@@ -2299,6 +2425,9 @@ export function renderExploreSummary() {
 }
 
 async function loadNodeDetails(nodeId, fallbackNode) {
+  const turn = ++panelTurn;
+  const scanId = state.activeScanId;
+  const wanted = () => turn === panelTurn && state.activeScanId === scanId;
   if (qs("tab-graph")?.classList.contains("drawer-collapsed")) {
     setGraphDrawerCollapsed(false);
   }
@@ -2306,15 +2435,16 @@ async function loadNodeDetails(nodeId, fallbackNode) {
   if (!state.activeScanId) return;
   try {
     const details = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/nodes/${encodeURIComponent(nodeId)}/details`);
-    renderNodeDetails(details);
+    if (wanted()) renderNodeDetails(details);
   } catch (_) {
-    if (fallbackNode) {
+    if (fallbackNode && wanted()) {
       renderNodeDetails({ node: fallbackNode, metrics: {}, inbound: [], outbound: [], pathsToTier0: [] });
     }
   }
 }
 
 function renderNodeDetails(details) {
+  panelTurn++;
   const n = details.node;
   const m = details.metrics || {};
   const box = qs("graphSelectionInfo");
@@ -2351,12 +2481,12 @@ function renderNodeDetails(details) {
   t0Btn.addEventListener("click", () => toggleNodeTag(n.id, { isTier0: !n.isTier0 }));
   const startBtn = el("button", "btn btn-sm", "Set Start");
   startBtn.addEventListener("click", () => {
-    qs("pfFrom").value = n.name;
+    setNodeField(qs("pfFrom"), n.name, n.id);
     showToast(`Pathfinder source: ${n.name}`);
   });
   const tier0Btn = el("button", "btn btn-primary btn-sm", "Path to Tier-0");
   tier0Btn.addEventListener("click", () => {
-    runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..]->(t {isTier0:true})) RETURN p`);
+    runCypher(pathToTier0(n));
   });
   actRow.append(ownBtn, t0Btn, startBtn, tier0Btn);
   head.appendChild(actRow);
@@ -2366,25 +2496,25 @@ function renderNodeDetails(details) {
   const metrics = el("div", "bh-metrics-grid");
   [
     ["Transitive Inbound", String(m.transitiveInbound ?? 0), () => {
-      qs("graphFocusInput").value = n.name;
+      setNodeField(qs("graphFocusInput"), n.name, n.id);
       state.graphMode = "inbound";
       syncGraphModeBtns();
       loadGraph();
     }],
     ["Direct Inbound", String(m.directInbound ?? 0), () => {
-      qs("graphFocusInput").value = n.name;
+      setNodeField(qs("graphFocusInput"), n.name, n.id);
       state.graphMode = "node";
       syncGraphModeBtns();
       loadGraph();
     }],
     ["Direct Outbound", String(m.directOutbound ?? 0), () => {
-      qs("graphFocusInput").value = n.name;
+      setNodeField(qs("graphFocusInput"), n.name, n.id);
       state.graphMode = "outbound";
       syncGraphModeBtns();
       loadGraph();
     }],
     ["Tier-0 Reachable", m.tier0Targets ? `${m.tier0Targets} (${m.shortestHops}h)` : "0", () => {
-      runCypher(`MATCH p = shortestPath((s {name:${JSON.stringify(n.name)}})-[*1..]->(t {isTier0:true})) RETURN p`);
+      runCypher(pathToTier0(n));
     }]
   ].forEach(([k, v, fn]) => {
     const t = el("button", "bh-metric-tile");
@@ -2430,7 +2560,7 @@ function renderNodeDetails(details) {
   } else {
     outList.forEach((rel) => {
       const targetTxt = `${rel.peerName || rel.edge.target} (${peerKindLabel(rel)})`;
-      outWrap.appendChild(relRow(targetTxt, rel.edge, () => showEdgeAbuseDrawer(rel.edge, details)));
+      outWrap.appendChild(relRow(targetTxt, rel.edge, () => showEdgeAbuseDrawer(rel.edge, details, rel)));
     });
   }
   outSec.appendChild(outWrap);
@@ -2449,7 +2579,7 @@ function renderNodeDetails(details) {
   } else {
     inList.forEach((rel) => {
       const srcTxt = `${rel.peerName || rel.edge.source} (${peerKindLabel(rel)})`;
-      inWrap.appendChild(relRow(srcTxt, rel.edge, () => showEdgeAbuseDrawer(rel.edge, details)));
+      inWrap.appendChild(relRow(srcTxt, rel.edge, () => showEdgeAbuseDrawer(rel.edge, details, rel)));
     });
   }
   inSec.appendChild(inWrap);
@@ -2463,26 +2593,60 @@ function peerKindLabel(rel) {
   return rel.peerKind || "Object";
 }
 
-function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
+// peerNode is the object at the other end of a relation in a node's details, which may not be drawn.
+// Its DN is known when the ID carries it, or from the name of a domain.
+function peerNode(rel) {
+  const id = rel.peerId || "";
+  const name = rel.peerName || id;
+  let dn = /^(?:OU|ACL|SITE):(\w+=.+)$/i.exec(id)?.[1] || "";
+  if (rel.peerKind === "Domain" && name.includes(".")) dn = name.toLowerCase().split(".").map((p) => `DC=${p}`).join(",");
+  return { id, name, kind: rel.peerKind, dn, domain: rel.peerDomain, isTier0: rel.peerTier0, isOwned: rel.peerOwned };
+}
+
+// nodeDomain is the domain an object belongs to. GPOs, OUs and certificate objects of a multi-domain
+// scan all carry the first domain's name, but their DN tells.
+function nodeDomain(n) {
+  if (!n) return "";
+  const account = ["User", "Group", "Computer", "GMSA", "Domain"].includes(n.kind);
+  const dcs = account ? [] : [...String(n.dn || "").matchAll(/(?:^|,)\s*DC=([^,]+)/gi)].map((m) => m[1]);
+  return (dcs.join(".") || n.domain || "").toLowerCase();
+}
+
+// dcOf names a domain controller of a domain that a tool can write to, or "" if the scan has none.
+function dcOf(domain) {
+  const known = state.graphDCs.scanId === state.activeScanId ? state.graphDCs.nodes : [];
+  const dc = [...known, ...state.graphLayout].find((n) => n.props?.isDC && !n.props.rodc && n.name !== n.id && nodeDomain(n) === domain);
+  return dc?.name || "";
+}
+
+function showEdgeAbuseDrawer(edge, returnNodeDetails = null, rel = null) {
+  panelTurn++;
   if (qs("tab-graph")?.classList.contains("drawer-collapsed")) {
     setGraphDrawerCollapsed(false);
   }
   switchGraphSideTab("explore");
   const byId = new Map(state.graphLayout.map((n) => [n.id, n]));
-  const srcNode = byId.get(edge.source) || (returnNodeDetails?.node?.id === edge.source ? returnNodeDetails.node : null);
-  const tgtNode = byId.get(edge.target) || (returnNodeDetails?.node?.id === edge.target ? returnNodeDetails.node : null);
+  const known = [returnNodeDetails?.node, rel && peerNode(rel)];
+  const nodeAt = (id) => byId.get(id) || known.find((n) => n?.id === id) || null;
+  const srcNode = nodeAt(edge.source);
+  const tgtNode = nodeAt(edge.target);
   const srcName = srcNode?.name || edge.source;
   const tgtName = tgtNode?.name || edge.target;
-  const domain = state.scanDetail?.domain || srcNode?.domain || tgtNode?.domain || "corp.local";
-  const dcNode = state.graphLayout.find((n) => n.kind === "Computer" && n.isTier0);
+  const scanDomain = (state.scanDetail?.domain || "").toLowerCase();
+  const tgtDomain = nodeDomain(tgtNode) || nodeDomain(srcNode) || scanDomain || "corp.local";
+  // Everyone, Authenticated Users and the BUILTIN groups are in every domain.
+  const domain = (/^S-1-(?!5-21-)/.test(edge.source) ? "" : nodeDomain(srcNode)) || tgtDomain;
+  // The account signs in to its own domain; the steps change or read the target in the target's.
+  const where = { domain, tgtDomain, dcHost: dcOf(tgtDomain), srcDcHost: dcOf(domain) };
   const intel = getEdgeIntel({
+    ...where,
+    srcID: edge.source,
     kind: edge.kind,
     srcName,
     srcKind: srcNode?.kind || "User",
     tgtName,
     tgtKind: tgtNode?.kind || "Object",
-    domain,
-    dcHost: dcNode?.name || "<dc_ip>",
+    tgtDN: tgtNode?.dn || "",
     proof: edge.proof,
     poc: edge.poc,
     remediation: edge.remediation
@@ -2537,9 +2701,9 @@ function showEdgeAbuseDrawer(edge, returnNodeDetails = null) {
   // each hold that platform's commands, a sentence before each one.
   const checkArgs = {
     kind: edge.kind, srcName, srcKind: srcNode?.kind || "User", tgtName, tgtKind: tgtNode?.kind || "Object",
-    tgtDN: tgtNode?.dn || "", domain, dcHost: dcNode?.name || ""
+    tgtDN: tgtNode?.dn || "", ...where
   };
-  const names = [shortSrc, shortTgt, domain, dcNode?.name || ""];
+  const names = [shortSrc, shortTgt, domain, tgtDomain, where.dcHost, where.srcDcHost];
   const docs = { url: intel.bhEdgeURL, label: intel.bhEdgeHasPage ? `${edge.kind} on BloodHound` : "BloodHound edge docs" };
   const checksCard = () => renderChecks(checkArgs, names);
   const linuxGuide = () => renderSteps(intel.linuxSteps, names, docs);
@@ -2639,6 +2803,8 @@ async function toggleNodeTag(nodeId, body) {
       state.selectedNodeId = res.node.id;
       loadNodeDetails(res.node.id, res.node);
     }
+  } catch (err) {
+    showToast("Could not save the tag: " + err.message, true);
   } finally {
     setContainerLoader(wrap, false);
   }

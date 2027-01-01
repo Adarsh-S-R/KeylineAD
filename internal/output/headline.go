@@ -8,7 +8,7 @@ import (
 
 // Headline is the short result of a scan for the terminal, in the words and order of the reports.
 type Headline struct {
-	Grade string // "" when no check could be evaluated
+	Grade string // "" when there is no score
 	Label string
 	Reach string // who can reach domain control
 	Worst []model.CheckResult

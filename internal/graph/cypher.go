@@ -1,11 +1,14 @@
 package graph
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // BuiltinQueries returns BloodHound-style preset Cypher queries ready for one-click execution.
@@ -15,14 +18,14 @@ func BuiltinQueries() []SavedQuery {
 			ID:          "tier0-shortest",
 			Category:    "Privilege Escalation",
 			Name:        "Shortest Paths to Tier-0",
-			Description: "All shortest privilege escalation paths from non-privileged principals to Tier-0 assets",
+			Description: "All shortest privilege escalation paths from non-privileged principals to Tier-0 assets (attack edges only, as in the path count)",
 			Cypher:      "MATCH p = shortestPath((s)-[*1..]->(t {isTier0:true})) WHERE s.isTier0 = false RETURN p LIMIT 100",
 		},
 		{
 			ID:          "owned-to-tier0",
 			Category:    "Owned Foothold",
 			Name:        "Shortest Paths from Owned Principals to Tier-0",
-			Description: "Attack chains starting from compromised (Owned) principals to Tier-0 targets",
+			Description: "Attack chains starting from compromised (Owned) principals to Tier-0 targets (attack edges only, as in the path count)",
 			Cypher:      "MATCH p = shortestPath((s {isOwned:true})-[*1..]->(t {isTier0:true})) RETURN p LIMIT 100",
 		},
 		{
@@ -50,8 +53,8 @@ func BuiltinQueries() []SavedQuery {
 			ID:          "adcs-esc",
 			Category:    "ADCS",
 			Name:        "ADCS Escalation Paths (ESC1-ESC13)",
-			Description: "Certificate template enrollment, CA misconfigurations, and privilege escalation chains",
-			Cypher:      "MATCH p = (s)-[r:Enroll|ESC1|ESC2|ESC3|ESC4|ESC6|ESC7|ESC8|ESC9|ESC10|ESC11|ESC13|ESC16|GoldenCert|WriteProperty*1..3]->(t) RETURN p LIMIT 100",
+			Description: "Certificate template enrollment, CA misconfigurations, relay to AD CS (ESC8/ESC11), and privilege escalation chains",
+			Cypher:      "MATCH p = (s)-[r:Enroll|ESC1|ESC2|ESC3|ESC4|ESC6|ESC7|ESC9|ESC10|ESC13|ESC16|CoerceAndRelayNTLMToADCS|CoerceAndRelayNTLMToADCSRPC|GoldenCert|WriteProperty*1..3]->(t) RETURN p LIMIT 100",
 		},
 		{
 			ID:          "delegation-paths",
@@ -93,7 +96,7 @@ func BuiltinQueries() []SavedQuery {
 			Category:    "Credentials",
 			Name:        "Shadow Credentials & KeyCredentialLink Abuse",
 			Description: "Principals holding AddKeyCredentialLink or GenericWrite privilege on accounts or hosts",
-			Cypher:      "MATCH p = (s)-[r:AddKeyCredentialLink|GenericWrite]->(t) WHERE s.isTier0 = false RETURN p LIMIT 100",
+			Cypher:      "MATCH p = (s)-[r:AddKeyCredentialLink|GenericWrite]->(t) WHERE s.isTier0 = false AND t.kind =~ 'User|Computer|GMSA' RETURN p LIMIT 100",
 		},
 		{
 			ID:          "owned-principals",
@@ -150,13 +153,72 @@ type parsedMatch struct {
 	where       *whereExpr
 	returnItems []string
 	limit       int
+	limitWhy    string // set when limit is not what the query asked for: why
 	// countCol is set when RETURN is a single count(...) aggregate; it holds
 	// the result column name.
 	countCol string
+	// attackOnly is set for a directed search to {isTier0:true} with no relationship types:
+	// it follows the solver's rules (see tier0Search), so it lists the same routes the path
+	// count does.
+	attackOnly bool
+	// anyStart is set when the query itself says what to start from (see startChosen); an
+	// attackOnly search then starts from every matching node, not only the solver's starts.
+	anyStart bool
 }
 
 // maxCountRows bounds how many matches a count() query will enumerate.
 const maxCountRows = 100000
+
+// A query without LIMIT returns defaultLimit rows, and no LIMIT gives more than maxLimit.
+const (
+	defaultLimit = 120
+	maxLimit     = 500
+)
+
+// cypherMaxSteps and cypherTimeout bound the work of one relationship query across all its
+// start nodes. A query that hits either returns what it found so far with View.Truncated set.
+// cypherStartSteps, the objects one start is followed to, keeps it from using the whole budget;
+// a start that is cut short is reported the same way. They are variables so tests can
+// lower them.
+var (
+	cypherMaxSteps   = 5_000_000
+	cypherStartSteps = 15000
+	cypherTimeout    = 5 * time.Second
+)
+
+// cypherBudget counts the edges a query looks at and stops it when the total, the deadline or
+// the caller's context runs out.
+type cypherBudget struct {
+	ctx      context.Context
+	deadline time.Time
+	steps    int
+	stopped  string
+	// cutShort is set when a start was not followed to its end because of cypherStartSteps.
+	cutShort bool
+}
+
+// spend charges one step and reports whether the query must stop.
+func (b *cypherBudget) spend() bool {
+	if b.stopped != "" {
+		return true
+	}
+	b.steps++
+	if b.steps > cypherMaxSteps {
+		b.stopped = "it looked at more edges than one query may"
+		return true
+	}
+	if b.steps&1023 == 0 {
+		if err := b.ctx.Err(); err != nil {
+			b.stopped = "the request was cancelled"
+			return true
+		}
+		if time.Now().After(b.deadline) {
+			b.stopped = fmt.Sprintf("it ran longer than %s", cypherTimeout)
+			return true
+		}
+	}
+	return false
+}
 
 var (
 	reLimit       = regexp.MustCompile(`(?i)\bLIMIT\s+(\d+)\s*$`)
@@ -169,7 +231,17 @@ var (
 
 // ExecuteCypher parses and executes a BloodHound-style Cypher subset query against g.
 func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
+	return ExecuteCypherContext(context.Background(), g, query)
+}
+
+// ExecuteCypherContext is ExecuteCypher that also stops when ctx is done. A relationship query
+// stops after cypherMaxSteps edges or cypherTimeout, whichever comes first, and then returns the
+// rows found so far with View.Truncated set and Note saying why.
+func ExecuteCypherContext(ctx context.Context, g *Graph, query string) (CypherResult, error) {
 	started := time.Now()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	res := CypherResult{
 		Query:   strings.TrimSpace(query),
 		Columns: []string{},
@@ -196,10 +268,11 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 		nodeMap[n.ID] = n
 	}
 
-	// count() has to see every match, not just the first LIMIT rows.
+	// count() has to see every match, not just the first LIMIT rows. One more than the most it
+	// counts tells a full count from one that stopped.
 	rowCap := pm.limit
 	if pm.countCol != "" {
-		rowCap = maxCountRows
+		rowCap = maxCountRows + 1
 	}
 
 	keepNodes := map[string]bool{}
@@ -258,22 +331,26 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 			if _, ok := reach[n.ID]; !ok {
 				continue
 			}
+			if pm.attackOnly && !pm.anyStart && (!goStartKind(n.Kind) || !goTraversable(n)) {
+				continue // the solver starts only from enabled users, computers, groups and gMSAs
+			}
 			if matchNodeSpec(n, pm.left) && (pm.left.alias == pm.right.alias || pm.where.couldMatch(pm.left.alias, &n)) {
 				starts = append(starts, n)
 			}
 		}
 
 		res.Columns = []string{"source", "path", "target", "hops"}
+		budget := &cypherBudget{ctx: ctx, deadline: started.Add(cypherTimeout)}
 		for _, start := range starts {
-			if len(paths) >= rowCap {
+			if len(paths) >= rowCap || budget.stopped != "" {
 				break
 			}
-			bfsCypherPaths(start, pm, nodeMap, adj, reach, func(nodeSeq []string, edgeSeq []Edge) (accepted, stop bool) {
-				endNode := nodeMap[nodeSeq[len(nodeSeq)-1]]
+			bfsCypherPaths(start, pm, nodeMap, adj, reach, budget, func(prevNodes []string, prevEdges []Edge, last Edge) (accepted, stop bool) {
+				endNode := nodeMap[last.Target]
 				if pm.where != nil {
 					var relEdge *Edge
-					if len(edgeSeq) == 1 {
-						relEdge = &edgeSeq[0]
+					if len(prevEdges) == 0 {
+						relEdge = &last
 					}
 					envNodes := map[string]*Node{
 						pm.left.alias:  &start,
@@ -287,6 +364,9 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 						return false, false
 					}
 				}
+				// Copy the path only once WHERE has accepted it.
+				nodeSeq := append(append(make([]string, 0, len(prevNodes)+1), prevNodes...), last.Target)
+				edgeSeq := append(append(make([]Edge, 0, len(prevEdges)+1), prevEdges...), last)
 
 				edgeIDs := make([]string, len(edgeSeq))
 				parts := make([]string, len(edgeSeq))
@@ -319,10 +399,27 @@ func ExecuteCypher(g *Graph, query string) (CypherResult, error) {
 				return true, len(paths) >= rowCap
 			})
 		}
+		if budget.stopped != "" {
+			res.View.Truncated = true
+			res.Note = "The query stopped early because " + budget.stopped + ", so these rows are only part of the result. Add relationship types, a direction, a lower hop limit or node filters to narrow it."
+		} else if budget.cutShort {
+			res.View.Truncated = true
+			res.Note = fmt.Sprintf("Some routes may be missing: from at least one start, the query looked at only the first %d objects it reaches. Add relationship types, a direction, a lower hop limit or node filters to narrow it.", cypherStartSteps)
+		}
+	}
+
+	if pm.countCol == "" && pm.limitWhy != "" && len(rows) >= pm.limit {
+		res.View.Truncated = true
+		res.Note = strings.TrimSpace(fmt.Sprintf("These are the first %d rows and there may be more, because %s. %s", pm.limit, pm.limitWhy, res.Note))
 	}
 
 	if pm.countCol != "" {
 		total := len(rows)
+		if total > maxCountRows {
+			total = maxCountRows
+			res.View.Truncated = true
+			res.Note = strings.TrimSpace(fmt.Sprintf("Counting stopped at %d, so the real number is higher. %s", maxCountRows, res.Note))
+		}
 		// Keep the graph view to the usual LIMIT so a large count stays drawable.
 		if pm.rel == nil {
 			keepNodes = map[string]bool{}
@@ -370,7 +467,7 @@ func cypherReach(g *Graph, adj map[string][]Edge, pm parsedMatch) map[string]int
 	radj := map[string][]string{}
 	for src, es := range adj {
 		for _, e := range es {
-			if matchRelKinds(e.Kind, pm.rel.kinds) {
+			if matchRelKinds(e.Kind, pm.rel.kinds) && (!pm.attackOnly || Traversable(e.Kind)) {
 				radj[e.Target] = append(radj[e.Target], src)
 			}
 		}
@@ -398,16 +495,18 @@ func cypherReach(g *Graph, adj map[string][]Edge, pm parsedMatch) map[string]int
 	return dist
 }
 
-// bfsCypherPaths walks outward from start and calls onMatch for every path that fits the pattern.
-// onMatch reports whether WHERE accepted the path, and whether to stop. Only an accepted path
-// settles the shortest length: a nearer node that WHERE rejects must not end the search.
+// bfsCypherPaths walks outward from start and calls onMatch for every path that fits the pattern,
+// given as the path so far (shared, not to be kept) and its last edge. onMatch reports whether
+// WHERE accepted the path, and whether to stop. Only an accepted path settles the shortest
+// length: a nearer node that WHERE rejects must not end the search.
 func bfsCypherPaths(
 	start Node,
 	pm parsedMatch,
 	nodeMap map[string]Node,
 	adj map[string][]Edge,
 	reach map[string]int,
-	onMatch func(nodeSeq []string, edgeSeq []Edge) (accepted, stop bool),
+	budget *cypherBudget,
+	onMatch func(prevNodes []string, prevEdges []Edge, last Edge) (accepted, stop bool),
 ) {
 	type state struct {
 		nid   string
@@ -419,36 +518,41 @@ func bfsCypherPaths(
 	shortestLen := -1
 	steps := 0
 
-	for head := 0; head < len(queue) && steps < 15000; head++ {
-		steps++
+	for head := 0; head < len(queue); head++ {
 		cur := queue[head]
 		depth := len(cur.edges)
 		if shortestLen > 0 && depth >= shortestLen {
-			continue
+			return // the queue is in order of depth: nothing after this is shorter
 		}
 		if depth >= pm.rel.maxHops {
-			continue
+			return
 		}
+		if steps >= cypherStartSteps {
+			budget.cutShort = true
+			return
+		}
+		steps++
 
 		for _, e := range adj[cur.nid] {
-			if !matchRelKinds(e.Kind, pm.rel.kinds) {
+			if budget.spend() {
+				return
+			}
+			if !matchRelKinds(e.Kind, pm.rel.kinds) || (pm.attackOnly && !Traversable(e.Kind)) {
 				continue
 			}
 			if containsStr(cur.nodes, e.Target) {
 				continue
 			}
 			nextNode, ok := nodeMap[e.Target]
-			if !ok {
+			if !ok || pm.attackOnly && !goEndsRoute(e, nextNode) {
 				continue
 			}
 			nextDepth := depth + 1
-			nextNodes := append(append([]string(nil), cur.nodes...), e.Target)
-			nextEdges := append(append([]Edge(nil), cur.edges...), e)
 
 			if nextDepth >= pm.rel.minHops && matchNodeSpec(nextNode, *pm.right) {
 				if pm.shortest || pm.allShortest {
 					if shortestLen == -1 || nextDepth == shortestLen {
-						accepted, stop := onMatch(nextNodes, nextEdges)
+						accepted, stop := onMatch(cur.nodes, cur.edges, e)
 						if stop || (accepted && pm.shortest) {
 							return
 						}
@@ -457,7 +561,7 @@ func bfsCypherPaths(
 						}
 					}
 				} else {
-					if _, stop := onMatch(nextNodes, nextEdges); stop {
+					if _, stop := onMatch(cur.nodes, cur.edges, e); stop {
 						return
 					}
 				}
@@ -466,8 +570,15 @@ func bfsCypherPaths(
 			if d, ok := reach[e.Target]; !ok || nextDepth+d > pm.rel.maxHops {
 				continue // no matching end node within the hop bound from here
 			}
+			if pm.attackOnly && !goEntersAsHop(e, nextNode) {
+				continue // an attack path does not pass through here
+			}
 			if !visited[e.Target] && nextDepth < pm.rel.maxHops {
 				visited[e.Target] = true
+				// Copy the path only for a node that is queued, not for every edge looked at: on
+				// a hub with thousands of members, copying first made most of the work.
+				nextNodes := append(append(make([]string, 0, len(cur.nodes)+1), cur.nodes...), e.Target)
+				nextEdges := append(append(make([]Edge, 0, len(cur.edges)+1), cur.edges...), e)
 				queue = append(queue, state{nid: e.Target, nodes: nextNodes, edges: nextEdges})
 			}
 		}
@@ -498,6 +609,8 @@ func parseCypher(raw string) (parsedMatch, error) {
 		return pm, err
 	}
 	pm.where = where
+	pm.attackOnly = tier0Search(pm)
+	pm.anyStart = startChosen(pm)
 	if pm.pathVar != "" {
 		aliases[pm.pathVar] = true
 	}
@@ -526,20 +639,74 @@ func parseCypher(raw string) (parsedMatch, error) {
 	return pm, nil
 }
 
+// tier0Search reports whether a pattern asks for attack paths to Tier-0: a directed relationship
+// with no types listed, ending on a node that must be Tier-0 ({isTier0:true} or
+// {highvalue:true}). Such a search follows what the attack-path solver follows: no
+// informational edge (GetChanges or CreateChild alone) and no disabled account as a hop. Unless
+// the query says what to start from (see startChosen), it also starts only from the principals
+// the solver starts from (enabled users, computers, groups and gMSAs).
+// Without that, the Tier-0 presets listed routes that the path count and the report leave out.
+// A query that lists its relationship types, or is undirected, is taken as written.
+func tier0Search(pm parsedMatch) bool {
+	if pm.rel == nil || pm.right == nil || pm.rel.bidirectional || len(pm.rel.kinds) > 0 {
+		return false
+	}
+	for k, v := range pm.right.props {
+		if (strings.EqualFold(k, "isTier0") || strings.EqualFold(k, "highvalue")) && valuesEqual(v, true) {
+			return true
+		}
+	}
+	return false
+}
+
+// startChosen reports whether the query names its start: by a label, or by a property in the
+// pattern or in WHERE (name, objectid, kind and so on). isTier0, highvalue and isOwned do not
+// count, because the Tier-0 presets use them to say which principals they are about.
+func startChosen(pm parsedMatch) bool {
+	flag := func(prop string) bool {
+		switch strings.ToLower(strings.TrimSpace(prop)) {
+		case "istier0", "highvalue", "isowned", "owned":
+			return true
+		}
+		return false
+	}
+	if pm.left.label != "" {
+		return true
+	}
+	for k := range pm.left.props {
+		if !flag(k) {
+			return true
+		}
+	}
+	if pm.where == nil || pm.left.alias == "" {
+		return false
+	}
+	for _, group := range pm.where.orGroups {
+		for _, c := range group {
+			if alias, prop, ok := strings.Cut(c.lhs, "."); ok && strings.TrimSpace(alias) == pm.left.alias && !flag(prop) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func parseCypherPattern(raw string) (parsedMatch, error) {
-	pm := parsedMatch{limit: 120}
+	pm := parsedMatch{limit: defaultLimit, limitWhy: fmt.Sprintf("the query has no LIMIT. Add LIMIT %d for as many as a query may return", maxLimit)}
 	q := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), ";"))
 	if m := reLimit.FindStringSubmatch(q); len(m) == 2 {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
-			if n > 500 {
-				n = 500
+			pm.limitWhy = ""
+			if n > maxLimit {
+				n = maxLimit
+				pm.limitWhy = "a query returns no more. Narrow it to see the rest"
 			}
 			pm.limit = n
 		}
 		q = strings.TrimSpace(reLimit.ReplaceAllString(q, ""))
 	}
 
-	m := reFull.FindStringSubmatch(q)
+	m := submatchOutsideQuotes(reFull, q)
 	if len(m) < 4 {
 		return pm, fmt.Errorf("invalid Cypher syntax: expected MATCH <pattern> [WHERE ...] RETURN ...")
 	}
@@ -553,6 +720,9 @@ func parseCypherPattern(raw string) (parsedMatch, error) {
 			pm.returnItems = append(pm.returnItems, t)
 		}
 	}
+
+	// Structure is looked for outside quoted values: a name can hold "-[", "]->" or "}".
+	index := func(s, sub string) int { return strings.Index(maskQuoted(s), sub) }
 
 	// Optional assignment: p = ...
 	if eqIdx := strings.Index(pattern, "="); eqIdx >= 0 && !strings.HasPrefix(pattern, "(") {
@@ -571,16 +741,15 @@ func parseCypherPattern(raw string) (parsedMatch, error) {
 	}
 
 	// Check for single node vs (left)-[rel]->(right)
-	arrowIdx := strings.Index(pattern, "-[")
+	arrowIdx := index(pattern, "-[")
 	if arrowIdx < 0 {
 		// Also support ()-->() shorthand
-		if strings.Contains(pattern, "-->") {
-			parts := strings.SplitN(pattern, "-->", 2)
-			left, err := parseNodeSpec(parts[0])
+		if i := index(pattern, "-->"); i >= 0 {
+			left, err := parseNodeSpec(pattern[:i])
 			if err != nil {
 				return pm, err
 			}
-			right, err := parseNodeSpec(parts[1])
+			right, err := parseNodeSpec(pattern[i+len("-->"):])
 			if err != nil {
 				return pm, err
 			}
@@ -597,11 +766,11 @@ func parseCypherPattern(raw string) (parsedMatch, error) {
 		return pm, nil
 	}
 
-	endRel := strings.Index(pattern[arrowIdx:], "]->")
+	endRel := index(pattern[arrowIdx:], "]->")
 	relLen := 3
 	bidirectional := false
 	if endRel < 0 {
-		endRel = strings.Index(pattern[arrowIdx:], "]-(")
+		endRel = index(pattern[arrowIdx:], "]-(")
 		if endRel >= 0 {
 			relLen = 2
 			bidirectional = true
@@ -640,7 +809,7 @@ func parseCypherPattern(raw string) (parsedMatch, error) {
 }
 
 func parseNodeSpec(raw string) (nodeSpec, error) {
-	m := reNode.FindStringSubmatch(strings.TrimSpace(raw))
+	m := submatchOutsideQuotes(reNode, strings.TrimSpace(raw))
 	if len(m) == 0 {
 		return nodeSpec{}, fmt.Errorf("invalid node pattern: %s", raw)
 	}
@@ -794,9 +963,13 @@ func valuesEqual(a, b any) bool {
 	return strings.EqualFold(strings.TrimSpace(fmt.Sprint(a)), strings.TrimSpace(fmt.Sprint(b)))
 }
 
+func isQuoted(s string) bool {
+	return len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0]
+}
+
 func parseLiteral(s string) any {
-	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
-		return s[1 : len(s)-1]
+	if isQuoted(s) {
+		return unescapeLiteral(s[1 : len(s)-1])
 	}
 	if strings.EqualFold(s, "true") {
 		return true
@@ -810,6 +983,108 @@ func parseLiteral(s string) any {
 	return s
 }
 
+// unescapeLiteral resolves the escapes of a quoted value: a backslash before a backslash or a
+// quote, and \n, \r, \t, \f and \uXXXX. The web UI writes names as JSON strings, so
+// NT AUTHORITY\Authenticated Users arrives with two backslashes. Any other backslash stays, so
+// "CORP\bob" typed with one still finds CORP\bob.
+func unescapeLiteral(s string) string {
+	if strings.IndexByte(s, '\\') < 0 {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 == len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		switch s[i] {
+		case '\\', '"', '\'':
+			b.WriteByte(s[i])
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case 'f':
+			b.WriteByte('\f')
+		case 'u':
+			r, ok := hexRune(s[i+1:])
+			if !ok {
+				b.WriteString(`\u`)
+				continue
+			}
+			i += 4
+			// A character above U+FFFF is written as two escapes.
+			if utf16.IsSurrogate(r) && strings.HasPrefix(s[i+1:], `\u`) {
+				if low, ok := hexRune(s[i+3:]); ok && utf16.DecodeRune(r, low) != utf8.RuneError {
+					r = utf16.DecodeRune(r, low)
+					i += 6
+				}
+			}
+			b.WriteRune(r)
+		default:
+			b.WriteByte('\\')
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+// hexRune reads the four hex digits at the start of s.
+func hexRune(s string) (rune, bool) {
+	if len(s) < 4 {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(s[:4], 16, 16)
+	return rune(n), err == nil
+}
+
+// maskQuoted returns s with every byte inside a quoted value replaced by "x", so its structure
+// can be searched at the same positions. A quote that is never closed is left alone.
+func maskQuoted(s string) string {
+	if !strings.ContainsAny(s, `"'`) {
+		return s
+	}
+	b := []byte(s)
+	for i := 0; i < len(s); i++ {
+		if s[i] != '"' && s[i] != '\'' {
+			continue
+		}
+		end := i + 1
+		for end < len(s) && s[end] != s[i] {
+			if s[end] == '\\' {
+				end++
+			}
+			end++
+		}
+		if end >= len(s) {
+			break
+		}
+		for j := i + 1; j < end; j++ {
+			b[j] = 'x'
+		}
+		i = end
+	}
+	return string(b)
+}
+
+// submatchOutsideQuotes is re.FindStringSubmatch on s, matched without looking into quoted values.
+func submatchOutsideQuotes(re *regexp.Regexp, s string) []string {
+	loc := re.FindStringSubmatchIndex(maskQuoted(s))
+	if loc == nil {
+		return nil
+	}
+	m := make([]string, len(loc)/2)
+	for i := range m {
+		if loc[2*i] >= 0 {
+			m[i] = s[loc[2*i]:loc[2*i+1]]
+		}
+	}
+	return m
+}
+
 func splitTopLevel(s string, sep byte) []string {
 	var out []string
 	var quote byte
@@ -817,7 +1092,9 @@ func splitTopLevel(s string, sep byte) []string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if quote != 0 {
-			if c == quote {
+			if c == '\\' && i+1 < len(s) {
+				i++
+			} else if c == quote {
 				quote = 0
 			}
 			continue

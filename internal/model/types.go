@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Scan config
 type ScanConfig struct {
@@ -105,6 +108,14 @@ type Account struct {
 	AuthNPolicy     string `json:"authNPolicy,omitempty"`
 	AuthNPolicySilo string `json:"authNPolicySilo,omitempty"`
 
+	// UACHidden is true when the directory did not show userAccountControl to the scan account, so UAC
+	// and what comes from it (enabled, password not required, delegation, ...) are not known. Windows
+	// guards the attribute together with pwdLastSet, and in a hardened domain ordinary users may read
+	// neither.
+	UACHidden bool `json:"uacHidden,omitempty"`
+	// LogonHoursSet is true when logonHours keeps the account from logging on at some hours.
+	LogonHoursSet bool `json:"logonHoursSet,omitempty"`
+
 	// Domain is the FQDN of the domain the account lives in, when the input covers more than one
 	// domain (a merged BloodHound forest export). Empty means the scan's primary domain.
 	Domain string `json:"domain,omitempty"`
@@ -128,6 +139,7 @@ type Computer struct {
 	LastLogon              *time.Time
 	SPNs                   []string
 	UAC                    int64
+	UACHidden              bool `json:"uacHidden,omitempty"` // as Account.UACHidden
 	MemberOf               []string
 	DelegationType         string
 	AllowedToDelegateTo    []string
@@ -177,18 +189,27 @@ type Computer struct {
 }
 
 type DomainController struct {
-	ID                     string
-	Hostname               string
-	DN                     string
-	SID                    string
-	OperatingSystem        string
-	IsRODC                 bool
-	ManagedBy              string
-	RevealOnDemand         []string // msDS-RevealOnDemandGroup (Allowed RODC password replication)
-	NeverReveal            []string // msDS-NeverRevealGroup (Denied)
-	RevealedList           []string // msDS-RevealedList (accounts whose secrets are cached)
+	ID              string
+	Hostname        string
+	DN              string
+	SID             string
+	OperatingSystem string
+	IsRODC          bool
+	// ReplRead: this DC returned its inbound replication partners (ReplNeighbors).
+	ReplRead      bool           `json:"replRead,omitempty"`
+	ReplNeighbors []ReplNeighbor `json:"replNeighbors,omitempty"`
+	// SysvolVersions is each GPO's GPT.INI version in this DC's own SYSVOL, by policy GUID;
+	// -1 = the file is missing there. nil = not read.
+	SysvolVersions map[string]int `json:"sysvolVersions,omitempty"`
+	ManagedBy      string
+	RevealOnDemand []string // msDS-RevealOnDemandGroup (Allowed RODC password replication)
+	NeverReveal    []string // msDS-NeverRevealGroup (Denied)
+	RevealedList   []string // msDS-RevealedList (accounts whose secrets are cached)
+	// RevealedUsers is msDS-RevealedUsers, kept only when the server gave no msDS-RevealedList: the
+	// accounts whose secrets the RODC received, including those that have changed since.
+	RevealedUsers          []string `json:"revealedUsers,omitempty"`
 	IsStale                bool
-	LDAPSigningEnforced    *bool
+	LDAPSigningEnforced    *bool // NTLM bind probe (needs --insecure-ldap), else the LDAPServerIntegrity registry value; nil = not read
 	LDAPSChannelBinding    *bool
 	SupportsSMB1           *bool
 	SMBSigningRequired     *bool
@@ -204,6 +225,9 @@ type DomainController struct {
 	SysvolReady            *bool
 	// SCHANNEL / LSA from registry
 	LMCompatibilityLevel *int
+	// LMCompatibilityRead is true when the DC answered for LmCompatibilityLevel, so a nil value is
+	// not set (the Windows default applies) rather than not read.
+	LMCompatibilityRead  bool `json:"lmCompatibilityRead,omitempty"`
 	NoLMHash             *bool
 	RestrictAnonymous    *int
 	RestrictAnonymousSAM *int
@@ -236,6 +260,8 @@ type DomainController struct {
 	// registry value moot on a fully patched DC, but it stays meaningful on anything older.
 	ZerologonEnforced *bool
 	ACEs              []ACE
+	// OwnerSID is the owner of the DC's computer object (empty when not collected).
+	OwnerSID string `json:"ownerSID,omitempty"`
 	// GuestReadableShares lists non-default SMB shares that a Guest/anonymous session could list and
 	// read without credentials. nil = not probed (needs --profile full); empty slice = probed, none found.
 	GuestReadableShares *[]string
@@ -254,6 +280,9 @@ type DomainController struct {
 	SDPropInterval      *int
 	LDAPNullBaseAllowed *bool
 	NetSessionEnumOpen  *bool
+	// SessionsListedByScanner is the DC's answer when --sweep-hosts asked for its sessions as the
+	// scan account: true = listed, false = access denied, nil = not asked or no clear answer.
+	SessionsListedByScanner *bool `json:"sessionsListedByScanner,omitempty"`
 	// LDAPSCertNotAfter is the expiry of the certificate presented on port 636 during --profile
 	// full probing. nil = not probed or TLS dial failed.
 	LDAPSCertNotAfter *time.Time
@@ -274,6 +303,10 @@ type DomainController struct {
 	// (an RBCD backdoor on a DC is a domain takeover).
 	AllowedToActPrincipals []string `json:"allowedToActPrincipals,omitempty"`
 	UAC                    int64    `json:"uac,omitempty"`
+	// PasswordLastSet is pwdLastSet of the DC's machine account (nil when not collected).
+	PasswordLastSet *time.Time `json:"passwordLastSet,omitempty"`
+	PrimaryGroupID  int        `json:"primaryGroupID,omitempty"`
+	SPNs            []string   `json:"spns,omitempty"`
 	// Domain is the FQDN of the DC's domain in a multi-domain input (empty: primary domain).
 	Domain string `json:"domain,omitempty"`
 }
@@ -306,6 +339,9 @@ type Group struct {
 	Domain       string   `json:"domain,omitempty"`
 	SIDHistory   []string `json:"sidHistory,omitempty"`
 	ACLProtected bool     `json:"aclProtected,omitempty"`
+	// ManagedBy is the DN in the group's managedBy attribute (its owner on paper; empty when not
+	// set or not collected).
+	ManagedBy string `json:"managedBy,omitempty"`
 }
 
 type OU struct {
@@ -358,6 +394,9 @@ type Trust struct {
 	TrustPartner string `json:"trustPartner,omitempty"`
 	FlatName     string `json:"flatName,omitempty"`
 	PartnerSID   string `json:"partnerSID,omitempty"`
+	// TGTDelegationUnknown is true when the input does not say whether TrustAttributes has 0x800
+	// (TGT delegation across the trust), as older SharpHound data does not.
+	TGTDelegationUnknown bool `json:"tgtDelegationUnknown,omitempty"`
 	// SourceDomainSID / SourceDomain name the domain that holds this trusted-domain object when
 	// the input covers several domains; empty means the primary domain.
 	SourceDomainSID string `json:"sourceDomainSID,omitempty"`
@@ -365,6 +404,18 @@ type Trust struct {
 }
 
 // ADCS
+// CACert is one CA certificate read from the directory: its SHA-1 thumbprint (upper-case hex),
+// subject and issuer names, and key identifiers (upper-case hex, empty when the certificate has
+// none). Issuer to subject, or authority key ID to subject key ID, links it to the CA that
+// signed it.
+type CACert struct {
+	Thumbprint     string `json:"thumbprint"`
+	Subject        string `json:"subject,omitempty"`
+	Issuer         string `json:"issuer,omitempty"`
+	SubjectKeyID   string `json:"subjectKeyId,omitempty"`
+	AuthorityKeyID string `json:"authorityKeyId,omitempty"`
+}
+
 type CertificateAuthority struct {
 	// ObjectGUID is the directory objectGUID, upper case without braces (empty when not collected).
 	ObjectGUID string `json:"objectGUID,omitempty"`
@@ -402,6 +453,10 @@ type CertificateAuthority struct {
 	// CertThumbprints are the SHA-1 thumbprints (upper-case hex) of the CA's own
 	// certificate(s) from its pKIEnrollmentService cACertificate attribute.
 	CertThumbprints []string
+	// Certs describes the CA's own certificates (the enrollment service's cACertificate, or for a
+	// RootOnly CA the one under CN=Certification Authorities), in the same order, so an export
+	// can chain an issuing CA to its root. Empty for scans made before it was collected.
+	Certs []CACert `json:"certs,omitempty"`
 	// CASecurityACEs is the CA's own security descriptor, read over MS-RRP from
 	// CertSvc\Configuration\<CA>\Security. Its access mask is CA-specific:
 	// 0x1 ManageCA, 0x2 ManageCertificates, 0x100 Read, 0x200 Enroll.
@@ -520,6 +575,20 @@ type SysvolACL struct {
 	ACEs     []ACE  `json:"aces,omitempty"`
 }
 
+// SecurityOption returns a security option by its registry path in any case: the security template
+// keeps the path as whatever wrote it spelled it, and the registry does not tell cases apart.
+func (g GPO) SecurityOption(key string) (string, bool) {
+	if v, ok := g.SecurityOptions[key]; ok {
+		return v, true
+	}
+	for k, v := range g.SecurityOptions {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
 // GPOLocalGroup is one local-group setting of a GPO.
 type GPOLocalGroup struct {
 	// GroupSID is the BUILTIN group's SID: S-1-5-32-544 Administrators, -555 Remote Desktop
@@ -547,6 +616,15 @@ type GPOLocalMember struct {
 	Name string `json:"name,omitempty"`
 }
 
+// ReplNeighbor is one inbound replication partner of a DC for one partition.
+type ReplNeighbor struct {
+	NC          string
+	Source      string
+	LastSuccess string
+	LastResult  uint32
+	Failures    int // consecutive failed attempts
+}
+
 // ADSite is an AD site object (CN=<site>,CN=Sites,<config NC>) with its DACL and the domain
 // controllers whose server objects sit under it.
 type ADSite struct {
@@ -554,6 +632,9 @@ type ADSite struct {
 	Name  string
 	ACEs  []ACE
 	DCDNs []string // serverReference of each server object in the site (DC computer DNs)
+	// NoNTDSSettings are those of DCDNs whose server object has no NTDS Settings object below it. It
+	// stays empty when no NTDS Settings object was visible at all.
+	NoNTDSSettings []string `json:"noNTDSSettings,omitempty"`
 }
 
 type PasswordPolicy struct {
@@ -630,7 +711,7 @@ type ObjectACL struct {
 	// ObjectGUID is the directory objectGUID, upper case without braces (empty when not collected).
 	ObjectGUID string `json:"objectGUID,omitempty"`
 	ObjectDN   string
-	ObjectType string // domain | ou | gpo | group | user | computer | ca | template | gmsa
+	ObjectType string // domain | ou | gpo | group | user | computer | ca | template | gmsa | container | kds | dfsr | schema | schemaobject
 	OwnerSID   string
 	OwnerName  string
 	ACEs       []ACE
@@ -751,9 +832,29 @@ type DomainInfo struct {
 	// computer or krbtgt_AzureAD account) exist in the domain.
 	AzureADKerberosDetected bool `json:"azureADKerberosDetected,omitempty"`
 
+	// SysvolReplication is what the directory says about how SYSVOL is replicated; nil when it was not read.
+	SysvolReplication *SysvolReplication `json:"sysvolReplication,omitempty"`
+	// ForceLogoffOff is the domain's forceLogoff attribute ("Network security: Force logoff when
+	// logon hours expire"): true when sessions may go on after the logon hours of a user end. nil =
+	// not read.
+	ForceLogoffOff *bool `json:"forceLogoffOff,omitempty"`
+
+	// ForestDomains are the DNS names of all domains of the forest, from their crossRef objects.
+	// Trusts show only the domain's direct neighbours.
+	ForestDomains []string `json:"forestDomains,omitempty"`
+
 	// GPLinks are the GPOs linked at this domain's root. Only ExtraDomains entries use it: the
 	// primary domain's links are ScanData.DomainGPLinks.
 	GPLinks []GPLink `json:"gpLinks,omitempty"`
+}
+
+// SysvolReplication holds the objects under CN=System that set up SYSVOL replication.
+type SysvolReplication struct {
+	// MigrationState is msDFSR-Flags of CN=DFSR-GlobalSettings, the state of the migration from FRS
+	// to DFSR: 0 start, 16 prepared, 32 redirected, 48 eliminated. nil = not set.
+	MigrationState *int `json:"migrationState,omitempty"`
+	DFSR           bool `json:"dfsr,omitempty"` // a DFSR replication group for SYSVOL exists
+	FRS            bool `json:"frs,omitempty"`  // an FRS replica set for SYSVOL exists
 }
 
 // DisplaySpecifier holds the extension entries of one displaySpecifier object.
@@ -801,18 +902,24 @@ type ScanData struct {
 	// BitLockerRecoveryACLs holds the DACL of each msFVE-RecoveryInformation object found
 	// under a computer account. nil = not collected; empty = collected, none found.
 	BitLockerRecoveryACLs []ObjectACL
+	// SchemaAttributeNames maps the schemaIDGUID of attributes whose GUID differs per forest
+	// (legacy LAPS ms-Mcs-AdmPwd; also the Windows LAPS attributes) to their lDAPDisplayName, as
+	// read from this forest's schema. ACE object types are named from it.
+	SchemaAttributeNames map[string]string `json:"schemaAttributeNames,omitempty"`
 
 	// ADSites holds every AD site with its DACL and DCs (who can link GPOs to a site, and which
 	// sites hold DCs). ADSitesCollected is false when the site search failed or did not run.
 	ADSites          []ADSite `json:"adSites,omitempty"`
 	ADSitesCollected bool     `json:"adSitesCollected,omitempty"`
+	// DMZSites are the AD sites the person running the scan named as a DMZ (--dmz-sites).
+	DMZSites []string `json:"dmzSites,omitempty"`
 	// SysvolOrphanFolders lists Policies\{GUID} folders found in SYSVOL with no matching GPO in
 	// AD; SysvolListed is true when SYSVOL's Policies folder was listed.
 	SysvolOrphanFolders []string `json:"sysvolOrphanFolders,omitempty"`
 	SysvolListed        bool     `json:"sysvolListed,omitempty"`
 	// NetlogonScanned is true when SYSVOL's scripts folder (the NETLOGON share) was listed and
-	// its logon scripts read; NetlogonScripts counts the script files read.
-	// LogonScriptCredentials are the lines in those scripts that hold a literal credential.
+	// its logon scripts read, none left out (see Coverage.NetlogonCut); NetlogonScripts counts the script
+	// files read. LogonScriptCredentials are the lines in those scripts that hold a literal credential.
 	NetlogonScanned        bool                    `json:"netlogonScanned,omitempty"`
 	NetlogonScripts        int                     `json:"netlogonScripts,omitempty"`
 	LogonScriptCredentials []LogonScriptCredential `json:"logonScriptCredentials,omitempty"`
@@ -914,6 +1021,15 @@ type EventTelemetry struct {
 	// KDCEvents counts events from the Kerberos Key Distribution Center source (any ID), so the
 	// RC4 rule knows the DCs' System log was given.
 	KDCEvents int `json:"kdcEvents,omitempty"`
+	// SkippedFiles names the .evtx files that could not be read ("file name: reason"); the events
+	// of the other files are still used.
+	SkippedFiles []string `json:"skippedFiles,omitempty"`
+	// SkippedRecords counts the event records of the files read that could not be decoded.
+	SkippedRecords int `json:"skippedRecords,omitempty"`
+	// Truncated names the lists that hold only part of what the logs had, by JSON list name
+	// (legacyAuth, ntlmAudit, insecureLdapBinds, kerberosRc4), with the number of events not
+	// listed. A rule must never read a truncated list as clean.
+	Truncated map[string]int `json:"truncated,omitempty"`
 }
 
 // AuthUse is one grouped authentication observation.
@@ -935,6 +1051,8 @@ type SCCMInfo struct {
 	ManagementPoints []SCCMManagementPoint `json:"managementPoints,omitempty"`
 	// PXEHosts are computers with an IntelliMirror (WDS PXE) service connection point.
 	PXEHosts []string `json:"pxeHosts,omitempty"`
+	// PXENotRead is true when the search for them failed.
+	PXENotRead bool `json:"pxeNotRead,omitempty"`
 }
 
 // SCCMSite is an mSSMSSite object.
@@ -1016,6 +1134,30 @@ type Coverage struct {
 	CAProbes        bool   `json:"caProbes,omitempty"`
 	HostSweep       bool   `json:"hostSweep,omitempty"` // --sweep-hosts ran
 	TemplateACLs    bool   `json:"templateAcls,omitempty"`
+	// SysvolPolicyCut and SysvolScriptCut are true when GPO policy files or GPO scripts exist that
+	// were not read: the scan account may not open them, the connection broke, or the SYSVOL copy
+	// reached its size limit. A rule that finds nothing in the files that were read is then not
+	// Secure when a missing one could change that. SysvolCutGPOs names the GPOs ({GUID}) whose
+	// policy files are missing, also ones that AD does not show to the scan account; it is empty
+	// when they are not known. NetlogonCut is the same for NETLOGON scripts.
+	SysvolPolicyCut bool     `json:"sysvolPolicyCut,omitempty"`
+	SysvolScriptCut bool     `json:"sysvolScriptCut,omitempty"`
+	SysvolCutGPOs   []string `json:"sysvolCutGpos,omitempty"`
+	NetlogonCut     bool     `json:"netlogonCut,omitempty"`
+	// SysvolListingCut is true when it is not known for every policy folder whether it exists or
+	// belongs to a GPO, SysvolACLsCut when some SYSVOL permissions could not be read.
+	SysvolListingCut bool `json:"sysvolListingCut,omitempty"`
+	SysvolACLsCut    bool `json:"sysvolAclsCut,omitempty"`
+	// HiddenGPOs are the linked GPOs ({GUID}) that exist but that the scan account may not read.
+	// UncheckedGPOs are those for which it could not be told whether they exist.
+	HiddenGPOs    []string `json:"hiddenGpos,omitempty"`
+	UncheckedGPOs []string `json:"uncheckedGpos,omitempty"`
+	// UnreadACLs lists the kinds of critical objects of which some permissions could not be read:
+	// "domain" (its root), "adminsdholder", "ou" (Domain Controllers), "schema", "pki" and "admins"
+	// (groups and users with adminCount=1), "containers" (Users and Computers), "kds" (KDS root key
+	// containers), "dfsr" (replication settings of SYSVOL) and "schemaobjects" (schema classes). A
+	// rule that finds nothing in the rest is not Secure.
+	UnreadACLs []string `json:"unreadAcls,omitempty"`
 	// DNSZones is true when the AD-integrated DNS zone searches succeeded (zones may be empty).
 	DNSZones bool `json:"dnsZones,omitempty"`
 	// GroupMembers is false when some large group's member list could not be fully read.
@@ -1033,6 +1175,13 @@ type Coverage struct {
 	// userpassword/unixpassword properties (SharpHound collects them), so the credential-hint
 	// rule can run on imported data.
 	Descriptions bool `json:"descriptions,omitempty"`
+	// UserUACFlags is true when a BloodHound import carried every user's userAccountControl
+	// flags (the useraccountcontrol or encryptedtextpwdallowed property newer SharpHound
+	// writes), so the reversible-encryption and DES-only rules can run on imported data.
+	UserUACFlags bool `json:"userUacFlags,omitempty"`
+	// ComputerUAC is true when a BloodHound import carried every computer's userAccountControl
+	// (useraccountcontrol or passwordnotreqd), so PASSWD_NOTREQD on computers is known.
+	ComputerUAC bool `json:"computerUac,omitempty"`
 	// TemplateFlags is true when a BloodHound import carried the certificate templates'
 	// enrollment flags (nosecurityextension / enrollmentflag), so ESC9 can run on imported data.
 	TemplateFlags bool `json:"templateFlags,omitempty"`
@@ -1040,7 +1189,8 @@ type Coverage struct {
 	LogonScripts bool `json:"logonScripts,omitempty"`
 	// CredentialRoaming is true when the credential roaming attribute search ran.
 	CredentialRoaming bool `json:"credentialRoaming,omitempty"`
-	// ReplMetadata is true when msDS-ReplAttributeMetaData was read for the sensitive objects.
+	// ReplMetadata is true when msDS-ReplAttributeMetaData was read for the sensitive objects, all of
+	// them (ScanData.ReplMetadataCollected is true for some, too).
 	ReplMetadata bool `json:"replMetadata,omitempty"`
 	// SourceFiles records what each collected source file contributed, so the report can show
 	// per-file completeness ("ous.json: 12 records") instead of only "the step ran". A file
@@ -1119,6 +1269,25 @@ type ScanSummary struct {
 	Moderate     int
 	Low          int
 	EasyWins     int
+	// NotGradable is true when too little was read for a score (ScanData.Gradable). Findings may
+	// still be true.
+	NotGradable bool `json:",omitempty"`
+}
+
+// HasDirectory reports whether the data holds any user, group, computer or domain controller.
+// Every domain has all of them, so data with none comes from a read that was refused.
+func (d *ScanData) HasDirectory() bool {
+	return len(d.Accounts)+len(d.Groups)+len(d.Computers)+len(d.DCs) > 0
+}
+
+// Gradable reports whether enough was read for a score. A read of the directory itself has to
+// return users, groups and a DC, because it could see them if it was allowed to. An import may
+// cover a part of the domain on purpose: any object is enough.
+func (d *ScanData) Gradable() bool {
+	if d.Coverage != nil && (d.Coverage.Source == "ldap" || d.Coverage.Source == "adexplorer") {
+		return len(d.Accounts) > 0 && len(d.Groups) > 0 && len(d.DCs) > 0
+	}
+	return d.HasDirectory()
 }
 
 type ScanResult struct {
@@ -1129,7 +1298,8 @@ type ScanResult struct {
 	Summary   ScanSummary
 	Checks    []CheckResult
 	ScanData  *ScanData
-	// ScoreAvailable is false when no rule could be evaluated: Score is then meaningless and is
+	// ScoreAvailable is false when no rule could be evaluated or too little was read
+	// (ScanData.Gradable): Score is then meaningless and is
 	// shown as "N/A" (results saved before this field existed: see scoring.Available).
 	ScoreAvailable bool `json:"ScoreAvailable,omitempty"`
 }

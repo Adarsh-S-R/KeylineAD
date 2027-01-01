@@ -171,7 +171,8 @@ func TestR1Auth011LockoutPrecedence(t *testing.T) {
 		{Name: "Duration only", LockoutPolicy: &model.LockoutPolicy{Duration: 30}},
 		{Name: "Default Domain Policy", LockoutPolicy: &model.LockoutPolicy{Threshold: 10}},
 	}}
-	r1tExpect(t, "gpo per-key", "kad-auth-011", g, model.OutcomeSecure, 0)
+	g.FGPPsCollected = true
+	r1tExpect(t, "gpo per-key", "kad-auth-011", scannedAs(g, srDom+"-512"), model.OutcomeSecure, 0)
 }
 
 func TestR1Auth021Inverted(t *testing.T) {
@@ -200,7 +201,8 @@ func TestR1Auth012AllDCsMustBeDecided(t *testing.T) {
 }
 
 func TestR1Cfg003And012DomainRootFirst(t *testing.T) {
-	d := r1tLab()
+	d := scannedAs(r1tLab(), "S-1-5-32-544")
+	d.FGPPsCollected = true
 	d.Domain.PasswordPolicy = &model.PasswordPolicy{MinLength: 14, ReversibleEncryption: true}
 	r1tExpect(t, "domain 14", "kad-cfg-003", d, model.OutcomeSecure, 0)
 	r1tExpect(t, "domain reversible", "kad-cfg-012", d, model.OutcomeVulnerable, 1)
@@ -216,7 +218,8 @@ func TestR1Cfg003And012DomainRootFirst(t *testing.T) {
 		{Name: "History only", PasswordPolicy: &model.PasswordPolicy{HistoryCount: 24}},
 		{Name: "Default Domain Policy", PasswordPolicy: &model.PasswordPolicy{MinLength: 16}},
 	}}
-	r1tExpect(t, "gpo per-key", "kad-cfg-003", g, model.OutcomeSecure, 0)
+	g.FGPPsCollected = true
+	r1tExpect(t, "gpo per-key", "kad-cfg-003", scannedAs(g, srDom+"-512"), model.OutcomeSecure, 0)
 }
 
 func TestR1Cfg009Positions(t *testing.T) {
@@ -344,7 +347,7 @@ func TestR1Dir002And022EmptyMeansNotCollected(t *testing.T) {
 	d := &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local"}}
 	r1tExpect(t, "no OUs", "kad-dir-002", d, model.OutcomeNotEvaluable, 0)
 	d.FGPPsCollected = true
-	r := r1tExpect(t, "no PSOs", "kad-dir-022", d, model.OutcomeVulnerable, 1)
+	r := r1tExpect(t, "no PSOs", "kad-dir-022", scannedAs(d, srDom+"-512"), model.OutcomeVulnerable, 1)
 	if r.AffectedObjects[0].Type != "domain" {
 		t.Fatalf("want a domain object, got %+v", r.AffectedObjects)
 	}
@@ -512,7 +515,10 @@ func TestR1Pam005MachineAccountPrivilege(t *testing.T) {
 	d.GPOs[4].PrivilegeRights = map[string][]string{"SeMachineAccountPrivilege": {"*S-1-5-21-1-2-3-1200"}}
 	r1tExpect(t, "right limited to a group", "kad-pam-005", d, model.OutcomeSecure, 0)
 	d.GPOs[4].PrivilegeRights["SeMachineAccountPrivilege"] = []string{"*S-1-5-11"}
-	r1tExpect(t, "authenticated users", "kad-pam-005", d, model.OutcomeVulnerable, 1)
+	r := r1tExpect(t, "authenticated users", "kad-pam-005", d, model.OutcomeVulnerable, 1)
+	if got := r.AffectedObjects[0].DisplayName; !strings.Contains(got, `policy gives NT AUTHORITY\Authenticated Users the right to add workstations`) {
+		t.Errorf("the finding does not say who holds the right: %s", got)
+	}
 }
 
 func TestR1Pam027ManagedPasswordInterval(t *testing.T) {

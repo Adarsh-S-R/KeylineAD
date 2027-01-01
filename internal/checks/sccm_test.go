@@ -62,4 +62,6 @@ func TestSCCMPXE(t *testing.T) {
 	r1tExpect(t, "one PXE server", "kad-cfg-068", d, model.OutcomeVulnerable, 1)
 	d.SCCM.PXEHosts = nil
 	r1tExpect(t, "no PXE", "kad-cfg-068", d, model.OutcomeSecure, 0)
+	d.SCCM.PXENotRead = true
+	r1tExpect(t, "search for PXE servers failed", "kad-cfg-068", d, model.OutcomeNotEvaluable, 0)
 }

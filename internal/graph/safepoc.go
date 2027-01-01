@@ -125,23 +125,29 @@ func cleanPart(b *strings.Builder, s string, keepBackslash bool) {
 	}
 }
 
-// RefreshPoCs replaces the commands of a graph stored by a version that did not clean every name
-// in them, and reports whether it changed the graph. An edge that a build from the same data no
-// longer makes keeps its place but loses its command.
+// pocVersion goes up when the commands of an edge change, so that stored graphs get the new ones.
+const pocVersion = 1
+
+// RefreshPoCs replaces the commands of a graph stored by an older version: they may name options that
+// the tools no longer have, and before SafePoC they held names that were not cleaned. It reports
+// whether it changed the graph. An edge that a build from the same data no longer
+// makes keeps its place but loses its command. Without the data, commands that are safe to paste stay.
 func RefreshPoCs(g *Graph, data *model.ScanData) bool {
-	if g == nil || g.SafePoC {
+	if g == nil || (g.SafePoC && g.PoCVersion >= pocVersion) {
 		return false
 	}
 	poc := map[[3]string]string{}
 	if data != nil {
-		for _, e := range Build(data).Edges {
+		for _, e := range build(data).Edges {
 			poc[[3]string{e.Source, e.Kind, e.Target}] = e.PoC
 		}
 	}
 	for i := range g.Edges {
 		e := &g.Edges[i]
-		e.PoC = poc[[3]string{e.Source, e.Kind, e.Target}]
+		if data != nil || !g.SafePoC {
+			e.PoC = poc[[3]string{e.Source, e.Kind, e.Target}]
+		}
 	}
-	g.SafePoC = true
+	g.SafePoC, g.PoCVersion = true, pocVersion
 	return true
 }

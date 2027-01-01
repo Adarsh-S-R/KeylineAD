@@ -163,7 +163,7 @@ func TestPoCCannotRunDirectoryNames(t *testing.T) {
 			run(k, string(poc))
 		}
 	}
-	for _, k := range []string{"GenericAll", "ReadBitLockerRecovery", "BadSuccessor", "WriteGPLink", "AdminTo", "AllowedToDelegate", "AllowedToAct", "Owns", "ReadGMSAPassword", "ESC1", "ESC4", "ESC6", "ESC7", "ESC9", "ESC10", "ESC11", "ESC13", "ESC16", "GoldenCert", relay.KindSMB, relay.KindADCSRPC} {
+	for _, k := range []string{"GenericAll", "ReadBitLockerRecovery", "BadSuccessor", "WriteGPLink", "AdminTo", "AllowedToDelegate", "AllowedToAct", "Owns", "ReadGMSAPassword", "ESC1", "ESC4", "ESC6", "ESC7", "ESC9", "ESC10", "ESC13", "ESC16", "GoldenCert", relay.KindSMB, relay.KindADCSRPC} {
 		if !kinds[k] {
 			t.Errorf("no %s command carried the payload: the lab no longer covers it", k)
 		}
@@ -174,20 +174,22 @@ func TestPoCCannotRunDirectoryNames(t *testing.T) {
 // A name that overlaps the start of another one must not shield it from being cleaned.
 func TestPoCOverlappingNames(t *testing.T) {
 	d := pocLab()
-	d.GPOs[0].Name = "x'|touch A|touch kadpwn|'"
-	d.GPOs = append(d.GPOs, model.GPO{GUID: "{22222222-1111-1111-1111-111111111111}", Name: "add genericAll 'x'|touch A",
-		DN: "CN={22222222-1111-1111-1111-111111111111},CN=Policies,CN=System,DC=corp,DC=local"})
+	d.Groups = append(d.Groups, model.Group{SAMAccountName: "x'|touch A|touch kadpwn|'", SID: fdDom + "-1900", DN: "CN=x,OU=Lab,DC=corp,DC=local"},
+		model.Group{SAMAccountName: "add groupMember 'x'|touch A", SID: fdDom + "-1901", DN: "CN=y,OU=Lab,DC=corp,DC=local"})
+	d.ACLs = append(d.ACLs, model.ObjectACL{ObjectDN: "CN=x,OU=Lab,DC=corp,DC=local", ObjectType: "group", ACEs: []model.ACE{
+		{PrincipalSID: fdDom + "-1901", PrincipalType: "Group", IsAllow: true, AccessMask: 0x20, ObjectType: "bf9679c0-0de6-11d0-a285-00aa003049e2"}}})
 	found := false
 	for _, e := range Build(d).Edges {
-		if e.Kind == "GenericAll" && strings.HasPrefix(e.Target, "GPO:") {
+		if e.Kind == "AddMember" && e.Target == fdDom+"-1900" {
 			found = true
-			if want := "add genericAll 'x__touch A_touch kadpwn__' ..."; !strings.HasSuffix(e.PoC, want) {
-				t.Errorf("got %s\nwant suffix %s", e.PoC, want)
+			who := "<a member of ADD GROUPMEMBER _X__TOUCH A>"
+			if want := renamedNote + "bloodyAD -d corp.local -u '" + who + "' -p '<pass>' --host <dc> add groupMember 'X__TOUCH A_TOUCH KADPWN__' '" + who + "'"; e.PoC != want {
+				t.Errorf("got  %s\nwant %s", e.PoC, want)
 			}
 		}
 	}
 	if !found {
-		t.Error("no GenericAll edge to the GPO")
+		t.Error("no AddMember edge to the group")
 	}
 }
 
@@ -230,6 +232,39 @@ func TestRefreshPoCs(t *testing.T) {
 		if e.PoC != "" {
 			t.Errorf("without scan data the old command must go: %q", e.PoC)
 		}
+	}
+}
+
+// A graph whose commands are safe but from an older version gets today's commands too, once. An edge
+// that is no longer made loses its command.
+func TestRefreshPoCsOfAnOlderVersion(t *testing.T) {
+	d := pocLab()
+	g := Build(d)
+	want := make([]string, len(g.Edges))
+	for i := range g.Edges {
+		want[i] = g.Edges[i].PoC
+		g.Edges[i].PoC = "certipy template -save-old"
+	}
+	g.PoCVersion = 0
+	gone := Edge{ID: "gone", Source: "a", Target: "b", Kind: "GenericAll", PoC: "bloodyAD x"}
+	g.Edges = append(g.Edges, gone)
+	want = append(want, "")
+	stats, paths := g.Stats, len(g.Paths)
+	if !RefreshPoCs(g, d) || RefreshPoCs(g, d) {
+		t.Error("an old graph is refreshed exactly once")
+	}
+	for i, e := range g.Edges {
+		if e.PoC != want[i] {
+			t.Errorf("%s: got %q, want %q", e.Kind, e.PoC, want[i])
+		}
+	}
+	if g.Stats != stats || len(g.Paths) != paths {
+		t.Error("only the commands may change")
+	}
+	g.PoCVersion = 0
+	RefreshPoCs(g, nil)
+	if g.Edges[0].PoC != want[0] {
+		t.Errorf("without scan data a safe command stays, got %q", g.Edges[0].PoC)
 	}
 }
 

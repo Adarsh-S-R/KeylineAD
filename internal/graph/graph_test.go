@@ -176,7 +176,7 @@ func TestGraphFiltersFalsePositiveACEs(t *testing.T) {
 }
 
 func TestClassifyACEFullControlMaskIsGenericAll(t *testing.T) {
-	kind, _, _ := classifyACE("user", "schlop", "HelpDesk", model.ACE{AccessMask: 0xF01FF})
+	kind, _ := classifyACE("user", "schlop", model.ACE{AccessMask: 0xF01FF})
 	if kind != "GenericAll" {
 		t.Fatalf("full-control mask classified as %q", kind)
 	}
@@ -329,7 +329,7 @@ func TestWriteupsGraphEdgesCoverage(t *testing.T) {
 				ObjectDN:   "CN=2026{guid},CN=FIN-FS01,OU=Servers,DC=avenford,DC=hsm",
 				ObjectType: "bitlocker",
 				ACEs: []model.ACE{
-					{PrincipalSID: "S-1-5-21-1-2-3-1102", PrincipalType: "User", IsAllow: true, AccessMask: 0x10},
+					{PrincipalSID: "S-1-5-21-1-2-3-1102", PrincipalType: "User", IsAllow: true, AccessMask: 0x10 | 0x100},
 				},
 			},
 		},
@@ -449,10 +449,15 @@ func TestGOADGraphEdgesAddSelfESC4ESC11AndAltSec(t *testing.T) {
 	for _, e := range g.Edges {
 		seen[e.Kind] = true
 	}
-	for _, want := range []string{"AddSelf", "ESC4", "ESC11", "WriteAltSecurityIdentities"} {
+	for _, want := range []string{"AddSelf", "ESC4", "WriteAltSecurityIdentities"} {
 		if !seen[want] {
 			t.Fatalf("expected edge kind %q in graph, got %v", want, seen)
 		}
+	}
+	// ESC11 is a relay: with no computer that could be coerced and relayed to the CA there is no
+	// path, only the CA setting (the ESC11 rule reports it).
+	if seen["ESC11"] || seen["CoerceAndRelayNTLMToADCSRPC"] {
+		t.Fatalf("ESC11 edge without a relay victim: %v", seen)
 	}
 	if g.Stats.PathCount == 0 {
 		t.Fatalf("expected Tier-0 shortest path via AddSelf / ESC4 / WriteAltSecurityIdentities")
@@ -538,5 +543,29 @@ func TestTier0ViewExcludesUnrelatedContainsAndNonPathEdges(t *testing.T) {
 		if e.Source == "S-1-5-21-1-2-3-1102" {
 			t.Fatalf("tier0 view must not include non-path edge from alice: %+v", e)
 		}
+	}
+}
+
+// The AD CS view lists the paths that the summary counts as AD CS paths, and draws them.
+func TestADCSViewListsItsPaths(t *testing.T) {
+	g := &Graph{Nodes: []Node{
+		{ID: "bob", Kind: "User", Name: "BOB", Enabled: true}, {ID: "it", Kind: "Group", Name: "IT", Enabled: true},
+		{ID: "eve", Kind: "User", Name: "EVE", Enabled: true}, {ID: "ca", Kind: "EnterpriseCA", Name: "CA", Enabled: true, IsTier0: true},
+		{ID: "da", Kind: "Group", Name: "DA", Enabled: true, IsTier0: true},
+	}, Edges: []Edge{
+		{ID: "e1", Source: "bob", Target: "it", Kind: "MemberOf"}, {ID: "e2", Source: "it", Target: "ca", Kind: "ESC1"},
+		{ID: "e3", Source: "eve", Target: "da", Kind: "AddMember"},
+	}}
+	Analyze(g)
+	view := QueryView(g, "adcs", "")
+	if len(view.Paths) != g.Stats.ADCSPaths || g.Stats.ADCSPaths != 2 {
+		t.Errorf("the view lists %d paths, the summary counts %d, want 2", len(view.Paths), g.Stats.ADCSPaths)
+	}
+	drawn := map[string]bool{}
+	for _, e := range view.Edges {
+		drawn[e.ID] = true
+	}
+	if !drawn["e1"] || !drawn["e2"] || drawn["e3"] {
+		t.Errorf("edges drawn: %v, want the hops of the listed paths and no other route", drawn)
 	}
 }

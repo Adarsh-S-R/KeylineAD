@@ -55,7 +55,9 @@ type fgCtx struct {
 	addNode    func(Node)
 	addEdge    func(src, tgt, kind string, isACL, inherited bool, proof string, poc shellCmd, rem string)
 	ensure     func(sid, name, kind string) string
-	skip       func(sid string) bool
+	// acePrincipal is ensure for the principal of an ACE on the object targetID.
+	acePrincipal func(targetID string, ace model.ACE) string
+	skip         func(sid, targetDN string) bool
 }
 
 // fgPrincipalIndex returns a resolver of "DOMAIN\name", "name@domain" or a bare sAMAccountName to a
@@ -250,7 +252,7 @@ func fgEmitGPOLocalGroupEdges(c *fgCtx) {
 			}
 			sort.Strings(ids)
 			for _, src := range ids {
-				if src == hostID || c.skip(src) {
+				if src == hostID || c.skip(src, c.dn(hostID)) {
 					continue
 				}
 				o := state[gs][src]
@@ -338,22 +340,29 @@ func fgGPLinkWrite(a model.ACE, scoped bool) bool {
 	return m&0x20 != 0 && ot == ""
 }
 
+func (c *fgCtx) dn(id string) string {
+	if n := c.nodeMap[id]; n != nil {
+		return n.DN
+	}
+	return ""
+}
+
 // fgEmitWriteGPLinkEdges emits GPLink edges to sites and WriteGPLink edges to OUs, the domain
 // root and sites.
 func fgEmitWriteGPLinkEdges(c *fgCtx, gpoByGUID map[string]string) {
 	data := c.data
 	emit := func(targetID, targetName string, aces []model.ACE, scoped bool, where string) {
 		seen := map[string]bool{}
+		targetDN := c.dn(targetID)
 		for _, a := range aces {
-			if !fgGPLinkWrite(a, scoped) || c.skip(a.PrincipalSID) || seen[a.PrincipalSID] {
+			if !fgGPLinkWrite(a, scoped) || c.skip(a.PrincipalSID, targetDN) || seen[a.PrincipalSID] {
 				continue
 			}
 			seen[a.PrincipalSID] = true
-			src := c.ensure(a.PrincipalSID, a.PrincipalName, a.PrincipalType)
-			srcName := c.nodeMap[src].Name
+			src := c.acePrincipal(targetID, a)
 			c.addEdge(src, targetID, "WriteGPLink", true, a.IsInherited,
 				aceLabel(a.Rights, a.ObjectType, fmt.Sprintf("%s %s lets it change gPLink", where, targetName)),
-				cmdf("Link a GPO you control: bloodyAD -u '%s' -p <pass> set object '%s' gPLink -v '[LDAP://cn={<GPO-GUID>},cn=policies,cn=system,<domain DN>;0]' (or OUned.py with a fake GPO)", srcName, targetName),
+				"",
 				"Remove the gPLink write (Manage Group Policy links) from "+targetName+" for non-Tier-0 principals")
 		}
 	}
@@ -416,10 +425,222 @@ func fgEmitWriteGPLinkEdges(c *fgCtx, gpoByGUID map[string]string) {
 					proof += fmt.Sprintf(" (applies to the %d domain controller(s) in the site)", len(s.DCDNs))
 				}
 				c.addEdge(gpoID, id, "GPLink", false, false, proof,
-					"SharpGPOAbuse / pyGPOAbuse if principal controls GPO",
+					gpoLinkPoC(c.nodeMap[gpoID]),
 					"Restrict Edit/Write rights on site-linked GPOs to Tier-0 admins")
 			}
 		}
 		emit(id, "Site "+name, s.ACEs, false, "AD site")
+	}
+}
+
+// GPOAppliesTo: AdminSDHolder-protected users and computers (adminCount, or a protected DACL)
+// do not inherit their OU's ACEs, so they get no Contains edge and control of the OU never
+// reaches them. Group Policy still applies to them: a logon script or immediate task in a GPO's
+// user configuration runs as each user in its scope, and computer configuration runs as SYSTEM
+// on each computer. BloodHound shows that as GPO -GPLink-> OU -Contains-> admin. KeylineAD keeps
+// Contains for ACE inheritance and links the GPO straight to each such object it applies to,
+// scoped the way Group Policy scopes it:
+//
+//   - links from the object's domain root down through each OU above it, with an enabled link;
+//   - Block Inheritance on an OU drops the non-enforced links above it, enforced links always
+//     apply;
+//   - security filtering: the object, one of its groups (by MemberOf, transitively),
+//     Authenticated Users or Everyone holds Apply Group Policy on the GPO and is not denied it
+//     (see fgFilterAllows for when filtering counts as collected);
+//   - a WMI filter drops the GPO only when it is known to match no computer the object could
+//     use (gposcope.WMIExcludes).
+//
+// GPOs with both halves disabled (flags 3) apply nowhere and are left out, as for GPLink. A
+// disabled account never logs on, so it gets no edge.
+
+const fgApplyGroupPolicyGUID = "edacfd8f-ffb3-11d1-b41d-00a0c968f939"
+
+// fgLinkHit is one GPO link that reaches an object.
+type fgLinkHit struct {
+	guid     string
+	where    string
+	enforced bool
+}
+
+// fgLinksReaching returns the GPO links that reach an object at objectDN after Block Inheritance,
+// each GPO once. roots maps a domain root DN (lower case) to its links.
+func fgLinksReaching(data *model.ScanData, objectDN string, roots map[string][]model.GPLink) []fgLinkHit {
+	type level struct {
+		depth  int
+		blocks bool
+		where  string
+		links  []model.GPLink
+	}
+	lowerObj := strings.ToLower(objectDN)
+	var levels []level
+	// Only the object's own domain root: a child domain's DN also ends in its parent's.
+	rootDN := ""
+	for dn := range roots {
+		if strings.HasSuffix(lowerObj, ","+dn) && len(dn) > len(rootDN) {
+			rootDN = dn
+		}
+	}
+	if rootDN != "" {
+		levels = append(levels, level{depth: 0, where: "the domain root", links: roots[rootDN]})
+	}
+	for _, ou := range data.OUs {
+		ouDN := strings.ToLower(ou.DN)
+		if ouDN == "" || !strings.HasSuffix(lowerObj, ","+ouDN) {
+			continue
+		}
+		links := ou.GPLinks
+		if links == nil {
+			for _, g := range ou.LinkedGPOs {
+				links = append(links, model.GPLink{GUID: g})
+			}
+		}
+		levels = append(levels, level{depth: strings.Count(ouDN, ",") + 1, blocks: ou.BlocksInheritance, where: "OU " + ou.Name, links: links})
+	}
+	sort.SliceStable(levels, func(i, j int) bool { return levels[i].depth < levels[j].depth })
+	blockAt := -1
+	for i, l := range levels {
+		if l.blocks {
+			blockAt = i
+		}
+	}
+	var out []fgLinkHit
+	seen := map[string]bool{}
+	for i, l := range levels {
+		for _, link := range l.links {
+			key := gposcope.NormGUID(link.GUID)
+			if link.Disabled || seen[key] || (!link.Enforced && i < blockAt) {
+				continue
+			}
+			seen[key] = true
+			out = append(out, fgLinkHit{guid: key, where: l.where, enforced: link.Enforced})
+		}
+	}
+	return out
+}
+
+// fgApplyRight reports whether an ACE grants (or, for a Deny ACE, removes) Apply Group Policy.
+func fgApplyRight(a model.ACE) bool {
+	if a.AccessMask&0x10000000 != 0 {
+		return true // GenericAll
+	}
+	if a.AccessMask&0x100 == 0 {
+		return false
+	}
+	ot := strings.ToLower(strings.TrimSpace(a.ObjectType))
+	return ot == "" || strings.Contains(ot, fgApplyGroupPolicyGUID)
+}
+
+// fgFilterAllows applies a GPO's security filtering to a principal whose own SID and groups are
+// in holds. Filtering counts as collected only when some ACE grants Apply Group Policy by its
+// own GUID, as every GPO DACL in AD does (Authenticated Users by default): a BloodHound import
+// carries only abusable rights, whose full-control grants would otherwise look like a filter
+// to the people who hold them.
+func fgFilterAllows(g model.GPO, holds map[string]bool) bool {
+	collected := false
+	for _, a := range g.ACEs {
+		if a.IsAllow && a.AccessMask&0x100 != 0 && strings.Contains(strings.ToLower(a.ObjectType), fgApplyGroupPolicyGUID) {
+			collected = true
+			break
+		}
+	}
+	if !collected {
+		return true
+	}
+	allowed := false
+	for _, a := range g.ACEs {
+		if !fgApplyRight(a) || !holds[a.PrincipalSID] {
+			continue
+		}
+		if !a.IsAllow {
+			return false // Deny Apply Group Policy wins
+		}
+		allowed = true
+	}
+	return allowed
+}
+
+// fgEmitGPOAppliesToEdges emits GPOAppliesTo edges (see above). gpoByGUID holds the GPOs that
+// apply anywhere (flags other than 3), protected the objects that get no Contains edge.
+func fgEmitGPOAppliesToEdges(c *fgCtx, gpoByGUID map[string]string, protected map[string]bool) {
+	data := c.data
+	if len(gpoByGUID) == 0 || len(protected) == 0 {
+		return
+	}
+	roots := map[string][]model.GPLink{}
+	if data.Domain != nil {
+		roots[strings.ToLower(dnFromFQDN(c.domainFQDN))] = data.DomainGPLinks
+	}
+	for _, d := range data.ExtraDomains {
+		if dn := strings.ToLower(dnFromFQDN(strings.ToUpper(d.FQDN))); dn != "" {
+			if _, dup := roots[dn]; !dup {
+				roots[dn] = d.GPLinks
+			}
+		}
+	}
+	gpoBy := map[string]model.GPO{}
+	for _, g := range data.GPOs {
+		gpoBy[gposcope.NormGUID(g.GUID)] = g
+	}
+	up := map[string][]string{}
+	for _, e := range c.g.Edges {
+		if e.Kind == "MemberOf" {
+			up[e.Source] = append(up[e.Source], e.Target)
+		}
+	}
+	ids := make([]string, 0, len(protected))
+	for id := range protected {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		n := c.nodeMap[id]
+		if n == nil || n.DN == "" || !n.Enabled || (n.Kind != "User" && n.Kind != "Computer") {
+			continue
+		}
+		if isDC, _ := n.Props["isDC"].(bool); isDC {
+			continue // DCs keep their Contains edges
+		}
+		hits := fgLinksReaching(data, n.DN, roots)
+		if len(hits) == 0 {
+			continue
+		}
+		// The object, every group it is in, and the identities every logon carries.
+		holds := map[string]bool{id: true, "S-1-5-11": true, "S-1-1-0": true}
+		queue := []string{id}
+		for head := 0; head < len(queue); head++ {
+			for _, p := range up[queue[head]] {
+				if !holds[p] {
+					holds[p] = true
+					queue = append(queue, p)
+				}
+			}
+		}
+		for _, h := range hits {
+			gpoID, ok := gpoByGUID[h.guid]
+			if !ok {
+				continue
+			}
+			g := gpoBy[h.guid]
+			if !fgFilterAllows(g, holds) {
+				continue
+			}
+			// User settings follow the user to any computer, a DC included, so only a filter
+			// that matches neither kind drops the GPO for a user.
+			if gposcope.WMIExcludes(data, g, false) && (n.Kind == "Computer" || gposcope.WMIExcludes(data, g, true)) {
+				continue
+			}
+			where := h.where
+			if h.enforced {
+				where += ", enforced"
+			}
+			proof := fmt.Sprintf("GPO %s applies to %s (linked at %s); AdminSDHolder protection stops OU ACEs from reaching it, not Group Policy", g.Name, n.Name, where)
+			if n.Kind == "User" {
+				proof += ": a logon script or scheduled task in the GPO's user configuration runs as this account"
+			} else {
+				proof += ": a scheduled task in the GPO's computer configuration runs as SYSTEM there"
+			}
+			c.addEdge(gpoID, id, "GPOAppliesTo", false, false, proof, gpoTaskPoC(g.Name, n.Kind == "User"),
+				"Let only Tier-0 admins edit GPO "+g.Name+", or keep protected accounts in an OU whose GPOs only Tier-0 admins can edit")
+		}
 	}
 }

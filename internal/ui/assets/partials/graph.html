@@ -116,7 +116,7 @@
           <span class="leg" title="Delegation, RBCD, CoerceToTGT and BadSuccessor (dMSA)"><i class="line e-deleg"></i>Delegation</span>
           <span class="leg" title="AdminTo, CanRDP, CanPSRemote, ExecuteDCOM, HasSession"><i class="line e-access"></i>Host access</span>
           <span class="leg" title="ReadGMSAPassword, ReadLAPSPassword, ReadBitLockerRecovery, DumpSMSAPassword, PasswordInFile"><i class="line e-cred"></i>Credential read</span>
-          <span class="leg" title="GPLink, WriteGPLink, Contains"><i class="line e-gpo"></i>GPO / site</span>
+          <span class="leg" title="GPLink, GPOAppliesTo, WriteGPLink, Contains"><i class="line e-gpo"></i>GPO / site</span>
           <span class="leg" title="MemberOf, HasSIDHistory and HasShadowPrincipal"><i class="line e-member"></i>Membership</span>
           <span class="leg" title="SameForestTrust, SpoofSIDHistory and AbuseTGTDelegation"><i class="line e-trust"></i>Trust</span>
         </div>
@@ -132,7 +132,7 @@
       </div>
     </div>
 
-    <div class="graph-side-resizer" id="graphSideResizer" role="separator" aria-orientation="vertical" aria-label="Drag to resize the details panel; double-click to reset" title="Drag to resize · double-click to reset"></div>
+    <div class="graph-side-resizer" id="graphSideResizer" role="separator" tabindex="0" aria-valuenow="430" aria-valuemin="320" aria-valuemax="760" aria-orientation="vertical" aria-label="Width of the details panel. Left and right arrow keys change it, Enter resets it." title="Drag to resize · double-click to reset"></div>
     <aside class="card graph-sidebar">
       <div class="seg-group side-tabs" id="graphSideTabs" role="tablist" aria-label="Attack graph details tabs">
         <button class="seg-btn active" role="tab" aria-selected="true" data-gside="explore">Entity / Edge</button>

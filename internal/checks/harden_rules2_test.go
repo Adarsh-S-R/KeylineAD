@@ -400,7 +400,7 @@ func TestR2WeakHashGPOPerDC(t *testing.T) {
 	data := r2GPOLab()
 	r2Link(data, "Workstations", model.GPO{GUID: "{LM}", Name: "Legacy LM", SecurityOptions: map[string]string{
 		`MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`: "4,1"}})
-	r2Run(t, "kad-cfg-029", data, model.OutcomeSecure, "weak setting does not reach the DC")
+	r2Run(t, "kad-cfg-029", data, model.OutcomeNotEvaluable, "weak setting does not reach the DC, whose own values are not known")
 	r2Link(data, "Domain Controllers", data.GPOs[0])
 	data.GPOs = data.GPOs[:1]
 	r2Run(t, "kad-cfg-029", data, model.OutcomeVulnerable, "weak setting on the DC")
@@ -523,7 +523,45 @@ func TestR2OUDelegations(t *testing.T) {
 	}
 	d.OUs = d.OUs[:1]
 	d.OUs[0].InheritableACEs = append(d.OUs[0].InheritableACEs, model.ACE{PrincipalSID: r2Dom + "-1501", IsAllow: true, AccessMask: 0x20, ObjectType: "f30e3bbe-9ff0-11d1-b603-0000f80367c1", InheritOnly: true, InheritedObjectType: "organizationalUnit"})
+	r2Run(t, "kad-cfg-031", d, model.OutcomeSecure, "gPLink write on child OUs of an OU that has none")
+	d.OUs = append(d.OUs, model.OU{Name: "Lab", DN: "OU=Lab,OU=Workstations,DC=corp,DC=local"})
 	r2Run(t, "kad-cfg-031", d, model.OutcomeVulnerable, "gPLink write on child OUs")
+}
+
+// An inherit-only grant on an OU gives nothing on the OU itself. The line says what it reaches:
+// child OUs that inherit it, or else the objects in the OU, and never child OUs that do not exist.
+func TestInheritOnlyOUGrantSaysWhatItReaches(t *testing.T) {
+	const ouDN = "OU=Plant,DC=corp,DC=local"
+	io := model.ACE{PrincipalSID: r2Dom + "-1500", PrincipalName: "floor", IsAllow: true, AccessMask: 0xF01FF, InheritOnly: true}
+	mk := func() *model.ScanData {
+		return &model.ScanData{
+			OUs:       []model.OU{{Name: "Plant", DN: ouDN, InheritableACEs: []model.ACE{io}}},
+			Accounts:  []model.Account{{SAMAccountName: "op1", DN: "CN=op1," + ouDN}, {SAMAccountName: "adm", DN: "CN=adm," + ouDN, AdminCount: 1}},
+			Computers: []model.Computer{{Name: "PC1", DN: "CN=PC1,CN=Racks," + ouDN}},
+			Groups:    []model.Group{{SAMAccountName: "locked", DN: "CN=locked," + ouDN, ACLProtected: true}},
+		}
+	}
+	line := func(label string, d *model.ScanData) string {
+		return r2Run(t, "kad-cfg-031", d, model.OutcomeVulnerable, label).AffectedObjects[0].DisplayName
+	}
+	if got := line("objects only", mk()); got != "floor -> Plant (the users and computers in it, not the OU itself)" {
+		t.Errorf("no child OU: %q", got)
+	}
+	d := mk()
+	d.Accounts, d.Computers = d.Accounts[1:], nil
+	if got := line("protected objects only", d); !strings.Contains(got, "nothing in it inherits the right now") {
+		t.Errorf("an admin and a protected group do not inherit: %q", got)
+	}
+	d = mk()
+	child := model.OU{Name: "Line 1", DN: "OU=Line 1," + ouDN, ACEs: []model.ACE{{PrincipalSID: io.PrincipalSID, IsAllow: true, AccessMask: 0xF01FF, IsInherited: true}}}
+	d.OUs = append(d.OUs, child)
+	if got := line("child OU", d); got != "floor -> Plant (child OUs)" {
+		t.Errorf("child OU inherits: %q", got)
+	}
+	d.OUs[1].ACEs = []model.ACE{{PrincipalSID: "S-1-5-18", IsAllow: true, AccessMask: 0xF01FF}}
+	if got := line("child OU without inheritance", d); strings.Contains(got, "child OUs") {
+		t.Errorf("the child OU has inheritance switched off: %q", got)
+	}
 }
 
 func TestR2TemplateKeySizeECC(t *testing.T) {
@@ -615,4 +653,36 @@ func TestR2PAM001CoversDCObjects(t *testing.T) {
 	d.ACLs = []model.ObjectACL{{ObjectDN: dcDN, ObjectType: "computer", ACEs: []model.ACE{
 		{PrincipalSID: r2Dom + "-1104", IsAllow: true, AccessMask: 0x20, ObjectType: "3f78c3e5-f79a-46bd-a0b8-9d18116ddc79"}}}} // RBCD attribute
 	r2Run(t, "kad-pam-001", d, model.OutcomeVulnerable, "RBCD write on a DC")
+}
+
+// The same filter for an entry on the OU itself that is inherited down, and for one at the domain
+// root: a grant for descendant user objects reads no computer's LAPS password.
+func TestLAPSReadGrantsForUserObjectsDoNotCount(t *testing.T) {
+	grant := func(iot string) []model.ACE {
+		return []model.ACE{{PrincipalSID: r2Dom + "-1600", IsAllow: true, AccessMask: aceExtRight, Inheritable: true, InheritedObjectType: iot}}
+	}
+	for where, mk := range map[string]func([]model.ACE) *model.ScanData{
+		"on the OU": func(aces []model.ACE) *model.ScanData {
+			return &model.ScanData{OUs: []model.OU{{Name: "Servers", DN: "OU=Servers", ACEs: aces}}}
+		},
+		"at the domain root": func(aces []model.ACE) *model.ScanData {
+			return &model.ScanData{ACLs: []model.ObjectACL{{ObjectDN: "DC=corp,DC=local", ObjectType: "domain", InheritableACEs: aces}}}
+		},
+	} {
+		for iot, want := range map[string]model.Outcome{"user": model.OutcomeSecure, "computer": model.OutcomeVulnerable, "": model.OutcomeVulnerable} {
+			d := mk(grant(iot))
+			d.Computers = []model.Computer{{HasLAPS: true}}
+			r2Run(t, "kad-pam-026", d, want, where+", for "+iot)
+		}
+	}
+}
+
+// The registry does not tell cases apart, and a security template keeps the path as it was typed.
+func TestSecurityOptionPathInAnyCase(t *testing.T) {
+	d := r2GPOLab()
+	r2Link(d, "", model.GPO{GUID: "{LM}", Name: "LM", SecurityOptions: map[string]string{
+		`machine\system\CurrentControlSet\control\LSA\LMCompatibilityLevel`:  "4,1",
+		`MACHINE\SYSTEM\CurrentControlSet\Services\ldap\ldapclientintegrity`: "4,0"}})
+	r2Run(t, "kad-cfg-029", d, model.OutcomeVulnerable, "LM allowed")
+	r2Run(t, "kad-cfg-019", d, model.OutcomeVulnerable, "client signing off")
 }

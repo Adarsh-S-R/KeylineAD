@@ -2,6 +2,7 @@ package checks
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -16,30 +17,43 @@ func init() {
 
 func registerPolicyChecks() {
 
-	// LDAP Signing Not Required on Domain Controllers (probe or GPO)
+	// LDAP Signing Not Required on Domain Controllers. Each DC is judged by what kad read for
+	// it: the unsigned NTLM bind probe (only with --insecure-ldap) or the DC's LDAPServerIntegrity
+	// registry value, else the winning GPO that sets the value for that DC. A DC that none of
+	// these decides keeps the rule from saying Secure.
 	Registry["kad-auth-012"] = func(data *model.ScanData) model.CheckResult {
 		var affected []model.AffectedObject
-		probed := false
-		for _, dc := range data.DCs {
-			if dc.LDAPSigningEnforced != nil {
-				probed = true
-				if !*dc.LDAPSigningEnforced {
-					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+		perDC, scoped := dcEffectiveGPOs(data)
+		// Without link options only GPOs linked to the Domain Controllers OU (then the domain
+		// root) can set this for DCs; a GPO linked to some other OU says nothing about them.
+		var fallback *model.GPO
+		fallbackKnown := false
+		if !scoped {
+			gpos, known := r1DCLinkedGPOs(data)
+			fallbackKnown = known
+			for i := range gpos {
+				if gpos[i].LDAPServerIntegrity != 0 {
+					fallback = &gpos[i]
+					break
 				}
 			}
 		}
-		if probed {
-			if len(affected) > 0 {
-				return vulnerable(len(affected), affected...)
+		var undecided []string
+		fallbackFlagged := false
+		nReal := 0
+		for i, dc := range data.DCs {
+			if dc.IsEntraKerberos() {
+				continue
 			}
-			return secure()
-		}
-		// GPO fallback: with link scope known, read the winning GPO per DC. Every DC must be
-		// decided by a GPO before the rule can say Secure.
-		if perDC, ok := dcEffectiveGPOs(data); ok {
-			undecided := 0
-			for i, dc := range data.DCs {
-				decided := false
+			nReal++
+			if dc.LDAPSigningEnforced != nil {
+				if !*dc.LDAPSigningEnforced {
+					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
+				}
+				continue
+			}
+			decided := false
+			if scoped {
 				for _, gpo := range perDC[i] {
 					if gpo.LDAPServerIntegrity == 0 {
 						continue
@@ -50,55 +64,40 @@ func registerPolicyChecks() {
 					}
 					break
 				}
-				if !decided {
-					undecided++
+			} else if fallback != nil {
+				decided = true
+				if fallback.LDAPServerIntegrity < 2 && !fallbackFlagged {
+					fallbackFlagged = true
+					affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: fallback.Name + " (LDAPServerIntegrity=1)", DN: fallback.DN})
 				}
 			}
-			if len(affected) > 0 {
-				return vulnerable(len(affected), affected...)
-			}
-			if undecided == 0 && len(data.DCs) > 0 {
-				return secure()
-			}
-			return notEvaluable("LDAP signing requires DC probe, or a GPO linked to every DC that sets LDAPServerIntegrity")
-		}
-		// No link options: only GPOs linked to the Domain Controllers OU (then the domain
-		// root) can set this for DCs; a GPO linked to some other OU says nothing about them.
-		gpos, known := r1DCLinkedGPOs(data)
-		if !known {
-			return notEvaluable("LDAP signing requires DC probe, or GPO link data for the Domain Controllers OU")
-		}
-		for _, gpo := range gpos {
-			if gpo.LDAPServerIntegrity != 0 {
-				if gpo.LDAPServerIntegrity >= 2 {
-					return secure()
+			if !decided {
+				name := dc.Hostname
+				if name == "" {
+					name = dc.DN
 				}
-				return vulnerable(1, model.AffectedObject{Type: "gpo", DisplayName: gpo.Name + " (LDAPServerIntegrity=1)", DN: gpo.DN})
+				undecided = append(undecided, name)
 			}
-		}
-		return notEvaluable("LDAP signing requires DC probe or a DC-linked GPO that sets LDAPServerIntegrity")
-	}
-
-	// LDAP Channel Binding Not Enforced
-	Registry["kad-auth-013"] = func(data *model.ScanData) model.CheckResult {
-		var affected []model.AffectedObject
-		probed := false
-		for _, dc := range data.DCs {
-			if dc.LDAPSChannelBinding != nil {
-				probed = true
-				if !*dc.LDAPSChannelBinding {
-					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
-				}
-			}
-		}
-		if !probed {
-			return notProbed(data, "LDAPS channel binding", "LDAPS on port 636 gave no clear answer", "requires probe (--profile full)")
 		}
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
-		return secure()
+		if nReal == 0 {
+			return notEvaluable("no domain controllers collected")
+		}
+		if len(undecided) == 0 {
+			return secure()
+		}
+		sort.Strings(undecided)
+		how := "no GPO linked to it sets LDAPServerIntegrity"
+		if !scoped && !fallbackKnown {
+			how = "GPO link data for the Domain Controllers OU was not read"
+		}
+		return notEvaluable(fmt.Sprintf("LDAP signing not read on %s: the unsigned bind probe runs only with --profile full and --insecure-ldap, the DC's LDAPServerIntegrity registry value was not read, and %s", strings.Join(undecided, ", "), how))
 	}
+
+	// LDAP Channel Binding Not Enforced
+	Registry["kad-auth-013"] = checkChannelBinding
 
 	// SMB Signing Not Enforced on Domain Controllers
 	Registry["kad-cfg-007"] = func(data *model.ScanData) model.CheckResult {
@@ -113,22 +112,51 @@ func registerPolicyChecks() {
 			}
 		}
 		if probed {
+			// A DC the probe did not read is decided by the GPO that wins for it, as below.
+			decided := map[string]bool{}
+			if _, ok := dcEffectiveGPOs(data); !ok && smbSigningRequiredByGPO(data) {
+				for _, dc := range data.DCs {
+					decided[dc.Hostname+"|"+dc.DN] = true
+				}
+			}
+			if perDC, ok := dcEffectiveGPOs(data); ok {
+				for i, dc := range data.DCs {
+					if dc.SMBSigningRequired != nil || dc.IsEntraKerberos() {
+						continue
+					}
+					on, from, set := gposcope.Winning(perDC[i], smbSigningSetting)
+					decided[dc.Hostname+"|"+dc.DN] = set
+					if set && !on {
+						affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DN: dc.DN,
+							DisplayName: dc.Hostname + " (GPO " + from.Name + " turns SMB signing off)"})
+					}
+				}
+			}
 			if len(affected) > 0 {
 				return vulnerable(len(affected), affected...)
 			}
-			return secure()
+			return secureOnReadDCs(data, "SMB signing", func(dc model.DomainController) bool {
+				return dc.SMBSigningRequired != nil || decided[dc.Hostname+"|"+dc.DN]
+			})
 		}
+		// Without a probe, the GPO that wins for each DC decides: a higher-precedence GPO that
+		// turns signing off beats a lower one (often the Default Domain Controllers Policy) that
+		// turns it on.
 		if perDC, ok := dcEffectiveGPOs(data); ok {
-			all := len(data.DCs) > 0
-			for i := range data.DCs {
-				dcHas := false
-				for _, gpo := range perDC[i] {
-					if gpo.SMBSigningRequired {
-						dcHas = true
-						break
-					}
+			all := len(model.RealDCs(data.DCs)) > 0
+			for i, dc := range data.DCs {
+				if dc.IsEntraKerberos() {
+					continue // not a host: it has no SMB server and applies no GPO
 				}
-				all = all && dcHas
+				on, from, set := gposcope.Winning(perDC[i], smbSigningSetting)
+				if set && !on {
+					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DN: dc.DN,
+						DisplayName: dc.Hostname + " (GPO " + from.Name + " turns SMB signing off)"})
+				}
+				all = all && set && on
+			}
+			if len(affected) > 0 {
+				return vulnerable(len(affected), affected...)
 			}
 			if all {
 				return secure()
@@ -136,9 +164,12 @@ func registerPolicyChecks() {
 			return notEvaluable("SMB signing requires DC probe, or a GPO linked to every DC that requires it")
 		}
 		for _, gpo := range appliedGPOs(data) {
-			if gpo.SMBSigningRequired {
-				return secure()
+			if on, set := smbSigningSetting(gpo); set && !on {
+				return notEvaluable("SMB signing: a GPO turns SMB signing off, and GPO link order was not collected")
 			}
+		}
+		if smbSigningRequiredByGPO(data) {
+			return secure()
 		}
 		return notEvaluable("SMB signing requires DC probe or GPO/SYSVOL data")
 	}
@@ -161,7 +192,7 @@ func registerPolicyChecks() {
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
-		return secure()
+		return secureOnReadDCs(data, "SMBv1 support", func(dc model.DomainController) bool { return dc.SupportsSMB1 != nil })
 	}
 
 	// Print Spooler Running on Domain Controllers
@@ -182,7 +213,7 @@ func registerPolicyChecks() {
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
-		return secure()
+		return secureOnReadDCs(data, "Print Spooler state", func(dc model.DomainController) bool { return dc.SpoolerRunning != nil })
 	}
 
 	// WebClient (WebDAV) Service Running on Domain Controllers
@@ -203,7 +234,7 @@ func registerPolicyChecks() {
 		if len(affected) > 0 {
 			return vulnerable(len(affected), affected...)
 		}
-		return secure()
+		return secureOnReadDCs(data, "WebClient state", func(dc model.DomainController) bool { return dc.WebClientRunning != nil })
 	}
 
 	// Group Policy Preferences Password in SYSVOL (cpassword) (GPP cpassword or SYSVOL scripts)
@@ -231,6 +262,9 @@ func registerPolicyChecks() {
 			if !data.Coverage.Sysvol {
 				return notEvaluable(sysvolReason)
 			}
+			if data.Coverage.SysvolPolicyCut || data.Coverage.SysvolScriptCut || data.Coverage.SysvolListingCut {
+				return notEvaluable(sysvolCutReason(data))
+			}
 			return secure()
 		}
 		if !parsed {
@@ -257,6 +291,10 @@ func registerPolicyChecks() {
 			// that sets only other [System Access] keys carries MinLength 0 and must not decide.
 			var first, winner *model.GPO
 			gpos := domainPolicyGPOs(data)
+			if !data.GPLinkScopeCollected {
+				gpos = linkedOrAll(data.DomainGPLinks, gpos)
+			}
+			unordered := !data.GPLinkScopeCollected && len(data.DomainGPLinks) == 0 && minLengthsDisagree(gpos)
 			for i := range gpos {
 				if gpos[i].PasswordPolicy == nil {
 					continue
@@ -270,6 +308,8 @@ func registerPolicyChecks() {
 				}
 			}
 			switch {
+			case unordered:
+				return notEvaluable("the GPOs set different minimum password lengths, and without link data it is not known which one applies to the domain")
 			case winner != nil:
 				decided = true
 				if winner.PasswordPolicy.MinLength < 14 {
@@ -291,6 +331,9 @@ func registerPolicyChecks() {
 		if !decided {
 			return notEvaluable("domain password policy not collected")
 		}
+		if why := psosUnread(data); why != "" {
+			return notEvaluable("the domain policy requires at least 14 characters, but " + why)
+		}
 		return secure()
 	}
 
@@ -308,7 +351,7 @@ func registerPolicyChecks() {
 				affected = append(affected, obj)
 			}
 		} else {
-			for _, gpo := range domainPolicyGPOs(data) {
+			for _, gpo := range accountPolicyGPOs(data) {
 				if gpo.PasswordPolicy == nil {
 					continue
 				}
@@ -330,6 +373,9 @@ func registerPolicyChecks() {
 		if !decided {
 			return notEvaluable("domain password policy not collected")
 		}
+		if why := psosUnread(data); why != "" {
+			return notEvaluable("the domain policy does not store reversible passwords, but " + why)
+		}
 		return secure()
 	}
 
@@ -340,13 +386,14 @@ func registerPolicyChecks() {
 		if len(data.GPOs) == 0 {
 			return notEvaluable("GPOs not collected")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		anyACL := false
 		for _, gpo := range data.GPOs {
 			if len(gpo.ACEs) > 0 {
 				anyACL = true
 			}
+			priv := privOn(gpo.DN)
 			var who []string
 			seen := map[string]bool{}
 			for _, ace := range gpo.ACEs {
@@ -365,6 +412,12 @@ func registerPolicyChecks() {
 					name = r1MemberName(data, ace.PrincipalSID)
 				}
 				who = append(who, name)
+			}
+			// The owner can rewrite the permissions, unless OWNER RIGHTS entries take that away.
+			if o := gpo.OwnerSID; o != "" && !seen[o] && untrustedPrincipal(o, priv) {
+				if access := acl.EffectiveOwnerAccess("gpo", gpo.ACEs, false, false); access.Implicit || ownerGrantsControl(access.Limited) {
+					who = append(who, r1MemberName(data, o)+" (owner)")
+				}
 			}
 			if len(who) > 0 {
 				affected = append(affected, model.AffectedObject{ID: gpo.GUID, Type: "gpo", DisplayName: gpo.Name + " <- " + strings.Join(who, ", "), DN: gpo.DN})
@@ -415,6 +468,22 @@ func registerPolicyChecks() {
 	}
 }
 
+// smbSigningRequiredByGPO answers for DCs when GPO link options were not collected: a GPO that
+// reaches them requires signing and none turns it off. Without link lists any applied GPO counts.
+func smbSigningRequiredByGPO(data *model.ScanData) bool {
+	reaching, known := r1DCLinkedGPOs(data)
+	if !known {
+		reaching = appliedGPOs(data)
+	}
+	on := func(want bool) func(model.GPO) bool {
+		return func(g model.GPO) bool {
+			v, set := smbSigningSetting(g)
+			return set && v == want
+		}
+	}
+	return slices.ContainsFunc(reaching, on(true)) && !slices.ContainsFunc(appliedGPOs(data), on(false))
+}
+
 // r1DCLinkedGPOs returns, without link options, the GPOs linked to OU=Domain Controllers
 // (in link order) followed by those linked to the domain root. known=false when neither link
 // list was collected.
@@ -459,4 +528,72 @@ func r1DCLinkedGPOs(data *model.ScanData) (gpos []model.GPO, known bool) {
 		}
 	}
 	return gpos, known
+}
+
+// smbSigningSetting reads "Microsoft network server: Digitally sign communications (always)"
+// (LanmanServer RequireSecuritySignature) from a GPO: GptTmpl.inf first, then Registry.pol,
+// then the SMBSigningRequired flag of data that kept only that. set=false when the GPO does
+// not define it.
+func smbSigningSetting(g model.GPO) (on, set bool) {
+	const secKey = `MACHINE\System\CurrentControlSet\Services\LanmanServer\Parameters\RequireSecuritySignature`
+	for k, v := range g.SecurityOptions {
+		if !strings.EqualFold(k, secKey) {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if i := strings.IndexByte(v, ','); i >= 0 {
+			v = strings.TrimSpace(v[i+1:])
+		}
+		switch strings.Trim(v, `"`) {
+		case "1":
+			return true, true
+		case "0":
+			return false, true
+		}
+	}
+	if v, ok := gpoRegDWORD(g, `system\currentcontrolset\services\lanmanserver\parameters\requiresecuritysignature`); ok {
+		return v != 0, true
+	}
+	if g.SMBSigningRequired {
+		return true, true
+	}
+	return false, false
+}
+
+// linkedOrAll is the GPOs of the enabled links, highest precedence first, or all of them when the
+// links are not known.
+func linkedOrAll(links []model.GPLink, gpos []model.GPO) []model.GPO {
+	if len(links) == 0 {
+		return gpos
+	}
+	links = slices.Clone(links)
+	slices.SortStableFunc(links, func(a, b model.GPLink) int { return a.Order - b.Order })
+	var out []model.GPO
+	for _, l := range links {
+		if i := slices.IndexFunc(gpos, func(g model.GPO) bool { return normGUID(g.GUID) == normGUID(l.GUID) }); i >= 0 && !l.Disabled {
+			out = append(out, gpos[i])
+		}
+	}
+	return out
+}
+
+// accountPolicyGPOs is domainPolicyGPOs that also leaves out disabled links when only the links,
+// not the rest of the scope, were collected.
+func accountPolicyGPOs(data *model.ScanData) []model.GPO {
+	if data.GPLinkScopeCollected {
+		return domainPolicyGPOs(data)
+	}
+	return linkedOrAll(data.DomainGPLinks, domainPolicyGPOs(data))
+}
+
+// minLengthsDisagree reports whether some GPO sets a minimum length that passes and another one
+// that does not.
+func minLengthsDisagree(gpos []model.GPO) bool {
+	var weak, strong bool
+	for _, g := range gpos {
+		if p := g.PasswordPolicy; p != nil && p.MinLength > 0 {
+			weak, strong = weak || p.MinLength < 14, strong || p.MinLength >= 14
+		}
+	}
+	return weak && strong
 }

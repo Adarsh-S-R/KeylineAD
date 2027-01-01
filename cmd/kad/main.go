@@ -5,6 +5,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -92,9 +93,17 @@ func rootCmd() *cobra.Command {
 				return err
 			}
 			if logPath != "" {
-				f, err := openLog(cmd, args, logPath)
-				if err != nil {
+				if err := checkLog(cmd, args, logPath); err != nil {
 					return err
+				}
+			}
+			if err := checkOutputs(cmd, args); err != nil {
+				return err
+			}
+			if logPath != "" {
+				f, err := output.CreatePrivate(logPath)
+				if err != nil {
+					return fmt.Errorf("--log: %w", err)
 				}
 				term.LogTo(f) // open until kad exits
 			}
@@ -121,12 +130,18 @@ func rootCmd() *cobra.Command {
 	root.AddCommand(scansCmd())
 	root.AddCommand(reportCmd())
 	root.AddCommand(kerberoastCmd())
+	// cobra adds this command itself, and shows its help for a mistyped shell name as if nothing
+	// was wrong.
+	root.InitDefaultCompletionCmd()
+	if c, _, err := root.Find([]string{"completion"}); err == nil {
+		c.RunE = func(cmd *cobra.Command, args []string) error { return cmd.Help() }
+	}
 	return root
 }
 
-// openLog creates the --log file. It refuses a file the command also reads or writes, such as the
-// scan database, because creating the log would empty it.
-func openLog(cmd *cobra.Command, args []string, path string) (*os.File, error) {
+// checkLog refuses a --log file the command also reads or writes, such as the scan database,
+// because creating the log would empty it.
+func checkLog(cmd *cobra.Command, args []string, path string) error {
 	used := append([]string{}, args...)
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
 		if f.Name == "log" {
@@ -141,38 +156,20 @@ func openLog(cmd *cobra.Command, args []string, path string) (*os.File, error) {
 	if f := cmd.Flags().Lookup("format"); f != nil { // the names used when -o is not given
 		used = append(used, defaultOutput(f.Value.String()), analysisOutput(f.Value.String()))
 	}
-	info, statErr := os.Stat(path)
 	for _, u := range used {
-		if u == "" {
-			continue
-		}
-		same := absPath(u) == absPath(path)
-		if other, err := os.Stat(u); !same && statErr == nil && err == nil {
-			same = os.SameFile(info, other)
-		}
-		if same {
-			return nil, fmt.Errorf("--log: %s is already used by this command; choose another file", path)
+		if u != "" && sameFile(u, path) {
+			return fmt.Errorf("--log: %s is already used by this command; choose another file", path)
 		}
 	}
-	if head := make([]byte, 15); statErr == nil && info.Mode().IsRegular() {
-		if f, err := os.Open(path); err == nil {
-			_, _ = io.ReadFull(f, head)
-			_ = f.Close()
-		}
-		if string(head) == "SQLite format 3" {
-			return nil, fmt.Errorf("--log: %s is a database; choose another file", path)
-		}
+	if isDatabase(path) {
+		return fmt.Errorf("--log: %s is a database; choose another file", path)
 	}
-	f, err := output.CreatePrivate(path)
-	if err != nil {
-		return nil, fmt.Errorf("--log: %w", err)
-	}
-	return f, nil
+	return nil
 }
 
 func scanCmd() *cobra.Command {
 	cfg := &model.ScanConfig{}
-	var evtxPaths []string
+	var evtxPaths, dmzSites []string
 	var (
 		outFile   string
 		format    string
@@ -184,6 +181,7 @@ func scanCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "scan",
 		Short: "Run an AD security scan",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
 			cfg.PasswordSet = cmd.Flags().Changed("password")
@@ -201,6 +199,13 @@ func scanCmd() *cobra.Command {
 				return err
 			}
 			cfg.TLSVerify = tlsVerify
+			// Look at the --evtx paths now: a typo should fail before the live collection, not after.
+			if err := telemetry.Check(evtxPaths); err != nil {
+				return fmt.Errorf("--evtx: %w", err)
+			}
+			if err := checkDestinations(cmd, args); err != nil {
+				return err
+			}
 
 			term.Printf("[*] Connecting to %s...\n", cfg.Domain)
 			client, err := collector.Connect(cfg)
@@ -217,10 +222,14 @@ func scanCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("collect: %w", err)
 			}
+			if err := checkRead(cfg, data); err != nil {
+				return err
+			}
 
 			if err := attachEvtx(data, evtxPaths); err != nil {
 				return err
 			}
+			data.DMZSites = dmzSites
 			acl.ResolveScanPrincipals(data)
 
 			term.Printf("[*] Running %d checks...\n", len(checks.Registry))
@@ -244,35 +253,7 @@ func scanCmd() *cobra.Command {
 			scoring.Apply(sr, g)
 			printSummary(sr, g)
 
-			if dbPath != "" {
-				st, err := store.Open(dbPath)
-				if err != nil {
-					return fmt.Errorf("open sqlite %s: %w", dbPath, err)
-				}
-				if err := st.SaveScan(sr, g, profile, "cli"); err != nil {
-					_ = st.Close()
-					return fmt.Errorf("save sqlite: %w", err)
-				}
-				_ = st.Close()
-				term.Printf("[+] Scan %s saved to %s\n", sr.ScanID, absPath(dbPath))
-				defer printNext(dbPath)
-			}
-
-			if outFile == "report.html" {
-				outFile = defaultOutput(format)
-			}
-			switch strings.ToLower(format) {
-			case "json":
-				return output.WriteJSON(sr, outFile)
-			case "pdf":
-				return output.WritePDF(sr, data, g, outFile)
-			case "bloodhound", "bh":
-				return output.WriteBloodHound(data, outFile)
-			case "sqlite", "none":
-				return nil
-			default:
-				return output.WriteHTML(sr, data, g, outFile)
-			}
+			return saveAndExport(sr, g, dbPath, profile, "cli", exportPath(cmd, args), format)
 		},
 	}
 
@@ -288,7 +269,7 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cfg.PFXPassword, "pfx-pass", "", "Password of the --pfx file")
 	cmd.Flags().StringVarP(&outFile, "output", "o", "report.html", "Output file")
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Output format: html|pdf|json|bloodhound|sqlite")
-	cmd.Flags().StringVar(&profile, "profile", "standard", "Scan profile: passive|standard|full")
+	cmd.Flags().StringVar(&profile, "profile", "standard", "Scan profile: passive|standard|full (full adds DC wire probes. Its LDAP signing probe sends nothing unless --insecure-ldap is set; then it sends the scan account's NTLM authentication unsigned over LDAP:389 to every DC, see --insecure-ldap. Without the flag LDAP signing is read from each DC's registry or its GPOs)")
 	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to disable)")
 	cmd.Flags().StringVar(&cfg.SysvolPath, "sysvol", "", "Local path to a copy/mount of SYSVOL\\<domain> (enables GPP cpassword, GptTmpl.inf, registry.pol checks)")
 	cmd.Flags().BoolVar(&cfg.AllACLs, "all-acls", false, "Collect DACLs for every user, group and computer (larger scan; enables multi-hop ACL attack paths)")
@@ -297,7 +278,8 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&cfg.RevealSecrets, "reveal-secrets", false, "Store the real plaintext AutoLogon password found by --sweep-hosts in the scan data/exports instead of a redacted placeholder (handle the resulting .db/.json/.html/.pdf as highly sensitive)")
 	cmd.Flags().BoolVar(&tlsVerify, "tls-verify", true, "Verify the DC's TLS certificate on LDAPS (disable only against a lab DC with a self-signed/untrusted cert)")
 	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
-	cmd.Flags().BoolVar(&cfg.InsecureLDAP, "insecure-ldap", false, "Allow a password bind to fall back to plaintext LDAP:389 (and --profile full's signing probe to bind with a password over it) when LDAPS:636 is unreachable; without this, those paths fail instead of sending the password unencrypted")
+	cmd.Flags().StringSliceVar(&dmzSites, "dmz-sites", nil, "AD sites that are a DMZ, comma separated: a writable DC in one of them is reported")
+	cmd.Flags().BoolVar(&cfg.InsecureLDAP, "insecure-ldap", false, "Allow a password, --nthash or --ccache bind to fall back to plaintext LDAP:389 when LDAPS:636 is unreachable, and let --profile full's LDAP signing probe send the scan account's NTLM authentication (password or --nthash scans) unsigned over LDAP:389 to every DC, plus a simple bind with the password in clear to a DC that refuses NTLM. Anyone on the network path can relay or crack that authentication. Without this flag nothing is sent over 389 with a credential: the scan fails instead of falling back, and the signing probe is skipped (LDAP signing then comes from each DC's registry or GPOs)")
 	_ = cmd.MarkFlagRequired("domain")
 	return cmd
 }
@@ -329,6 +311,9 @@ func analyzeCmd() *cobra.Command {
 			if err := checkFormat(format, reportFormats...); err != nil {
 				return err
 			}
+			if err := checkDestinations(cmd, args); err != nil {
+				return err
+			}
 			b, err := os.ReadFile(args[0])
 			if err != nil {
 				return err
@@ -336,22 +321,14 @@ func analyzeCmd() *cobra.Command {
 			// Accept both shapes: a raw ScanData document, and a full ScanResult - what
 			// `kad scan -f json`/`kad analyze -f json` actually write (their "ScanData" field
 			// export name notwithstanding) - by unwrapping its nested ScanData field.
-			var data model.ScanData
-			var wrapped struct {
-				ScanData *model.ScanData
-			}
-			if err := json.Unmarshal(b, &wrapped); err == nil && wrapped.ScanData != nil {
-				data = *wrapped.ScanData
-			} else if err := json.Unmarshal(b, &data); err != nil {
-				return fmt.Errorf("parse ScanData/ScanResult JSON: %w", err)
+			data, err := parseScanInput(b)
+			if err != nil {
+				return err
 			}
 			if err := attachEvtx(&data, evtxPaths); err != nil {
 				return err
 			}
-			if outFile == "" && cmd.Flags().Changed("format") {
-				outFile = analysisOutput(format)
-			}
-			return analyzeScanData(&data, dbPath, outFile, format, "analyzed", "cli-analyze")
+			return analyzeScanData(&data, dbPath, exportPath(cmd, args), format, "analyzed", "cli-analyze")
 		},
 	}
 	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to skip storing; the export is then always written)")
@@ -359,6 +336,27 @@ func analyzeCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&format, "format", "f", "html", "Optional export format: html|pdf|json|bloodhound")
 	cmd.Flags().StringSliceVar(&evtxPaths, "evtx", nil, evtxFlagHelp)
 	return cmd
+}
+
+// parseScanInput reads a ScanData document or a ScanResult wrapping one. A wrapper whose
+// ScanData does not parse is an error (it used to fall through and be saved as an empty scan),
+// and so is JSON with none of the fields a collector always writes, such as a BloodHound file.
+func parseScanInput(b []byte) (model.ScanData, error) {
+	var data model.ScanData
+	var wrapped struct {
+		ScanData json.RawMessage
+	}
+	if json.Unmarshal(b, &wrapped) == nil && len(wrapped.ScanData) > 0 && strings.TrimSpace(string(wrapped.ScanData)) != "null" {
+		if err := json.Unmarshal(wrapped.ScanData, &data); err != nil {
+			return data, fmt.Errorf("parse the ScanData of this ScanResult: %w", err)
+		}
+	} else if err := json.Unmarshal(b, &data); err != nil {
+		return data, fmt.Errorf("parse ScanData/ScanResult JSON: %w", err)
+	}
+	if data.Domain == nil && len(data.Accounts) == 0 && len(data.Computers) == 0 && len(data.Groups) == 0 && len(data.DCs) == 0 {
+		return data, fmt.Errorf("the file has no ScanData fields (Domain, Accounts, Computers, Groups, DCs); use kad import for BloodHound data or kad snapshot for an AD Explorer snapshot")
+	}
+	return data, nil
 }
 
 // defaultOutput is the file an export goes to when no name is given.
@@ -384,8 +382,7 @@ func analysisOutput(format string) string {
 }
 
 // analyzeScanData runs rules, scoring and the graph on data, prints the summary, stores the
-// scan when dbPath is set and writes the requested export. With nothing stored and no output
-// named, it writes to analysisOutput.
+// scan when dbPath is set and writes the export when outFile is.
 func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, origin string) error {
 	acl.ResolveScanPrincipals(data)
 	results := checks.RunAll(data)
@@ -407,37 +404,120 @@ func analyzeScanData(data *model.ScanData, dbPath, outFile, format, source, orig
 	scoring.Apply(sr, g)
 	printSummary(sr, g)
 
-	if dbPath != "" {
-		st, err := store.Open(dbPath)
-		if err != nil {
-			return err
-		}
-		if err := st.SaveScan(sr, g, source, origin); err != nil {
-			_ = st.Close()
-			return err
-		}
-		_ = st.Close()
-		term.Printf("[+] Scan %s saved to %s\n", sr.ScanID, absPath(dbPath))
-		defer printNext(dbPath)
-	}
+	return saveAndExport(sr, g, dbPath, source, origin, outFile, format)
+}
 
-	if outFile == "" {
-		if dbPath != "" {
-			return nil
+// saveAndExport stores the scan when dbPath is set and writes the export when outFile is. A scan
+// that cannot be saved is still exported, and the command fails.
+func saveAndExport(sr *model.ScanResult, g *graph.Graph, dbPath, source, origin, outFile, format string) error {
+	var saveErr error
+	if dbPath != "" {
+		if saveErr = saveScan(sr, g, dbPath, source, origin); saveErr == nil {
+			term.Printf("[+] Scan %s saved to %s\n", sr.ScanID, absPath(dbPath))
+			defer printNext(dbPath)
 		}
-		// Nothing stored and no output named: write the export rather than silently discarding
-		// the analysis.
-		outFile = analysisOutput(format)
 	}
-	switch strings.ToLower(format) {
-	case "bloodhound", "bh":
-		return output.WriteBloodHound(data, outFile)
-	case "pdf":
-		return output.WritePDF(sr, data, g, outFile)
-	case "json":
-		return output.WriteJSON(sr, outFile)
+	if saveErr != nil && outFile == "" && origin == "cli" {
+		// A live scan without an export: nothing else holds what it collected.
+		outFile, format = rescueFile(sr.ScanID), "json"
+	}
+	var exportErr error
+	switch f := strings.ToLower(format); {
+	case outFile == "":
+	case f == "bloodhound" || f == "bh":
+		exportErr = output.WriteBloodHound(sr.ScanData, outFile)
+	case f == "pdf":
+		exportErr = output.WritePDF(sr, sr.ScanData, g, outFile)
+	case f == "json":
+		exportErr = output.WriteJSON(sr, outFile)
 	default:
-		return output.WriteHTML(sr, data, g, outFile)
+		exportErr = output.WriteHTML(sr, sr.ScanData, g, outFile)
+	}
+	if saveErr != nil {
+		return notSaved(dbPath, saveErr, outFile, exportErr)
+	}
+	return exportErr
+}
+
+// rescueFile is where a scan that could not be saved goes: the current folder, or the folder for
+// temporary files when that takes no file either. kad analyze reads it.
+func rescueFile(scanID string) string {
+	name := scanID + ".json"
+	if output.CheckWritable(name) != nil {
+		return filepath.Join(os.TempDir(), name)
+	}
+	return name
+}
+
+func saveScan(sr *model.ScanResult, g *graph.Graph, dbPath, source, origin string) error {
+	st, err := store.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	return st.SaveScan(sr, g, source, origin)
+}
+
+// sysvolSkipNote says why a scan with this configuration does not read SYSVOL over SMB, "" when it
+// does or was given a copy with --sysvol.
+func sysvolSkipNote(cfg *model.ScanConfig) string {
+	switch {
+	case cfg == nil || cfg.SysvolPath != "":
+	case cfg.Profile == model.ProfilePassive:
+		return "SYSVOL was not read (passive profile without --sysvol)."
+	case cfg.BoundAs != "":
+		return "SYSVOL was not read (a certificate logon covers LDAP only; use --sysvol)."
+	case cfg.CCachePath != "":
+		return "SYSVOL was not read (a --ccache logon covers LDAP only; mount SYSVOL with the ticket and use --sysvol), so GPO file settings and GPP passwords were not checked."
+	case cfg.Username == "":
+		return "SYSVOL was not read (it needs a logon, or a copy given with --sysvol), so GPO file settings and GPP passwords were not checked."
+	}
+	return ""
+}
+
+// sysvolCapNote says how many files the SYSVOL copy left out at its size limit ("" for none).
+func sysvolCapNote(sv *collector.SysvolCopy) string {
+	if sv == nil || sv.CapSkipped == 0 {
+		return ""
+	}
+	note := fmt.Sprintf("SYSVOL copy reached its 256 MB limit: %d file(s) were not fetched", sv.CapSkipped)
+	if sv.PolicyCapSkipped > 0 {
+		note += fmt.Sprintf(", %d of them GPO policy files, so GPO file settings and GPP passwords may be incomplete", sv.PolicyCapSkipped)
+	} else {
+		note += " (scripts only; every GPO policy file was read), so script password findings may be incomplete"
+	}
+	return note + "; mount SYSVOL and use --sysvol to read all of it."
+}
+
+// sysvolUnreadNote says how many SYSVOL files and folders exist but could not be read ("" for
+// none), and names the first.
+func sysvolUnreadNote(g *collector.SysvolGaps) string {
+	if g.Unread == 0 {
+		return ""
+	}
+	if g.Lost {
+		return fmt.Sprintf("SYSVOL: the connection broke at %s. What came after it was not read, and rules that depend on it and found nothing in the rest were not evaluated.", g.First)
+	}
+	return fmt.Sprintf("SYSVOL: %d file(s) or folder(s) could not be read, first %s. Rules that depend on them and found nothing in the rest were not evaluated.", g.Unread, g.First)
+}
+
+// sysvolLimitNote says which scripts were left out because of a limit on their number ("" for none).
+func sysvolLimitNote(g *collector.SysvolGaps) string {
+	if g.Beyond == "" {
+		return ""
+	}
+	return fmt.Sprintf("SYSVOL: not every script was read, first left out %s. Script password rules that found nothing in the rest were not evaluated.", g.Beyond)
+}
+
+// markSysvolCut records which kinds of files are missing from the read of SYSVOL, so the rules
+// that need them do not take what was read for all there is.
+func markSysvolCut(data *model.ScanData, cov *model.Coverage, g *collector.SysvolGaps) {
+	cov.SysvolPolicyCut, cov.SysvolCutGPOs = g.Policy, g.GPOs
+	cov.SysvolScriptCut = g.Scripts
+	cov.SysvolListingCut = g.Listing
+	if g.Netlogon {
+		data.NetlogonScanned = false
+		cov.NetlogonCut = true
 	}
 }
 
@@ -454,6 +534,23 @@ func attachEvtx(data *model.ScanData, paths []string) error {
 	}
 	data.Events = t
 	term.Printf("[+] Read %d event(s) from %d log file(s)\n", t.Events, t.Files)
+	if t.SkippedRecords > 0 {
+		term.Printf("[!] --evtx: %d event record(s) could not be decoded and were skipped\n", t.SkippedRecords)
+		if data.Coverage != nil {
+			data.Coverage.Notes = append(data.Coverage.Notes, fmt.Sprintf(
+				"Event logs: %d event record(s) could not be decoded and were skipped; what they say is not in the event log rules.", t.SkippedRecords))
+		}
+	}
+	if len(t.SkippedFiles) > 0 {
+		for _, f := range t.SkippedFiles {
+			term.Printf("[!] --evtx: skipped %s\n", listCell(f))
+		}
+		if data.Coverage != nil {
+			data.Coverage.Notes = append(data.Coverage.Notes, fmt.Sprintf(
+				"Event logs: %d .evtx file(s) could not be read and were skipped: %s.",
+				len(t.SkippedFiles), strings.Join(t.SkippedFiles, "; ")))
+		}
+	}
 	return nil
 }
 
@@ -473,12 +570,15 @@ func snapshotCmd() *cobra.Command {
 			if err := checkFormat(format, reportFormats...); err != nil {
 				return err
 			}
+			if err := checkDestinations(cmd, args); err != nil {
+				return err
+			}
 			snap, err := adexplorer.ReadFile(args[0])
 			if err != nil {
 				return err
 			}
 			term.Printf("[*] Snapshot of %s taken %s: %d objects, %d attribute definitions\n",
-				snap.Header.Server, snap.Header.Taken.Format(time.RFC3339), len(snap.Entries), len(snap.Properties))
+				listCell(snap.Header.Server), snap.Header.Taken.Format(time.RFC3339), len(snap.Entries), len(snap.Properties))
 			c, err := collector.NewSnapshotClient(snap)
 			if err != nil {
 				return err
@@ -500,7 +600,7 @@ func snapshotCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err := os.WriteFile(saveData, b, 0o600); err != nil {
+				if err := output.WriteFile(saveData, func(w io.Writer) error { _, err := w.Write(b); return err }); err != nil {
 					return err
 				}
 				term.Printf("[+] ScanData written to %s\n", saveData)
@@ -508,10 +608,7 @@ func snapshotCmd() *cobra.Command {
 			if err := attachEvtx(data, evtxPaths); err != nil {
 				return err
 			}
-			if outFile == "" && cmd.Flags().Changed("format") {
-				outFile = analysisOutput(format)
-			}
-			return analyzeScanData(data, dbPath, outFile, format, "adexplorer", "cli-snapshot")
+			return analyzeScanData(data, dbPath, exportPath(cmd, args), format, "adexplorer", "cli-snapshot")
 		},
 	}
 	cmd.Flags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path (empty to skip storing; the export is then always written)")
@@ -534,6 +631,9 @@ func importCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
+			if err := checkDestinations(cmd, args); err != nil {
+				return err
+			}
 			f, err := os.Open(args[0])
 			if err != nil {
 				return err
@@ -559,7 +659,7 @@ func importCmd() *cobra.Command {
 			}
 			if data.Coverage != nil {
 				for _, w := range data.Coverage.ImportWarnings {
-					term.Println("[!] " + w)
+					term.Println("[!] " + listCell(w)) // names from the file
 				}
 			}
 
@@ -621,6 +721,7 @@ func uiCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ui",
 		Short: "Start local KeylineAD Web UI & Analysis REST API",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
 			if !isLoopbackListenAddr(listen) && os.Getenv("KEYLINEAD_ALLOW_REMOTE") != "1" {
@@ -664,15 +765,22 @@ func scansCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "scans",
 		Short: "Manage, diff, and export stored SQLite scans",
+		Args:  cobra.NoArgs, // a mistyped subcommand
+		RunE:  func(cmd *cobra.Command, args []string) error { return cmd.Help() },
 	}
 	cmd.PersistentFlags().StringVar(&dbPath, "db", defaultDB(), "SQLite database path")
 
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List stored scans",
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
-			st, err := store.Open(dbPath)
+			st, err := openStored(dbPath)
+			if errors.Is(err, os.ErrNotExist) {
+				fmt.Printf("No scans stored: %s does not exist.\n", listCell(absPath(dbPath)))
+				return nil
+			}
 			if err != nil {
 				return err
 			}
@@ -690,8 +798,10 @@ func scansCmd() *cobra.Command {
 				if !m.ScoreAvailable {
 					score = "N/A"
 				}
+				// The domain comes from imported data: an escape sequence or a line break in it
+				// could redraw the terminal or forge a line of this list.
 				fmt.Printf("%-20s  %-22s  Score:%s  Vuln:%3d  Paths:%3d  %s\n",
-					m.ScanID, m.Domain, score, m.Summary.Vulnerable, m.PathCount, m.ScannedAt.Format("2006-01-02 15:04"))
+					listCell(m.ScanID), listCell(m.Domain), score, m.Summary.Vulnerable, m.PathCount, m.ScannedAt.Format("2006-01-02 15:04"))
 			}
 			return nil
 		},
@@ -703,12 +813,14 @@ func scansCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
-			st, err := store.Open(dbPath)
+			st, err := openStored(dbPath)
 			if err != nil {
 				return err
 			}
 			defer st.Close()
-			d, err := st.DiffScans(args[0], args[1])
+			// Scores the baseline the way the newer scan was scored, so a scan stored by an older
+			// version does not show the new formula as drift.
+			d, err := api.DiffScans(st, args[0], args[1])
 			if err != nil {
 				return err
 			}
@@ -726,7 +838,7 @@ func scansCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
-			st, err := store.Open(dbPath)
+			st, err := openStored(dbPath)
 			if err != nil {
 				return err
 			}
@@ -757,7 +869,7 @@ func scansCmd() *cobra.Command {
 			if err := checkFormat(expFmt, reportFormats...); err != nil {
 				return err
 			}
-			st, err := store.Open(dbPath)
+			st, err := openStored(dbPath)
 			if err != nil {
 				return err
 			}
@@ -766,26 +878,15 @@ func scansCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			expOut = exportPath(cmd, args)
 			switch strings.ToLower(expFmt) {
 			case "bloodhound", "bh":
-				if expOut == "" {
-					expOut = args[0] + "-bloodhound.zip"
-				}
 				return output.WriteBloodHound(sr.ScanData, expOut)
 			case "json":
-				if expOut == "" {
-					expOut = args[0] + ".json"
-				}
 				return output.WriteJSON(sr, expOut)
 			case "pdf":
-				if expOut == "" {
-					expOut = args[0] + ".pdf"
-				}
 				return output.WritePDF(sr, sr.ScanData, g, expOut)
 			default:
-				if expOut == "" {
-					expOut = args[0] + ".html"
-				}
 				return output.WriteHTML(sr, sr.ScanData, g, expOut)
 			}
 		},
@@ -795,6 +896,37 @@ func scansCmd() *cobra.Command {
 
 	cmd.AddCommand(listCmd, diffCmd, simCmd, exportCmd)
 	return cmd
+}
+
+// openStored opens the database a command reads scans from. store.Open would make a missing one,
+// and leave an empty file behind for a mistyped path.
+func openStored(dbPath string) (*store.Store, error) {
+	if !strings.HasPrefix(dbPath, "file:") {
+		if _, err := os.Stat(cmp.Or(dbPath, "keylinead.db")); err != nil {
+			return nil, fmt.Errorf("%w (set --db or KAD_DB to the database that holds the scans)", err)
+		}
+	}
+	return store.Open(dbPath)
+}
+
+// noArgs refuses arguments a command would ignore. A switch with a space before its value, such as
+// --tls-verify false, leaves the value as an argument and stays on.
+func noArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	cmd.SilenceUsage = true
+	hint := ""
+	if a := strings.ToLower(args[0]); a == "true" || a == "false" {
+		hint = fmt.Sprintf("; write a switch as --name=%s", a)
+	}
+	return fmt.Errorf("%s takes no argument, but was given %q%s", cmd.CommandPath(), args[0], hint)
+}
+
+// listCell is term.Clean for one cell of a one-line-per-item list: line breaks and tabs become
+// "?" and " " too.
+func listCell(s string) string {
+	return strings.NewReplacer("\n", "?", "\t", " ").Replace(term.Clean(s))
 }
 
 func reportCmd() *cobra.Command {
@@ -838,6 +970,14 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		return nil, fmt.Errorf("domain info: %w", err)
 	}
 	data.Domain = di
+	if given := cfg; given != nil {
+		cfg = collector.ScannedDomain(given, di.FQDN)
+		if !strings.EqualFold(cfg.Domain, strings.TrimSuffix(given.Domain, ".")) {
+			note := fmt.Sprintf("The domain controller serves %s, not %s as given with --domain; %s was scanned.", di.FQDN, given.Domain, di.FQDN)
+			term.Printf("[!] %s\n", note)
+			cov.Notes = append(cov.Notes, note)
+		}
+	}
 	if pp, lp, ppErr := c.CollectPasswordPolicy(); ppErr != nil {
 		failed("domain password policy", "The domain password and lockout policy could not be read.", ppErr)
 	} else {
@@ -848,6 +988,9 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	}
 
 	c.CollectForestSettings(di)
+	schemaNames, schemaErr := c.CollectSchemaAttributeNames()
+	logWarn("LAPS schema attributes", schemaErr)
+	data.SchemaAttributeNames = schemaNames
 	if data.DCs, err = c.CollectDomainControllers(); err != nil {
 		return nil, fmt.Errorf("DCs: %w", err)
 	}
@@ -917,38 +1060,58 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 
 	gpos, gpoErr := c.CollectGPOs()
 	failed("GPOs", "Group Policy objects could not be read.", gpoErr)
-	sysvolRoot := ""
+	sysvolRoot, sysvolShown := "", ""
+	var svCopy *collector.SysvolCopy
 	if cfg != nil {
 		if cfg.SysvolPath != "" {
 			root, rootErr := collector.ResolveSysvolRoot(cfg.SysvolPath, di.FQDN)
 			failed("--sysvol", "The --sysvol path does not hold a SYSVOL Policies folder; GPO file settings were not read.", rootErr)
 			sysvolRoot = root
-		} else if cfg.Profile != model.ProfilePassive && cfg.CCachePath == "" && cfg.BoundAs == "" && cfg.Username != "" && len(gpos) > 0 {
+		} else if sysvolSkipNote(cfg) == "" && len(gpos) > 0 {
 			host := cfg.Server
 			if host == "" {
 				host = cfg.Domain
 			}
 			term.Printf("[*] Fetching SYSVOL policy files over SMB from %s...\n", host)
-			root, sysACLs, sysACLsOK, cleanup, fetchErr := collector.FetchSYSVOLWithACLs(cfg, host, gpos)
+			sv, fetchErr := collector.FetchSYSVOLWithACLs(cfg, host, gpos)
 			failed("SYSVOL over SMB (use --sysvol with a mounted copy as a fallback)",
 				"SYSVOL could not be fetched over SMB; GPO file settings (GPP passwords, security templates, Registry.pol) were not read.", fetchErr)
 			if fetchErr == nil {
-				defer cleanup()
-				sysvolRoot = root
-				data.SysvolACLs, data.SysvolACLsCollected = sysACLs, sysACLsOK
-				if !sysACLsOK {
+				svCopy = sv
+				defer sv.Cleanup()
+				sysvolRoot, sysvolShown = sv.Root, sv.UNCRoot
+				data.SysvolACLs, data.SysvolACLsCollected = sv.ACLs, sv.ACLsOK
+				cov.SysvolACLsCut = sv.ACLsCut
+				if !sv.ACLsOK {
 					cov.Notes = append(cov.Notes, "SYSVOL file permissions could not be read; SYSVOL permission rules were not evaluated.")
+				}
+				if note := sysvolCapNote(sv); note != "" {
+					term.Printf("[!] %s\n", note)
+					cov.Notes = append(cov.Notes, note)
 				}
 			}
 		}
 	}
 	if sysvolRoot != "" {
-		sv, svErr := collector.WalkSYSVOL(sysvolRoot, gpos)
+		sv, svErr := collector.WalkSYSVOLAs(sysvolRoot, sysvolShown, gpos)
+		// Everything needed is parsed now: drop the SMB copy (cpassword files, scripts) at once
+		// instead of at the end of the scan.
+		svCopy.Cleanup()
 		failed("SYSVOL", "SYSVOL policy files could not be read.", svErr)
 		if sv != nil {
+			if svCopy != nil {
+				sv.Gaps.Add(svCopy.Gaps)
+			}
+			for _, note := range []string{sysvolUnreadNote(&sv.Gaps), sysvolLimitNote(&sv.Gaps)} {
+				if note != "" {
+					term.Printf("[!] %s\n", listCell(note))
+					cov.Notes = append(cov.Notes, note)
+				}
+			}
 			gpos = collector.ApplyToGPOs(gpos, sv)
 			data.SysvolOrphanFolders, data.SysvolListed = sv.OrphanFolders, sv.Listed
 			data.NetlogonScanned, data.NetlogonScripts = sv.NetlogonListed, sv.NetlogonScripts
+			markSysvolCut(data, cov, &sv.Gaps)
 			for _, f := range sv.NetlogonCredentials {
 				data.LogonScriptCredentials = append(data.LogonScriptCredentials,
 					model.LogonScriptCredential{File: f.File, LineNum: f.LineNum, Reason: f.Reason, Line: f.Line})
@@ -956,20 +1119,21 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 			cov.Sysvol = sv.GPOsFound > 0 && sv.FilesParsed > 0
 			if !cov.Sysvol {
 				cov.Notes = append(cov.Notes, "No GPO policy files were found under the SYSVOL path; GPO file settings were not read.")
-			} else if missing := len(gpos) - sv.GPOsFound; missing > 0 {
+			} else if missing := len(gpos) - sv.GPOsFound - len(sv.Gaps.Folders); missing > 0 {
 				cov.Notes = append(cov.Notes, fmt.Sprintf("%d GPO folder(s) were missing from SYSVOL.", missing))
 			}
 			for _, e := range sv.Errors {
-				logWarn("SYSVOL file", errors.New(e))
+				logWarn("SYSVOL file", errors.New(listCell(e)))
 			}
 			if len(sv.Errors) > 0 {
 				cov.Notes = append(cov.Notes, fmt.Sprintf("%d SYSVOL policy file(s) could not be parsed.", len(sv.Errors)))
 			}
 		}
-	} else if cfg != nil && cfg.Profile == model.ProfilePassive && cfg.SysvolPath == "" {
-		cov.Notes = append(cov.Notes, "SYSVOL was not read (passive profile without --sysvol).")
-	} else if cfg != nil && cfg.BoundAs != "" && cfg.SysvolPath == "" {
-		cov.Notes = append(cov.Notes, "SYSVOL was not read (a certificate logon covers LDAP only; use --sysvol).")
+	} else if note := sysvolSkipNote(cfg); note != "" {
+		if cfg.Profile != model.ProfilePassive {
+			term.Printf("[!] %s\n", note)
+		}
+		cov.Notes = append(cov.Notes, note)
 	}
 	data.GPOs = gpos
 
@@ -1027,13 +1191,27 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	data.DSHeuristics = dsh
 	data.DSHeuristicsCollected = dshErr == nil
 
+	if gpoErr == nil {
+		cov.HiddenGPOs, cov.UncheckedGPOs = c.CheckLinkedGPOs(data)
+		if len(cov.HiddenGPOs) > 0 {
+			note := fmt.Sprintf("%d linked GPO(s) exist but may not be read by the scan account, so their settings are not known: %s.", len(cov.HiddenGPOs), strings.Join(cov.HiddenGPOs, ", "))
+			term.Printf("[!] %s\n", note)
+			cov.Notes = append(cov.Notes, note)
+		}
+	}
+
 	dispSpecs, dsErr := c.CollectDisplaySpecifiers()
 	failed("display specifiers", "Display specifiers could not be read.", dsErr)
 	data.DisplaySpecifiers = dispSpecs
 
-	acls, aclErr := c.CollectCriticalACLs()
-	failed("ACLs", "Permissions on critical directory objects could not be read.", aclErr)
+	acls, unreadACLs, aclErr := c.CollectCriticalACLs()
+	cov.UnreadACLs = unreadACLs
+	failed("ACLs", "Permissions on some critical directory objects could not be read ("+checks.ACLKindNames(unreadACLs)+"); rules that found nothing in the rest were not evaluated.", aclErr)
 	data.ACLs = acls
+	control, unreadControl, controlErr := c.CollectControlACLs()
+	cov.UnreadACLs = append(cov.UnreadACLs, unreadControl...)
+	failed("ACLs of containers and forest settings", "Permissions on some containers and settings could not be read ("+checks.ACLKindNames(unreadControl)+"); rules that found nothing in the rest were not evaluated.", controlErr)
+	data.ACLs = append(data.ACLs, control...)
 	if cfg != nil && cfg.AllACLs {
 		term.Printf("[*] Collecting DACLs for all users, groups and computers...\n")
 		more, moreErr := c.CollectAllObjectACLs(data.ACLs)
@@ -1041,6 +1219,26 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		data.ACLs = append(data.ACLs, more...)
 		cov.AllACLs = moreErr == nil
 	}
+
+	// Groups that hold rights are worth taking over; --all-acls has read them all.
+	groupsRead := map[string]bool{}
+	readGroupACLs := func() {
+		if cov.AllACLs {
+			return
+		}
+		acl.ResolveScanPrincipals(data) // names the attributes of the forest's own schema GUIDs
+		var sids []string
+		for _, sid := range checks.GroupsWithRights(data) {
+			if !groupsRead[sid] {
+				groupsRead[sid] = true
+				sids = append(sids, sid)
+			}
+		}
+		more, groupErr := c.CollectGroupACLs(sids, data.ACLs)
+		failed("ACLs of groups that hold rights", "Permissions on some groups that hold rights could not be read.", groupErr)
+		data.ACLs = append(data.ACLs, more...)
+	}
+	readGroupACLs()
 
 	wmiFilters, wmiErr := c.CollectWMIFilters()
 	failed("WMI filters", "Group Policy WMI filters could not be read; WMI filter rules were not evaluated and filtered GPOs were treated as applying.", wmiErr)
@@ -1061,15 +1259,25 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	// changes to sensitive attributes).
 	acl.MarkPrivileged(data)
 	replMeta, replErr := c.CollectReplMetadata(collector.ReplMetadataTargets(data, c.BaseDN()))
-	failed("replication metadata", "Replication metadata (msDS-ReplAttributeMetaData) could not be read; backup age, pwdLastSet and recent-change rules were not evaluated.", replErr)
-	data.ReplMetadata, data.ReplMetadataCollected = replMeta, replErr == nil
+	replNote := "Replication metadata (msDS-ReplAttributeMetaData) could not be read; backup age, pwdLastSet and recent-change rules were not evaluated."
+	if len(replMeta) > 0 {
+		replNote = "Replication metadata (msDS-ReplAttributeMetaData) was read for some objects only; pwdLastSet and recent-change rules that found nothing there were not evaluated."
+	}
+	failed("replication metadata", replNote, replErr)
+	data.ReplMetadata, data.ReplMetadataCollected = replMeta, replErr == nil || len(replMeta) > 0
 	cov.ReplMetadata = replErr == nil
+	if c.Lost() != nil {
+		cov.Notes = append(cov.Notes, "The domain controller stopped answering during the scan. What was not read by then is missing, and rules that need it were not evaluated.")
+	}
 
 	if cfg != nil && cfg.Profile == model.ProfileFull {
 		term.Printf("[*] Running DC network probes...\n")
 		var probed int
 		data.DCs, probed = c.RunDCProbes(data.DCs, *cfg)
 		cov.DCProbes = probed > 0
+		term.Printf("[*] Reading replication status and SYSVOL versions from each DC...\n")
+		c.RunReplicationProbes(data.DCs, *cfg)
+		c.RunSysvolVersionProbes(data.DCs, data.GPOs, *cfg)
 		if probed == 0 && colRealDCs(data.DCs) > 0 {
 			cov.Notes = append(cov.Notes, "No domain controller answered the network probes; DC wire and registry checks were not evaluated.")
 		} else if probed < colRealDCs(data.DCs) {
@@ -1102,6 +1310,7 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 		term.Printf("[+] Host sweep: %d/%d reachable (%d sessions, %d local-group memberships)\n",
 			sw.Reachable, sw.Attempted, sw.Sessions, sw.LocalGroups)
 		cov.HostSweep = sw.Reachable > 0
+		readGroupACLs() // the sweep shows which groups are local administrators
 		if sw.Attempted > 0 && sw.Reachable < sw.Attempted {
 			cov.Notes = append(cov.Notes, fmt.Sprintf("Host sweep reached %d of %d hosts.", sw.Reachable, sw.Attempted))
 		}
@@ -1132,6 +1341,32 @@ func collect(c *collector.Client, cfg *model.ScanConfig) (*model.ScanData, error
 	return data, nil
 }
 
+// checkRead refuses a live scan that returned no user, group, computer or DC. Every domain has all
+// of them, so the logon was not allowed to read them and there is nothing to check. When only some
+// kinds are missing it says so in the scan's notes.
+func checkRead(cfg *model.ScanConfig, data *model.ScanData) error {
+	if data.HasDirectory() {
+		for _, k := range []struct {
+			name string
+			n    int
+		}{{"users", len(data.Accounts)}, {"groups", len(data.Groups)}, {"domain controllers", len(data.DCs)}} {
+			if k.n == 0 {
+				note := "No " + k.name + " could be read, though every domain has them; the score is left out and checks about them prove nothing."
+				term.Printf("[!] %s\n", note)
+				if data.Coverage != nil {
+					data.Coverage.Notes = append(data.Coverage.Notes, note)
+				}
+			}
+		}
+		return nil
+	}
+	hint := "check that the account may read the directory and that --domain and --server are right"
+	if cfg.Username == "" && cfg.CCachePath == "" && cfg.BoundAs == "" {
+		hint = "no credential was used and the directory does not show its objects to anonymous readers: log on with --username and --password, --nthash, --ccache or --cert"
+	}
+	return errors.New("no users, groups, computers or domain controllers could be read, so nothing was checked or saved: " + hint)
+}
+
 // colAnyTemplateACL reports whether at least one certificate template's DACL was read.
 func colAnyTemplateACL(ts []model.CertTemplate) bool {
 	for _, t := range ts {
@@ -1146,7 +1381,7 @@ func colAnyTemplateACL(ts []model.CertTemplate) bool {
 func colRealDCs(dcs []model.DomainController) int {
 	n := 0
 	for _, dc := range dcs {
-		if !dc.AzureADKerberos {
+		if !dc.IsEntraKerberos() {
 			n++
 		}
 	}

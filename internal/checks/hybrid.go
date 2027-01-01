@@ -1,10 +1,13 @@
 package checks
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -55,11 +58,6 @@ func hySourceAnchorWrite(a model.ACE) string {
 	return ""
 }
 
-func hyUnder(dn, container string) bool {
-	dn, container = strings.ToLower(dn), strings.ToLower(container)
-	return container != "" && dn != container && strings.HasSuffix(dn, ","+container)
-}
-
 // hyHybridSIDs are the hybrid service accounts, which hold their writes by design.
 func hyHybridSIDs(data *model.ScanData) map[string]bool {
 	out := map[string]bool{}
@@ -74,6 +72,17 @@ func hyHybridSIDs(data *model.ScanData) map[string]bool {
 		}
 	}
 	return out
+}
+
+// hySyncRole reports whether an account of the domain has a role that synchronization setup gives
+// it. A connector account the administrator chose has no telling name.
+func hySyncRole(data *model.ScanData) bool {
+	role := func(sam, dn string) bool {
+		r := model.HybridAccountRole(sam)
+		return r != "" && r != "Entra Kerberos object" && (data.Domain == nil || strings.EqualFold(acl.DNDomain(dn), data.Domain.FQDN))
+	}
+	return slices.ContainsFunc(data.Accounts, func(a model.Account) bool { return role(a.SAMAccountName, a.DN) }) ||
+		slices.ContainsFunc(data.GMSAs, func(g model.ManagedServiceAccount) bool { return role(g.SAMAccountName, g.DN) })
 }
 
 func hyHybridDetected(data *model.ScanData) bool {
@@ -136,6 +145,10 @@ func hyCheckSyncJacking(data *model.ScanData) model.CheckResult {
 		}
 		g.objects = append(g.objects, obj)
 	}
+	ouByDN := map[string]model.OU{}
+	for _, ou := range data.OUs {
+		ouByDN[strings.ToLower(ou.DN)] = ou
+	}
 	evaluated := false
 	for _, a := range synced {
 		if o, ok := aclByDN[strings.ToLower(a.DN)]; ok {
@@ -148,8 +161,9 @@ func hyCheckSyncJacking(data *model.ScanData) model.CheckResult {
 			continue
 		}
 		// No per-account DACL: use what the OUs above it pass down.
-		for _, ou := range data.OUs {
-			if !hyUnder(a.DN, ou.DN) {
+		for dn := r2ParentDN(a.DN); dn != ""; dn = r2ParentDN(dn) {
+			ou, ok := ouByDN[strings.ToLower(dn)]
+			if !ok {
 				continue
 			}
 			evaluated = evaluated || len(ou.ACEs) > 0 || len(ou.InheritableACEs) > 0
@@ -218,12 +232,15 @@ func hyCheckEntraConnectControl(data *model.ScanData) model.CheckResult {
 		}
 	}
 	if len(connectors) == 0 {
-		return notEvaluable("no Entra Connect connector account (MSOL_ or Sync_) found")
+		return notEvaluable("no Entra Connect connector account (MSOL_, Sync_ or the Cloud Sync agent gMSA) found")
 	}
-	priv := privilegedSIDs(data)
+	privOn := privilegedSIDsOn(data)
 	hybrid := hyHybridSIDs(data)
 	aclByDN := map[string]model.ObjectACL{}
 	for _, o := range data.ACLs {
+		aclByDN[strings.ToLower(o.ObjectDN)] = o
+	}
+	for _, o := range dcObjectACLs(data) {
 		aclByDN[strings.ToLower(o.ObjectDN)] = o
 	}
 	var out []model.AffectedObject
@@ -235,6 +252,7 @@ func hyCheckEntraConnectControl(data *model.ScanData) model.CheckResult {
 			return
 		}
 		evaluated = true
+		priv := privOn(dn)
 		for _, ace := range o.ACEs {
 			if !ace.IsAllow || !r2DangerousControl(ace) || !untrustedPrincipal(ace.PrincipalSID, priv) || hybrid[ace.PrincipalSID] {
 				continue
@@ -248,35 +266,45 @@ func hyCheckEntraConnectControl(data *model.ScanData) model.CheckResult {
 			if name == "" {
 				name = ace.PrincipalSID
 			}
+			rights := ace.Rights
+			if len(rights) == 0 {
+				rights = acl.AccessMaskNames(ace.AccessMask)
+			}
 			out = append(out, model.AffectedObject{ID: ace.PrincipalSID, Type: "principal", DN: dn,
-				DisplayName: fmt.Sprintf("%s: %s on %s", name, strings.Join(ace.Rights, "/"), label)})
+				DisplayName: fmt.Sprintf("%s: %s on %s", name, strings.Join(rights, "/"), label)})
 		}
 	}
 	for _, a := range connectors {
-		check(a.DN, a.SAMAccountName+" (Entra Connect connector, holds DCSync rights)")
+		check(a.DN, a.SAMAccountName+" ("+cmp.Or(model.HybridAccountRole(a.SAMAccountName), "Entra Connect AD DS connector account")+", holds DCSync rights)")
 	}
-	for _, c := range data.Computers {
-		short := strings.ToLower(strings.TrimSuffix(c.Name, "$"))
-		if !servers[short] {
-			continue
+	server := func(name, dn string, localAdmins []string) {
+		if short, _, _ := strings.Cut(strings.ToLower(strings.TrimSuffix(name, "$")), "."); !servers[short] {
+			return
 		}
-		label := c.Name + " (Entra Connect server)"
-		check(c.DN, label)
-		if c.LocalAdmins != nil {
+		label := name + " (Entra Connect server)"
+		check(dn, label)
+		if localAdmins != nil {
 			evaluated = true
-			for _, sid := range c.LocalAdmins {
+			priv := privOn(dn)
+			for _, sid := range localAdmins {
 				if !untrustedPrincipal(sid, priv) || hybrid[sid] {
 					continue
 				}
-				key := sid + "|admin|" + c.DN
+				key := sid + "|admin|" + dn
 				if seen[key] {
 					continue
 				}
 				seen[key] = true
-				out = append(out, model.AffectedObject{ID: sid, Type: "principal", DN: c.DN,
+				out = append(out, model.AffectedObject{ID: sid, Type: "principal", DN: dn,
 					DisplayName: fmt.Sprintf("%s: local administrator on %s", r1MemberName(data, sid), label)})
 			}
 		}
+	}
+	for _, c := range data.Computers {
+		server(c.Name, c.DN, c.LocalAdmins)
+	}
+	for _, dc := range data.DCs { // Entra Connect may run on a domain controller
+		server(dc.Hostname, dc.DN, dc.LocalAdmins)
 	}
 	if len(out) > 0 {
 		return vulnerable(len(out), out...)

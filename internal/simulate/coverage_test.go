@@ -52,3 +52,24 @@ func TestInheritedCopiesGoWithTheGrant(t *testing.T) {
 		t.Fatalf("got %v, want root and copy", got)
 	}
 }
+
+// Taking a DC out of an account's delegation list removes that route, not its other targets.
+func TestDelegationToDCFixKeepsOtherTargets(t *testing.T) {
+	data := smData()
+	dcDN := "CN=DC9,OU=Domain Controllers,DC=corp,DC=local"
+	data.DCs = append(data.DCs, model.DomainController{Hostname: "dc9.corp.local", SID: smSID + "-1009", DN: dcDN})
+	data.Computers = []model.Computer{
+		{Name: "WEB1", SID: smSID + "-2001", DN: "CN=WEB1,DC=corp,DC=local", IsEnabled: true, AllowedToDelegateTo: []string{"cifs/dc9.corp.local", "cifs/file1.corp.local"}},
+		{Name: "FILE1", DNSHostName: "file1.corp.local", SID: smSID + "-2002", DN: "CN=FILE1,DC=corp,DC=local", IsEnabled: true},
+	}
+	g := graph.Build(data)
+	ids := EdgesForFinding(model.CheckResult{TestID: "kad-pam-050", AffectedObjects: []model.AffectedObject{{ID: smSID + "-2001", DN: dcDN}}}, g)
+	if len(ids) != 1 {
+		t.Fatalf("want the edge to the DC only, got %v", ids)
+	}
+	for _, e := range g.Edges {
+		if e.ID == ids[0] && (e.Kind != "AllowedToDelegate" || e.Target != smSID+"-1009") {
+			t.Fatalf("wrong edge %+v", e)
+		}
+	}
+}

@@ -119,21 +119,22 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Insecure RODC Configuration: missing Denied PRP list, overly broad RevealOnDemand, or missing ManagedBy.
+	// Insecure RODC Configuration: missing Denied PRP list, overly broad RevealOnDemand, a Tier-0 group
+	// in it, missing ManagedBy, or members in the domain-wide allowed group.
 	Registry["kad-dir-017"] = func(data *model.ScanData) model.CheckResult {
-		var rodcs []model.DomainController
-		for _, dc := range data.DCs {
-			if dc.IsRODC {
-				rodcs = append(rodcs, dc)
-			}
-		}
-		if len(rodcs) == 0 {
+		affected := rodcAllowedGroupMembers(data)
+		rs := model.RealDCs(rodcs(data))
+		if len(rs) == 0 && len(affected) == 0 {
 			return notEvaluable("no RODCs in domain")
 		}
-		var affected []model.AffectedObject
-		for _, dc := range rodcs {
+		privGroups, privMembers := privScope(data)
+		var unread []string
+		for _, dc := range rs {
 			var reasons []string
-			if len(dc.NeverReveal) == 0 {
+			switch {
+			case replicationPolicyUnread(dc):
+				unread = append(unread, dcName(dc))
+			case len(dc.NeverReveal) == 0 && len(dc.RevealOnDemand) > 0:
 				reasons = append(reasons, "no NeverReveal deny list")
 			}
 			for _, allowed := range dc.RevealOnDemand {
@@ -142,30 +143,45 @@ func registerExtendedChecks() {
 					break
 				}
 			}
-			if strings.TrimSpace(dc.ManagedBy) == "" {
+			// A Tier-0 group or account on the allowed list that only the denied list keeps off the RODC: nothing
+			// is cached while that holds. Without the denial it is kad-pam-024's.
+			denied := rodcDenied(data, dc)
+			for _, allowed := range dc.RevealOnDemand {
+				if l := strings.ToLower(allowed); (privGroups[l] || privMembers[l]) && denied(allowed) {
+					reasons = append(reasons, r1MemberName(data, allowed)+" is on the allowed list, and only the denied list keeps its passwords from being cached")
+				}
+			}
+			if strings.TrimSpace(dc.ManagedBy) == "" && !dc.IsEntraKerberos() {
 				reasons = append(reasons, "no ManagedBy delegation")
 			}
 			if len(reasons) > 0 {
 				affected = append(affected, model.AffectedObject{
 					ID:          dc.SID,
 					Type:        "dc",
-					DisplayName: fmt.Sprintf("%s (%s)", dc.Hostname, strings.Join(reasons, "; ")),
+					DisplayName: fmt.Sprintf("%s (%s)", dcName(dc), strings.Join(reasons, "; ")),
 					DN:          dc.DN,
 				})
 			}
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		return vulnerable(len(affected), affected...)
+		if len(unread) > 0 {
+			return notEvaluable(replicationPolicyReason(unread))
+		}
+		return secure()
 	}
 
 	// Insecure Dynamic DNS Updates Allowed (MS-DNSP DSPROPERTY_ZONE_ALLOW_UPDATE == 1).
 	Registry["kad-dir-025"] = func(data *model.ScanData) model.CheckResult {
 		probed := false
 		var affected []model.AffectedObject
+		var unread []string
 		for _, z := range data.DNSZones {
 			if z.AllowUnsecureUpdate == nil {
+				if !strings.HasPrefix(z.Name, "..") { // trust anchors, root hints
+					unread = append(unread, z.Name)
+				}
 				continue
 			}
 			probed = true
@@ -175,6 +191,9 @@ func registerExtendedChecks() {
 		}
 		if !probed {
 			return notEvaluable("AD DNS zone dNSProperty update policy not collected")
+		}
+		if len(affected) == 0 && len(unread) > 0 {
+			return notEvaluable("the update policy of " + r1Join(unread, 5) + " was not read; nothing was found in the rest")
 		}
 		if len(affected) == 0 {
 			return secure()
@@ -204,7 +223,7 @@ func registerExtendedChecks() {
 			return notProbed(data, "SDProp interval", registryDenied, "requires DC registry probe (--profile full)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "AdminSDProtectFrequency", func(dc model.DomainController) bool { return dc.SDPropInterval != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -226,7 +245,7 @@ func registerExtendedChecks() {
 			return notEvaluable("LDAP null-base probe requires --profile full")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "anonymous LDAP probe", func(dc model.DomainController) bool { return dc.LDAPNullBaseAllowed != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -248,21 +267,34 @@ func registerExtendedChecks() {
 			return notEvaluable("computer SMB signing requires --sweep-hosts with reachable hosts")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnSweptHosts(data, "SMB signing", func(model.DomainController) bool { return true }, // DCs are kad-cfg-007's
+				func(c model.Computer) bool { return c.SMBSigningRequired != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
 
-	// SMB Session Enumeration (NetSessionEnum) Not Restricted (SrvsvcSessionInfo grants non-admin read or anonymous srvsvc open).
+	// SMB Session Enumeration (NetSessionEnum) Not Restricted: SrvsvcSessionInfo grants it to
+	// everybody, or the DC listed its sessions to an anonymous caller or to an ordinary scan account.
+	// The Windows default changed between releases, so nothing is assumed without such an answer.
 	Registry["kad-cfg-025"] = func(data *model.ScanData) model.CheckResult {
 		probed := false
 		var affected []model.AffectedObject
+		// open is nil when the answer is not known. A refusal counts from any scan account, a list
+		// only from an ordinary one, because administrators always get it.
+		ordinary := scannerIsOrdinary(data)
+		open := func(dc model.DomainController) *bool {
+			if dc.NetSessionEnumOpen == nil && dc.SessionsListedByScanner != nil && (ordinary || !*dc.SessionsListedByScanner) {
+				return dc.SessionsListedByScanner
+			}
+			return dc.NetSessionEnumOpen
+		}
 		for _, dc := range data.DCs {
-			if dc.NetSessionEnumOpen == nil {
+			answer := open(dc)
+			if answer == nil {
 				continue
 			}
 			probed = true
-			if *dc.NetSessionEnumOpen {
+			if *answer {
 				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
 			}
 		}
@@ -270,7 +302,7 @@ func registerExtendedChecks() {
 			return notProbed(data, "Net Session descriptor", registryDenied, "requires DC registry probe (--profile full)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "SrvsvcSessionInfo", func(dc model.DomainController) bool { return open(dc) != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -286,23 +318,25 @@ func registerExtendedChecks() {
 			}
 		}
 		const schannelBase = `system\currentcontrolset\control\securityproviders\schannel\protocols\`
-		for _, g := range appliedGPOs(data) {
-			for _, proto := range []string{"ssl 2.0", "ssl 3.0", "tls 1.0", "tls 1.1"} {
-				if v, ok := gpoRegDWORD(g, schannelBase+proto+`\server\enabled`); ok {
-					evaluated = true
-					if v == 1 {
-						affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + strings.ToUpper(proto) + " enabled", DN: g.DN})
-					}
-				}
+		protocols := []string{"ssl 2.0", "ssl 3.0", "tls 1.0", "tls 1.1"}
+		for _, proto := range protocols {
+			read := func(g model.GPO) (uint32, bool) { return gpoRegDWORD(g, schannelBase+proto+`\server\enabled`) }
+			for _, g := range gposInEffect(data, func(gpos []model.GPO) (model.GPO, bool) {
+				v, from, ok := gposcope.Winning(gpos, read)
+				return from, ok && v == 1
+			}) {
+				evaluated = true
+				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + strings.ToUpper(proto) + " enabled", DN: g.DN})
 			}
 		}
-		if !evaluated {
-			return notEvaluable("requires HTTPS WSUS endpoint (--profile full) or SCHANNEL GPO data")
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		if len(affected) == 0 {
-			return secure()
+		// Without the probe, only policy that reaches the WSUS server itself says anything.
+		if !evaluated && !wsusServersRefuse(data, protocols) {
+			return notEvaluable("requires an HTTPS WSUS endpoint probe (--profile full), or policy that disables SSL 2.0, SSL 3.0, TLS 1.0 and TLS 1.1 on every HTTPS WSUS server named by GPO")
 		}
-		return vulnerable(len(affected), affected...)
+		return secure()
 	}
 
 	// Weak CA Certificate Key or Signature Algorithm (CA certificate uses MD2/MD5/SHA1 or <2048-bit key).
@@ -342,107 +376,12 @@ func registerExtendedChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// LM Hash Storage or LM Authentication Enabled (NoLMHash disabled or LMCompatibilityLevel < 3 via DC registry or GPO).
-	Registry["kad-cfg-029"] = func(data *model.ScanData) model.CheckResult {
-		evaluated := false
-		var affected []model.AffectedObject
-		for _, dc := range data.DCs {
-			if dc.NoLMHash != nil {
-				evaluated = true
-				if !*dc.NoLMHash {
-					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (NoLMHash=0)", DN: dc.DN})
-					continue
-				}
-			}
-			if dc.LMCompatibilityLevel != nil {
-				evaluated = true
-				if *dc.LMCompatibilityLevel < 3 {
-					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: fmt.Sprintf("%s (LmCompatibilityLevel=%d)", dc.Hostname, *dc.LMCompatibilityLevel), DN: dc.DN})
-				}
-			}
-		}
-		if len(affected) > 0 {
-			return vulnerable(len(affected), affected...)
-		}
-		if evaluated {
-			return secure()
-		}
-		const noLMKey = `MACHINE\System\CurrentControlSet\Control\Lsa\NoLmHash`
-		const lmCompatKey = `MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`
-		secOptsCollected := false
-		for _, g := range data.GPOs {
-			if g.SecurityOptions != nil {
-				secOptsCollected = true
-				break
-			}
-		}
-		// With link scope, judge the settings that win on each DC.
-		if perDC, ok := dcEffectiveGPOs(data); ok && secOptsCollected {
-			for i, dc := range data.DCs {
-				var reasons []string
-				if v, g, set := gposcope.Winning(perDC[i], r2SecOpt(noLMKey)); set && v == "0" {
-					reasons = append(reasons, "NoLmHash=0 by "+g.Name)
-				}
-				if v, g, set := gposcope.Winning(perDC[i], r2SecOpt(lmCompatKey)); set && (v == "0" || v == "1" || v == "2") {
-					reasons = append(reasons, "LmCompatibilityLevel="+v+" by "+g.Name)
-				}
-				if len(reasons) > 0 {
-					affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname + " (" + strings.Join(reasons, ", ") + ")", DN: dc.DN})
-				}
-			}
-			return r2Result(affected)
-		}
-		for _, g := range appliedGPOs(data) {
-			if g.SecurityOptions == nil {
-				continue
-			}
-			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\NoLmHash`]; ok {
-				evaluated = true
-				if strings.HasSuffix(strings.TrimSpace(v), ",0") {
-					affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + " (NoLmHash=0)", DN: g.DN})
-				}
-			}
-			if v, ok := g.SecurityOptions[`MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel`]; ok {
-				evaluated = true
-				t := strings.TrimSpace(v)
-				if strings.HasSuffix(t, ",0") || strings.HasSuffix(t, ",1") || strings.HasSuffix(t, ",2") {
-					affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + " (LM auth allowed)", DN: g.DN})
-				}
-			}
-		}
-		if !evaluated {
-			return notEvaluable("requires DC registry probe (--profile full) or SYSVOL GPO data")
-		}
-		if len(affected) == 0 {
-			return secure()
-		}
-		return vulnerable(len(affected), affected...)
-	}
+	// LM Hash Storage or LM Authentication Enabled: NoLMHash 0 or LmCompatibilityLevel below 3.
+	Registry["kad-cfg-029"] = checkLMOnDCs
 
-	// Netlogon Secure Channel Not Fully Enforced (Zerologon, CVE-2020-1472). The Feb 2021 patch
-	// (KB4598838) makes secure RPC mandatory regardless of this registry value on any DC patched
-	// since, so this is a legacy/completeness signal rather than a live RCE indicator on a
-	// supported, patched DC; it stays useful for catching DCs that were never fully hardened.
-	Registry["kad-cfg-036"] = func(data *model.ScanData) model.CheckResult {
-		probed := false
-		var affected []model.AffectedObject
-		for _, dc := range data.DCs {
-			if dc.ZerologonEnforced == nil {
-				continue
-			}
-			probed = true
-			if !*dc.ZerologonEnforced {
-				affected = append(affected, model.AffectedObject{ID: dc.SID, Type: "dc", DisplayName: dc.Hostname, DN: dc.DN})
-			}
-		}
-		if !probed {
-			return notProbed(data, "FullSecureChannelProtection", registryDenied, "requires DC registry probe (--profile full)")
-		}
-		if len(affected) == 0 {
-			return secure()
-		}
-		return vulnerable(len(affected), affected...)
-	}
+	// Netlogon Secure Channel Not Fully Enforced (Zerologon, CVE-2020-1472): the DC does not
+	// enforce secure RPC, or a policy exempts accounts from it.
+	Registry["kad-cfg-036"] = checkNetlogonSecureChannel
 
 	// Anonymous SAMR / Null-Session Enumeration Allowed. RestrictAnonymous=0 is the Windows
 	// default; with RestrictAnonymousSAM=1 (also the default) anonymous SAM enumeration is already
@@ -488,27 +427,36 @@ func registerExtendedChecks() {
 			return vulnerable(len(affected), affected...)
 		}
 		if evaluated {
-			return secure()
+			return secureOnReadDCs(data, "RestrictAnonymous and RestrictAnonymousSAM", func(dc model.DomainController) bool {
+				return dc.RestrictAnonymousSAM != nil || dc.RestrictAnonymous != nil
+			})
 		}
 		const lsa = `MACHINE\System\CurrentControlSet\Control\Lsa\`
+		restrict, sam := r2SecOpt(lsa+"RestrictAnonymous"), r2SecOpt(lsa+"RestrictAnonymousSAM")
+		everyone := r2SecOpt(lsa + "EveryoneIncludesAnonymous")
 		for _, g := range appliedGPOs(data) {
-			if g.SecurityOptions == nil {
-				continue
+			_, raSet := restrict(g)
+			_, samSet := sam(g)
+			evaluated = evaluated || raSet || samSet
+		}
+		// Each value is the one that wins on a computer, which may come from another GPO.
+		why := map[string][]string{}
+		note := func(reason string, judge func([]model.GPO) (model.GPO, bool)) {
+			for _, g := range gposInEffect(data, judge) {
+				why[g.GUID+g.Name] = append(why[g.GUID+g.Name], reason)
 			}
-			var reasons []string
-			ra, raSet := r2SecOpt(lsa + "RestrictAnonymous")(g)
-			sam, samSet := r2SecOpt(lsa + "RestrictAnonymousSAM")(g)
-			eia, _ := r2SecOpt(lsa + "EveryoneIncludesAnonymous")(g)
-			if raSet || samSet {
-				evaluated = true
-			}
-			if samSet && sam == "0" {
-				reasons = append(reasons, "RestrictAnonymousSAM=0")
-			}
-			if raSet && ra == "0" && (eia == "1" || anonInPre2k) {
-				reasons = append(reasons, "RestrictAnonymous=0 with anonymous granted Everyone access")
-			}
-			if len(reasons) > 0 {
+		}
+		note("RestrictAnonymousSAM=0", func(gpos []model.GPO) (model.GPO, bool) {
+			v, from, ok := gposcope.Winning(gpos, sam)
+			return from, ok && v == "0"
+		})
+		note("RestrictAnonymous=0 with anonymous granted Everyone access", func(gpos []model.GPO) (model.GPO, bool) {
+			v, from, ok := gposcope.Winning(gpos, restrict)
+			eia, _, _ := gposcope.Winning(gpos, everyone)
+			return from, ok && v == "0" && (eia == "1" || anonInPre2k)
+		})
+		for _, g := range appliedGPOs(data) {
+			if reasons := why[g.GUID+g.Name]; len(reasons) > 0 {
 				affected = append(affected, model.AffectedObject{
 					Type:        "gpo",
 					DisplayName: fmt.Sprintf("%s (%s)", g.Name, strings.Join(reasons, ", ")),
@@ -585,7 +533,7 @@ func registerExtendedChecks() {
 			return notEvaluable("VNC reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnSweptHosts(data, "VNC reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -616,7 +564,7 @@ func registerExtendedChecks() {
 			return notEvaluable("SNMP reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnSweptHosts(data, "SNMP reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -647,7 +595,7 @@ func registerExtendedChecks() {
 			return notEvaluable("FTP reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnSweptHosts(data, "FTP reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -678,7 +626,7 @@ func registerExtendedChecks() {
 			return notEvaluable("Telnet reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnSweptHosts(data, "Telnet reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -709,7 +657,7 @@ func registerExtendedChecks() {
 			return notEvaluable("SSH reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnSweptHosts(data, "SSH reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -740,7 +688,7 @@ func registerExtendedChecks() {
 			return notEvaluable("Redis reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnSweptHosts(data, "Redis reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -771,7 +719,7 @@ func registerExtendedChecks() {
 			return notEvaluable("MongoDB reachability requires a host sweep (--sweep-hosts)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnSweptHosts(data, "MongoDB reachability", sweepAnswered, computerSweepAnswered)
 		}
 		return vulnerable(len(affected), affected...)
 	}

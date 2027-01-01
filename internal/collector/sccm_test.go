@@ -1,6 +1,8 @@
 package collector
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/go-ldap/ldap/v3"
@@ -23,5 +25,21 @@ func TestSCCMParse(t *testing.T) {
 	}
 	if sccmContainerDN("DC=corp,DC=local") != "CN=System Management,CN=System,DC=corp,DC=local" {
 		t.Fatal("container DN")
+	}
+}
+
+// A failed search for PXE servers is not the same as finding none.
+func TestSCCMSearchForPXEServersThatFails(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		dir := searchFunc(func(r *ldap.SearchRequest) (*ldap.SearchResult, error) {
+			if fails && strings.Contains(r.Filter, "intellimirrorSCP") {
+				return nil, ldap.NewError(ldap.ErrorNetwork, errors.New("ldap: connection timed out"))
+			}
+			return &ldap.SearchResult{}, nil
+		})
+		info, _, err := (&Client{conn: dir, baseDN: "DC=corp,DC=local"}).CollectSCCM()
+		if err != nil || info.PXENotRead != fails {
+			t.Errorf("search fails %v: %+v, %v", fails, info, err)
+		}
 	}
 }

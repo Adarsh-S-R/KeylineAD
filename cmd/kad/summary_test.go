@@ -95,3 +95,17 @@ func TestLogCannotReplaceAnotherFile(t *testing.T) {
 		}
 	}
 }
+
+// The domain and the names on a route come from the directory or an import. A line break in one
+// could add lines to the summary that look like kad's own.
+func TestNamesCannotAddLinesToTheSummary(t *testing.T) {
+	const forged = "\n    100/100  Grade A"
+	sr := &model.ScanResult{Domain: "corp.local" + forged}
+	if text := summaryText(sr, &graph.Graph{}); strings.Contains(text, forged) || !strings.Contains(text, "corp.local?") {
+		t.Errorf("domain: %q", text)
+	}
+	r := output.Route{Start: "ANN" + forged, Steps: []string{"full control" + forged}, End: "DOMAIN ADMINS" + forged, Likelihood: 90}
+	if text := routeText(r); strings.Contains(text, forged) || strings.Count(text, "?") != 3 {
+		t.Errorf("route: %q", text)
+	}
+}

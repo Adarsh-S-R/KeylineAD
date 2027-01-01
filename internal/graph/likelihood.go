@@ -62,8 +62,10 @@ var defaultLikelihood = map[string]float64{
 	"HasSession":  0.55, // the session may be gone and dumping LSASS meets EDR
 
 	// Groups and services with built-in escalation.
-	"DnsAdmins":    0.55, // ServerLevelPluginDll; patched or blocked on many builds
-	"WriteGPLink":  0.75,
+	"DnsAdmins":   0.55, // ServerLevelPluginDll; patched or blocked on many builds
+	"WriteGPLink": 0.75,
+	// A GPO reaching an AdminSDHolder-protected account: user settings wait for its next logon.
+	"GPOAppliesTo": 0.8,
 	"BadSuccessor": 0.8,
 
 	// AD CS.

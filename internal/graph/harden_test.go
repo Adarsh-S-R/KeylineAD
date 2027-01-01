@@ -197,6 +197,43 @@ func TestHardenResolveNodeAmbiguous(t *testing.T) {
 	}
 }
 
+// A SharpHound import holds a CA twice under one name: the CA and its container in the directory.
+func TestResolveNodeWithSharedName(t *testing.T) {
+	container := Node{ID: "ACL:CN=CORP-CA,CN=ENROLLMENT SERVICES", Kind: "Container", Name: "corp-ca"}
+	ca, user := Node{ID: "CA:CORP-CA", Kind: "EnterpriseCA", Name: "CORP-CA"}, Node{ID: "U1", Kind: "User", Name: "BOB@CORP.LOCAL"}
+	odd := Node{ID: "U2", Kind: "User", Name: "CA:CORP-CA"} // a name that is another node's ID
+	for _, nodes := range [][]Node{{container, odd, ca, user}, {user, ca, odd, container}} {
+		g := &Graph{Nodes: nodes, Edges: []Edge{{ID: "e1", Source: "U1", Target: ca.ID, Kind: "ESC4"}}}
+		for q, want := range map[string]string{"CORP-CA": ca.ID, "ca:corp-ca": ca.ID, container.ID: container.ID} {
+			if n, ok := ResolveNode(g, q); !ok || n.ID != want {
+				t.Errorf("%q gives %q, want %q", q, n.ID, want)
+			}
+		}
+		if v := FindPath(g, "bob", "CORP-CA", "all", 6); len(v.Paths) != 1 {
+			t.Errorf("no path to the CA by its name: %+v", v)
+		}
+	}
+}
+
+// The UI asks for the domain controllers, and for the domain of an object it has not drawn. A GPO of a
+// second domain carries the first one's name, so its DN decides.
+func TestSearchDomainControllersAndPeerDomain(t *testing.T) {
+	g := &Graph{Nodes: []Node{
+		{ID: "1", Kind: "Computer", Name: "CA01.CORP.LOCAL", IsTier0: true, Props: map[string]any{}},
+		{ID: "2", Kind: "Computer", Name: "DC01.CORP.LOCAL", IsTier0: true, Props: map[string]any{"isDC": true}},
+		{ID: "3", Kind: "User", Name: "BOB@EU.CORP.LOCAL", DN: "CN=S-1-5-21-1,CN=ForeignSecurityPrincipals,DC=corp,DC=local", Domain: "EU.CORP.LOCAL"},
+		{ID: "4", Kind: "GPO", Name: "EU BASELINE", DN: "CN={1},CN=Policies,CN=System,DC=eu,DC=corp,DC=local", Domain: "CORP.LOCAL"},
+	}, Edges: []Edge{{ID: "e1", Source: "3", Target: "4", Kind: "GenericAll"}}}
+	if dcs := SearchNodes(g, "", "dc", 10); len(dcs) != 1 || dcs[0].ID != "2" {
+		t.Errorf("domain controllers: %+v", dcs)
+	}
+	bob, _ := GetNodeDetails(g, "3")
+	gpo, _ := GetNodeDetails(g, "4")
+	if a, b := bob.Outbound[0].PeerDomain, gpo.Inbound[0].PeerDomain; a != "eu.corp.local" || b != "eu.corp.local" {
+		t.Errorf("the GPO is in %q and the user in %q, want eu.corp.local", a, b)
+	}
+}
+
 func TestHardenTier0Rules(t *testing.T) {
 	d := hdDomain()
 	stale := hdUser("exadmin", 1600)

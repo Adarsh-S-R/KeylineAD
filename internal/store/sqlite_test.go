@@ -9,6 +9,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/config"
 	"github.com/Adarsh-S-R/KeylineAD/internal/graph"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/scoring"
 )
 
 func TestSQLiteSaveCraftOverrideAndDiff(t *testing.T) {
@@ -224,4 +225,40 @@ func TestScanBlobsCompressedAndLegacyReadable(t *testing.T) {
 	if got, _, _, err := st.GetScan("Z2"); err != nil || got.ScanData != nil {
 		t.Fatalf("nil ScanData: %v %+v", err, got.ScanData)
 	}
+}
+
+// A scan with no user, group, computer or DC has no score in the list, when loaded, in a diff and
+// after a finding is edited.
+func TestScanWithoutDirectoryDataHasNoScore(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "kad.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cs := []model.CheckResult{{TestID: "C-1", Name: "Weak policy", Severity: model.SeverityLow, Weight: 1, StarRating: 1, Outcome: model.OutcomeVulnerable}}
+	sr := &model.ScanResult{ScanID: "KL-1", ScannedAt: time.Now().UTC(), Domain: "corp.local", Checks: cs, Summary: scoring.Summarize(cs),
+		ScanData: &model.ScanData{Domain: &model.DomainInfo{FQDN: "corp.local"}}}
+	scoring.Apply(sr, nil)
+	if err := st.SaveScan(sr, nil, "standard", "test"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string) {
+		t.Helper()
+		list, err := st.ListScans()
+		if err != nil || len(list) != 1 || list[0].ScoreAvailable {
+			t.Errorf("%s: list %+v, %v; want no score", when, list, err)
+		}
+		got, _, m, err := st.GetScan("KL-1")
+		if err != nil || got.ScoreAvailable || m.ScoreAvailable {
+			t.Errorf("%s: loaded scan has a score (%v)", when, err)
+		}
+		if d, err := st.DiffScans("KL-1", "KL-1"); err != nil || d.OldScoreAvailable || d.NewScoreAvailable {
+			t.Errorf("%s: diff %+v, %v", when, d, err)
+		}
+	}
+	check("saved")
+	if _, err := st.UpsertFinding("KL-1", model.CheckResult{TestID: "CUSTOM-1", Name: "x", Category: "Custom", Severity: model.SeverityHigh, Outcome: model.OutcomeSecure, IsCustom: true}); err != nil {
+		t.Fatal(err)
+	}
+	check("after an edit")
 }

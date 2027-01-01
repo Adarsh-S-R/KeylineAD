@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
@@ -90,13 +89,16 @@ func registerAdditionalChecks() {
 		if len(data.Groups) == 0 {
 			return notEvaluable("group membership not collected")
 		}
-		members := protectedMembers(data.Groups)
+		// Tier 0 as the other privileged rules see it, not adminCount, which kad-pam-034 reports
+		// as orphaned once the account left the group. gMSAs (and dMSAs) have long random
+		// passwords that rotate, so their service tickets cannot be cracked (as in kad-auth-004).
+		tier0 := tier0Accounts(data)
 		var affected []model.AffectedObject
 		for _, a := range data.Accounts {
-			if !a.IsEnabled || len(a.SPNs) == 0 || strings.EqualFold(a.SAMAccountName, "krbtgt") {
+			if !a.IsEnabled || len(a.SPNs) == 0 || strings.EqualFold(a.SAMAccountName, "krbtgt") || r1IsGMSA(data, a) {
 				continue
 			}
-			if a.AdminCount == 1 || members[strings.ToLower(a.DN)] {
+			if tier0(a) {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -114,7 +116,7 @@ func registerAdditionalChecks() {
 		for _, dc := range data.DCs {
 			dcDN[strings.ToLower(dc.DN)] = true
 		}
-		members := protectedMembers(data.Groups)
+		tier0 := tier0Accounts(data)
 		var affected []model.AffectedObject
 		// A live LDAP scan keeps DC accounts out of data.Computers and stores their RBCD list on
 		// the DomainController; a BloodHound import can carry it on either. Report each DC once.
@@ -127,13 +129,16 @@ func registerAdditionalChecks() {
 		}
 		for _, c := range data.Computers {
 			dn := strings.ToLower(c.DN)
-			if dcDN[dn] && !reported[dn] && len(c.AllowedToActPrincipals) > 0 {
+			// The Seamless SSO computer: its key signs users in to Entra ID, and Microsoft wants no
+			// account to have delegation permissions on it.
+			sso := strings.EqualFold(strings.TrimSuffix(c.Name, "$"), "AZUREADSSOACC")
+			if (dcDN[dn] || sso) && !reported[dn] && len(c.AllowedToActPrincipals) > 0 {
 				reported[dn] = true
 				affected = append(affected, computerObjText(c, c.Name+" (RBCD allows "+rbcdPrincipalList(data, c.AllowedToActPrincipals)+")"))
 			}
 		}
 		for _, a := range data.Accounts {
-			if len(a.AllowedToActPrincipals) > 0 && (a.AdminCount == 1 || members[strings.ToLower(a.DN)]) {
+			if len(a.AllowedToActPrincipals) > 0 && tier0(a) {
 				affected = append(affected, accountObj(a))
 			}
 		}
@@ -145,11 +150,14 @@ func registerAdditionalChecks() {
 
 	// Unprivileged Control over OUs and GPO Links: explicit grants on an OU (or grants that flow to
 	// its child OUs) that let a non-Tier-0 principal take over the OU, link a GPO or block
-	// inheritance; plus delegations on an OU that flow to computer objects when domain controllers
-	// sit beneath it. Grants inherited from a parent are reported on that parent.
+	// inheritance; unscoped grants that skip the OU itself and flow to the users, computers and
+	// groups below it; plus delegations on an OU that flow to computer objects when domain
+	// controllers sit beneath it. Grants inherited from a parent are reported on that parent. The
+	// default Users and Computers containers are judged like an OU, except that no GPO links to them.
 	Registry["kad-cfg-031"] = func(data *model.ScanData) model.CheckResult {
 		withACL := false
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
+		below := ouContents(data)
 		var dcDNs []string
 		for _, dc := range data.DCs {
 			if dc.DN != "" {
@@ -157,11 +165,23 @@ func registerAdditionalChecks() {
 			}
 		}
 		var affected []model.AffectedObject
-		for _, ou := range data.OUs {
+		boxes := data.OUs[:len(data.OUs):len(data.OUs)]
+		for _, o := range data.ACLs {
+			if o.ObjectType == "container" && defaultContainer(o.ObjectDN) {
+				boxes = append(boxes, model.OU{DN: o.ObjectDN, Name: fdShortDN(o.ObjectDN), ACEs: o.ACEs, InheritableACEs: o.InheritableACEs})
+			}
+		}
+		for i, ou := range boxes {
 			if len(ou.ACEs) == 0 && len(ou.InheritableACEs) == 0 {
 				continue
 			}
-			withACL = true
+			typ, control := "ou", r2OUControl
+			if i >= len(data.OUs) {
+				typ, control = "container", r2OUTakeover
+			} else {
+				withACL = true
+			}
+			priv := privOn(ou.DN)
 			ouDN := strings.ToLower(ou.DN)
 			holdsDC := false
 			for _, d := range dcDNs {
@@ -173,10 +193,10 @@ func registerAdditionalChecks() {
 			seen := map[string]bool{} // one line per principal and OU
 			report := func(a model.ACE, what string) {
 				seen[a.PrincipalSID] = true
-				affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: "ou", DisplayName: r2PrincipalName(a) + " -> " + ou.Name + what, DN: ou.DN})
+				affected = append(affected, model.AffectedObject{ID: a.PrincipalSID, Type: typ, DisplayName: r2PrincipalName(a) + " -> " + ou.Name + what, DN: ou.DN})
 			}
 			for _, a := range ou.ACEs {
-				if !seen[a.PrincipalSID] && a.IsAllow && !a.IsInherited && untrustedPrincipal(a.PrincipalSID, priv) && r2OUControl(a) {
+				if !seen[a.PrincipalSID] && a.IsAllow && !a.IsInherited && untrustedPrincipal(a.PrincipalSID, priv) && control(a) {
 					report(a, "")
 				}
 			}
@@ -185,7 +205,14 @@ func registerAdditionalChecks() {
 					continue
 				}
 				iot := strings.ToLower(a.InheritedObjectType)
-				if (iot == "" || iot == "organizationalunit") && r2OUControl(a) {
+				inOU := below[ouDN]
+				if typ == "container" {
+					if iot == "" && r2OUTakeover(a) {
+						report(a, " (what is in the container, not the container itself)")
+					}
+					continue
+				}
+				if (iot == "" || iot == "organizationalunit") && r2OUControl(a) && inOU.childOUInherits(a.PrincipalSID) {
 					report(a, " (child OUs)")
 					continue
 				}
@@ -193,6 +220,12 @@ func registerAdditionalChecks() {
 				// computer objects.
 				if holdsDC && (iot == "" || iot == "computer") && r2DangerousControl(a) {
 					report(a, " (domain controller objects)")
+					continue
+				}
+				// Without a child OU there is no gPLink to write, only the objects below. A grant
+				// scoped to one class is ordinary delegation.
+				if iot == "" && r2OUTakeover(a) {
+					report(a, inOU.objectNote())
 				}
 			}
 		}
@@ -206,17 +239,26 @@ func registerAdditionalChecks() {
 	}
 
 	Registry["kad-auth-025"] = func(data *model.ScanData) model.CheckResult {
+		// "Never authenticated" needs logon times: without lastLogonTimestamp every
+		// PASSWD_NOTREQD computer would look never used.
+		logons := r1HasLastLogon(data)
 		var affected []model.AffectedObject
 		for _, c := range data.Computers {
 			// WORKSTATION_TRUST_ACCOUNT + PASSWD_NOTREQD and never authenticated: matches pre-staged "pre-Windows 2000" accounts
-			if c.IsEnabled && c.UAC&0x20 != 0 && c.LastLogon == nil {
+			if c.IsEnabled && c.UAC&0x20 != 0 && (c.LastLogon == nil || c.LastLogon.IsZero()) {
+				if !logons {
+					return notEvaluable("lastLogonTimestamp not collected: cannot tell which PASSWD_NOTREQD computers never logged on")
+				}
 				affected = append(affected, computerObj(c))
 			}
 		}
-		if len(affected) == 0 {
-			return secure()
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		return vulnerable(len(affected), affected...)
+		if fromBloodHound(data) && !data.Coverage.ComputerUAC {
+			return notEvaluable("this BloodHound data does not carry the computers' userAccountControl (useraccountcontrol, written by newer SharpHound CE), so PASSWD_NOTREQD is unknown")
+		}
+		return secure()
 	}
 
 	// Enrollable Certificate Templates with Weak Key Size: RSA templates below 2048 bits, or ECC
@@ -275,7 +317,7 @@ func registerAdditionalChecks() {
 			return notProbed(data, "Guest/anonymous SMB shares", guestRefused, "not probed (use --profile full)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "Guest share access", func(dc model.DomainController) bool { return dc.GuestReadableShares != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -303,7 +345,7 @@ func registerAdditionalChecks() {
 			return notProbed(data, "Guest/anonymous SMB share write access", guestRefused, "not probed (use --profile full)")
 		}
 		if len(affected) == 0 {
-			return secure()
+			return secureOnReadDCs(data, "Guest share write access", func(dc model.DomainController) bool { return dc.GuestWritableShares != nil })
 		}
 		return vulnerable(len(affected), affected...)
 	}
@@ -315,12 +357,17 @@ func registerAdditionalChecks() {
 		if data.BitLockerRecoveryACLs == nil {
 			return notEvaluable("BitLocker recovery (msFVE-RecoveryInformation) ACLs not collected")
 		}
-		priv := privilegedSIDs(data)
+		if len(data.BitLockerRecoveryACLs) == 0 && !scannerIsAdmin(data) {
+			return notEvaluable("no BitLocker recovery object is visible to the scanning account; by default only administrators can see them (rescan with a Domain Admin account)")
+		}
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		for _, o := range data.BitLockerRecoveryACLs {
+			priv := privOn(o.ObjectDN)
 			read := map[string]bool{}
 			ctrl := map[string]bool{}
 			full := map[string]bool{}
+			names := map[string]string{}
 			var order []string
 			for _, a := range o.ACEs {
 				if !a.IsAllow || !untrustedPrincipal(a.PrincipalSID, priv) {
@@ -330,8 +377,11 @@ func registerAdditionalChecks() {
 				ot := strings.ToLower(a.ObjectType)
 				onAttr := ot == "" || strings.Contains(ot, bitlockerGUID)
 				sid := a.PrincipalSID
-				if !read[sid] && !ctrl[sid] && !full[sid] {
+				if _, seen := names[sid]; !seen {
 					order = append(order, sid)
+				}
+				if names[sid] == "" {
+					names[sid] = a.PrincipalName
 				}
 				if m&aceGenericAll != 0 || m&0xF01FF == 0xF01FF {
 					full[sid] = true
@@ -347,10 +397,9 @@ func registerAdditionalChecks() {
 				if full[sid] || (read[sid] && ctrl[sid]) {
 					affected = append(affected, model.AffectedObject{
 						ID: sid, Type: "bitlocker",
-						DisplayName: acl.WellKnownSIDName(sid) + " can read " + o.ObjectDN,
+						DisplayName: aclPrincipalName(data, sid, names[sid]) + " can read " + o.ObjectDN,
 						DN:          o.ObjectDN,
 					})
-					break
 				}
 			}
 		}
@@ -383,7 +432,7 @@ var additionalGuidance = map[string]guidanceEntry{
 		Remediation:   "Restrict delegation of 'Read msFVE-RecoveryInformation' / ReadProperty on these objects to Tier-0 admin groups only; review OU-level delegation that may have granted it more broadly (e.g. Help Desk).",
 	},
 	"Group-Managed Service Account in an Operator Group With a Readable Password": {
-		Description:   "A gMSA sits in Backup/Server/Account/Print Operators (or another privileged group) while a non-Tier-0 principal is listed to retrieve its password. Reading the password is equivalent to joining that operator group directly.",
+		Description:   "A gMSA sits in Backup/Server/Account/Print Operators (or another privileged group) and a principal that is not an administrator is listed to retrieve its password; each line names the readers. For a reader outside that group, reading the password is equivalent to joining it. When the readers are already in the same privileged groups the password gives them nothing new, and the membership itself is what to remove.",
 		HackerInsight: "nxc ldap <dc> -u <reader> -p <pass> --gmsa, then nxc smb <dc> -u '<gmsa>$' -H <hash> -M backup_operator to dump SAM/NTDS without ever touching local admin.",
 		Remediation:   "Remove the gMSA from the operator group, or shrink PrincipalsAllowedToRetrievePassword to Tier-0-only principals.",
 	},
@@ -397,13 +446,13 @@ var additionalGuidance = map[string]guidanceEntry{
 		HackerInsight: "nxc ldap <dc> -u user -p pass --kerberoasting tgs.txt; prioritise hashes of privileged accounts.",
 		Remediation:   "Remove the SPN or move the service to a gMSA. Never run services under Tier-0 accounts; use 25+ character random passwords where unavoidable.",
 	},
-	"RBCD Configured on Domain Controllers or Privileged Accounts": {
+	"RBCD Configured on Domain Controllers, Privileged Accounts or the Seamless SSO Account": {
 		Description:   "msDS-AllowedToActOnBehalfOfOtherIdentity on a DC or privileged account lets the listed principals impersonate any user to it, including Domain Admins.",
 		HackerInsight: "impacket-getST -spn cifs/<dc> -impersonate Administrator -dc-ip <dc> <domain>/<controlled$>:<pass>",
 		Remediation:   "Clear the attribute (Set-ADComputer <dc> -Clear msDS-AllowedToActOnBehalfOfOtherIdentity) and mark privileged accounts 'sensitive and cannot be delegated'.",
 	},
 	"Unprivileged Control over OUs and GPO Links": {
-		Description:   "Non-admin principals with write rights on an OU (or on its child OUs through an inheritable grant), its gPLink or gPOptions, or its DACL can link a malicious GPO, block inheritance or grant themselves control of every object beneath it. Delegations that flow to computer objects under an OU holding domain controllers are reported too.",
+		Description:   "Non-admin principals with write rights on an OU (or on its child OUs through an inheritable grant), its gPLink or gPOptions, or its DACL can link a malicious GPO, block inheritance or grant themselves control of every object beneath it. A grant on every kind of object that skips the OU itself is reported for the users, computers and groups it reaches. Delegations that flow to computer objects under an OU holding domain controllers are reported too.",
 		HackerInsight: "Check for WriteProperty on gPLink or GenericAll/WriteDacl on OUs, then link an attacker-controlled GPO or take over child objects.",
 		Remediation:   "Remove direct ACEs for non-admin principals on OUs; use scoped delegation groups limited to the intended object classes.",
 	},

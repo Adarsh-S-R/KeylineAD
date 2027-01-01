@@ -162,7 +162,12 @@ export function renderFindingsPage() {
   }
 }
 
+// Every keystroke in the search box asks again, and answers can arrive in any order: only the one to
+// the last question counts.
+let findTurn = 0;
+
 export async function loadFindings() {
+  const turn = ++findTurn;
   if (!state.activeScanId) {
     state.findings = [];
     renderFindingsPage();
@@ -181,7 +186,7 @@ export async function loadFindings() {
 
     const scanAtStart = state.activeScanId;
     const res = await api(`/api/v1/scans/${encodeURIComponent(state.activeScanId)}/findings?${params}`);
-    if (state.activeScanId !== scanAtStart) return;
+    if (turn !== findTurn || state.activeScanId !== scanAtStart) return;
     state.findings = res.findings || [];
     state.findPage = 1;
     if (state.selectedFinding && !state.findings.some((f) => f.TestID === state.selectedFinding.TestID)) {
@@ -189,9 +194,9 @@ export async function loadFindings() {
     }
     renderFindingsPage();
   } catch (err) {
-    showToast("Could not load findings: " + err.message, true);
+    if (turn === findTurn) showToast("Could not load findings: " + err.message, true);
   } finally {
-    setContainerLoader(card, false);
+    if (turn === findTurn) setContainerLoader(card, false);
   }
 }
 

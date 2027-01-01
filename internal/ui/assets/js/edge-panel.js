@@ -1,5 +1,5 @@
 import { el, showToast } from "./state.js";
-import { edgeChecks, splitSteps, isProse, checkStep, usableLines, placeholders, fillPlaceholders } from "./edge-check.js";
+import { edgeChecks, splitSteps, isProse, checkStep, usableLines, placeholders, fillPlaceholders, PLACEHOLDER } from "./edge-check.js";
 
 // The tool the reader last chose, and the account they typed. The account is kept in memory only.
 let lastTool = "";
@@ -16,7 +16,7 @@ function paintCommand(box, cmd, names) {
   box.textContent = "";
   const known = [...new Set(names.filter((n) => n && n.length > 2))].sort((a, b) => b.length - a.length)
     .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const marks = new RegExp(`(<[A-Za-z][^<>\\n]*>)${known.length ? `|(${known.join("|")})` : ""}`, "gi");
+  const marks = new RegExp(`(${PLACEHOLDER})${known.length ? `|(${known.join("|")})` : ""}`, "gi");
   // Each command is its own block, with a gap before the next, so two never read as one.
   cmd.split("\n").forEach((line) => {
     const row = box.appendChild(el("span", "cmd-line"));
@@ -116,7 +116,7 @@ export function renderChecks(args, names) {
   const draw = () => {
     row.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.textContent === cur.tool)));
     look.textContent = cur.look;
-    paintCommand(box, cmd(), account ? [...names, account] : names);
+    paintCommand(box, cmd(), account ? [...names, fillPlaceholders("<user>", { user: account })] : names);
     user.classList.toggle("hidden", !cur.cmd.includes("<user>"));
     foot.textContent = "";
     const trust = cur.tool === "PowerShell" ? null : trustLine(checkStep(cur.cmd));
@@ -151,7 +151,7 @@ export function renderChecks(args, names) {
 const KALI_CERTIPY = "Installed Certipy from Kali's packages? Type certipy-ad instead of certipy.";
 const usesCertipy = (cmd) => /^certipy /m.test(cmd);
 const KALI_IMPACKET = "Using Impacket from pip instead of Kali? Type tool.py instead of impacket-tool (for example secretsdump.py instead of impacket-secretsdump).";
-const usesImpacket = (cmd) => /^(?:impacket-|(?:dacledit|owneredit|changepasswd|getST|getTGT|addcomputer|GetLAPSPassword|badsuccessor|ntlmrelayx|mssqlclient|wmiexec|dcomexec|secretsdump|ticketer|raiseChild)\.py\b)/m.test(cmd);
+const usesImpacket = (cmd) => /^(?:[A-Z][A-Z0-9_]*=\S+ |proxychains )*(?:impacket-|(?:dacledit|owneredit|changepasswd|getST|getTGT|addcomputer|GetLAPSPassword|badsuccessor|ntlmrelayx|mssqlclient|wmiexec|dcomexec|secretsdump|ticketer|raiseChild)\.py\b)/m.test(cmd);
 
 const TOOL_NAMES = {
   nxc: "NetExec", netexec: "NetExec", certipy: "Certipy", net: "Samba's net", "evil-winrm": "Evil-WinRM",
@@ -160,7 +160,7 @@ const TOOL_NAMES = {
 
 // toolName reads the tool from the first word of a command, for a step that has no title.
 function toolName(cmd) {
-  const first = cmd.split(/\s/)[0].replace(/^\.[\\/]/, "");
+  const first = cmd.replace(/^(?:[A-Z][A-Z0-9_]*=\S+ |proxychains |python3 )+/, "").split(/\s/)[0].replace(/^\.[\\/]/, "");
   const key = first.replace(/\.(exe|py)$/i, "");
   if (TOOL_NAMES[key.toLowerCase()]) return TOOL_NAMES[key.toLowerCase()];
   if (/^impacket-/.test(key)) return `Impacket's ${key.slice(9)}`;

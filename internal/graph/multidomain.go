@@ -3,6 +3,7 @@ package graph
 import (
 	"strings"
 
+	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
@@ -27,6 +28,8 @@ type multiDomain struct {
 	domains     []mdDomain
 	bySID       map[string]string // domain SID (upper) -> FQDN (upper)
 	byFQDN      map[string]string // FQDN (upper) -> domain SID (upper)
+	// forestOf returns the forest the object with the given DN belongs to.
+	forestOf func(dn string) *acl.Forest
 }
 
 func newMultiDomain(data *model.ScanData, primaryFQDN string) *multiDomain {
@@ -50,6 +53,7 @@ func newMultiDomain(data *model.ScanData, primaryFQDN string) *multiDomain {
 		add(primaryFQDN, data.Domain.SID, data.DomainGPLinks, true)
 	}
 	if data != nil {
+		md.forestOf = acl.ForestsOf(data)
 		for _, d := range data.ExtraDomains {
 			add(d.FQDN, d.SID, d.GPLinks, false)
 		}
@@ -105,7 +109,8 @@ func (md *multiDomain) domainSIDFor(sid string) string {
 }
 
 // isPriv reports whether sid is a Tier-0 principal of any collected domain (see
-// isPrivPrincipalSID: domain-relative RIDs count only under a domain the input covers).
+// isPrivPrincipalSID: domain-relative RIDs count only under a domain the input covers). The admins
+// of a partner forest that was not collected are ordinary foreign principals.
 func (md *multiDomain) isPriv(sid string) bool {
 	if sid == "" {
 		return false
@@ -113,6 +118,9 @@ func (md *multiDomain) isPriv(sid string) bool {
 	if p := sidDomainPrefix(sid); p != "" {
 		if _, ok := md.bySID[p]; ok {
 			return isPrivPrincipalSID(sid, sid[:strings.LastIndex(sid, "-")])
+		}
+		if md.foreignTo(sid, "") {
+			return false
 		}
 	}
 	primarySID := ""
@@ -124,12 +132,40 @@ func (md *multiDomain) isPriv(sid string) bool {
 	return isPrivPrincipalSID(sid, primarySID)
 }
 
+// foreignTo reports whether sid is a principal of another forest than the object with the given DN,
+// and not in a privileged group of the object's forest. Its rights on the object are a finding even
+// when it is an admin in its own forest.
+func (md *multiDomain) foreignTo(sid, dn string) bool {
+	p := sidDomainPrefix(sid)
+	if p == "" || md.forestOf == nil {
+		return false
+	}
+	f := md.forestOf(dn)
+	return f.Scope.Membership(p) == acl.DomainForeign && !f.SIDs[sid]
+}
+
 // groupID is goGroupID, except that a BUILTIN group of a domain other than the primary one gets
 // the domain in front of its SID ("CORP.LOCAL-S-1-5-32-544", as BloodHound does). Those SIDs are
 // the same in every domain, so the plain SID would merge the groups of all collected domains.
 func (md *multiDomain) groupID(g model.Group) string {
-	if strings.HasPrefix(g.SID, "S-1-5-32-") && g.Domain != "" && !strings.EqualFold(g.Domain, md.primaryFQDN) {
-		return strings.ToUpper(g.Domain) + "-" + g.SID
+	if id := md.builtinOf(g.SID, g.Domain); id != g.SID {
+		return id
 	}
 	return goGroupID(g)
+}
+
+// builtinOf returns the node ID of the BUILTIN group sid of a domain, and any other SID unchanged.
+func (md *multiDomain) builtinOf(sid, domain string) string {
+	if strings.HasPrefix(sid, "S-1-5-32-") && domain != "" && !strings.EqualFold(domain, md.primaryFQDN) {
+		return strings.ToUpper(domain) + "-" + sid
+	}
+	return sid
+}
+
+// cutBuiltinDomain splits the ID builtinOf makes into the domain ("" for a plain SID) and the SID.
+func cutBuiltinDomain(id string) (domain, sid string) {
+	if i := strings.Index(id, "-S-1-5-32-"); i > 0 {
+		return id[:i], id[i+1:]
+	}
+	return "", id
 }

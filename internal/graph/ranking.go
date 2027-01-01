@@ -29,19 +29,18 @@ const (
 )
 
 type ranker struct {
-	s           *goSolver
-	n           int
-	idx         map[string]int
-	ids         []string
-	tier0       []bool
-	traversable []bool
-	edges       []Edge // g.Edges
-	cost        []float64
-	out         [][]int // traversable edge indices leaving each node, in graph order
-	in          [][]int // traversable edge indices entering each node
-	srcIdx      []int   // node index of each edge's source (-1 when the edge is dropped)
-	outPos      []int   // an edge's position in its source's out list (graph order)
-	edgeIdx     map[string]int
+	s       *goSolver
+	n       int
+	idx     map[string]int
+	ids     []string
+	tier0   []bool
+	edges   []Edge // g.Edges
+	cost    []float64
+	out     [][]int // usable edge indices leaving each node, in graph order (see goEntersAsHop)
+	in      [][]int // usable edge indices entering each node
+	srcIdx  []int   // node index of each edge's source (-1 when the edge is dropped)
+	outPos  []int   // an edge's position in its source's out list (graph order)
+	edgeIdx map[string]int
 }
 
 func newRanker(s *goSolver) *ranker {
@@ -49,12 +48,10 @@ func newRanker(s *goSolver) *ranker {
 	r := &ranker{s: s, n: len(g.Nodes), idx: make(map[string]int, len(g.Nodes)), edgeIdx: make(map[string]int, len(g.Edges))}
 	r.ids = make([]string, r.n)
 	r.tier0 = make([]bool, r.n)
-	r.traversable = make([]bool, r.n)
 	for i, nd := range g.Nodes {
 		r.idx[nd.ID] = i
 		r.ids[i] = nd.ID
 		r.tier0[i] = nd.IsTier0
-		r.traversable[i] = goTraversable(nd)
 	}
 	r.edges = g.Edges
 	r.cost = make([]float64, len(g.Edges))
@@ -70,11 +67,10 @@ func newRanker(s *goSolver) *ranker {
 			p = EdgeLikelihood(e)
 		}
 		r.cost[i] = edgeCost(p)
-		if !Traversable(e.Kind) {
-			continue
-		}
 		if si, ok := r.idx[e.Source]; ok {
-			if ti, ok := r.idx[e.Target]; ok {
+			// Only edges a path may follow into their target are kept: an informational kind
+			// never, and a disabled account only through an edge that can enable it again.
+			if ti, ok := r.idx[e.Target]; ok && goEntersAsHop(e, g.Nodes[ti]) {
 				r.srcIdx[i] = si
 				r.outPos[i] = len(r.out[si])
 				r.out[si] = append(r.out[si], i)
@@ -148,7 +144,7 @@ func (r *ranker) bestTable(removed map[int]bool) *bestRoutes {
 				continue
 			}
 			u := r.srcIdx[ei]
-			if r.tier0[u] || !r.traversable[u] {
+			if r.tier0[u] {
 				continue
 			}
 			c := b.cost[v] + r.cost[ei]
@@ -293,9 +289,6 @@ func (r *ranker) spur(src, _ int, bannedEdges map[int]bool, bannedNodes map[int]
 			}
 			t := r.idx[r.edges[ei].Target]
 			if bannedNodes[t] || settled[t] || t == src {
-				continue
-			}
-			if !r.tier0[t] && !r.traversable[t] {
 				continue
 			}
 			if lb[t] < 0 {

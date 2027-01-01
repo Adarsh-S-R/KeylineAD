@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,11 +56,12 @@ func (c *Client) now() time.Time {
 // Connect establishes an LDAP connection and authenticates with the credential type in cfg.
 // LDAPS (636) is tried first, with certificate verification unless --tls-verify=false. A TLS
 // handshake/certificate failure always fails closed (never falls back). Plaintext LDAP (389) is
-// used as a fallback only when LDAPS itself cannot be reached (port closed/filtered): for a
-// password bind that also requires --insecure-ldap, since the password would then cross the
-// network unencrypted; a Kerberos ccache bind (no reusable cleartext secret) falls back
-// automatically, with a warning.
+// used as a fallback only when LDAPS itself cannot be reached (port closed/filtered), and for
+// any credential only with --insecure-ldap (see plaintextFallbackErr).
 func Connect(cfg *model.ScanConfig) (*Client, error) {
+	if err := validateTarget(cfg); err != nil {
+		return nil, err
+	}
 	if err := validateAuth(cfg); err != nil {
 		return nil, err
 	}
@@ -69,14 +72,8 @@ func Connect(cfg *model.ScanConfig) (*Client, error) {
 
 	conn, err := dialAndBind(cfg, server, true)
 	if err != nil && errors.Is(err, errDial) {
-		if hasCertCred(cfg) {
-			return nil, fmt.Errorf("certificate logon needs LDAPS (636), which is unreachable on %s: %w", server, err)
-		}
-		if hasPasswordCred(cfg) && !cfg.InsecureLDAP {
-			return nil, fmt.Errorf(
-				"LDAPS (636) unreachable on %s, and a plaintext LDAP (389) fallback would send the "+
-					"bind password over the network unencrypted; pass --insecure-ldap if you accept "+
-					"that risk: %w", server, err)
+		if ferr := plaintextFallbackErr(cfg, server, err); ferr != nil {
+			return nil, ferr
 		}
 		term.Printf("[!] LDAPS (636) unreachable on %s; falling back to plaintext LDAP (389) - the bind credential will cross the network unencrypted\n", server)
 		var plainErr error
@@ -100,7 +97,7 @@ func Connect(cfg *model.ScanConfig) (*Client, error) {
 
 	root := sr.Entries[0]
 	return &Client{
-		conn:       conn,
+		conn:       &liveConn{Conn: conn, timeout: ldapTimeout, ping: ldapPing},
 		baseDN:     root.GetAttributeValue("defaultNamingContext"),
 		configDN:   root.GetAttributeValue("configurationNamingContext"),
 		schemaDN:   root.GetAttributeValue("schemaNamingContext"),
@@ -109,6 +106,34 @@ func Connect(cfg *model.ScanConfig) (*Client, error) {
 
 		forestRootDN: root.GetAttributeValue("rootDomainNamingContext"),
 	}, nil
+}
+
+// plaintextFallbackErr says why Connect may not fall back to plaintext LDAP (389) after LDAPS
+// (636) could not be reached, or nil when it may. A certificate logon never falls back. Every
+// other credential needs --insecure-ldap: a password would cross the network in clear, an NT
+// hash bind is an unsigned NTLM authentication an on-path attacker can relay (often of a
+// privileged auditor account), and with a ccache the whole directory read is unsigned and
+// unencrypted. Only an anonymous scan, which sends no credential, falls back on its own.
+func plaintextFallbackErr(cfg *model.ScanConfig, server string, dialErr error) error {
+	if hasCertCred(cfg) {
+		return fmt.Errorf("certificate logon needs LDAPS (636), which is unreachable on %s: %w", server, dialErr)
+	}
+	if cfg.InsecureLDAP {
+		return nil
+	}
+	var risk string
+	switch {
+	case hasPasswordCred(cfg):
+		risk = "would send the bind password over the network unencrypted"
+	case cfg.NTHash != "":
+		risk = "would send an unsigned NTLM authentication that an on-path attacker can relay to other services, and the directory data in clear"
+	case cfg.CCachePath != "":
+		risk = "would read the whole directory over an unsigned, unencrypted connection"
+	default:
+		return nil
+	}
+	return fmt.Errorf("LDAPS (636) unreachable on %s, and a plaintext LDAP (389) fallback %s; "+
+		"pass --insecure-ldap if you accept that risk: %w", server, risk, dialErr)
 }
 
 func (c *Client) Close() { c.conn.Close() }
@@ -216,6 +241,19 @@ func (c *Client) searchBase(dn string, attrs []string) (*ldap.Entry, error) {
 	return sr.Entries[0], nil
 }
 
+// forestDomains returns the DNS names of the domains that have a crossRef with a NetBIOS name:
+// every domain of the forest, but no application or configuration partition.
+func forestDomains(crossRefs []*ldap.Entry) []string {
+	var out []string
+	for _, e := range crossRefs {
+		if n := dnToFQDN(e.GetEqualFoldAttributeValue("nCName")); n != "" {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // domainNetBIOS returns the NetBIOS name on the crossRef whose nCName is baseDN, or fallback when
 // none can be read.
 func domainNetBIOS(crossRefs []*ldap.Entry, baseDN, fallback string) string {
@@ -286,7 +324,14 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 		NetBIOS:               domainNetBIOS(crossRefs, c.baseDN, entry.GetAttributeValue("dc")),
 		DomainFunctionalLevel: attrInt(entry, "msDS-Behavior-Version"),
 		MachineAccountQuota:   attrInt(entry, "ms-DS-MachineAccountQuota"),
+		ForestDomains:         forestDomains(crossRefs),
 	}
+
+	if v, err := strconv.ParseInt(entry.GetAttributeValue("forceLogoff"), 10, 64); err == nil {
+		off := v == math.MinInt64 // "never", else the grace period in negative 100 ns
+		info.ForceLogoffOff = &off
+	}
+	info.SysvolReplication = c.sysvolReplication()
 
 	if forestEntry != nil {
 		info.ForestFunctionalLevel = attrInt(forestEntry, "msDS-Behavior-Version")
@@ -362,6 +407,46 @@ func (c *Client) CollectDomainInfo() (*model.DomainInfo, error) {
 	return info, nil
 }
 
+// sysvolReplication reads which replication service SYSVOL is set up for. DFSR keeps its groups under
+// CN=DFSR-GlobalSettings and FRS its replica sets under CN=File Replication Service; other shares can
+// have theirs there too, so only those of the SYSVOL type count (MS-FRS2 and the AD schema).
+func (c *Client) sysvolReplication() *model.SysvolReplication {
+	entries, err := c.search("CN=System,"+c.baseDN,
+		"(|(objectClass=msDFSR-GlobalSettings)(objectClass=msDFSR-ReplicationGroup)(objectClass=nTFRSReplicaSet))",
+		[]string{"objectClass", "msDFSR-Flags", "msDFSR-ReplicationGroupType", "fRSReplicaSetType"})
+	if err != nil {
+		term.Printf("[!] SYSVOL replication settings not read, leaving NotEvaluable: %v\n", err)
+		return nil
+	}
+	r := &model.SysvolReplication{}
+	for _, e := range entries {
+		for _, class := range e.GetAttributeValues("objectClass") {
+			switch strings.ToLower(class) {
+			case "msdfsr-globalsettings":
+				if n, err := strconv.Atoi(e.GetAttributeValue("msDFSR-Flags")); err == nil {
+					r.MigrationState = &n
+				}
+			case "msdfsr-replicationgroup":
+				r.DFSR = r.DFSR || attrInt(e, "msDFSR-ReplicationGroupType") == 1
+			case "ntfrsreplicaset":
+				r.FRS = r.FRS || attrInt(e, "fRSReplicaSetType") == 2
+			}
+		}
+	}
+	return r
+}
+
+// logonHoursRestrict reports whether a logonHours value (one bit per hour of the week) closes any
+// hour. No value means no restriction.
+func logonHoursRestrict(v []byte) bool {
+	for _, b := range v {
+		if b != 0xff {
+			return true
+		}
+	}
+	return false
+}
+
 // Domain Controllers
 func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 	// DCs are found by their account type anywhere in the domain, not only in
@@ -373,10 +458,10 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 		colDCFilter,
 		[]string{
 			"distinguishedName", "dNSHostName", "objectSid", "operatingSystem",
-			"operatingSystemVersion", "userAccountControl", "lastLogonTimestamp",
+			"operatingSystemVersion", "userAccountControl", "lastLogonTimestamp", "pwdLastSet",
 			"whenCreated", "msDS-isRODC", "servicePrincipalName", "sAMAccountName", "cn",
 			"msDS-SupportedEncryptionTypes", "nTSecurityDescriptor", "managedBy",
-			"msDS-RevealOnDemandGroup", "msDS-NeverRevealGroup", "msDS-RevealedList",
+			"msDS-RevealOnDemandGroup", "msDS-NeverRevealGroup", "msDS-RevealedList", "primaryGroupID",
 			"msDS-AllowedToActOnBehalfOfOtherIdentity",
 		},
 	)
@@ -395,8 +480,10 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 			ManagedBy:       e.GetAttributeValue("managedBy"),
 			RevealOnDemand:  e.GetAttributeValues("msDS-RevealOnDemandGroup"),
 			NeverReveal:     e.GetAttributeValues("msDS-NeverRevealGroup"),
-			RevealedList:    e.GetAttributeValues("msDS-RevealedList"),
+			RevealedList:    revealedDNs(e.GetAttributeValues("msDS-RevealedList")),
 			UAC:             uac,
+			PrimaryGroupID:  attrInt(e, "primaryGroupID"),
+			SPNs:            e.GetAttributeValues("servicePrincipalName"),
 			OSBuild:         colOSBuild(e.GetAttributeValue("operatingSystemVersion")),
 		}
 		if dc.OperatingSystem != "" && !patchlevel.IsWindowsOS(dc.OperatingSystem) {
@@ -409,11 +496,12 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 			dc.AllowedToActPrincipals = parseAllowedPrincipalsSD(rbcdRaw)
 		}
 		if sdBytes := e.GetRawAttributeValue("nTSecurityDescriptor"); len(sdBytes) > 0 {
-			_, dc.ACEs = parseSDRaw(sdBytes)
+			dc.OwnerSID, dc.ACEs = parseSDRaw(sdBytes)
 		}
 		if ll := e.GetAttributeValue("lastLogonTimestamp"); ll != "" {
 			dc.LastLogon = fileTimeToTime(ll)
 		}
+		dc.PasswordLastSet = fileTimeToTime(e.GetAttributeValue("pwdLastSet"))
 		encTypes := attrInt(e, "msDS-SupportedEncryptionTypes")
 		dc.SupportedEncTypes = decodeEncTypes(encTypes)
 
@@ -422,9 +510,72 @@ func (c *Client) CollectDomainControllers() ([]model.DomainController, error) {
 		// replication/GC SPN on every writable DC and says nothing about Entra Kerberos.)
 		dc.AzureADKerberos = strings.EqualFold(e.GetAttributeValue("cn"), "AzureADKerberos") ||
 			strings.EqualFold(e.GetAttributeValue("sAMAccountName"), "AzureADKerberos$")
+		// msDS-RevealedList is a constructed attribute, which a DC may leave out of a subtree
+		// search. Ask each RODC's own object for it when the search gave nothing. Samba and
+		// directory snapshots do not have it at all; there msDS-RevealedUsers, the stored attribute
+		// it is made from, still says whose secrets the RODC received.
+		if dc.IsRODC && !dc.AzureADKerberos && len(dc.RevealedList) == 0 && dc.DN != "" {
+			if be, err := c.searchBase(dc.DN, []string{"msDS-RevealedList", "msDS-RevealedUsers"}); err == nil && be != nil {
+				if vals, err := c.rangedValues(be, "msDS-RevealedList"); err == nil {
+					dc.RevealedList = revealedDNs(vals)
+				}
+				if len(dc.RevealedList) == 0 {
+					if vals, err := c.rangedValues(be, "msDS-RevealedUsers"); err == nil {
+						dc.RevealedUsers = revealedDNs(vals)
+					}
+				}
+			}
+		}
 		dcs = append(dcs, dc)
 	}
 	return dcs, nil
+}
+
+// lapsSchemaAttributes are read from the schema because legacy LAPS gets a new schemaIDGUID in
+// every forest it is installed in, so an ACE scoped to it cannot be named from a fixed table.
+var lapsSchemaAttributes = []string{"ms-Mcs-AdmPwd", "msLAPS-Password", "msLAPS-EncryptedPassword", "msLAPS-EncryptedPasswordHistory",
+	"msLAPS-EncryptedDSRMPassword", "msLAPS-EncryptedDSRMPasswordHistory"}
+
+// CollectSchemaAttributeNames reads the schemaIDGUID of the LAPS password attributes from the
+// schema naming context: GUID (lower case) -> lDAPDisplayName. Attributes not in the schema are
+// left out.
+func (c *Client) CollectSchemaAttributeNames() (map[string]string, error) {
+	if c.schemaDN == "" {
+		return nil, fmt.Errorf("schema naming context not known")
+	}
+	var f strings.Builder
+	f.WriteString("(&(objectClass=attributeSchema)(|")
+	for _, n := range lapsSchemaAttributes {
+		f.WriteString("(lDAPDisplayName=" + ldap.EscapeFilter(n) + ")")
+	}
+	f.WriteString("))")
+	entries, err := c.search(c.schemaDN, f.String(), []string{"lDAPDisplayName", "schemaIDGUID"})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, e := range entries {
+		name := e.GetAttributeValue("lDAPDisplayName")
+		if raw := e.GetRawAttributeValue("schemaIDGUID"); name != "" && len(raw) == 16 {
+			out[strings.ToLower(acl.FormatGUID(raw))] = name
+		}
+	}
+	return out, nil
+}
+
+// revealedDNs turns msDS-RevealedList (DN-String) or msDS-RevealedUsers (DN-Binary) values, one
+// per cached secret attribute, into the distinct account DNs.
+func revealedDNs(vals []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, v := range vals {
+		dn := model.DNFromDNString(v)
+		if k := strings.ToLower(dn); dn != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, dn)
+		}
+	}
+	return out
 }
 
 // Users
@@ -448,7 +599,7 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			// Entra Connect source anchor (presence only: the account is synchronized).
 			"mS-DS-ConsistencyGuid",
 			"objectClass", "msDS-HostServiceAccountBL",
-			"msDS-AssignedAuthNPolicy", "msDS-AssignedAuthNPolicySilo",
+			"msDS-AssignedAuthNPolicy", "msDS-AssignedAuthNPolicySilo", "logonHours",
 		},
 	)
 	if err != nil {
@@ -473,6 +624,7 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			IsEnabled:             (uac & 0x2) == 0,
 			PasswordNeverExpires:  (uac & 0x10000) != 0,
 			PasswordNotRequired:   (uac & 0x20) != 0,
+			UACHidden:             e.GetAttributeValue("userAccountControl") == "", // no account is without one
 			AdminCount:            attrInt(e, "adminCount"),
 			MemberOf:              e.GetAttributeValues("memberOf"),
 			SPNs:                  e.GetAttributeValues("servicePrincipalName"),
@@ -488,6 +640,7 @@ func (c *Client) CollectAccounts() ([]model.Account, error) {
 			AuthNPolicy:                  e.GetAttributeValue("msDS-AssignedAuthNPolicy"),
 			AuthNPolicySilo:              e.GetAttributeValue("msDS-AssignedAuthNPolicySilo"),
 		}
+		acc.LogonHoursSet = logonHoursRestrict(e.GetRawAttributeValue("logonHours"))
 		if acc.ManagedType == "smsa" {
 			acc.InstalledOn = e.GetAttributeValues("msDS-HostServiceAccountBL")
 		}
@@ -572,6 +725,7 @@ func (c *Client) CollectComputers() ([]model.Computer, error) {
 			IsEnabled:           (uac & 0x2) == 0,
 			PrimaryGroupID:      attrInt(e, "primaryGroupID"),
 			UAC:                 uac,
+			UACHidden:           e.GetAttributeValue("userAccountControl") == "",
 			MemberOf:            e.GetAttributeValues("memberOf"),
 			SPNs:                e.GetAttributeValues("servicePrincipalName"),
 			AllowedToDelegateTo: e.GetAttributeValues("msDS-AllowedToDelegateTo"),
@@ -615,7 +769,7 @@ func (c *Client) CollectGroups() ([]model.Group, error) {
 	entries, err := c.search(
 		c.baseDN,
 		"(objectClass=group)",
-		[]string{"distinguishedName", "sAMAccountName", "objectSid", "member", "adminCount"},
+		[]string{"distinguishedName", "sAMAccountName", "objectSid", "member", "adminCount", "managedBy"},
 	)
 	if err != nil {
 		return nil, err
@@ -634,6 +788,7 @@ func (c *Client) CollectGroups() ([]model.Group, error) {
 			SAMAccountName: e.GetAttributeValue("sAMAccountName"),
 			Members:        members,
 			AdminCount:     attrInt(e, "adminCount"),
+			ManagedBy:      e.GetAttributeValue("managedBy"),
 		}
 		if sidBytes := e.GetRawAttributeValue("objectSid"); len(sidBytes) > 0 {
 			g.SID = formatSID(sidBytes)
@@ -754,38 +909,13 @@ func (c *Client) CollectADCS() ([]model.CertificateAuthority, []model.CertTempla
 				publishedByTemplate[key] = append(publishedByTemplate[key], cn)
 			}
 		}
-		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-		sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
-		cas = append(cas, model.CertificateAuthority{
-			ObjectGUID:         objectGUID(e),
-			Name:               cn,
-			DN:                 e.GetAttributeValue("distinguishedName"),
-			DNSName:            e.GetAttributeValue("dNSHostName"),
-			EnabledTemplates:   enabledTpls,
-			ACEs:               aces,
-			CertThumbprints:    certThumbprints(e.GetRawAttributeValues("cACertificate")),
-			SignatureAlgorithm: sigAlg,
-			PublicKeyAlgorithm: keyAlg,
-			PublicKeyBits:      keyBits,
-		})
+		cas = append(cas, enrollmentServiceCA(e))
 	}
 	for _, e := range caEntries {
-		cn := e.GetAttributeValue("cn")
-		if enterprise[strings.ToLower(cn)] {
+		if enterprise[strings.ToLower(e.GetAttributeValue("cn"))] {
 			continue
 		}
-		_, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-		sigAlg, keyAlg, keyBits := parseCACertInfo(e.GetRawAttributeValues("cACertificate"))
-		cas = append(cas, model.CertificateAuthority{
-			ObjectGUID:         objectGUID(e),
-			Name:               cn,
-			DN:                 e.GetAttributeValue("distinguishedName"),
-			RootOnly:           esErr == nil, // no enrollment service of that name
-			ACEs:               aces,
-			SignatureAlgorithm: sigAlg,
-			PublicKeyAlgorithm: keyAlg,
-			PublicKeyBits:      keyBits,
-		})
+		cas = append(cas, certificationAuthorityCA(e, esErr == nil)) // no enrollment service of that name
 	}
 	publishedCollected := esErr == nil && len(esEntries) > 0
 
@@ -980,8 +1110,21 @@ func (c *Client) CollectFGPPs() ([]model.FineGrainedPasswordPolicy, error) {
 	return fgpps, nil
 }
 
-// ACLs on critical objects
-func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
+// CollectCriticalACLs reads the permissions of the domain root, AdminSDHolder, the DC OU, the
+// schema, the PKI objects and every group and user with adminCount=1. unread lists the kinds
+// (model.Coverage.UnreadACLs) of which some could not be read, and err is the first failure. PKI
+// objects need not exist; the others always do.
+func (c *Client) CollectCriticalACLs() (acls []model.ObjectACL, unread []string, err error) {
+	failed := func(kind string, why error) {
+		if !slices.Contains(unread, kind) {
+			unread = append(unread, kind)
+		}
+		if err == nil {
+			err = why
+		}
+	}
+	errNoSD := errors.New("the account may not read the permissions")
+
 	// Targets: domain root, AdminSDHolder, DC OU, Schema, PKI Containers
 	pkiBase := "CN=Public Key Services,CN=Services," + c.configDN
 	targets := []struct {
@@ -998,9 +1141,8 @@ func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 		{"CN=NTAuthCertificates," + pkiBase, "pki"},
 	}
 
-	var acls []model.ObjectACL
 	for _, t := range targets {
-		entry, err := c.conn.Search(&ldap.SearchRequest{
+		entry, searchErr := c.conn.Search(&ldap.SearchRequest{
 			BaseDN:     t.dn,
 			Scope:      ldap.ScopeBaseObject,
 			Filter:     "(objectClass=*)",
@@ -1010,10 +1152,19 @@ func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 				ldap.NewControlString("1.2.840.113556.1.4.801", false, "\x30\x03\x02\x01\x07"),
 			},
 		})
-		if err != nil || len(entry.Entries) == 0 {
+		if searchErr != nil || len(entry.Entries) == 0 {
+			if searchErr == nil {
+				searchErr = errors.New("not visible to the account")
+			}
+			if t.objType != "pki" || !colIsNoSuchObject(searchErr) {
+				failed(t.objType, fmt.Errorf("%s: %w", t.dn, searchErr))
+			}
 			continue
 		}
 		ownerSID, aces, inheritable := parseSDRawFull(entry.Entries[0].GetRawAttributeValue("nTSecurityDescriptor"))
+		if ownerSID == "" && aces == nil {
+			failed(t.objType, fmt.Errorf("%s: %w", t.dn, errNoSD))
+		}
 		acls = append(acls, model.ObjectACL{
 			ObjectGUID:      objectGUID(entry.Entries[0]),
 			ObjectDN:        t.dn,
@@ -1031,45 +1182,55 @@ func (c *Client) CollectCriticalACLs() ([]model.ObjectACL, error) {
 	for _, a := range acls {
 		have[strings.ToLower(a.ObjectDN)] = true
 	}
-	if entries, err := c.searchWithSDFlags(pkiBase,
+	entries, pkiErr := c.searchWithSDFlags(pkiBase,
 		"(|(objectClass=container)(objectClass=certificationAuthority)(objectClass=cRLDistributionPoint)(objectClass=msPKI-Enterprise-Oid))",
-		[]string{"distinguishedName", "nTSecurityDescriptor"}); err == nil {
-		for _, e := range entries {
-			dn := e.GetAttributeValue("distinguishedName")
-			if dn == "" || have[strings.ToLower(dn)] {
-				continue
-			}
-			owner, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-			acls = append(acls, model.ObjectACL{ObjectDN: dn, ObjectType: "pkiother", OwnerSID: owner, OwnerName: acl.WellKnownSIDName(owner), ACEs: aces})
+		[]string{"distinguishedName", "nTSecurityDescriptor"})
+	if pkiErr != nil && !colIsNoSuchObject(pkiErr) {
+		failed("pki", pkiErr)
+	}
+	for _, e := range entries {
+		dn := e.GetAttributeValue("distinguishedName")
+		if dn == "" || have[strings.ToLower(dn)] {
+			continue
 		}
+		owner, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+		if owner == "" && aces == nil {
+			failed("pki", fmt.Errorf("%s: %w", dn, errNoSD))
+		}
+		acls = append(acls, model.ObjectACL{ObjectDN: dn, ObjectType: "pkiother", OwnerSID: owner, OwnerName: acl.WellKnownSIDName(owner), ACEs: aces})
 	}
 
 	// Privileged groups & users (adminCount=1) ACLs for graph + PAM checks
-	privEntries, err := c.searchWithSDFlags(
+	privEntries, privErr := c.searchWithSDFlags(
 		c.baseDN,
 		"(&(adminCount=1)(|(objectClass=group)(objectCategory=person)))",
 		[]string{"distinguishedName", "objectClass", "nTSecurityDescriptor"},
 	)
-	if err == nil {
-		for _, e := range privEntries {
-			objType := "user"
-			for _, oc := range e.GetAttributeValues("objectClass") {
-				if strings.EqualFold(oc, "group") {
-					objType = "group"
-					break
-				}
-			}
-			ownerSID, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-			acls = append(acls, model.ObjectACL{
-				ObjectDN:   e.GetAttributeValue("distinguishedName"),
-				ObjectType: objType,
-				OwnerSID:   ownerSID,
-				OwnerName:  acl.WellKnownSIDName(ownerSID),
-				ACEs:       aces,
-			})
-		}
+	if privErr != nil {
+		failed("admins", privErr)
 	}
-	return acls, nil
+	for _, e := range privEntries {
+		objType := "user"
+		for _, oc := range e.GetAttributeValues("objectClass") {
+			if strings.EqualFold(oc, "group") {
+				objType = "group"
+				break
+			}
+		}
+		dn := e.GetAttributeValue("distinguishedName")
+		ownerSID, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+		if ownerSID == "" && aces == nil {
+			failed("admins", fmt.Errorf("%s: %w", dn, errNoSD))
+		}
+		acls = append(acls, model.ObjectACL{
+			ObjectDN:   dn,
+			ObjectType: objType,
+			OwnerSID:   ownerSID,
+			OwnerName:  acl.WellKnownSIDName(ownerSID),
+			ACEs:       aces,
+		})
+	}
+	return acls, unread, err
 }
 
 // gMSAs
@@ -1266,17 +1427,28 @@ func (c *Client) CollectBitLockerRecovery() ([]model.ObjectACL, error) {
 	}
 	acls := make([]model.ObjectACL, 0, len(entries))
 	for _, e := range entries {
-		dn := e.GetAttributeValue("distinguishedName")
-		owner, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
-		acls = append(acls, model.ObjectACL{
-			ObjectDN:   dn,
-			ObjectType: "bitlocker",
-			OwnerSID:   owner,
-			OwnerName:  acl.WellKnownSIDName(owner),
-			ACEs:       aces,
-		})
+		acls = append(acls, parseBitLockerEntry(e))
 	}
 	return acls, nil
+}
+
+// parseBitLockerEntry reads one msFVE-RecoveryInformation entry. A scan account that may read
+// the security descriptor but not distinguishedName gets that attribute empty, so the entry's
+// own DN is used then (as ParseWMIFilterEntry does): without it the finding names no object
+// and the graph cannot find the computer the recovery object belongs to.
+func parseBitLockerEntry(e *ldap.Entry) model.ObjectACL {
+	dn := e.GetAttributeValue("distinguishedName")
+	if dn == "" {
+		dn = e.DN
+	}
+	owner, aces := parseSDRaw(e.GetRawAttributeValue("nTSecurityDescriptor"))
+	return model.ObjectACL{
+		ObjectDN:   dn,
+		ObjectType: "bitlocker",
+		OwnerSID:   owner,
+		OwnerName:  acl.WellKnownSIDName(owner),
+		ACEs:       aces,
+	}
 }
 
 // dSHeuristics

@@ -469,10 +469,14 @@ func encodeBase128(n int) []byte {
 	return b
 }
 
+// maxBERLengthBytes is the longest long-form length accepted. An SNMP reply is at most a few KB,
+// so 4 length bytes is already far more than needed; more would let a crafted reply overflow int.
+const maxBERLengthBytes = 4
+
 // readBERLength decodes a BER/DER length at pos (short or long form) and returns the content's
-// start offset.
+// start offset. Long forms over maxBERLengthBytes bytes and negative results are rejected.
 func readBERLength(b []byte, pos int) (length, next int, ok bool) {
-	if pos >= len(b) {
+	if pos < 0 || pos >= len(b) {
 		return 0, 0, false
 	}
 	first := b[pos]
@@ -481,22 +485,25 @@ func readBERLength(b []byte, pos int) (length, next int, ok bool) {
 		return int(first), pos, true
 	}
 	n := int(first & 0x7f)
-	if n == 0 || pos+n > len(b) {
+	if n == 0 || n > maxBERLengthBytes || pos+n > len(b) {
 		return 0, 0, false
 	}
 	for i := 0; i < n; i++ {
 		length = length<<8 | int(b[pos+i])
 	}
+	if length < 0 {
+		return 0, 0, false
+	}
 	return length, pos + n, true
 }
 
 func readBERTLV(b []byte, pos int) (tag byte, content []byte, next int, ok bool) {
-	if pos >= len(b) {
+	if pos < 0 || pos >= len(b) {
 		return 0, nil, 0, false
 	}
 	tag = b[pos]
 	length, contentStart, ok := readBERLength(b, pos+1)
-	if !ok || contentStart+length > len(b) {
+	if !ok || length < 0 || length > len(b)-contentStart {
 		return 0, nil, 0, false
 	}
 	return tag, b[contentStart : contentStart+length], contentStart + length, true

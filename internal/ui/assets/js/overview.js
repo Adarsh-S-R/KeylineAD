@@ -1,4 +1,4 @@
-import { state, hooks, qs, el, svgEl, api, showToast, withBusy } from "./state.js";
+import { state, hooks, qs, el, svgEl, makeActivatable, api, showToast, withBusy } from "./state.js";
 import { isDangerEdge, edgeFamily, EDGE_FAMILIES, EDGE_FAMILY_COLORS, COVERAGE_STEPS } from "./ad-meta.js";
 import { syncSelectUI } from "./ui-controls.js";
 
@@ -302,19 +302,6 @@ export function bindOverview() {
   }));
 }
 
-// makeActivatable lets a list item work like a button from the keyboard.
-function makeActivatable(item, fn) {
-  item.tabIndex = 0;
-  item.setAttribute("role", "button");
-  item.addEventListener("click", fn);
-  item.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" || ev.key === " ") {
-      ev.preventDefault();
-      fn();
-    }
-  });
-}
-
 export function renderOverview(d) {
   const sum = d.summary || {};
   const gs = d.graphStats || {};
@@ -461,7 +448,7 @@ export function renderOverview(d) {
       item.appendChild(left);
       item.appendChild(el("span", `tag sev-${f.Severity}`, f.Severity));
       makeActivatable(item, () => {
-        document.querySelector('.nav-item[data-tab="findings"]').click();
+        jumpToFindings(); // a filter left from before could hide it
         hooks.openInspector(f);
       });
       qwBox.appendChild(item);
@@ -486,7 +473,9 @@ export async function runDiff() {
     return;
   }
   box.innerHTML = "";
-  const oldS = scoreText(diff.oldScore, diff.oldScoreAvailable);
+  // When the baseline was scored with older weights or formula, the delta is measured from its
+  // score recomputed the current way, so show that score and say why.
+  const oldS = scoreText(diff.scoreMethodChanged ? diff.oldScoreRescored : diff.oldScore, diff.oldScoreAvailable);
   const newS = scoreText(diff.newScore, diff.newScoreAvailable);
   const scoreNA = diff.oldScoreAvailable === false || diff.newScoreAvailable === false;
   const sign = (n) => (n > 0 ? `+${n}` : String(n));
@@ -506,6 +495,7 @@ export async function runDiff() {
   });
   box.appendChild(stats);
   box.appendChild(el("div", "meta-sub diff-base", `Baseline ${diff.oldScanId}`));
+  if (diff.scoreNote) box.appendChild(el("div", "meta-sub diff-base", diff.scoreNote));
 
   const lines = [
     ["Regressions", diff.newlyVulnerable, "bad"],
@@ -544,6 +534,7 @@ export async function runDiff() {
     sec.appendChild(ul);
     box.appendChild(sec);
   }
+  if (diff.pathsNote) box.appendChild(el("div", "meta-sub", diff.pathsNote));
   if (!any) box.appendChild(el("div", "meta-sub", "No rule or path changes between these scans."));
 }
 

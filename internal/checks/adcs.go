@@ -9,6 +9,7 @@ import (
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/adcs"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
+	"github.com/Adarsh-S-R/KeylineAD/internal/patchlevel"
 )
 
 // EKU OIDs
@@ -123,12 +124,13 @@ func registerADCSChecks() {
 		if !templateACLsCollected(data) {
 			return notEvaluable("certificate template ACLs not collected")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		var affected []model.AffectedObject
 		for _, t := range data.CertTemplates {
 			if len(t.ACEs) == 0 {
 				continue // this template's DACL was not read
 			}
+			priv := privOn(t.DN)
 			var who []string
 			seen := map[string]bool{}
 			for _, ace := range t.ACEs {
@@ -182,7 +184,7 @@ func registerADCSChecks() {
 		if len(objs) == 0 {
 			return notEvaluable("PKI object ACLs not collected")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		hosts := map[string]bool{}
 		for _, ca := range data.CAs {
 			for sid := range r2CAHostSIDs(data, ca) {
@@ -196,6 +198,7 @@ func registerADCSChecks() {
 		seen := map[string]bool{}
 		var affected []model.AffectedObject
 		for _, o := range objs {
+			priv := privOn(o.dn)
 			cdpHost := r2CDPHost(o.dn)
 			for _, ace := range o.aces {
 				sid := ace.PrincipalSID
@@ -257,7 +260,7 @@ func registerADCSChecks() {
 		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		unknown := 0
 		var affected []model.AffectedObject
 		for _, ca := range adcs.EnterpriseCAs(data) {
@@ -267,6 +270,7 @@ func registerADCSChecks() {
 				unknown++
 				continue
 			}
+			priv := privOn(ca.DN)
 			hosts := r2CAHostSIDs(data, ca)
 			denied := map[string]uint32{}
 			for _, ace := range ca.CASecurityACEs {
@@ -393,17 +397,22 @@ func registerADCSChecks() {
 			// No CA is in NTAuth, so no certificate can be used for DC logon at all.
 			return secure()
 		}
-		probed := len(data.DCs) > 0
+		dcs := model.RealDCs(data.DCs) // the Entra Kerberos object is never probed and takes no logons
+		probed := len(dcs) > 0
 		var affected []model.AffectedObject
-		for _, dc := range data.DCs {
+		var other []string
+		for _, dc := range dcs {
+			if otherOS(dc) { // it maps certificates by its own settings, whatever its registry answers
+				other = append(other, dc.Hostname+" ("+dc.OperatingSystem+")")
+				continue
+			}
 			var reasons []string
 			if !dc.CertMappingRead && (dc.StrongCertBinding == nil || dc.CertMappingMethods == nil) {
 				probed = false // a missing value is the default only when the DC answered for both
 			}
-			if dc.StrongCertBinding != nil {
-				if *dc.StrongCertBinding == 0 {
-					reasons = append(reasons, "StrongCertificateBindingEnforcement=0")
-				}
+			// A leftover 0 is ignored once the DC has the April 2023 update (it acts as 1).
+			if lvl, ok := adcs.EffectiveStrongCertBinding(dc); ok && lvl == 0 {
+				reasons = append(reasons, "StrongCertificateBindingEnforcement=0")
 			}
 			if w := adcs.WeakMappingMethods(dc); w != "" {
 				reasons = append(reasons, w)
@@ -422,6 +431,10 @@ func registerADCSChecks() {
 		}
 		if !probed {
 			return notEvaluable("StrongCertificateBindingEnforcement and CertificateMappingMethods were not read on every DC (--profile full and an account with remote registry access)")
+		}
+		if len(other) > 0 {
+			sort.Strings(other)
+			return notEvaluable(strings.Join(other, ", ") + " is not Windows, so its registry and the Windows defaults do not say how it maps certificates; on Samba check 'strong certificate binding enforcement' in smb.conf")
 		}
 		return secure()
 	}
@@ -490,23 +503,23 @@ func registerADCSChecks() {
 		if len(adcs.EnterpriseCAs(data)) == 0 {
 			return notEvaluable("no ADCS CA found in domain")
 		}
-		if len(data.ACLs) == 0 {
-			return notEvaluable("ACLs not collected")
-		}
 		const altSecGUID = "00fbf30c-91fe-11d1-aebc-0000f80367c1" // altSecurityIdentities
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
 		targets := privilegedTargetDNs(data)
 		seen := map[string]bool{}
 		var affected []model.AffectedObject
-		for _, objectACL := range data.ACLs {
+		rodcAdmin := rodcAdminFilter(data)
+		judge := func(objectACL model.ObjectACL) {
 			switch objectACL.ObjectType {
 			case "", "user", "account", "computer", "dc":
 			default:
-				continue // AdminSDHolder is kad-dir-027; key credentials are kad-pam-013
+				return // AdminSDHolder is kad-dir-027; key credentials are kad-pam-013
 			}
 			if !targets[strings.ToLower(objectACL.ObjectDN)] {
-				continue // write access to an ordinary account is routine delegation
+				return // write access to an ordinary account is routine delegation
 			}
+			objectACL = rodcAdmin(objectACL)
+			priv := privOn(objectACL.ObjectDN)
 			for _, ace := range objectACL.ACEs {
 				if !ace.IsAllow || !enrollerIsLowPriv(ace.PrincipalSID, priv) {
 					continue
@@ -528,6 +541,18 @@ func registerADCSChecks() {
 				}
 			}
 		}
+		for _, o := range data.ACLs {
+			judge(o)
+		}
+		for _, o := range dcObjectACLs(data) {
+			judge(o)
+		}
+		if len(affected) == 0 && len(data.ACLs) == 0 {
+			return notEvaluable("ACLs not collected")
+		}
+		if why := unreadAdminACLs(data); why != "" && len(affected) == 0 {
+			return notEvaluable(why)
+		}
 		return r2Result(affected)
 	}
 
@@ -544,7 +569,17 @@ func registerADCSChecks() {
 			}
 			if t.SchemaVersion == 1 && t.EnrolleeSuppliesSubject && !t.RequiresManagerApproval &&
 				templateEnrollableByLowPriv(data, t, true) {
-				affected = append(affected, escTemplateObj(data, t, true))
+				// CVE-2024-49019 is fixed on the CA: skip the template when every CA that
+				// publishes it is known to have the November 2024 update.
+				patched, unread := esc15CAPatch(data, t)
+				if patched {
+					continue
+				}
+				o := escTemplateObj(data, t, true)
+				if unread {
+					o.DisplayName += " (CA patch level not read)"
+				}
+				affected = append(affected, o)
 			}
 		}
 		return r2Result(affected)
@@ -637,6 +672,39 @@ func certTemplateObj(t model.CertTemplate) model.AffectedObject {
 	}
 }
 
+// esc15CAPatch reports whether every CA publishing t has the CVE-2024-49019 fix (patched), and
+// whether any of them has an unknown patch level (unread). A CA the template is published on but
+// kad has no object for has an unknown build: the other CAs of the forest say nothing about it.
+func esc15CAPatch(data *model.ScanData, t model.CertTemplate) (patched, unread bool) {
+	cas := adcs.TemplateCAs(data, t)
+	if len(cas) == 0 {
+		return false, true
+	}
+	for _, name := range t.PublishedOnCAs {
+		found := false
+		for _, ca := range cas {
+			if strings.EqualFold(ca.Name, name) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, true
+		}
+	}
+	patched = true
+	for _, ca := range cas {
+		fixed, known := patchlevel.FixedIn(fpCABuild(data, ca), "CVE-2024-49019")
+		if !known {
+			unread = true
+		}
+		if !fixed {
+			patched = false
+		}
+	}
+	return patched, unread
+}
+
 // templatePublished returns true unless PublishedTemplatesCollected confirmed it is not published on any CA.
 func templatePublished(data *model.ScanData, t model.CertTemplate) bool {
 	return !data.PublishedTemplatesCollected || len(t.PublishedOnCAs) > 0
@@ -649,9 +717,10 @@ func isEnrollmentRight(objectType string) bool {
 	return strings.Contains(t, "0e10c968") || strings.Contains(t, "a05b8cc2")
 }
 
-// isNonAttackerADCSSID excludes Tier-0 SIDs plus SELF and CREATOR OWNER placeholders.
-func isNonAttackerADCSSID(sid string) bool {
-	return acl.IsPrivilegedSID(sid) || sid == "S-1-5-10" || sid == "S-1-3-0"
+// isNonAttackerADCSSID excludes Tier-0 SIDs plus SELF and CREATOR OWNER placeholders. The
+// well-known admin RIDs are judged by their domain (see untrustedPrincipal).
+func isNonAttackerADCSSID(sid string, priv map[string]bool) bool {
+	return acl.IsPrivilegedSIDIn(sid, privMembership(priv)) || sid == "S-1-5-10" || sid == "S-1-3-0"
 }
 
 // r2TemplateRulePre runs the shared preconditions of the template ESC rules.

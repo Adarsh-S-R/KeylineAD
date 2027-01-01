@@ -114,7 +114,8 @@ func replEntryValues(e *ldap.Entry) ([]string, int) {
 
 // CollectReplMetadata reads msDS-ReplAttributeMetaData of each target with one base search
 // (plus range follow-ups for objects with very many attributes). Objects that do not exist or
-// cannot be read are skipped; the error is returned only when no object could be read at all.
+// cannot be read are skipped; an error is returned when no object could be read at all, and with
+// what was read when the DC stopped answering before the last one.
 func (c *Client) CollectReplMetadata(targets []ReplTarget) ([]model.ReplObjectMeta, error) {
 	var out []model.ReplObjectMeta
 	var firstErr error
@@ -135,6 +136,9 @@ func (c *Client) CollectReplMetadata(targets []ReplTarget) ([]model.ReplObjectMe
 	}
 	if failures > 0 {
 		term.Printf("[!] replication metadata: %d of %d object(s) could not be read\n", failures, len(targets))
+	}
+	if err := c.Lost(); err != nil && failures > 0 {
+		return out, err
 	}
 	return out, nil
 }
@@ -193,13 +197,13 @@ func ReplMetadataTargets(data *model.ScanData, baseDN string) []ReplTarget {
 			add(ReplTarget{DN: a.DN, SID: a.SID, Kind: "account", Name: a.SAMAccountName, Tier0: a.IsPrivileged || sam == "KRBTGT" || strings.HasSuffix(a.SID, "-502") || hybrid})
 		}
 	}
-	dcDN := map[string]bool{}
-	for _, dc := range data.DCs {
-		dcDN[strings.ToLower(dc.DN)] = true
+	// DC accounts come from data.DCs: CollectComputers leaves DCs out of data.Computers. The Entra
+	// Kerberos object (CN=AzureADKerberos) is RODC-shaped but is not a DC.
+	for _, dc := range model.RealDCs(data.DCs) {
+		add(ReplTarget{DN: dc.DN, SID: dc.SID, Kind: "computer", Name: replDCName(dc), Tier0: true})
 	}
 	for _, c := range data.Computers {
-		name := strings.ToUpper(strings.TrimSuffix(c.Name, "$"))
-		if dcDN[strings.ToLower(c.DN)] || name == "AZUREADSSOACC" {
+		if strings.EqualFold(strings.TrimSuffix(c.Name, "$"), "AZUREADSSOACC") {
 			add(ReplTarget{DN: c.DN, SID: c.SID, Kind: "computer", Name: c.Name, Tier0: true})
 		}
 	}
@@ -212,4 +216,16 @@ func ReplMetadataTargets(data *model.ScanData, baseDN string) []ReplTarget {
 		add(ReplTarget{DN: g.DN, Kind: "gpo", Name: g.Name})
 	}
 	return out
+}
+
+// replDCName names a DC target by its DNS host name, or by the CN of its DN when that is empty.
+func replDCName(dc model.DomainController) string {
+	if dc.Hostname != "" {
+		return dc.Hostname
+	}
+	rdn, _, _ := strings.Cut(dc.DN, ",")
+	if k, v, ok := strings.Cut(rdn, "="); ok && strings.EqualFold(strings.TrimSpace(k), "CN") {
+		return v
+	}
+	return dc.DN
 }

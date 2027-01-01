@@ -1,4 +1,4 @@
-import { state, hooks, qs, el, api, buildEmptyNotice, showToast, setContainerLoader } from "./state.js";
+import { state, hooks, qs, setNodeField, el, makeActivatable, api, buildEmptyNotice, showToast, setContainerLoader } from "./state.js";
 
 const INV_COLUMNS = {
   accounts: ["SAMAccountName", "DisplayName", "UPN", "IsEnabled", "AdminCount", "DelegationType", "SPNs", "SID"],
@@ -110,6 +110,7 @@ function renderBoolCell(col, val) {
 }
 
 let invSort = { col: null, dir: 1 };
+let sortedByKey = null; // the header that was pressed, to put the focus back on it in the new table
 let selectedInvRow = null;
 let selectedInvKey = null;
 
@@ -126,6 +127,16 @@ function graphFocusTarget(row) {
   if (state.invType === "sites") return row.Name ? `Site ${row.Name}` : "";
   if (state.invType === "msas") return row.SID || row.SAMAccountName || "";
   return row.SID || row.Name || row.SAMAccountName || row.Hostname || row.PartnerDN || "";
+}
+
+// graphNodeId is the graph's own ID for an object without a SID. Many GPOs and OUs share a name.
+function graphNodeId(row) {
+  if (row.SID) return row.SID;
+  if (state.invType === "gpos" && row.GUID) return `GPO:${row.GUID.replace(/[{}]/g, "")}`;
+  if (state.invType === "cas" && row.Name) return `CA:${row.Name}`;
+  if (state.invType === "ous" && row.DN) return `OU:${row.DN}`;
+  if (state.invType === "sites" && row.DN) return `SITE:${row.DN}`;
+  return "";
 }
 
 const INV_TYPE_LABELS = {
@@ -324,7 +335,7 @@ export function openInvInspector(row) {
       state.graphMode = "node";
       hooks.syncGraphModeBtns();
       const inp = qs("graphFocusInput");
-      if (inp) inp.value = target;
+      if (inp) setNodeField(inp, target, graphNodeId(row));
       document.querySelector('.nav-item[data-tab="graph"]')?.click();
     };
   }
@@ -530,10 +541,14 @@ export function renderInventory() {
   const table = el("table", "inv-table");
   const thead = el("thead");
   const hr = el("tr");
+  let toFocus = null;
   cols.forEach((c) => {
     const th = el("th", (NUM_COLS.has(c) ? "num " : "") + "inv-sortable", COL_LABELS[c] || c);
     if (invSort.col === c) th.classList.add(invSort.dir > 0 ? "inv-sort-asc" : "inv-sort-desc");
-    th.addEventListener("click", () => {
+    th.setAttribute("aria-sort", invSort.col !== c ? "none" : invSort.dir > 0 ? "ascending" : "descending");
+    if (sortedByKey === c) toFocus = th;
+    makeActivatable(th, () => {
+      sortedByKey = document.activeElement === th ? c : null;
       if (invSort.col !== c) {
         invSort = { col: c, dir: 1 };
       } else if (invSort.dir === 1) {
@@ -544,7 +559,7 @@ export function renderInventory() {
       state.invPage = 1;
       refreshInventory();
       wrap.scrollTop = 0;
-    });
+    }, null);
     hr.appendChild(th);
   });
   thead.appendChild(hr);
@@ -611,5 +626,7 @@ export function renderInventory() {
   });
   table.appendChild(tbody);
   wrap.appendChild(table);
+  if (toFocus && [document.body, null].includes(document.activeElement)) toFocus.focus({ preventScroll: true });
+  sortedByKey = null;
   renderInvPager(total, startIdx, endIdx, totalPages);
 }

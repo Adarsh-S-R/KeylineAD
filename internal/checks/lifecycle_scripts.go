@@ -67,6 +67,9 @@ func lcCheckMemberOS(data *model.ScanData) model.CheckResult {
 			verb = "support ends"
 		}
 		d := fmt.Sprintf("%s (%s, %s %s", c.Name, strings.TrimSpace(c.OperatingSystem), verb, s.End.Format("2006-01-02"))
+		if !ended {
+			d += ", still supported until then"
+		}
 		if s.Note != "" {
 			d += "; " + s.Note
 		}
@@ -88,6 +91,9 @@ func lcCheckMemberOS(data *model.ScanData) model.CheckResult {
 func lcCheckLogonScriptCredentials(data *model.ScanData) model.CheckResult {
 	if fromBloodHound(data) {
 		return notEvaluable("logon script contents are not in BloodHound data")
+	}
+	if covKnown(data) && data.Coverage.NetlogonCut && len(data.LogonScriptCredentials) == 0 {
+		return notEvaluable("not all of NETLOGON (SYSVOL\\<domain>\\scripts) was read, and no password was found in the rest; the scan's notes say why. A full copy of SYSVOL can be given with --sysvol")
 	}
 	if !data.NetlogonScanned && len(data.LogonScriptCredentials) == 0 {
 		return notEvaluable("NETLOGON (SYSVOL\\<domain>\\scripts) was not read; run with SYSVOL access over SMB or pass a copy with --sysvol")

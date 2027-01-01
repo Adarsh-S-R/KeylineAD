@@ -12,6 +12,7 @@ export const state = {
   edgeLayer: "all",
   graphView: null,
   graphSummary: null,
+  graphDCs: { scanId: null, nodes: [] },
   graphLayout: [],
   graphColumns: [],
   graphEdges: [],
@@ -47,6 +48,19 @@ export const TAB_TITLES = {
 
 export const qs = (id) => document.getElementById(id);
 
+// Two objects can share a name (a CA and its container in the directory), so a field filled with a
+// picked object also remembers its ID. nodeQuery gives that ID for as long as the name stands there
+// untouched, and otherwise what the reader typed.
+export function setNodeField(field, name, id) {
+  field.value = name || id || "";
+  Object.assign(field.dataset, { nodeName: field.value.trim(), nodeId: id || "", nodeScan: state.activeScanId || "" });
+}
+export function nodeQuery(field) {
+  const typed = field.value.trim();
+  const d = field.dataset;
+  return typed && d.nodeId && d.nodeName === typed && d.nodeScan === state.activeScanId ? d.nodeId : typed;
+}
+
 // outcomeLabel renders a rule outcome as plain text with a small mark. Severity is the coloured
 // pill in tables; the outcome stays quiet so a row never shows two red pills.
 export function outcomeLabel(outcome) {
@@ -62,6 +76,20 @@ export function el(tag, cls, text) {
   if (cls) node.className = cls;
   if (text !== undefined && text !== null) node.textContent = String(text);
   return node;
+}
+
+// makeActivatable lets something that is not a button work like one, from the keyboard too. A cell
+// of a table keeps its own role.
+export function makeActivatable(item, fn, role = "button") {
+  item.tabIndex = 0;
+  if (role) item.setAttribute("role", role);
+  item.addEventListener("click", fn);
+  item.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      fn();
+    }
+  });
 }
 
 export function svgEl(tag, attrs = {}, text) {
@@ -263,12 +291,16 @@ export function setContainerLoader(host, active, title = "Loading...", subtitle 
   overlay.appendChild(buildBrandLoader(title, subtitle));
 }
 
+const busyButtons = new Map();
+
 export async function withBusy(btn, busyLabel, fn) {
   if (!btn) return fn();
   // Swap only the label: a button that holds an icon keeps it.
   const label = btn.querySelector("svg") ? btn.querySelector("span") || btn : btn;
-  const prevText = label.textContent;
-  const prevDisabled = btn.disabled;
+  // Work started another way (Enter, a saved query) can overlap: the last to end restores the button.
+  const before = busyButtons.get(btn) || { runs: 0, text: label.textContent, disabled: btn.disabled };
+  before.runs++;
+  busyButtons.set(btn, before);
   btn.disabled = true;
   btn.classList.add("is-busy");
   btn.setAttribute("aria-busy", "true");
@@ -276,9 +308,12 @@ export async function withBusy(btn, busyLabel, fn) {
   try {
     return await fn();
   } finally {
-    btn.classList.remove("is-busy");
-    btn.removeAttribute("aria-busy");
-    label.textContent = prevText;
-    btn.disabled = prevDisabled;
+    if (--before.runs === 0) {
+      busyButtons.delete(btn);
+      btn.classList.remove("is-busy");
+      btn.removeAttribute("aria-busy");
+      label.textContent = before.text;
+      btn.disabled = before.disabled;
+    }
   }
 }

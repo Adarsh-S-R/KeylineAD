@@ -2,32 +2,78 @@ package checks
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Adarsh-S-R/KeylineAD/internal/acl"
 	"github.com/Adarsh-S-R/KeylineAD/internal/model"
 )
 
+// defaultSDHolder reports whether a trusted principal holds rights on AdminSDHolder by default:
+// SYSTEM, Administrators, Domain Admins and Enterprise Admins from Windows itself, Key Admins and
+// Enterprise Key Admins from the 2016 domain preparation, and the groups Exchange setup adds. SELF,
+// CREATOR OWNER and OWNER RIGHTS stand for nobody in particular.
+func defaultSDHolder(data *model.ScanData, sid string, priv map[string]bool) bool {
+	for _, wk := range []string{"S-1-5-18", "S-1-5-32-544", "S-1-5-10", "S-1-3-0", acl.OwnerRightsSID} {
+		if r1BuiltinSID(sid, wk) {
+			return true
+		}
+	}
+	for _, rid := range []string{"-512", "-519", "-526", "-527"} {
+		if strings.HasSuffix(sid, rid) && acl.IsPrivilegedSIDIn(sid, privMembership(priv)) {
+			return true
+		}
+	}
+	for _, g := range data.Groups {
+		if g.SID == sid {
+			return exchangeAdminGroup(g.SAMAccountName)
+		}
+	}
+	return false
+}
+
 func registerDirectoryChecks() {
 
 	// Non-Default Permissions on AdminSDHolder: a non-Tier-0 principal holds a takeover right on
-	// AdminSDHolder, which SDProp copies to every protected account and group within the hour.
+	// AdminSDHolder, which SDProp copies to every protected account and group within the hour. A
+	// principal that is Tier-0 only through its groups counts too when it is not a default holder:
+	// its entry is not from Windows, and keeps the control after it leaves those groups.
+	// A merged multi-domain import holds one AdminSDHolder per domain, so every one is checked.
 	Registry["kad-dir-027"] = func(data *model.ScanData) model.CheckResult {
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
+		var affected []model.AffectedObject
+		collected := map[string]bool{}
+		seen := map[string]int{}      // object and principal -> line in affected
+		rights := map[string]uint32{} // what its entries add up to
 		for _, a := range data.ACLs {
 			if !strings.Contains(strings.ToLower(a.ObjectDN), "cn=adminsdholder,") {
 				continue
 			}
-			var affected []model.AffectedObject
-			seen := map[string]bool{}
+			collected[strings.ToLower(acl.DNDomain(a.ObjectDN))] = true
+			priv := privOn(a.ObjectDN)
 			for _, ace := range a.ACEs {
-				if !ace.IsAllow || ace.InheritOnly || seen[ace.PrincipalSID] || !untrustedPrincipal(ace.PrincipalSID, priv) {
+				key := strings.ToLower(a.ObjectDN) + "|" + ace.PrincipalSID
+				if !ace.IsAllow || ace.InheritOnly || !acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) {
 					continue
 				}
-				if !acl.IsHighPrivilege(ace.AccessMask, ace.ObjectType) {
+				if i, ok := seen[key]; ok {
+					o := &affected[i]
+					old := "(" + strings.Join(acl.AccessMaskNames(rights[key]), "|")
+					rights[key] |= ace.AccessMask
+					o.DisplayName = strings.Replace(o.DisplayName, old, "("+strings.Join(acl.AccessMaskNames(rights[key]), "|"), 1)
 					continue
 				}
-				seen[ace.PrincipalSID] = true
+				note := ""
+				if !untrustedPrincipal(ace.PrincipalSID, priv) {
+					if defaultSDHolder(data, ace.PrincipalSID, priv) {
+						continue
+					}
+					note = "; not a default entry"
+					if member := privMembership(priv); !acl.IsPrivilegedSIDIn(ace.PrincipalSID, member) && !acl.IsProtectedGroupSIDIn(ace.PrincipalSID, member) {
+						note += ". Privileged only as a member of a privileged group, but keeps this control after it leaves the group"
+					}
+				}
+				seen[key], rights[key] = len(affected), ace.AccessMask
 				name := ace.PrincipalName
 				if name == "" {
 					name = r1MemberName(data, ace.PrincipalSID)
@@ -35,16 +81,29 @@ func registerDirectoryChecks() {
 				affected = append(affected, model.AffectedObject{
 					ID:          ace.PrincipalSID,
 					Type:        ace.PrincipalType,
-					DisplayName: name + " (" + strings.Join(acl.AccessMaskNames(ace.AccessMask), "|") + ")",
+					DisplayName: name + " (" + strings.Join(acl.AccessMaskNames(ace.AccessMask), "|") + note + ")",
 					DN:          a.ObjectDN,
 				})
 			}
-			if len(affected) > 0 {
-				return vulnerable(len(affected), affected...)
-			}
-			return secure()
 		}
-		return notEvaluable("AdminSDHolder ACL not collected")
+		if len(collected) == 0 {
+			return notEvaluable("AdminSDHolder ACL not collected")
+		}
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
+		if len(data.ExtraDomains) > 0 {
+			var missing []string
+			for _, info := range collectedDomains(data) {
+				if info != nil && info.FQDN != "" && !collected[strings.ToLower(info.FQDN)] {
+					missing = append(missing, info.FQDN)
+				}
+			}
+			if len(missing) > 0 {
+				return notEvaluable("AdminSDHolder ACL not collected in " + strings.Join(missing, ", ") + "; nothing found in the other domains")
+			}
+		}
+		return secure()
 	}
 
 	// SID Filtering Disabled on External Trust: an outbound (we trust them) external trust - not a
@@ -87,30 +146,73 @@ func registerDirectoryChecks() {
 		return vulnerable(len(affected), affected...)
 	}
 
-	// Computer Account Passwords Not Rotated (enabled, pwdLastSet > 90d). A computer that still logs
-	// on but never changes its password points to DisablePasswordChange or a broken secure
-	// channel; one that does neither is an abandoned object.
+	// TGT Delegation Allowed Across an Inbound Trust: the partner trusts us, and our side of the
+	// trust has TRUST_ATTRIBUTE_CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION (0x800), so the KDC lets the
+	// tickets of our accounts and DCs be delegated to servers over there. MS-KILE 3.3.5.7.5: the flag
+	// does nothing with NO_TGT_DELEGATION (0x200) or on a quarantined trust (0x4), and inside a
+	// forest (0x20) delegation is by design. Without the flag Windows refuses since July 2019.
+	Registry["kad-cfg-077"] = func(data *model.ScanData) model.CheckResult {
+		if !hasTrusts(data) {
+			return notEvaluable("trusts not collected")
+		}
+		var affected []model.AffectedObject
+		var unknown []string
+		for _, t := range data.Trusts {
+			if t.TrustDirection&1 == 0 || t.TrustAttributes&(0x4|0x20|0x200) != 0 {
+				continue
+			}
+			if t.TrustAttributes&0x800 != 0 {
+				affected = append(affected, r1TrustObj(t, "inbound trust, TGT delegation enabled"))
+			} else if t.TGTDelegationUnknown {
+				unknown = append(unknown, t.TrustPartner)
+			}
+		}
+		if len(affected) == 0 && len(unknown) > 0 {
+			sort.Strings(unknown)
+			return notEvaluable("this BloodHound data does not say whether TGT delegation is allowed across the trust with " + strings.Join(unknown, ", ") + " (needs a current SharpHound CE)")
+		}
+		return r2Result(affected)
+	}
+
+	// Inactive Computers and Machine Passwords Not Rotated: enabled computers that have not logged on
+	// for 90 days, or whose password is older than 90 days. A computer that still logs on but never
+	// changes its password points to DisablePasswordChange or a broken secure channel; one that does
+	// neither is an abandoned object. Servers are listed from 45 days (ANSSI
+	// vuln3_password_change_server_no_change_45): Windows changes the password every 30 days, so one
+	// that logged on with an older password no longer does. Without that logon the server may only
+	// have been switched off, which is no finding before 90 days.
 	Registry["kad-dir-008"] = func(data *model.ScanData) model.CheckResult {
+		dcDNs := r1DCDNs(data)
+		var affected []model.AffectedObject
+		for _, c := range data.Computers {
+			if !c.IsEnabled || r1IsDCComputer(dcDNs, c) { // kad-dir-012 judges the DCs
+				continue
+			}
+			inactive := r1Older(data, c.LastLogon, 90, r1ReplSlack)
+			serverOverdue := strings.Contains(strings.ToLower(c.OperatingSystem), "server") &&
+				r1Older(data, c.PasswordLastSet, 45, 0) && c.LastLogon != nil && c.LastLogon.Sub(*c.PasswordLastSet) > 30*r1Day
+			if !inactive && !serverOverdue && !r1Older(data, c.PasswordLastSet, 90, 0) {
+				continue
+			}
+			var notes []string
+			if c.PasswordLastSet != nil && !c.PasswordLastSet.IsZero() {
+				notes = append(notes, "password set "+r1Date(c.PasswordLastSet))
+			}
+			switch {
+			case inactive:
+				notes = append(notes, "no logon since "+r1Date(c.LastLogon))
+			case serverOverdue || (c.LastLogon != nil && !r1Older(data, c.LastLogon, 30, r1ReplSlack)):
+				notes = append(notes, "still logging on: password change disabled?")
+			}
+			affected = append(affected, computerObjText(c, c.Name+" ("+strings.Join(notes, ", ")+")"))
+		}
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
+		}
 		if !r1HasPwdLastSet(data, true) {
 			return notEvaluable("computer pwdLastSet not collected")
 		}
-		var affected []model.AffectedObject
-		for _, c := range data.Computers {
-			if !c.IsEnabled || !r1Older(data, c.PasswordLastSet, 90, 0) {
-				continue
-			}
-			o := computerObj(c)
-			note := "password set " + r1Date(c.PasswordLastSet)
-			if c.LastLogon != nil && !r1Older(data, c.LastLogon, 30, r1ReplSlack) {
-				note += ", still logging on: password change disabled?"
-			}
-			o.DisplayName = c.Name + " (" + note + ")"
-			affected = append(affected, o)
-		}
-		if len(affected) == 0 {
-			return secure()
-		}
-		return vulnerable(len(affected), affected...)
+		return secure()
 	}
 
 	// Outdated Domain Functional Level (< DFL 7 = Windows Server 2016)
@@ -136,7 +238,7 @@ func registerDirectoryChecks() {
 		}
 		var writable []model.DomainController
 		for _, dc := range data.DCs {
-			if dc.IsRODC || r1IsAzureADKerberosDN(dc.DN) || strings.HasPrefix(strings.ToLower(dc.Hostname), "azureadkerberos") {
+			if dc.IsRODC || dc.IsEntraKerberos() {
 				continue
 			}
 			writable = append(writable, dc)
@@ -188,7 +290,7 @@ func registerDirectoryChecks() {
 	// account). Detected by those objects, not by DC SPNs: the E3514235-... SPN is the DRS
 	// replication SPN every writable DC carries.
 	Registry["kad-dir-010"] = func(data *model.ScanData) model.CheckResult {
-		if data.Domain == nil || !data.Domain.EntraIDSyncDetected {
+		if data.Domain == nil || !data.Domain.EntraIDSyncDetected && !hySyncRole(data) {
 			return notEvaluable("no Entra ID sync detected")
 		}
 		for _, dc := range data.DCs {
@@ -218,7 +320,11 @@ func registerDirectoryChecks() {
 		// explicit values in imported JSON) can decide this rule.
 		probed := false
 		var affected []model.AffectedObject
+		var unprobed []string
 		for _, z := range data.DNSZones {
+			if !z.TransferProbed && z.AXFRProbeable() {
+				unprobed = append(unprobed, z.Name)
+			}
 			if z.TransferProbed {
 				probed = true
 			}
@@ -235,6 +341,9 @@ func registerDirectoryChecks() {
 		}
 		if !probed {
 			return notEvaluable("zone transfers were not probed (run kad scan with --profile full)")
+		}
+		if len(unprobed) > 0 {
+			return notEvaluable("zone transfers got no answer or were not probed for " + r1Join(unprobed, 5) + "; nothing was found in the rest")
 		}
 		return secure()
 	}
@@ -257,21 +366,23 @@ func registerDirectoryChecks() {
 		if !haveACLs {
 			return notEvaluable("DNS zone container ACLs not collected")
 		}
-		priv := privilegedSIDs(data)
+		privOn := privilegedSIDsOn(data)
+		dnsAdmins := map[string]bool{} // full control on zones by design
 		for _, g := range data.Groups {
-			if strings.EqualFold(g.SAMAccountName, "DnsAdmins") && g.SID != "" { // full control on zones by design
-				priv[g.SID] = true
+			if strings.EqualFold(g.SAMAccountName, "DnsAdmins") && g.SID != "" {
+				dnsAdmins[g.SID] = true
 			}
 		}
 		var affected []model.AffectedObject
 		for _, z := range data.DNSZones {
 			var broad, other []string
+			priv := privOn(z.DN)
 			seen := map[string]bool{}
 			for _, ace := range z.ACEs {
-				if !ace.IsAllow || ace.InheritOnly || ace.AccessMask&0x1 == 0 || seen[ace.PrincipalSID] {
+				if !ace.IsAllow || ace.InheritOnly || ace.AccessMask&(0x1|aceGenericAll) == 0 || seen[ace.PrincipalSID] {
 					continue
 				}
-				if !untrustedPrincipal(ace.PrincipalSID, priv) {
+				if dnsAdmins[ace.PrincipalSID] || !untrustedPrincipal(ace.PrincipalSID, priv) {
 					continue
 				}
 				ot := strings.ToLower(ace.ObjectType)
@@ -310,8 +421,8 @@ func registerDirectoryChecks() {
 	// Fine-Grained Password Policies Not Defined
 	Registry["kad-dir-022"] = func(data *model.ScanData) model.CheckResult {
 		if len(data.FGPPs) == 0 {
-			if !data.FGPPsCollected {
-				return notEvaluable("the Password Settings Container query failed or was not reached")
+			if why := psosUnread(data); why != "" {
+				return notEvaluable(why)
 			}
 			obj := r1DomainObj(data)
 			obj.DisplayName += " (no password settings objects)"
