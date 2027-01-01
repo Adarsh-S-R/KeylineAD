@@ -1297,12 +1297,14 @@ func bhRID(sid string) int {
 }
 
 func hydrateScanData(buckets map[string][]bhRawNode) (*model.ScanData, error) {
+	// Ages are measured from the day the data was collected, as for an ADExplorer snapshot.
+	now := bhCollectedAt(buckets, time.Now().UTC())
 	data := &model.ScanData{
-		RunDate: time.Now().UTC(),
+		RunDate: now,
 		Version: "bh-import",
 	}
-	now := time.Now()
 	cov := &model.Coverage{Source: "bloodhound"}
+	cov.Notes = append(cov.Notes, "Ages are measured from "+now.Format("2006-01-02")+": the newest logon in this data, or today if it has none.")
 	cov.Notes = append(cov.Notes, "Imported from BloodHound/SharpHound data: SYSVOL policy files, DC and CA network or registry probes, and password/lockout policy were not collected.")
 
 	sidToDN := map[string]string{}
@@ -2474,6 +2476,27 @@ func propInt(m map[string]any, key string) int {
 		}
 	}
 	return 0
+}
+
+// bhCollectedAt is the newest logon in the data: BloodHound files carry no collection date, and the
+// collecting account logged on that day. Password and creation dates do not count, as an old one
+// says nothing about when it was read. A logon later than today is a wrong value; without any logon
+// it is today.
+func bhCollectedAt(buckets map[string][]bhRawNode, today time.Time) time.Time {
+	var newest time.Time
+	for _, nodes := range buckets {
+		for _, n := range nodes {
+			for _, key := range []string{"lastlogon", "lastlogontimestamp"} {
+				if t := propUnixTime(n.Properties, key); t != nil && t.After(newest) && !t.After(today) {
+					newest = *t
+				}
+			}
+		}
+	}
+	if newest.IsZero() {
+		return today
+	}
+	return newest
 }
 
 func propUnixTime(m map[string]any, key string) *time.Time {

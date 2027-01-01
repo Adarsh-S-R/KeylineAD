@@ -38,7 +38,7 @@ func (c *Client) RunReplicationProbes(dcs []model.DomainController, cfg model.Sc
 		one.Server = host
 		dc, err := Connect(&one)
 		if err != nil {
-			if ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) {
+			if pcfg.noteRefusedLogon(err) {
 				return // one refusal is enough: more binds only lock the account
 			}
 			continue

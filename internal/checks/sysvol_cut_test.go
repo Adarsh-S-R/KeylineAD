@@ -33,7 +33,7 @@ func hardenedByGPO() *model.ScanData {
 			`system\currentcontrolset\control\securityproviders\schannel\protocols\tls 1.1\server\enabled`: uint32(0),
 			`system\currentcontrolset\control\securityproviders\schannel\protocols\ssl 2.0\server\enabled`: uint32(0),
 			`system\currentcontrolset\control\securityproviders\schannel\protocols\ssl 3.0\server\enabled`: uint32(0),
-			`software\policies\microsoft\windows\windowsupdate\wuserver`:                                   "https://wsus.corp.local:8531",
+			`software\policies\microsoft\windows\windowsupdate\wuserver`:                                   "https://" + d.DCs[0].Hostname + ":8531",
 			fpArmorPolKey: uint32(1), paths + "sysvol": "RequireMutualAuthentication=1,RequireIntegrity=1",
 			paths + "netlogon": "RequireMutualAuthentication=1,RequireIntegrity=1",
 		},

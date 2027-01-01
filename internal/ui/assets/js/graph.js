@@ -1062,7 +1062,8 @@ function layoutGraph(view, animateMorph = false) {
       const d = pl.colIdx < 0 ? null : maxTier - pl.colIdx;
       const firstUnreached = pl.colIdx < 0 && (i === 0 || plans[i - 1].colIdx >= 0);
       const label = d === null ? (firstUnreached ? "No path to Tier-0" : "") : d === 0 ? "Tier-0" : d === 1 ? "1 hop to Tier-0" : `${d} hops to Tier-0`;
-      return { x0: pl.x0, x1: pl.x1, label, tier0: d === 0 };
+      const short = !label ? "" : d === null ? "No path" : d === 0 ? label : d === 1 ? "1 hop" : `${d} hops`;
+      return { x0: pl.x0, x1: pl.x1, label, short, tier0: d === 0 };
     });
   }
   if (mode !== "tier0") state.graphColumns = [];
@@ -1534,6 +1535,7 @@ export function drawGraph() {
   // direction explicit.
   if (state.graphLayoutMode === "tier0" && state.graphColumns.length > 1) {
     const top = (48 - (rect.height / 2 + state.cam.y)) / zoom + rect.height / 2; // just under the HUD
+    let labelEnd = -Infinity;
     state.graphColumns.forEach((col, i) => {
       if (i % 2 === 0) {
         ctx.fillStyle = light ? "rgba(17,24,39,0.022)" : "rgba(238,240,245,0.022)";
@@ -1544,7 +1546,15 @@ export function drawGraph() {
       ctx.textBaseline = "top";
       if (!col.label) return;
       ctx.fillStyle = col.tier0 ? cTier0Text : cMuted;
-      ctx.fillText(col.label, (col.x0 + col.x1) / 2, top);
+      // The text keeps its screen size while columns shrink with the zoom: use the short form in a
+      // narrow column, and leave out a label that would still run into the one before it.
+      const gap = px(8);
+      const text = ctx.measureText(col.label).width + gap <= col.x1 - col.x0 ? col.label : col.short;
+      const half = ctx.measureText(text).width / 2;
+      const mid = (col.x0 + col.x1) / 2;
+      if (mid - half < labelEnd + gap) return;
+      labelEnd = mid + half;
+      ctx.fillText(text, mid, top);
     });
   }
 

@@ -319,14 +319,8 @@ func registerExtendedChecks() {
 		}
 		const schannelBase = `system\currentcontrolset\control\securityproviders\schannel\protocols\`
 		protocols := []string{"ssl 2.0", "ssl 3.0", "tls 1.0", "tls 1.1"}
-		off := map[string]bool{}
 		for _, proto := range protocols {
 			read := func(g model.GPO) (uint32, bool) { return gpoRegDWORD(g, schannelBase+proto+`\server\enabled`) }
-			for _, g := range appliedGPOs(data) {
-				if v, ok := read(g); ok && v == 0 {
-					off[proto] = true
-				}
-			}
 			for _, g := range gposInEffect(data, func(gpos []model.GPO) (model.GPO, bool) {
 				v, from, ok := gposcope.Winning(gpos, read)
 				return from, ok && v == 1
@@ -335,14 +329,14 @@ func registerExtendedChecks() {
 				affected = append(affected, model.AffectedObject{Type: "gpo", DisplayName: g.Name + ": " + strings.ToUpper(proto) + " enabled", DN: g.DN})
 			}
 		}
-		// Without the probe, policy says something only when it switches every old protocol off.
-		if len(affected) == 0 && !evaluated && len(off) < len(protocols) {
-			return notEvaluable("requires HTTPS WSUS endpoint (--profile full) or a GPO that disables SSL 2.0, SSL 3.0, TLS 1.0 and TLS 1.1")
+		if len(affected) > 0 {
+			return vulnerable(len(affected), affected...)
 		}
-		if len(affected) == 0 {
-			return secure()
+		// Without the probe, only policy that reaches the WSUS server itself says anything.
+		if !evaluated && !wsusServersRefuse(data, protocols) {
+			return notEvaluable("requires an HTTPS WSUS endpoint probe (--profile full), or policy that disables SSL 2.0, SSL 3.0, TLS 1.0 and TLS 1.1 on every HTTPS WSUS server named by GPO")
 		}
-		return vulnerable(len(affected), affected...)
+		return secure()
 	}
 
 	// Weak CA Certificate Key or Signature Algorithm (CA certificate uses MD2/MD5/SHA1 or <2048-bit key).

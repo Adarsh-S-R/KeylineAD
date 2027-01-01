@@ -107,3 +107,39 @@ func TestBitLockerReaderListedOnce(t *testing.T) {
 		t.Errorf("%d findings:\n%s", len(r.AffectedObjects), alNames(r))
 	}
 }
+
+// Without the probe, old protocols are off only if the policy reaches the WSUS server itself.
+func TestOldTLSOffMustReachTheWSUSServer(t *testing.T) {
+	const base = `system\currentcontrolset\control\securityproviders\schannel\protocols\`
+	const wu = `software\policies\microsoft\windows\windowsupdate\wuserver`
+	off := map[string]interface{}{}
+	for _, p := range []string{"ssl 2.0", "ssl 3.0", "tls 1.0", "tls 1.1"} {
+		off[base+p+`\server\enabled`] = uint32(0)
+	}
+	setup := func(url, hardenOU string) *model.ScanData {
+		d := alData()
+		d.GPLinkScopeCollected = true
+		d.GPOs = []model.GPO{
+			{Name: "wsus", GUID: "{w}", RegistrySettings: map[string]interface{}{wu: url}},
+			{Name: "harden", GUID: "{h}", RegistrySettings: off},
+		}
+		d.DomainGPLinks = []model.GPLink{{GUID: "{w}", Order: 1}}
+		d.OUs = []model.OU{
+			{Name: "Servers", DN: "OU=Servers," + alRoot},
+			{Name: "Desks", DN: "OU=Desks," + alRoot},
+		}
+		for i := range d.OUs {
+			if d.OUs[i].Name == hardenOU {
+				d.OUs[i].GPLinks = []model.GPLink{{GUID: "{h}", Order: 1}}
+			}
+		}
+		d.Computers = []model.Computer{{Name: "UPD$", DNSHostName: "upd.corp.local", SID: alDom + "-1901",
+			DN: "CN=UPD,OU=Servers," + alRoot, IsEnabled: true}}
+		return d
+	}
+	alWant(t, "reaches server", "kad-cfg-027", setup("https://UPD.corp.local:8531", "Servers"), model.OutcomeSecure)
+	alWant(t, "short name", "kad-cfg-027", setup("https://upd:8531/path", "Servers"), model.OutcomeSecure)
+	alWant(t, "other OU only", "kad-cfg-027", setup("https://upd.corp.local", "Desks"), model.OutcomeNotEvaluable)
+	alWant(t, "unknown host", "kad-cfg-027", setup("https://alias.corp.local", "Servers"), model.OutcomeNotEvaluable)
+	alWant(t, "http server", "kad-cfg-027", setup("http://upd.corp.local", "Servers"), model.OutcomeNotEvaluable)
+}

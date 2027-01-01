@@ -109,3 +109,17 @@ func TestGPTVersionsPerFile(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+// Only a wrong name or password costs a failed logon. A DC that wants channel binding refuses with
+// the same LDAP code, and says nothing about the other DCs.
+func TestReplicationStopsOnlyOnRefusedPassword(t *testing.T) {
+	refusal := func(data string) error {
+		return fmt.Errorf("NTLM bind: %w", ldap.NewError(ldap.LDAPResultInvalidCredentials,
+			fmt.Errorf("80090308: LdapErr: DSID-0C09, comment: AcceptSecurityContext error, data %s", data)))
+	}
+	for data, want := range map[string]bool{"52e, v4563": true, "80090346, v4563": false, "80090302, v4563": false} {
+		if got := (ProbeConfig{}).noteRefusedLogon(refusal(data)); got != want {
+			t.Errorf("%s: stop = %v, want %v", data, got, want)
+		}
+	}
+}

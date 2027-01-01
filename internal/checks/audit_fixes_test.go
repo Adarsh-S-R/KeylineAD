@@ -190,6 +190,10 @@ func TestOneDisabledOldProtocolIsNotSecure(t *testing.T) {
 	for _, p := range []string{"ssl 2.0", "ssl 3.0", "tls 1.1"} {
 		reg[base+p+`\server\enabled`] = uint32(0)
 	}
+	reg[`software\policies\microsoft\windows\windowsupdate\wuserver`] = "https://dc1.corp.local"
+	d.DCs = []model.DomainController{alDC("DC1")}
+	d.GPLinkScopeCollected = true
+	d.DomainGPLinks = []model.GPLink{{GUID: "{g}", Order: 1}}
 	alWant(t, "all four", "kad-cfg-027", d, model.OutcomeSecure)
 }
 
