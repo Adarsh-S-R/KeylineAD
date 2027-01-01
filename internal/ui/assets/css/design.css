@@ -367,7 +367,10 @@ button.path-item.path-alt { padding: 7px 10px; background: transparent; }
 .card-head .btn, .card-header .btn { white-space: nowrap; flex-shrink: 0; }
 /* Beside the score the card is narrow: the text gets the full width and the numbers go under it */
 @media (min-width: 1261px) {
-  .choke-card .choke-item { flex-direction: column; gap: 6px; }
+  .choke-card .choke-list { gap: 6px; }
+  .choke-card .choke-item { flex-direction: column; gap: 2px; padding-block: 8px; }
+  /* One line of the fix: with two, this card outgrows the score card and stretches it. */
+  .choke-card .choke-fix { -webkit-line-clamp: 1; }
   .choke-card .choke-item > div:first-child { width: 100%; }
   .choke-card .choke-impact { flex-direction: row; align-items: baseline; gap: 10px; }
 }
